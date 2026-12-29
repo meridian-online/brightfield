@@ -112,24 +112,6 @@ pub(super) fn rule_segments(
     };
     let interval = channel_map.style().interval.as_ref();
 
-    // Positions stay unsnapped: on `ruleX`/`ruleY`, `interval` expands the
-    // perpendicular span channel into `(lo, hi)` bounds.
-    let positions: Vec<(usize, f64)> = if let Some(literal) = channel_map.literal(pos_channel) {
-        let px = pos_scale.map_f64(literal);
-        px.is_finite().then_some(vec![(0, px)])?
-    } else if let Some(col) = channel_map.get(pos_channel) {
-        let vals = column_as_f64(batch, col)?;
-        vals.iter()
-            .enumerate()
-            .filter_map(|(row, v)| {
-                let px = pos_scale.map_f64((*v)?);
-                px.is_finite().then_some((row, px))
-            })
-            .collect()
-    } else {
-        return None;
-    };
-
     let lo_bound = RuleBound::of(batch, channel_map, lo_ch);
     let hi_bound = RuleBound::of(batch, channel_map, hi_ch);
     let has_explicit_bounds = lo_bound.is_bound() || hi_bound.is_bound();
@@ -147,6 +129,36 @@ pub(super) fn rule_segments(
                     .map(|lit| (iv, false, RuleBound::Literal(lit)))
             }
         });
+    let has_column_bound = matches!(lo_bound, RuleBound::Column(_))
+        || matches!(hi_bound, RuleBound::Column(_))
+        || matches!(span_interval, Some((_, _, RuleBound::Column(_))));
+
+    // Positions stay unsnapped: on `ruleX`/`ruleY`, `interval` expands the
+    // perpendicular span channel into `(lo, hi)` bounds. When a literal
+    // position pairs with any column bound or column interval span, emit one
+    // entry per row so every row's segment is drawn.
+    let positions: Vec<(usize, f64)> = if let Some(literal) = channel_map.literal(pos_channel) {
+        let px = pos_scale.map_f64(literal);
+        if !px.is_finite() {
+            return None;
+        }
+        if has_column_bound {
+            (0..batch.num_rows()).map(|row| (row, px)).collect()
+        } else {
+            vec![(0, px)]
+        }
+    } else if let Some(col) = channel_map.get(pos_channel) {
+        let vals = column_as_f64(batch, col)?;
+        vals.iter()
+            .enumerate()
+            .filter_map(|(row, v)| {
+                let px = pos_scale.map_f64((*v)?);
+                px.is_finite().then_some((row, px))
+            })
+            .collect()
+    } else {
+        return None;
+    };
 
     let mut out = Vec::with_capacity(positions.len());
     for (row, p) in positions {
@@ -673,5 +685,47 @@ plot:\n  - mark: dot\n    data: { from: pts }\n    x: x\n    y: y\n  - mark: rul
             None,
         );
         assert_eq!(count_scene_paths(&scene_num), 1);
+    }
+
+    #[test]
+    fn rule_y_literal_position_with_column_bounds_draws_every_non_null_row() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "start",
+                Arc::new(Float64Array::from(vec![None, Some(1.0), Some(4.0)]))
+                    as arrow::array::ArrayRef,
+            ),
+            (
+                "end",
+                Arc::new(Float64Array::from(vec![Some(2.0), Some(3.0), Some(6.0)])),
+            ),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert_literal(Channel::Y, 0.0);
+        cm.insert(Channel::X1, "start".into());
+        cm.insert(Channel::X2, "end".into());
+
+        let mut scales = infer_scales(&batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        let rule_y = RuleRenderer { axis: RuleAxis::Y };
+        rule_y.augment_scales(&mut scales, &batch, &cm, (40.0, 400.0), (300.0, 20.0));
+
+        let segs = super::rule_segments(RuleAxis::Y, &batch, &cm, &scales).expect("segs");
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].row, 1);
+        assert_eq!(segs[1].row, 2);
+
+        let mut scene = Scene::new();
+        rule_y.render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(count_scene_paths(&scene), 2);
+
+        let elements = crate::mark::drawn::elements(
+            brightfield_spec::vocab::MarkKind::RuleY,
+            &batch,
+            &cm,
+            &scales,
+        );
+        let rows: Vec<usize> = elements.into_iter().map(|el| el.row).collect();
+        assert_eq!(rows, vec![1, 2]);
     }
 }

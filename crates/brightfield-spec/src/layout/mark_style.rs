@@ -245,6 +245,26 @@ pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
     )
 }
 
+/// The active row-picking `select:` mode on `mark`, resolving a `$param`
+/// through `params` when supplied.
+#[must_use]
+pub fn mark_row_select(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<RowSelect> {
+    if !mark_kind_row_selects(mark.kind) {
+        return None;
+    }
+    let written = match mark.options.get("select")? {
+        ValueOrParamRef::Value(value) => value,
+        ValueOrParamRef::Param(param) => params?.get(&param.0)?,
+    };
+    match written {
+        SpecValue::String(s) => RowSelect::from_wire(s),
+        _ => None,
+    }
+}
+
 /// What `z:` says about which rows make one line or one area.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Series {
@@ -466,7 +486,8 @@ fn read_stack_offset(value: &SpecValue) -> Option<MarkStackOffset> {
 }
 
 /// Parse a mark-level `order:` option (`null`, built-in keyword, or column name).
-fn read_stack_order(value: &SpecValue) -> Option<StackOrder> {
+#[must_use]
+pub fn read_stack_order(value: &SpecValue) -> Option<StackOrder> {
     match value {
         SpecValue::Null => Some(StackOrder::None),
         SpecValue::String(word) => StackOrder::from_wire(word),

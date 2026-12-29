@@ -1418,15 +1418,19 @@ pub fn plan_for_mark_keyed(
     // below the highlight projection. Guarded by `plan_returns_rows` so
     // aggregating plans (bins) and literal mark plans (`InlineRows`,
     // `Singleton`, checked in `inline_rows_mark_is_not_sampled_or_highlight_projected`)
-    // stay unsampled.
+    // stay unsampled, and skipped when a row-picking `select:` is active so the
+    // mark picks from all rows.
     if let Some(rate) = sample {
-        if plan_returns_rows(&plan) {
+        if plan_returns_rows(&plan)
+            && brightfield_spec::layout::mark_row_select(mark, param_values).is_none()
+        {
             plan = QueryPlan::Sample {
                 input: Box::new(plan),
                 modulus: rate.modulus(),
                 // A stack missing some of its series' rows would end short.
                 whole: brightfield_spec::analysis::stacked_area(mark, param_values)
-                    .map(|area| area.band),
+                    .or_else(|| brightfield_spec::analysis::stacked_rect(mark, param_values))
+                    .map(|stack| stack.band),
             };
         }
     }
@@ -2891,6 +2895,46 @@ plot:
             let p = plan(marks);
             assert!(!plan_returns_rows(&p), "{what} returns rows: {p:?}");
         }
+    }
+
+    #[test]
+    fn row_picking_select_mark_is_not_sampled() {
+        let rate = SampleRate::from_exponent(3).expect("valid rate");
+        let literal_spec = parse_spec(
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    select: last\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let literal_plan = plan_for_mark(&literal_spec, 0, None, None, Some(rate)).expect("plan");
+        assert!(
+            !matches!(literal_plan, QueryPlan::Sample { .. }),
+            "mark with `select: last` must not be sampled: {literal_plan:?}"
+        );
+
+        let param_spec = parse_spec(
+            "params: { pick: last }\nplot:\n  - mark: text\n    data: { from: t }\n    x: a\n    y: b\n    text: lbl\n    select: $pick\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let mut active = ParamValues::new();
+        active.insert("pick".to_string(), SpecValue::String("last".to_string()));
+        let unsampled_plan =
+            plan_for_mark(&param_spec, 0, Some(&active), None, Some(rate)).expect("plan");
+        assert!(
+            !matches!(unsampled_plan, QueryPlan::Sample { .. }),
+            "mark with param-bound `select: last` must not be sampled: {unsampled_plan:?}"
+        );
+
+        let mut cleared = ParamValues::new();
+        cleared.insert("pick".to_string(), SpecValue::Null);
+        let sampled_plan =
+            plan_for_mark(&param_spec, 0, Some(&cleared), None, Some(rate)).expect("plan");
+        assert!(
+            matches!(sampled_plan, QueryPlan::Sample { .. }),
+            "mark with cleared `select: $pick` resumes sampling: {sampled_plan:?}"
+        );
     }
 
     /// A summary on any mark that draws one is one row a group, `count` of a

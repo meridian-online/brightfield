@@ -952,3 +952,55 @@ data:
         "y1: 20, y2: 30 must span a fraction of panel height: {y_spans:?}"
     );
 }
+
+#[test]
+fn explicit_string_date_ticks_place_and_format_on_time_axis_and_grid() {
+    let data = "\
+data:
+  t:
+    query: |
+      SELECT DATE '2020-01-01' AS dt, 1.0 AS y
+      UNION ALL
+      SELECT DATE '2022-01-01' AS dt, 2.0 AS y
+";
+    let with_strings = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: dt, y: y }}\n  - {{ mark: gridX, ticks: ['2020-01-01', '2021-01-01'] }}\n  - {{ mark: axisX, ticks: ['2020-01-01', '2021-01-01'], tickFormat: '%Y-%m' }}\n"
+    );
+    let with_dates = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: dt, y: y }}\n  - {{ mark: gridX, data: [{{ date: '2020-01-01' }}, {{ date: '2021-01-01' }}] }}\n  - {{ mark: axisX, data: [{{ date: '2020-01-01' }}, {{ date: '2021-01-01' }}], tickFormat: '%Y-%m' }}\n"
+    );
+    let zero = format!(
+        "{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: dt, y: y }}\n  - {{ mark: axisX, ticks: 0 }}\n"
+    );
+    let (strings_drawn, _, _) = render_spec(&with_strings);
+    let (dates_drawn, _, _) = render_spec(&with_dates);
+    let (none_drawn, _, _) = render_spec(&zero);
+    assert!(
+        matches!(
+            strings_drawn
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Time { .. })
+        ),
+        "expected Scale::Time on date axis, got {:?}",
+        strings_drawn
+            .scales
+            .get(brightfield_render::channel::Channel::X)
+    );
+    assert!(
+        strings_drawn.blank.is_empty(),
+        "explicit string date ticks and gridlines must draw: {:?}",
+        strings_drawn.blank
+    );
+    assert_eq!(
+        strings_drawn.scene.encoding().resources.glyph_runs.len()
+            - none_drawn.scene.encoding().resources.glyph_runs.len(),
+        2,
+        "expected 2 explicit date tick labels"
+    );
+    assert_eq!(
+        scene_fingerprint(&strings_drawn.scene),
+        scene_fingerprint(&dates_drawn.scene),
+        "string date ticks on axisX and gridX must match inline date ticks identically"
+    );
+}

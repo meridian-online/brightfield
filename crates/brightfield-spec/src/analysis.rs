@@ -3453,14 +3453,16 @@ fn row_column(mark: &Mark, key: &str) -> Option<String> {
         .map(|output| output.column)
 }
 
-/// The columns of a mark that stacks its rows: [`stacked_bar`] or
-/// [`stacked_area`].
+/// The columns of a mark that stacks its rows: [`stacked_bar`],
+/// [`stacked_area`], or [`stacked_rect`].
 #[must_use]
 pub fn stacked_rows(
     mark: &Mark,
     params: Option<&IndexMap<String, SpecValue>>,
 ) -> Option<StackedRows> {
-    stacked_bar(mark).or_else(|| stacked_area(mark, params))
+    stacked_bar(mark)
+        .or_else(|| stacked_area(mark, params))
+        .or_else(|| stacked_rect(mark, params))
 }
 
 /// Whether `mark` writes either end of its `value` channel (`x` or `y`).
@@ -3468,6 +3470,33 @@ fn writes_an_end(mark: &Mark, value: &str) -> bool {
     ["1", "2"]
         .iter()
         .any(|end| mark.options.contains_key(&format!("{value}{end}")))
+}
+
+fn option_value<'a>(
+    mark: &'a Mark,
+    key: &str,
+    params: Option<&'a IndexMap<String, SpecValue>>,
+) -> Option<&'a SpecValue> {
+    match mark.options.get(key) {
+        Some(ValueOrParamRef::Value(value)) => Some(value),
+        Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
+        None => None,
+    }
+}
+
+/// Whether `z`, `fill`, or `stroke` splits `mark` into stacked series.
+/// `z: null` keeps all rows in one series (`false`).
+fn splits_into_series(mark: &Mark, params: Option<&IndexMap<String, SpecValue>>) -> bool {
+    let z = option_value(mark, "z", params);
+    let computed_z = matches!(z, Some(SpecValue::Transform(_)));
+    match Series::read(z) {
+        Series::One => false,
+        Series::Column(_) => true,
+        Series::ByColour if computed_z => true,
+        Series::ByColour => ["fill", "stroke"]
+            .into_iter()
+            .any(|key| row_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))),
+    }
 }
 
 /// The channel (`x` or `y`) along which `mark` stacks its rows: that of
@@ -3490,8 +3519,8 @@ pub fn stacked_axis(
     (one_stack && row_column(mark, value).is_some()).then_some(value)
 }
 
-/// The columns of an `areaY` or `areaX` that a column splits into series, which
-/// stack one on another, or `None` for any other mark.
+/// The columns of an `area`, `areaY`, or `areaX` that a column splits into
+/// series, which stack one on another, or `None` for any other mark.
 ///
 /// The column is the one `z` names, or without a `z` the one `fill` names, or
 /// `stroke`. `z: null` keeps the rows one area, which does not stack. `params`
@@ -3502,6 +3531,13 @@ pub fn stacked_area(
     params: Option<&IndexMap<String, SpecValue>>,
 ) -> Option<StackedRows> {
     let (value_key, band_key) = match mark.kind {
+        MarkKind::Area
+            if !["x1", "x2", "y1", "y2"]
+                .iter()
+                .any(|k| mark.options.contains_key(*k)) =>
+        {
+            ("y", "x")
+        }
         MarkKind::AreaY
             if !(mark.options.contains_key("y1") || mark.options.contains_key("y2")) =>
         {
@@ -3514,21 +3550,7 @@ pub fn stacked_area(
         }
         _ => return None,
     };
-    let z = match mark.options.get("z") {
-        Some(ValueOrParamRef::Value(value)) => Some(value),
-        Some(ValueOrParamRef::Param(param)) => params.and_then(|held| held.get(&param.0)),
-        None => None,
-    };
-    let computed_z = matches!(z, Some(SpecValue::Transform(_)));
-    let splits = match Series::read(z) {
-        Series::One => false,
-        Series::Column(_) => true,
-        Series::ByColour if computed_z => true,
-        Series::ByColour => ["fill", "stroke"]
-            .into_iter()
-            .any(|key| row_column(mark, key).is_some_and(|c| !crate::vocab::is_colour_literal(&c))),
-    };
-    if !splits {
+    if !splits_into_series(mark, params) {
         return None;
     }
     Some(StackedRows {
@@ -3538,17 +3560,74 @@ pub fn stacked_area(
     })
 }
 
+/// The columns of an unbinned `rectY` or `rectX` that stacks its rows across
+/// series (`z`, `fill`, or `stroke`), or `None` for any other mark.
+///
+/// Matches the renderer's unbinned rect stacking rules: explicit value bounds
+/// (`y1`/`y2` on `rectY`, `x1`/`x2` on `rectX`), binned band channels,
+/// `z: null`, and an `interval` paired with explicit span bounds (`x1`/`x2` on
+/// `rectY`, `y1`/`y2` on `rectX`) all decline stacking.
+#[must_use]
+pub fn stacked_rect(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<StackedRows> {
+    let (value_key, band_key, lo_key, hi_key) = match mark.kind {
+        MarkKind::RectY => ("y", "x", "x1", "x2"),
+        MarkKind::RectX => ("x", "y", "y1", "y2"),
+        _ => return None,
+    };
+    if writes_an_end(mark, value_key) {
+        return None;
+    }
+    let is_binned = matches!(
+        mark.options.get(band_key),
+        Some(ValueOrParamRef::Value(SpecValue::Bin { .. }))
+    ) || matches!(
+        mark.options.get(band_key),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.as_bin().is_some()
+    );
+    if is_binned {
+        return None;
+    }
+    let has_interval = option_value(mark, "interval", params)
+        .is_some_and(|v| crate::layout::paint_option_reads("interval", v) == Some(true));
+    if has_interval && mark.options.contains_key(lo_key) && mark.options.contains_key(hi_key) {
+        return None;
+    }
+    if !splits_into_series(mark, params) {
+        return None;
+    }
+    let value = row_column(mark, value_key)?;
+    let band = if mark.options.contains_key(lo_key) || mark.options.contains_key(hi_key) {
+        row_column(mark, lo_key)
+            .or_else(|| row_column(mark, hi_key))
+            .or_else(|| row_column(mark, band_key))?
+    } else {
+        row_column(mark, band_key)?
+    };
+    Some(StackedRows {
+        band,
+        value,
+        value_key,
+    })
+}
+
 /// The columns of a `barY` or `barX` that draws its rows as they come, one
 /// segment on another, or `None` for any other mark.
 ///
-/// Observable Plot stacks a bar's rows when the bar names its value and
-/// neither end of it, so the rows that share a category end at their total. A
-/// bar that aggregates has one row a category and nothing to stack, and one
-/// that writes an end (`y1`, `y2`) has said where each row goes.
+/// Stacks a bar's rows when the bar names its value and neither end of it, so
+/// the rows that share a category end at their total. A bar that aggregates has
+/// one row a category and nothing to stack, one that writes an end (`y1`, `y2`)
+/// has said where each row goes, and a `barX`/`barY` with `interval` draws
+/// unstacked spans.
 #[must_use]
 pub fn stacked_bar(mark: &Mark) -> Option<StackedRows> {
     let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
-    if writes_an_end(mark, value_key) {
+    if writes_an_end(mark, value_key)
+        || (matches!(mark.kind, MarkKind::BarX | MarkKind::BarY)
+            && mark.options.contains_key("interval"))
+    {
         return None;
     }
     Some(StackedRows {
@@ -7732,5 +7811,94 @@ vconcat:
                 "orders".to_string(),
             ]))
         );
+    }
+
+    #[test]
+    fn stacked_area_rect_and_bar_interval_classification() {
+        let first_mark = |yaml: &str| {
+            let spec = crate::parse::parse_spec(yaml, crate::parse::Format::Yaml)
+                .expect("parses")
+                .spec;
+            let Some(Component::Plot(plot)) = spec.root else {
+                panic!("expected plot");
+            };
+            let Component::Mark(mark) = plot.items.into_iter().next().expect("mark") else {
+                panic!("expected mark");
+            };
+            mark
+        };
+
+        // Bare `area` stacks when none of x1/x2/y1/y2 is written and a series splits it.
+        let bare =
+            first_mark("plot:\n  - { mark: area, data: { from: t }, x: d, y: v, fill: s }\n");
+        let expected_area = Some(StackedRows {
+            band: "d".to_string(),
+            value: "v".to_string(),
+            value_key: "y",
+        });
+        assert_eq!(stacked_area(&bare, None), expected_area);
+        assert_eq!(stacked_rows(&bare, None), expected_area);
+
+        let bounded_area = first_mark(
+            "plot:\n  - { mark: area, data: { from: t }, x: d, y: v, x1: a, fill: s }\n",
+        );
+        assert_eq!(stacked_area(&bounded_area, None), None);
+
+        // Unbinned `rectY` and `rectX` stack across series unless excluded.
+        let rect_xy =
+            first_mark("plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, fill: s }\n");
+        let expected_rect = Some(StackedRows {
+            band: "k".to_string(),
+            value: "v".to_string(),
+            value_key: "y",
+        });
+        assert_eq!(stacked_rect(&rect_xy, None), expected_rect);
+        assert_eq!(stacked_rows(&rect_xy, None), expected_rect);
+
+        let rect_span = first_mark(
+            "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, z: s }\n",
+        );
+        assert_eq!(
+            stacked_rect(&rect_span, None),
+            Some(StackedRows {
+                band: "lo".to_string(),
+                value: "v".to_string(),
+                value_key: "y",
+            })
+        );
+
+        let rect_x = first_mark(
+            "plot:\n  - { mark: rectX, data: { from: t }, y1: lo, y2: hi, x: v, stroke: s }\n",
+        );
+        assert_eq!(
+            stacked_rect(&rect_x, None),
+            Some(StackedRows {
+                band: "lo".to_string(),
+                value: "v".to_string(),
+                value_key: "x",
+            })
+        );
+
+        for excluded in [
+            "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, fill: steelblue }\n",
+            "plot:\n  - { mark: rectY, data: { from: t }, x: k, y: v, fill: s, z: null }\n",
+            "plot:\n  - { mark: rectY, data: { from: t }, x: k, y1: a, y: v, fill: s }\n",
+            "plot:\n  - { mark: rectY, data: { from: t }, x: { bin: k }, y: { count: null }, fill: s }\n",
+            "plot:\n  - { mark: rectY, data: { from: t }, x1: lo, x2: hi, y: v, fill: s, interval: 2 }\n",
+        ] {
+            let mark = first_mark(excluded);
+            assert_eq!(stacked_rect(&mark, None), None, "{excluded}");
+            assert_eq!(stacked_rows(&mark, None), None, "{excluded}");
+        }
+
+        // `barY`/`barX` with `interval` draw unstacked spans, not stacked totals.
+        for interval_bar in [
+            "plot:\n  - { mark: barY, data: { from: t }, x: k, y: v, interval: 2 }\n",
+            "plot:\n  - { mark: barX, data: { from: t }, y: k, x: v, interval: day }\n",
+        ] {
+            let mark = first_mark(interval_bar);
+            assert_eq!(stacked_bar(&mark), None, "{interval_bar}");
+            assert_eq!(stacked_rows(&mark, None), None, "{interval_bar}");
+        }
     }
 }

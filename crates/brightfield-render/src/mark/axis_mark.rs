@@ -711,7 +711,17 @@ fn resolve_ticks(
                     }
                 }
                 TickValue::Text(s) => {
-                    if let Some(position) = scale.map_category(s) {
+                    if matches!(scale, Scale::Time { .. }) {
+                        if let Some(micros) = iso_date_micros(s).or_else(|| {
+                            arrow::compute::kernels::cast_utils::string_to_timestamp_nanos(s)
+                                .ok()
+                                .map(|ns| ns.div_euclid(1_000))
+                        }) {
+                            if let Some(tick) = tick_for_number(scale, micros as f64, opts) {
+                                out.push(tick);
+                            }
+                        }
+                    } else if let Some(position) = scale.map_category(s) {
                         out.push(Tick {
                             value: out.len() as f64,
                             label: s.clone(),

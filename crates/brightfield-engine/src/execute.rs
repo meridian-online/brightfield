@@ -445,25 +445,66 @@ impl Session {
             Err(e) => return Some(Err(e)),
         }
         let (x_col, y_col) = positional_columns(&self.spec, index);
-        // An area whose series stack reaches their totals, not its rows' values.
-        // Rows with no place are not drawn, so they are no part of a total.
-        let stacked = brightfield_sql::emit::collect_marks(&self.spec)
-            .get(index)
-            .and_then(|mark| brightfield_spec::analysis::stacked_area(mark, params))
-            .map(|area| usize::from(area.value_key == "y"));
+        // An area or unbinned rect whose series stack reaches their totals,
+        // not its rows' values. Rows with no place are not drawn, so they are
+        // no part of a total.
+        let stacked_marks = brightfield_sql::emit::collect_marks(&self.spec);
+        let stacked = stacked_marks.get(index).and_then(|mark| {
+            let rect = brightfield_spec::analysis::stacked_rect(mark, params);
+            let stack = brightfield_spec::analysis::stacked_area(mark, params).or(rect.clone())?;
+            let places = if rect.is_some() {
+                let (lo_key, hi_key) = if stack.value_key == "y" {
+                    ("x1", "x2")
+                } else {
+                    ("y1", "y2")
+                };
+                if mark.options.contains_key(lo_key) || mark.options.contains_key(hi_key) {
+                    let cols: Vec<String> = [lo_key, hi_key]
+                        .into_iter()
+                        .filter(|k| {
+                            !matches!(
+                                mark.options.get(*k),
+                                Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                                    brightfield_spec::ast::SpecValue::Transform(t)
+                                )) if t.expr.aggregates()
+                            )
+                        })
+                        .filter_map(|k| brightfield_spec::transform::channel_output(mark, k))
+                        .map(|o| format!("\"{}\"", o.column.replace('"', "\"\"")))
+                        .collect();
+                    (!cols.is_empty()).then_some(cols)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Some((usize::from(stack.value_key == "y"), places))
+        });
         let mut projections = vec!["count(*) AS \"__bf_rows\"".to_string()];
         for (i, col) in [&x_col, &y_col].into_iter().enumerate() {
-            let place = if i == 0 { &y_col } else { &x_col };
-            if let (Some(value), Some(place), true) = (col, place, stacked == Some(i)) {
+            let fallback_place = if i == 0 { &y_col } else { &x_col };
+            let places: Vec<String> = match stacked.as_ref().filter(|(si, _)| *si == i) {
+                Some((_, Some(cols))) => cols.clone(),
+                Some((_, None)) => fallback_place.clone().into_iter().collect(),
+                None => Vec::new(),
+            };
+            if let (Some(value), false) = (col, places.is_empty()) {
                 let keys: String = facet_columns(&self.spec, index)
                     .into_iter()
                     .map(|(_, facet)| format!(", {facet}"))
                     .collect();
+                let not_null = places
+                    .iter()
+                    .map(|p| format!("{p} IS NOT NULL"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                let group = places.join(", ");
                 let totals = format!(
                     "(SELECT sum(__bf_v) FILTER (WHERE isfinite(__bf_v)) AS total FROM \
                      (SELECT *, TRY_CAST({value} AS DOUBLE) AS __bf_v FROM ({}) AS __bf_stack \
-                      WHERE {place} IS NOT NULL) \
-                     GROUP BY {place}{keys}, __bf_v < 0)",
+                      WHERE {not_null}) \
+                     GROUP BY {group}{keys}, __bf_v < 0)",
                     unsampled.sql
                 );
                 projections.push(format!(
@@ -1696,6 +1737,111 @@ plot:
             .expect("it is sampled")
             .expect("measured");
         assert_eq!((facts.rows, facts.y_domain), (1024, Some((2.0, 2.0))));
+    }
+
+    #[test]
+    fn bare_area_and_unbinned_stacked_rect_keep_buckets_whole_under_sampling() {
+        for (label, yaml) in [
+            (
+                "bare area",
+                "data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: area
+    data: { from: t }
+    x: k
+    y: v
+    fill: c
+",
+            ),
+            (
+                "unbinned rectY x",
+                "data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, 's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: k
+    y: v
+    fill: c
+",
+            ),
+            (
+                "unbinned rectY x1/x2",
+                "data:
+  t:
+    query: |
+      SELECT (i % 512)::INTEGER AS k, (i % 512 + 1)::INTEGER AS k2,
+        's' || ((i // 512) % 2)::VARCHAR AS c, 1.0 AS v, i AS id
+      FROM range(1024) AS t(i)
+plot:
+  - mark: rectY
+    data: { from: t }
+    x1: k
+    x2: k2
+    y: v
+    fill: c
+",
+            ),
+        ] {
+            let mut session = bar_session(yaml);
+            session.set_sample(SampleRate::from_exponent(2));
+            let totals = place_totals(&mut session);
+            assert!(
+                (32..=300).contains(&totals.len()),
+                "{label}: {} places",
+                totals.len()
+            );
+            assert!(
+                totals.values().all(|total| *total == 2.0),
+                "{label}: {totals:?}"
+            );
+            let facts = session
+                .unsampled_mark_facts(0)
+                .expect("sampled")
+                .expect("measured");
+            assert_eq!(
+                (facts.rows, facts.y_domain),
+                (1024, Some((2.0, 2.0))),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn row_picking_select_stays_unsampled_in_session() {
+        let mut session = bar_session(
+            "params: { pick: last }
+data:
+  t:
+    query: SELECT i AS x, i * 2 AS y FROM range(200) AS t(i)
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+    select: $pick
+",
+        );
+        session.set_sample(SampleRate::from_exponent(4));
+        assert!(
+            session.unsampled_mark_facts(0).is_none(),
+            "unsampled row-picking mark must report no unsampled facts"
+        );
+        let rows: usize = session
+            .execute_mark(0)
+            .expect("executes")
+            .iter()
+            .map(|b| b.num_rows())
+            .sum();
+        assert_eq!(rows, 200);
+        assert_eq!(session.drawn_primitive_estimate().expect("estimate"), 0);
     }
 
     /// Rows with no place along the area are not drawn, so their values are no
