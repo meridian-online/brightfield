@@ -1918,7 +1918,9 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 4, motor_note: "* = every row, as in SQL's select; read from the text typed, whichever key a layout puts it on" }),
         },
         // ---- marks on the grid's rows. View-tier: a mark is a note in a file
-        //      of its own, and no step is recorded. ----
+        //      of its own, and no step is recorded. Presentation-driven: none
+        //      moves focus across surfaces (a digit may act on content, not
+        //      address a surface). ----
         VerbEntry {
             longname: "mark-row-selected",
             label: "Mark row selected",
@@ -1926,7 +1928,7 @@ pub fn registry() -> Vec<VerbEntry> {
             tier: CommandTier::View,
             binding_specs: vec![grid("1")],
             scope_applicability: vec![View],
-            drives: D::Navigation,
+            drives: D::Presentation,
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Mark the row under the cursor as selected, or take that mark off",
@@ -1939,7 +1941,7 @@ pub fn registry() -> Vec<VerbEntry> {
             tier: CommandTier::View,
             binding_specs: vec![grid("2")],
             scope_applicability: vec![View],
-            drives: D::Navigation,
+            drives: D::Presentation,
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Mark the row under the cursor as flagged, or take that mark off",
@@ -1952,7 +1954,7 @@ pub fn registry() -> Vec<VerbEntry> {
             tier: CommandTier::View,
             binding_specs: vec![grid("3")],
             scope_applicability: vec![View],
-            drives: D::Navigation,
+            drives: D::Presentation,
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Mark the row under the cursor as starred, or take that mark off",
@@ -1965,7 +1967,7 @@ pub fn registry() -> Vec<VerbEntry> {
             tier: CommandTier::View,
             binding_specs: vec![grid("4")],
             scope_applicability: vec![View],
-            drives: D::Navigation,
+            drives: D::Presentation,
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Choose a mark for every row the grid shows, on screen or not",
@@ -1978,7 +1980,7 @@ pub fn registry() -> Vec<VerbEntry> {
             tier: CommandTier::View,
             binding_specs: vec![grid("5")],
             scope_applicability: vec![View],
-            drives: D::Navigation,
+            drives: D::Presentation,
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Show only the rows that carry a mark, or every row again",

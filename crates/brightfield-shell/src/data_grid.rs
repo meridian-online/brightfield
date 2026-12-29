@@ -1541,8 +1541,9 @@ fn paint_row_marks(
         let centre = egui::pos2(row.left() + pad / 2.0, row.top() + step * (at as f32 + 0.5));
         match mark {
             Mark::Selected => {
+                let side = r * 1.7;
                 painter.rect_filled(
-                    egui::Rect::from_center_size(centre, egui::Vec2::splat(r * 1.7)),
+                    egui::Rect::from_center_size(centre, egui::vec2(side, side)),
                     0.0,
                     ink,
                 );

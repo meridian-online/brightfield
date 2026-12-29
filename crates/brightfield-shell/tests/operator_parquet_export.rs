@@ -64,6 +64,30 @@ fn parquet_export_production_slot_browses_saves_runs_and_edits_in_place() {
     }
 
     // Browse… opens the Destination modal constrained to the Protocol folder.
+    // Scroll the Inspector form down if leading schema fields push WRITES near
+    // the fold.
+    if !win.texts.iter().any(|t| t == destination_picker::BROWSE) {
+        let anchor = win
+            .text_rects
+            .iter()
+            .find(|(t, _)| t == "WRITES")
+            .or_else(|| win.text_rects.iter().find(|(t, _)| t == "Step name"))
+            .map(|(_, r)| r.center())
+            .expect("operator form drew its scrollable body");
+        win.run(vec![egui::Event::PointerMoved(anchor)]);
+        for _ in 0..16 {
+            win.run(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -48.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }]);
+            win.settle();
+            if win.texts.iter().any(|t| t == destination_picker::BROWSE) {
+                break;
+            }
+        }
+    }
     assert!(
         !win.texts
             .iter()

@@ -529,7 +529,17 @@ impl Window {
 
 #[test]
 fn a_typed_folder_opens_into_the_model_pane() {
-    let win = Window::typed(&fixture().to_string_lossy());
+    let mut win = Window::typed(&fixture().to_string_lossy());
+    if win.app.sources_browser().is_some() {
+        win.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        win.frame(Vec::new());
+    }
     let pane = win
         .app
         .model_pane()

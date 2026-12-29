@@ -1732,6 +1732,25 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          Its behaviour is row_marks.rs's. It is shown through ModalLayer, so its \
          scrim and width are the layer's; what it has is no baseline of its own",
     ),
+    (
+        "bf-overlay-destination",
+        "the Destination modal opened to pick a local or remote output path before \
+         or while configuring a file-writing operation or operator. It opens only \
+         over an editable Protocol folder when starting a sink form or clicking \
+         Browse, while an OverlayCase presses a key over a booted chart or contract \
+         fixture. Its behaviour is destination_picker.rs's and \
+         operator_parquet_export.rs's. It is shown through ModalLayer, so its scrim \
+         and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-reference-join-confirm",
+        "the 100 MB reference-dataset download confirmation modal opened when \
+         accepting a large hosted reference join suggestion. It opens only over a \
+         Protocol with a large candidate reference dataset, while an OverlayCase \
+         presses a key over a booted chart or contract fixture. Its behaviour is \
+         reference_joins.rs's. It is shown through ModalLayer, so its scrim and \
+         width are the layer's; what it has is no baseline of its own",
+    ),
 ];
 
 /// [`OVERLAY_CASES`] plus [`UNCHECKED_MODALS`] account for the

@@ -812,7 +812,9 @@ fn marks_show_in_the_row_and_on_the_node() {
             .unwrap_or_else(|| panic!("no spine row for {step}"));
         assert_eq!(row.marks, vec![words.to_string()], "{step}");
     }
-    // ...and the drawn row puts a flag after its name.
+    // ...and the drawn row puts a flag after its name. `replace_orders` owns
+    // the merged `orders` outcome row and precedes the superseded standalone
+    // `load_orders` step row in the stage band.
     let flagged: Vec<&str> = win
         .app
         .spine_rows()
@@ -820,7 +822,7 @@ fn marks_show_in_the_row_and_on_the_node() {
         .filter(|row| row.flag.is_some())
         .filter_map(|row| row.step.as_deref())
         .collect();
-    assert_eq!(flagged, vec!["load_orders", "replace_orders"]);
+    assert_eq!(flagged, vec!["replace_orders", "load_orders"]);
 
     // The node: `orders` carries the issue badge, and the inspector's Issue
     // field says why.
