@@ -94,6 +94,36 @@ fn make_geometry_from_coordinates_and_wkt_previews_keeps_saves_and_runs() {
     let step_name = kept[0].name.clone();
     assert_eq!(step_name, "coords_shapes");
 
+    // A kept, unrun make-geometry step previews its shape cells as WKT while
+    // keeping `GEOMETRY` storage and neutral cell ink (not `VARCHAR` text ink).
+    win.settle();
+    let page = win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .and_then(|p| p.page())
+        .expect("kept unrun make-geometry step previews on the grid");
+    let geom_idx = page
+        .columns
+        .iter()
+        .position(|c| c.name == "geometry")
+        .expect("geometry column in preview");
+    assert_eq!(
+        page.columns[geom_idx].storage.as_deref(),
+        Some("GEOMETRY"),
+        "previewed unrun shape column must report GEOMETRY storage"
+    );
+    assert_eq!(
+        page.rows[0][geom_idx].full(),
+        "POINT (151.2093 -33.8688)",
+        "previewed unrun shape cell must render as WKT"
+    );
+    assert_eq!(
+        page.rows[0][geom_idx].ink,
+        brightfield_shell::data_grid::CellInk::Primary,
+        "shape cells must keep neutral Primary ink rather than Text ink"
+    );
+
     win.save().expect("save records make-geometry");
     assert!(win.manifest_steps().iter().any(|s| s == &step_name));
     assert!(win.model_of(&step_name).contains("ST_Point"));

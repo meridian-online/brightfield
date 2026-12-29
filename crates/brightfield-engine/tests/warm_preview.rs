@@ -2649,6 +2649,11 @@ SELECT dist_m FROM earth_dist;";
 
     // With `spatial` requested, `SET geometry_always_xy = true;` is applied
     // pre-lock, passed over by `already_so`, and the earth step previews.
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch("INSTALL spatial;")
+            .expect("install spatial extension");
+    }
     let spatial_req = [brightfield_engine::PreviewExtensionRequest {
         name: "spatial".to_owned(),
         pin_sha256: None,

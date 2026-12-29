@@ -804,6 +804,46 @@ fn describe_table_columns(
     Ok(cols)
 }
 
+/// Tag Arrow fields whose stored table column is `GEOMETRY` with GeoArrow's
+/// WKT extension metadata (`ARROW:extension:name = geoarrow.wkt`) after
+/// casting to `VARCHAR` for display, so downstream readers keep the `GEOMETRY`
+/// storage type alongside the WKT text
+/// (`preview_orders_over_geometry_column_before_display_cast`).
+fn tag_geometry_wkt_batches(
+    schema: duckdb::arrow::datatypes::SchemaRef,
+    batches: Vec<RecordBatch>,
+    columns: &[(String, String)],
+) -> (duckdb::arrow::datatypes::SchemaRef, Vec<RecordBatch>) {
+    if !columns.iter().any(|(_, ty)| is_geometry_type(ty)) {
+        return (schema, batches);
+    }
+    let fields: Vec<Arc<duckdb::arrow::datatypes::Field>> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            if columns.get(i).is_some_and(|(_, ty)| is_geometry_type(ty)) {
+                let mut meta = field.metadata().clone();
+                meta.insert("ARROW:extension:name".to_owned(), "geoarrow.wkt".to_owned());
+                Arc::new(field.as_ref().clone().with_metadata(meta))
+            } else {
+                Arc::clone(field)
+            }
+        })
+        .collect();
+    let tagged_schema = Arc::new(duckdb::arrow::datatypes::Schema::new_with_metadata(
+        fields,
+        schema.metadata().clone(),
+    ));
+    let tagged_batches = batches
+        .into_iter()
+        .map(|b| {
+            RecordBatch::try_new(Arc::clone(&tagged_schema), b.columns().to_vec()).unwrap_or(b)
+        })
+        .collect();
+    (tagged_schema, tagged_batches)
+}
+
 /// The first `limit` rows of `table`, in the order [`first_page`] gives `op`.
 fn page_of_table(
     conn: &Connection,
@@ -838,7 +878,8 @@ fn page_of_table(
             wrap_display_projection(&unordered, &cols)
         }
     };
-    let (schema, mut batches) = crate::query_arrow_batches(conn, &sql).map_err(refused)?;
+    let (schema, batches) = crate::query_arrow_batches(conn, &sql).map_err(refused)?;
+    let (schema, mut batches) = tag_geometry_wkt_batches(schema, batches, &cols);
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }
@@ -3547,12 +3588,13 @@ fn warm_page_of_inner(
         "{} LIMIT {limit}",
         display_select_for_columns(table, &described_cols)
     );
-    let (schema, mut batches) = if in_tx {
+    let (schema, batches) = if in_tx {
         crate::query_arrow_batches_in_tx(conn, &page_sql)
     } else {
         crate::query_arrow_batches(conn, &page_sql)
     }
     .map_err(refused)?;
+    let (schema, mut batches) = tag_geometry_wkt_batches(schema, batches, &described_cols);
     if batches.is_empty() && !schema.fields().is_empty() {
         batches.push(RecordBatch::new_empty(schema));
     }
@@ -4861,8 +4903,17 @@ ORDER BY matched.filename, line_number;
         ));
     }
 
+    fn ensure_spatial_installed() {
+        if Extensions::linked() == Extensions::Installable {
+            let conn = Connection::open_in_memory().expect("open scratch duckdb");
+            conn.execute_batch("INSTALL spatial;")
+                .expect("install spatial extension");
+        }
+    }
+
     #[test]
     fn preview_applies_geometry_always_xy_pre_lock_and_refuses_other_set() {
+        ensure_spatial_installed();
         let dir = tempfile::Builder::new()
             .prefix("bf-preview-xy-")
             .tempdir()
@@ -5013,6 +5064,7 @@ FROM pts;
     fn preview_orders_over_geometry_column_before_display_cast() {
         use duckdb::arrow::array::Array;
 
+        ensure_spatial_installed();
         let dir = tempfile::Builder::new()
             .prefix("bf-preview-geom-order-")
             .tempdir()
@@ -5096,6 +5148,19 @@ FROM places;
         assert!(
             geoms.iter().all(|g| g.starts_with("POINT (")),
             "expected WKT POINT cells, got {geoms:?}"
+        );
+        let geom_field = batches[0]
+            .schema()
+            .field_with_name("geom")
+            .expect("geom field")
+            .clone();
+        assert_eq!(
+            geom_field
+                .metadata()
+                .get("ARROW:extension:name")
+                .map(String::as_str),
+            Some("geoarrow.wkt"),
+            "display-cast geometry column must keep geoarrow extension metadata"
         );
     }
 }

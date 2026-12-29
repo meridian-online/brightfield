@@ -673,6 +673,11 @@ fn earth_and_reverse_map_steps_reopen_and_preview() {
     );
 
     // Both steps preview cleanly on a locked preview connection with spatial pre-loaded.
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch("INSTALL spatial;")
+            .expect("install spatial extension");
+    }
     let spatial = [brightfield_engine::PreviewExtensionRequest {
         name: "spatial".to_string(),
         pin_sha256: None,
@@ -908,6 +913,13 @@ fn all_ten_map_operations_and_variants_reopen_and_preview_with_wkt_geometry_cell
     );
 
     let protocol = read(dir.path());
+    if brightfield_engine::Extensions::linked() == brightfield_engine::Extensions::Installable {
+        let conn = duckdb::Connection::open_in_memory().expect("open scratch duckdb");
+        conn.execute_batch(
+            "INSTALL spatial; INSTALL h3 FROM community; INSTALL onager FROM community;",
+        )
+        .expect("install spatial, h3, and onager extensions");
+    }
     let vetted = brightfield_engine::VettedPolicy {
         entries: vec![
             ("h3".into(), brightfield_engine::VettedSource::Community),
