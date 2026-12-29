@@ -12,8 +12,9 @@ use crate::scale::{merge_cell_extent, ScaleSet};
 use super::outline::{is_filled, outline_stroke, Outline};
 use super::series::series_column;
 use super::stack::{
-    column_is_temporal, compute_stacks, needs_render_recompute, offset_is_active,
-    recompute_binned_stack, snap_interval, OrderKeys, StackBucketKey, StackItem,
+    binned_stack_series_rank, column_is_temporal, compute_stacks, needs_render_recompute,
+    offset_is_active, plot_series_rank, recompute_binned_stack, snap_interval, OrderKeys,
+    StackBucketKey, StackItem,
 };
 use super::{
     apply_highlight, column_as_f64, column_as_labels, draw_rect_shape, inset_rect_sides,
@@ -249,6 +250,7 @@ impl RectRenderer {
                     style.order.as_ref(),
                     style.reverse,
                     style.offset.unwrap_or(MarkStackOffset::None),
+                    channel_map.stack_series_rank(),
                 );
                 let lo = spans.iter().map(|s| s.map(|sp| sp.from)).collect();
                 let hi = spans.iter().map(|s| s.map(|sp| sp.to)).collect();
@@ -520,6 +522,98 @@ impl MarkRenderer for RectRenderer {
             RectKind::X => Some(Channel::X),
             RectKind::Xy => None,
         }
+    }
+
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        let style = channel_map.style();
+        let (interval, value, stack_lo, bin_ch, other_interval, other_value, other_stack_lo) =
+            match self.kind {
+                RectKind::Xy | RectKind::Y => (
+                    (Channel::Y1, Channel::Y2),
+                    Channel::Y,
+                    crate::channel::STACK_LO_Y_COL,
+                    Channel::X,
+                    (Channel::X1, Channel::X2),
+                    Channel::X,
+                    crate::channel::STACK_LO_X_COL,
+                ),
+                RectKind::X => (
+                    (Channel::X1, Channel::X2),
+                    Channel::X,
+                    crate::channel::STACK_LO_X_COL,
+                    Channel::Y,
+                    (Channel::Y1, Channel::Y2),
+                    Channel::Y,
+                    crate::channel::STACK_LO_Y_COL,
+                ),
+            };
+        let sql_stacked = channel_map.get(interval.0).is_some_and(|c| c == stack_lo);
+        if sql_stacked {
+            if !needs_render_recompute(style) {
+                return None;
+            }
+            let measure_col = channel_map.stack_measure().unwrap_or(DENSITY_COUNT_COL);
+            let group_col = channel_map
+                .stacked_group()
+                .or_else(|| series_column(channel_map, Channel::Fill))
+                .or_else(|| series_column(channel_map, Channel::Stroke))?;
+            return binned_stack_series_rank(batch, channel_map, bin_ch, group_col, measure_col);
+        }
+        if has_bound(channel_map, interval.0) || has_bound(channel_map, interval.1) {
+            return None;
+        }
+        let other_explicit =
+            has_bound(channel_map, other_interval.0) && has_bound(channel_map, other_interval.1);
+        if other_explicit && style.interval.is_some() {
+            return None;
+        }
+        let series_col = series_column(channel_map, Channel::Fill)
+            .or_else(|| series_column(channel_map, Channel::Stroke));
+        let should_stack = !matches!(style.series, Series::One)
+            && (offset_is_active(style)
+                || style.order.is_some()
+                || style.reverse
+                || series_col.is_some());
+        if !should_stack {
+            return None;
+        }
+        let other_edges = self.axis_edges(
+            batch,
+            channel_map,
+            AxisSpec {
+                ranged: true,
+                interval: other_interval,
+                value: other_value,
+                stack_lo: other_stack_lo,
+                other_edges: None,
+                other_explicit: false,
+            },
+        )?;
+        let v = bound_values(batch, channel_map, value)?;
+        let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+        let items: Vec<StackItem<'_>> = (0..batch.num_rows())
+            .filter_map(|row| {
+                let lo = other_edges.0[row].filter(|x| x.is_finite())?;
+                let hi = other_edges.1[row].filter(|x| x.is_finite())?;
+                let value = v[row].filter(|x| x.is_finite())?;
+                Some(StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Span(value_key(lo), value_key(hi)),
+                    pos: lo,
+                    series: series_labels
+                        .as_ref()
+                        .and_then(|labels| labels[row].as_deref()),
+                    order_key: None,
+                    value,
+                })
+            })
+            .collect();
+        plot_series_rank(&items, style)
     }
 
     fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {

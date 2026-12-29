@@ -16,8 +16,8 @@ use crate::text::{draw_text, TextAnchor};
 use super::outline::{is_filled, outline_stroke, Outline};
 use super::series::series_column;
 use super::stack::{
-    column_is_temporal, compute_stacks, offset_is_active, snap_interval, OrderKeys, StackBucketKey,
-    StackItem,
+    column_is_temporal, compute_stacks, offset_is_active, plot_series_rank, snap_interval,
+    OrderKeys, StackBucketKey, StackItem,
 };
 use super::{
     apply_highlight, column_as_f64, column_as_labels, draw_rect_inked, draw_rect_shape,
@@ -177,14 +177,14 @@ pub(super) fn bar_spans_for_mark(
     let panels = (!channel_map.facets().is_empty())
         .then(|| crate::facet::row_panels(batch, channel_map.facets()));
 
-    let mut band_ids: HashMap<(usize, &str), (u64, f64)> = HashMap::new();
+    let mut band_ids: HashMap<&str, (u64, f64)> = HashMap::new();
     let mut next_id: u64 = 0;
     let items: Vec<StackItem<'_>> = (0..values.len())
         .filter_map(|row| {
             let band = bands[row].as_deref()?;
             let value = values[row].filter(|v| v.is_finite())?;
             let panel = panels.as_ref().map_or(0, |p| p[row]);
-            let (band_id, pos) = *band_ids.entry((panel, band)).or_insert_with(|| {
+            let (band_id, pos) = *band_ids.entry(band).or_insert_with(|| {
                 let id = next_id;
                 next_id += 1;
                 (id, id as f64)
@@ -208,6 +208,7 @@ pub(super) fn bar_spans_for_mark(
         style.order.as_ref(),
         style.reverse,
         style.offset.unwrap_or(MarkStackOffset::None),
+        channel_map.stack_series_rank(),
     )
     .into_iter()
     .map(|sp| {
@@ -899,6 +900,57 @@ impl MarkRenderer for BarRenderer {
             return None;
         }
         self.zero_baseline_channel()
+    }
+
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<HashMap<Option<String>, usize>> {
+        let style = channel_map.style();
+        if style.interval.is_some() || channel_map.bar_stack().is_none() {
+            return None;
+        }
+        let uses_custom_stack = style.order.is_some()
+            || style.reverse
+            || offset_is_active(style)
+            || !matches!(style.series, brightfield_spec::layout::Series::ByColour);
+        if !uses_custom_stack {
+            return None;
+        }
+        let (band_channel, value_channel) = match self.axis {
+            BarAxis::Y => (Channel::X, Channel::Y),
+            BarAxis::X => (Channel::Y, Channel::X),
+        };
+        let bands = column_as_labels(batch, channel_map.get(band_channel)?)?;
+        let values = column_as_f64(batch, channel_map.get(value_channel)?)?;
+        let series_col = series_column(channel_map, Channel::Fill);
+        let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+        let mut band_ids: HashMap<&str, (u64, f64)> = HashMap::new();
+        let mut next_id: u64 = 0;
+        let items: Vec<StackItem<'_>> = (0..values.len())
+            .filter_map(|row| {
+                let band = bands[row].as_deref()?;
+                let value = values[row].filter(|v| v.is_finite())?;
+                let (band_id, pos) = *band_ids.entry(band).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    (id, id as f64)
+                });
+                Some(StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Band(band_id),
+                    pos,
+                    series: series_labels
+                        .as_ref()
+                        .and_then(|labels| labels[row].as_deref()),
+                    order_key: None,
+                    value,
+                })
+            })
+            .collect();
+        plot_series_rank(&items, style)
     }
 }
 

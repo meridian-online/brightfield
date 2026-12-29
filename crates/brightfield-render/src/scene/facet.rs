@@ -267,7 +267,13 @@ impl Layer {
             render_entry(&mut scene, entry, scales);
             return Self::Whole(Box::new(scene));
         }
-        let channel_map = hold_opacity_ranges(entry.channel_map, entry.batch);
+        let mut channel_map = hold_opacity_ranges(entry.channel_map, entry.batch);
+        if let Some(rank) = entry
+            .renderer
+            .plot_stack_series_rank(entry.batch, &channel_map)
+        {
+            channel_map.set_stack_series_rank(rank);
+        }
         Self::Split(
             grid.split(entry.batch, facets)
                 .into_iter()

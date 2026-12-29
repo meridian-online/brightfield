@@ -13,7 +13,8 @@ use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 use super::outline::{is_filled, Outline};
 use super::series::{curve_of, series_column, split_into_series};
 use super::stack::{
-    compute_stacks, offset_is_active, OrderKeys, RowSortKeys, StackBucketKey, StackItem,
+    compute_stacks, offset_is_active, plot_series_rank, OrderKeys, RowSortKeys, StackBucketKey,
+    StackItem,
 };
 use super::{
     column_as_f64, column_as_labels, scale_alpha, value_key, FillColour, HighlightState,
@@ -131,6 +132,7 @@ fn area_spans(
         style.order.as_ref(),
         style.reverse,
         style.offset.unwrap_or(MarkStackOffset::None),
+        channel_map.stack_series_rank(),
     )
     .into_iter()
     .map(|span| span.map(|sp| (sp.from, sp.to)))
@@ -443,6 +445,41 @@ impl MarkRenderer for AreaRenderer {
             AreaAxis::Y => Some(Channel::Y),
             AreaAxis::X => Some(Channel::X),
         }
+    }
+
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        let stack = channel_map.area_stack()?;
+        let colour = colour_channel(channel_map);
+        let series_col = series_column(channel_map, colour);
+        let style = channel_map.style();
+        if series_col.is_none() && !offset_is_active(style) {
+            return None;
+        }
+        let along = channel_values(batch, channel_map, stack.band)?;
+        let values = channel_values(batch, channel_map, stack.value)?;
+        let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+        let items: Vec<StackItem<'_>> = (0..values.len())
+            .filter_map(|row| {
+                let pos = along[row].filter(|v| v.is_finite())?;
+                let value = values[row].filter(|v| v.is_finite())?;
+                Some(StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Pos(value_key(pos)),
+                    pos,
+                    series: series_labels
+                        .as_ref()
+                        .and_then(|labels| labels[row].as_deref()),
+                    order_key: None,
+                    value,
+                })
+            })
+            .collect();
+        plot_series_rank(&items, style)
     }
 
     fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {

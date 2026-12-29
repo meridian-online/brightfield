@@ -137,44 +137,74 @@ struct PlacedSegment<'a> {
 /// Pair of nullable lower/upper edge vectors returned for a recomputed binned stack.
 pub(super) type EdgeColumns = (Vec<Option<f64>>, Vec<Option<f64>>);
 
+/// Resolve `(base_order, order_descending)` for `order` and `offset`, applying
+/// Observable Plot's rule that `offset: wiggle` defaults to `order: inside-out`
+/// when `order` is unspecified (leaving explicit `order: none` untouched).
+fn effective_stack_order(
+    order: Option<&StackOrder>,
+    offset: MarkStackOffset,
+) -> (Option<&StackOrder>, bool) {
+    let effective = match order {
+        Some(explicit) => Some(explicit),
+        None if offset == MarkStackOffset::Wiggle => Some(&StackOrder::InsideOut),
+        None => None,
+    };
+    match effective {
+        Some(o) => {
+            let (base, desc) = o.unwrap_direction();
+            (Some(base), desc)
+        }
+        None => (None, false),
+    }
+}
+
+/// Compute the plot-wide series rank map for `items` under `style`, or `None`
+/// when `style` does not rank series plot-wide.
+pub(super) fn plot_series_rank(
+    items: &[StackItem<'_>],
+    style: &MarkStyle,
+) -> Option<HashMap<Option<String>, usize>> {
+    let offset = style.offset.unwrap_or(MarkStackOffset::None);
+    let (base_order, _) = effective_stack_order(style.order.as_ref(), offset);
+    build_series_rank(items, base_order)
+}
+
 /// Compute stacked `(from, to, outermost)` spans for every row in `items`,
 /// matching Observable Plot's `order`, `reverse`, and `offset` rules.
+///
+/// When `held_rank` is `Some`, uses that precomputed plot-wide series ranking
+/// (set before a faceted plot splits its batch into per-panel slices) while
+/// keeping stack baselines and `center`/`wiggle` offsets scoped to each panel.
 pub(super) fn compute_stacks(
     num_rows: usize,
     items: Vec<StackItem<'_>>,
     order: Option<&StackOrder>,
     reverse: bool,
     offset: MarkStackOffset,
+    held_rank: Option<&HashMap<Option<String>, usize>>,
 ) -> Vec<Option<StackSpan>> {
     let mut out = vec![None; num_rows];
     if items.is_empty() {
         return out;
     }
 
-    // Observable Plot defaults `offset: wiggle` to `order: inside-out` unless
-    // the author wrote an explicit `order` (including `order: none` / `null`).
-    let effective_order = match order {
-        Some(explicit) => Some(explicit),
-        None if offset == MarkStackOffset::Wiggle => Some(&StackOrder::InsideOut),
-        None => None,
-    };
-    let (base_order, order_descending) = match effective_order {
-        Some(o) => {
-            let (base, desc) = o.unwrap_direction();
-            (Some(base), desc)
-        }
-        None => (None, false),
-    };
+    let (base_order, order_descending) = effective_stack_order(order, offset);
     let effective_reverse = reverse ^ order_descending;
 
     // Compute whole-plot series ranking (`sum`, `appearance`, `inside-out`,
-    // default first-appearance) once across all finite items so faceted panels
-    // share one consistent series order, matching Observable Plot.
+    // default first-appearance) once across all finite items unless the caller
+    // already held the full-batch ranking before splitting into facet panels.
     let finite_items: Vec<StackItem<'_>> = items
         .into_iter()
         .filter(|item| item.value.is_finite())
         .collect();
-    let series_rank = build_series_rank(&finite_items, base_order);
+    let owned_rank;
+    let series_rank: Option<&HashMap<Option<String>, usize>> = if let Some(held) = held_rank {
+        Some(held)
+    } else {
+        owned_rank = build_series_rank(&finite_items, base_order);
+        owned_rank.as_ref()
+    };
 
     // Group items by panel so baseline offsets (`center`, `wiggle`) stay scoped
     // to each small-multiple panel.
@@ -203,7 +233,7 @@ pub(super) fn compute_stacks(
             Vec::with_capacity(sorted_buckets.len());
 
         for (_, _, mut bucket) in sorted_buckets {
-            sort_bucket(&mut bucket, base_order, &series_rank);
+            sort_bucket(&mut bucket, base_order, series_rank);
             if effective_reverse {
                 bucket.reverse();
             }
@@ -302,38 +332,39 @@ pub(super) fn compute_stacks(
     out
 }
 
-/// Build a series-key rank map for whole-panel orders (`sum`, `appearance`,
-/// `inside-out`). Returns `None` for per-stack or input-order modes.
-fn build_series_rank<'a>(
-    items: &[StackItem<'a>],
+/// Build a series-key rank map for whole-plot orders (`sum`, `appearance`,
+/// `inside-out`, and default first-appearance). Returns `None` for per-stack
+/// or explicit-none orders.
+fn build_series_rank(
+    items: &[StackItem<'_>],
     order: Option<&StackOrder>,
-) -> Option<HashMap<Option<&'a str>, usize>> {
+) -> Option<HashMap<Option<String>, usize>> {
     match order {
         None if items.iter().any(|item| item.series.is_some()) => {
-            let mut rank: HashMap<Option<&'a str>, usize> = HashMap::new();
+            let mut rank: HashMap<Option<String>, usize> = HashMap::new();
             for item in items {
                 let next = rank.len();
-                rank.entry(item.series).or_insert(next);
+                rank.entry(item.series.map(str::to_owned)).or_insert(next);
             }
             Some(rank)
         }
         Some(StackOrder::Sum) => {
-            let mut totals: HashMap<Option<&'a str>, f64> = HashMap::new();
+            let mut totals: HashMap<Option<&str>, f64> = HashMap::new();
             for item in items {
                 *totals.entry(item.series).or_insert(0.0) += item.value;
             }
-            let mut ranked: Vec<(Option<&'a str>, f64)> = totals.into_iter().collect();
+            let mut ranked: Vec<(Option<&str>, f64)> = totals.into_iter().collect();
             ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             Some(
                 ranked
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (s, _))| (s, i))
+                    .map(|(i, (s, _))| (s.map(str::to_owned), i))
                     .collect(),
             )
         }
         Some(StackOrder::Appearance | StackOrder::InsideOut) => {
-            let mut peaks: HashMap<Option<&'a str>, (f64, f64, f64)> = HashMap::new();
+            let mut peaks: HashMap<Option<&str>, (f64, f64, f64)> = HashMap::new();
             for item in items {
                 let entry = peaks
                     .entry(item.series)
@@ -344,7 +375,7 @@ fn build_series_rank<'a>(
                 }
                 entry.2 += item.value.abs();
             }
-            let mut ordered: Vec<(Option<&'a str>, f64, f64)> = peaks
+            let mut ordered: Vec<(Option<&str>, f64, f64)> = peaks
                 .into_iter()
                 .map(|(s, (pos, _, sum))| (s, pos, sum))
                 .collect();
@@ -364,13 +395,18 @@ fn build_series_rank<'a>(
                 }
                 bots.reverse();
                 bots.extend(tops);
-                Some(bots.into_iter().enumerate().map(|(i, s)| (s, i)).collect())
+                Some(
+                    bots.into_iter()
+                        .enumerate()
+                        .map(|(i, s)| (s.map(str::to_owned), i))
+                        .collect(),
+                )
             } else {
                 Some(
                     ordered
                         .into_iter()
                         .enumerate()
-                        .map(|(i, (s, _, _))| (s, i))
+                        .map(|(i, (s, _, _))| (s.map(str::to_owned), i))
                         .collect(),
                 )
             }
@@ -382,13 +418,16 @@ fn build_series_rank<'a>(
 fn sort_bucket<'a>(
     bucket: &mut [StackItem<'a>],
     order: Option<&StackOrder>,
-    series_rank: &Option<HashMap<Option<&'a str>, usize>>,
+    series_rank: Option<&HashMap<Option<String>, usize>>,
 ) {
     match order {
         Some(StackOrder::None) => {}
         None | Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut) => {
             if let Some(rank) = series_rank {
-                bucket.sort_by_key(|item| rank.get(&item.series).copied().unwrap_or(usize::MAX));
+                bucket.sort_by_key(|item| {
+                    let key = item.series.map(str::to_owned);
+                    rank.get(&key).copied().unwrap_or(usize::MAX)
+                });
             }
         }
         Some(StackOrder::Z) => {
@@ -498,10 +537,41 @@ pub(super) fn recompute_binned_stack(
         style.order.as_ref(),
         style.reverse,
         style.offset.unwrap_or(MarkStackOffset::None),
+        channel_map.stack_series_rank(),
     );
     let lo = spans.iter().map(|s| s.map(|sp| sp.from)).collect();
     let hi = spans.iter().map(|s| s.map(|sp| sp.to)).collect();
     Some((lo, hi))
+}
+
+/// Compute the plot-wide series rank for a render-recomputed binned stack.
+pub(super) fn binned_stack_series_rank(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    bin_channel: Channel,
+    group_col: &str,
+    measure_col: &str,
+) -> Option<HashMap<Option<String>, usize>> {
+    let style = channel_map.style();
+    let bins = column_as_f64(batch, channel_map.get(bin_channel)?)?;
+    let groups = column_as_labels(batch, group_col)?;
+    let measures = column_as_f64(batch, measure_col)?;
+    let items: Vec<StackItem<'_>> = (0..batch.num_rows())
+        .filter_map(|row| {
+            let pos = bins[row].filter(|v| v.is_finite())?;
+            let value = measures[row].filter(|v| v.is_finite())?;
+            Some(StackItem {
+                row,
+                panel: 0,
+                bucket: StackBucketKey::Pos(value_key(pos)),
+                pos,
+                series: groups[row].as_deref(),
+                order_key: None,
+                value,
+            })
+        })
+        .collect();
+    plot_series_rank(&items, style)
 }
 
 /// Resolve a `SortSpec`'s per-row sort keys for `area*` and `line*` marks.
@@ -862,7 +932,7 @@ mod tests {
                 value: 5.0,
             },
         ];
-        let spans = compute_stacks(2, items, None, false, MarkStackOffset::None);
+        let spans = compute_stacks(2, items, None, false, MarkStackOffset::None, None);
         assert_eq!(spans[0].map(|s| (s.from, s.to)), Some((0.0, 3.0)));
         assert_eq!(spans[1].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
     }
@@ -910,19 +980,44 @@ mod tests {
         ] {
             let asc = StackOrder::from_wire(asc_wire).expect("asc parses");
             let desc = StackOrder::from_wire(desc_wire).expect("desc parses");
-            let asc_rev = compute_stacks(3, make_items(), Some(&asc), true, MarkStackOffset::None);
-            let desc_only =
-                compute_stacks(3, make_items(), Some(&desc), false, MarkStackOffset::None);
+            let asc_rev = compute_stacks(
+                3,
+                make_items(),
+                Some(&asc),
+                true,
+                MarkStackOffset::None,
+                None,
+            );
+            let desc_only = compute_stacks(
+                3,
+                make_items(),
+                Some(&desc),
+                false,
+                MarkStackOffset::None,
+                None,
+            );
             assert_eq!(
                 desc_only, asc_rev,
                 "`order: {desc_wire}` must match `order: {asc_wire}, reverse: true`"
             );
 
             // Combining `-order` with `reverse: true` restores ascending order.
-            let asc_only =
-                compute_stacks(3, make_items(), Some(&asc), false, MarkStackOffset::None);
-            let desc_rev =
-                compute_stacks(3, make_items(), Some(&desc), true, MarkStackOffset::None);
+            let asc_only = compute_stacks(
+                3,
+                make_items(),
+                Some(&asc),
+                false,
+                MarkStackOffset::None,
+                None,
+            );
+            let desc_rev = compute_stacks(
+                3,
+                make_items(),
+                Some(&desc),
+                true,
+                MarkStackOffset::None,
+                None,
+            );
             assert_eq!(
                 desc_rev, asc_only,
                 "`order: {desc_wire}, reverse: true` must match `order: {asc_wire}`"
@@ -961,13 +1056,15 @@ mod tests {
                 .collect()
         };
 
-        let default_wiggle = compute_stacks(9, make_items(), None, false, MarkStackOffset::Wiggle);
+        let default_wiggle =
+            compute_stacks(9, make_items(), None, false, MarkStackOffset::Wiggle, None);
         let explicit_inside_out = compute_stacks(
             9,
             make_items(),
             Some(&StackOrder::InsideOut),
             false,
             MarkStackOffset::Wiggle,
+            None,
         );
         let explicit_none = compute_stacks(
             9,
@@ -975,6 +1072,7 @@ mod tests {
             Some(&StackOrder::None),
             false,
             MarkStackOffset::Wiggle,
+            None,
         );
         assert_eq!(
             default_wiggle, explicit_inside_out,
@@ -1033,6 +1131,7 @@ mod tests {
             Some(&StackOrder::Z),
             false,
             MarkStackOffset::None,
+            None,
         );
         // Order: row 2 (month 1, val 30) -> [0, 30], row 1 (month 2, val 20) -> [30, 50], row 0 (month 10, val 10) -> [50, 60].
         assert_eq!(asc[2].map(|s| (s.from, s.to)), Some((0.0, 30.0)));
@@ -1046,6 +1145,7 @@ mod tests {
             Some(&desc_z),
             false,
             MarkStackOffset::None,
+            None,
         );
         assert_eq!(desc[0].map(|s| (s.from, s.to)), Some((0.0, 10.0)));
         assert_eq!(desc[1].map(|s| (s.from, s.to)), Some((10.0, 30.0)));
@@ -1098,6 +1198,7 @@ mod tests {
             Some(&StackOrder::Sum),
             false,
             MarkStackOffset::None,
+            None,
         );
         // Panel 0: B [0, 2], then A [2, 12].
         assert_eq!(sums[1].map(|s| (s.from, s.to)), Some((0.0, 2.0)));
@@ -1105,5 +1206,192 @@ mod tests {
         // Panel 1: B [0, 5], then A [5, 6] (same plot-wide order as panel 0).
         assert_eq!(sums[3].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
         assert_eq!(sums[2].map(|s| (s.from, s.to)), Some((5.0, 6.0)));
+    }
+
+    #[test]
+    fn faceted_draw_plot_shares_plot_wide_series_order_and_matches_wiggle_domain() {
+        use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
+        use crate::ink::ChartInk;
+        use crate::layout::ChartLayout;
+        use crate::mark::area::{AreaAxis, AreaRenderer};
+        use crate::mark::bar::{bar_spans_for_mark, BarAxis, BarRenderer};
+        use crate::mark::MarkRenderer;
+        use crate::scale::{ColourOverride, PinnedDomains};
+        use crate::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
+        use crate::title::ResolvedTitles;
+        use arrow::array::{Float64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use brightfield_spec::ast::Component;
+        use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+        use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_sql::collect_marks;
+        use std::sync::Arc;
+
+        let parse_cm = |yaml: &str| {
+            let parsed = parse_spec(yaml, Format::Yaml).expect("spec parses").spec;
+            let plot = match &parsed.root {
+                Some(Component::Plot(p)) => Some(p),
+                _ => None,
+            };
+            let mark = collect_marks(&parsed)[0];
+            ChannelMap::from_mark_in_spec(mark, plot, &parsed.params)
+        };
+
+        // 1. Split `barY` with `order: sum`: panel R1 has A=10, B=2; panel R2
+        //    has A=1, B=5. Plot-wide totals are A=11 > B=7, so BOTH panels must
+        //    stack B below A when `FacetGrid::split` slices per panel.
+        let bar_schema = Arc::new(Schema::new(vec![
+            Field::new("cat", DataType::Utf8, false),
+            Field::new("region", DataType::Utf8, false),
+            Field::new("series", DataType::Utf8, false),
+            Field::new("val", DataType::Float64, false),
+        ]));
+        let bar_batch = RecordBatch::try_new(
+            bar_schema,
+            vec![
+                Arc::new(StringArray::from(vec!["K", "K", "K", "K"])),
+                Arc::new(StringArray::from(vec!["R1", "R1", "R2", "R2"])),
+                Arc::new(StringArray::from(vec!["A", "B", "A", "B"])),
+                Arc::new(Float64Array::from(vec![10.0, 2.0, 1.0, 5.0])),
+            ],
+        )
+        .expect("bar_batch");
+        let bar_cm = parse_cm(
+            "plot:\n  - { mark: barY, data: { from: t }, x: cat, y: val, fill: series, fx: region, order: sum }\n",
+        );
+
+        let bar_renderer = BarRenderer { axis: BarAxis::Y };
+        let rank = bar_renderer
+            .plot_stack_series_rank(&bar_batch, &bar_cm)
+            .expect("plot-wide rank for order: sum");
+        let mut held_cm = bar_cm.clone();
+        held_cm.set_stack_series_rank(rank);
+
+        let layout = ChartLayout::new(640.0, 320.0);
+        let values = FacetValues::of([(&bar_batch, bar_cm.facets())], &MeasuredFacets::default())
+            .expect("faceted");
+        let grid = FacetGrid::new(values, layout);
+        let panels = grid.split(&bar_batch, bar_cm.facets());
+        assert_eq!(panels.len(), 2);
+        // Panel R2 (index 1): rows are A=1 (idx 0), B=5 (idx 1).
+        // With plot-wide ranking (B=7 < A=11), B must sit at [0, 5] and A at [5, 6].
+        let r2 = &panels[1].batch;
+        let r2_bands = crate::mark::column_as_labels(r2, "cat").expect("cat");
+        let r2_vals = crate::mark::column_as_f64(r2, "val").expect("val");
+        let r2_spans = bar_spans_for_mark(r2, &held_cm, &r2_bands, &r2_vals, true);
+        assert_eq!(r2_spans[1].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
+        assert_eq!(r2_spans[0].map(|s| (s.from, s.to)), Some((5.0, 6.0)));
+
+        // Also draw through `draw_plot` with `order: sum` vs explicit `order: z`
+        // and verify `draw_plot` succeeds without blank panels.
+        let panel_layout = grid.panel_layout(0, 0);
+        let entry = ChartData {
+            batch: &bar_batch,
+            channel_map: &bar_cm,
+            renderer: &bar_renderer,
+            layout: panel_layout,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let opts = PlotOptions {
+            draw_inline_legend: false,
+            titles: &ResolvedTitles::default(),
+            domains: &UnsampledDomains::default(),
+            pins: &PinnedDomains::default(),
+            tick_counts: TickCounts::default(),
+            tick_formats: &TickFormats::default(),
+            grid: GridLines::default(),
+            axis_ends: AxisEnds::default(),
+            axis_reverse: AxisReverse::default(),
+            colour_override: &ColourOverride::default(),
+            colour_reverse: false,
+            ink: ChartInk::LIGHT,
+            strip_chrome: false,
+            facets: Some(&grid),
+        };
+        let drawn = draw_plot(&[&entry], &opts);
+        assert!(drawn.blank.is_empty());
+
+        // 2. Faceted `areaY` with `offset: wiggle` over three series whose peak
+        //    positions differ across two panels: scale inference and per-panel
+        //    drawing must use the same plot-wide series order so drawn y-spans
+        //    stay strictly inside the inferred y domain.
+        let area_schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new("s", DataType::Utf8, false),
+            Field::new("panel", DataType::Utf8, false),
+        ]));
+        let area_batch = RecordBatch::try_new(
+            area_schema,
+            vec![
+                Arc::new(Float64Array::from(vec![
+                    0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0,
+                    2.0, 2.0,
+                ])),
+                Arc::new(Float64Array::from(vec![
+                    20.0, 1.0, 1.0, 2.0, 15.0, 2.0, 1.0, 2.0, 18.0, 1.0, 2.0, 12.0, 10.0, 1.0, 1.0,
+                    2.0, 14.0, 1.0,
+                ])),
+                Arc::new(StringArray::from(vec![
+                    "A", "B", "C", "A", "B", "C", "A", "B", "C", "A", "B", "C", "A", "B", "C", "A",
+                    "B", "C",
+                ])),
+                Arc::new(StringArray::from(vec![
+                    "P1", "P1", "P1", "P1", "P1", "P1", "P1", "P1", "P1", "P2", "P2", "P2", "P2",
+                    "P2", "P2", "P2", "P2", "P2",
+                ])),
+            ],
+        )
+        .expect("area_batch");
+        let area_cm = parse_cm(
+            "plot:\n  - { mark: areaY, data: { from: t }, x: x, y: y, fill: s, fx: panel, offset: wiggle }\n",
+        );
+        let area_renderer = AreaRenderer { axis: AreaAxis::Y };
+        let area_values = FacetValues::of(
+            [(&area_batch, area_cm.facets())],
+            &MeasuredFacets::default(),
+        )
+        .expect("area faceted");
+        let area_grid = FacetGrid::new(area_values, layout);
+        let area_entry = ChartData {
+            batch: &area_batch,
+            channel_map: &area_cm,
+            renderer: &area_renderer,
+            layout: area_grid.panel_layout(0, 0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let area_opts = PlotOptions {
+            facets: Some(&area_grid),
+            ..opts
+        };
+        let area_drawn = draw_plot(&[&area_entry], &area_opts);
+        assert!(area_drawn.blank.is_empty());
+        let y_scale = area_drawn.scales.get(Channel::Y).expect("y scale");
+        let (y_min, y_max) = (
+            y_scale.domain_min().expect("y min"),
+            y_scale.domain_max().expect("y max"),
+        );
+
+        // Check every panel's rendered wiggle extent (using the plot-wide rank)
+        // stays inside the inferred [y_min, y_max] domain.
+        let area_rank = area_renderer
+            .plot_stack_series_rank(&area_batch, &area_cm)
+            .expect("plot-wide wiggle rank");
+        let mut held_area_cm = area_cm.clone();
+        held_area_cm.set_stack_series_rank(area_rank);
+        for panel in area_grid.split(&area_batch, area_cm.facets()) {
+            let (lo, hi) = crate::mark::area::stacked_area_extent(&panel.batch, &held_area_cm)
+                .expect("panel wiggle extent");
+            assert!(
+                lo >= y_min - 1e-9 && hi <= y_max + 1e-9,
+                "panel wiggle extent ({lo}, {hi}) must lie within inferred y domain ({y_min}, {y_max})"
+            );
+        }
     }
 }

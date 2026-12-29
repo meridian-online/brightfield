@@ -588,6 +588,7 @@ pub struct ChannelMap {
     opacity_column: Option<String>,
     opacity_ranges: OpacityRanges,
     opacity_scale: crate::opacity::OpacityScale,
+    stack_series_rank: Option<HashMap<Option<String>, usize>>,
     filter_column: Option<String>,
     row_select: Option<RowSelect>,
     r_domain: Option<(f64, f64)>,
@@ -1291,6 +1292,19 @@ impl ChannelMap {
     #[must_use]
     pub fn opacity_ranges(&self) -> OpacityRanges {
         self.opacity_ranges
+    }
+
+    /// Hold the plot-wide series rank for a stacked mark drawn a panel at a
+    /// time, so every facet panel stacks series in the same order as scale
+    /// inference.
+    pub(crate) fn set_stack_series_rank(&mut self, rank: HashMap<Option<String>, usize>) {
+        self.stack_series_rank = Some(rank);
+    }
+
+    /// The plot-wide series rank held by [`Self::set_stack_series_rank`].
+    #[must_use]
+    pub(crate) fn stack_series_rank(&self) -> Option<&HashMap<Option<String>, usize>> {
+        self.stack_series_rank.as_ref()
     }
 
     /// What the owning plot writes of its opacity scale: the opacities its

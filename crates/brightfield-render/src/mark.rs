@@ -468,6 +468,17 @@ pub trait MarkRenderer {
         self.zero_baseline_channel()
     }
 
+    /// Plot-wide series rank for a stacked mark on a faceted plot, computed
+    /// once from the full batch before `Layer::draw` splits rows per panel so
+    /// every panel stacks series in the same order as scale inference.
+    fn plot_stack_series_rank(
+        &self,
+        _batch: &RecordBatch,
+        _channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        None
+    }
+
     /// The colour channels this mark builds a ramp under when the channel names
     /// a number column: `stroke` for a line, and `fill` and `stroke` for a dot or a
     /// vector. Empty for a mark that takes no ramp from its own columns, whose
@@ -2457,6 +2468,14 @@ impl MarkRenderer for ColourOverrideRenderer {
 
     fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
         self.inner.zero_baseline_channel_for_map(channel_map)
+    }
+
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        self.inner.plot_stack_series_rank(batch, channel_map)
     }
 
     fn ramp_channels(&self) -> &'static [Channel] {
