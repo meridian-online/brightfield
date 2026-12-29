@@ -3777,6 +3777,10 @@ impl MeridianApp {
                 }
             }
         }
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.model_summary_cache.clear();
+            return None;
+        }
         let dir = dir?;
         if self.running.iter().any(|pending| pending.run.dir() == dir) || self.adding_to(dir) {
             return None;

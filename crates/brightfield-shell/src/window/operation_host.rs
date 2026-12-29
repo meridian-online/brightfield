@@ -4623,11 +4623,46 @@ impl MeridianApp {
                 op.secret_picks.clone(),
             )
         } else {
+            let operator_facts: Vec<crate::one_step::ColumnFacts> = if !front.facts.is_empty() {
+                front.facts.clone()
+            } else {
+                let storage_by_col = self.column_storage_types_for_patch(&front);
+                front
+                    .columns
+                    .iter()
+                    .filter_map(|col| {
+                        let storage = storage_by_col.get(col)?;
+                        Some(crate::one_step::ColumnFacts {
+                            column: col.clone(),
+                            label: None,
+                            leaf: storage.clone(),
+                            storage: storage.clone(),
+                            tile: None,
+                            because: String::new(),
+                            paired: None,
+                            coordinate: false,
+                            rows: 0,
+                            nulls: 0,
+                            invalid: 0,
+                            min: None,
+                            max: None,
+                            moments: None,
+                            distinct: 0,
+                            distinct_approximate: false,
+                            top_values: Vec::new(),
+                            temporal: None,
+                            title: None,
+                            icon: None,
+                            representation: crate::representation::Representation::default(),
+                        })
+                    })
+                    .collect()
+            };
             let begin = crate::operator_ui::OperatorBegin {
                 table: (!front.table.is_empty()).then_some(front.table.as_str()),
                 column: front.cursor_column.as_deref(),
                 columns: &front.columns,
-                facts: &front.facts,
+                facts: &operator_facts,
                 taken: &taken_tables,
                 protocol_name: protocol_name.as_deref(),
                 protocol_dir: protocol_dir.as_deref(),

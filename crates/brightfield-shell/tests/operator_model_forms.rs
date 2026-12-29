@@ -158,6 +158,59 @@ impl Window {
         self.settle();
     }
 
+    fn click_text(&mut self, label: &str) {
+        let pos = self
+            .last_text
+            .iter()
+            .find(|(_, text)| text == label)
+            .map(|(p, _)| *p)
+            .unwrap_or_else(|| panic!("no painted text {label:?} in {:?}", self.last_text));
+        self.run(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        self.settle();
+    }
+
+    fn wait_for_model_summary(&mut self) -> brightfield_shell::model_summary::ModelSummary {
+        self.app
+            .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
+        self.settle();
+        if !self.last_text.iter().any(|(_, t)| t == "STEP") {
+            self.app.open_queue().ask_verb("toggle-inspector-rail");
+            self.settle();
+        }
+        if !self.last_text.iter().any(|(_, t)| t == "ADDRESS")
+            && self.last_text.iter().any(|(_, t)| t == "STEP")
+        {
+            self.click_text("STEP");
+        }
+        let start = Instant::now();
+        loop {
+            self.settle();
+            if let Some(summary) = self.app.inspected_model_summary() {
+                return summary.clone();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "Inspector did not load model summary within 15s (texts: {:?})",
+                self.last_text
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn run_and_wait(&mut self) {
         let ctx = self.ctx.clone();
         assert!(self.app.run_protocol(&ctx), "Run is taken");
@@ -347,11 +400,7 @@ fn model_store_saves_and_loads_a_trained_model_end_to_end() {
     win.run_and_wait();
 
     // Read the trained model's library + version from the Inspector readout.
-    let summary = win
-        .app
-        .inspected_model_summary()
-        .expect("Inspector shows the trained model summary")
-        .clone();
+    let summary = win.wait_for_model_summary();
     assert_eq!(summary.algorithm, "naive_bayes");
     assert_eq!(summary.library, "duckdb");
 
@@ -410,6 +459,78 @@ fn model_store_saves_and_loads_a_trained_model_end_to_end() {
     assert_eq!(
         differing, 0,
         "loaded model matches trained model row for row"
+    );
+}
+
+#[test]
+fn sklearn_linear_over_unrun_kept_step_seeds_numeric_features_only() {
+    let (_held, root) = isolate("sklearn_unrun_preview_types");
+    let folder = root.join("data");
+    std::fs::create_dir_all(&folder).expect("data dir");
+    let csv = folder.join("customers.csv");
+    std::fs::write(
+        &csv,
+        "name,city,plan,age,score,churned\n\
+         Ada,Sydney,pro,34,91.5,no\n\
+         Ben,Melbourne,free,28,62.0,yes\n\
+         Cam,Brisbane,pro,41,88.0,no\n\
+         Dee,Perth,free,23,55.5,yes\n",
+    )
+    .expect("customers.csv");
+    let mut win = Window::over_csv(&csv, &root.join("history"), 3);
+
+    // Keep an unrun SQL step (`cluster-rows`) so the grid in front is a preview
+    // page (`front.facts` empty) rather than a loaded table.
+    let start = Instant::now();
+    while win.app.making().is_none() {
+        win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
+        win.settle();
+        win.run(vec![egui::Event::Text("k-means".to_string())]);
+        win.settle();
+        win.enter();
+        if win.app.making().is_some() {
+            break;
+        }
+        assert!(
+            start.elapsed() < DESCRIBE_PATIENCE,
+            "cluster-rows form did not open; said={:?}",
+            win.app.operation_said()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    assert!(
+        win.app.finish_operation_reads(Duration::from_secs(60)),
+        "cluster-rows preview reads did not settle"
+    );
+    win.settle();
+    win.enter();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .and_then(brightfield_shell::data_grid::GridPreview::page)
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "kept step preview did not land");
+        std::thread::sleep(Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    win.settle();
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 5 });
+    win.settle();
+
+    win.start_operator_from_palette("Softmax regression", "sklearn_linear@1");
+    let making = win.app.making_operator().expect("sklearn_linear open");
+    assert_eq!(
+        making.draft.with.get("target_column"),
+        Some(&json!("churned"))
+    );
+    assert_eq!(
+        making.draft.with.get("features"),
+        Some(&json!(["age", "score", "cluster"])),
+        "unrun preview step must seed only numeric features, not leading VARCHAR columns"
     );
 }
 

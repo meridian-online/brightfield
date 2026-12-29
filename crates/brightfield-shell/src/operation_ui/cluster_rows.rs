@@ -11,9 +11,9 @@
 use meridian_design::spacing;
 
 use super::form::{
-    bool_toggle, caption, choice_row, column_checklist, format_column_list, is_numeric_column,
-    note, on_or_unset, parse_column_list, scroll_form, stepped_int_field, text_field,
-    toggle_in_pick_order, SteppedIntField,
+    bool_toggle, caption, choice_row, column_checklist, format_column_list, free_column_name,
+    is_numeric_column, note, on_or_unset, parse_column_list, scroll_form, stepped_int_field,
+    text_field, toggle_in_pick_order, SteppedIntField,
 };
 use super::{
     Begin, By, Draft, FormCx, FormEvent, HeaderPart, Keeps, NameRule, OperationUi, Stage, Start,
@@ -93,6 +93,9 @@ fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     draft.on = Some(table.to_string());
     draft.set("features", format_column_list(&features));
     draft.set("clusters", "3".to_string());
+    if b.columns.iter().any(|c| c.eq_ignore_ascii_case("cluster")) {
+        draft.set("cluster_column", free_column_name("cluster", b.columns));
+    }
     Ok(draft)
 }
 
@@ -404,5 +407,34 @@ mod tests {
         assert_eq!(draft.value("clusters"), Some("3"));
         assert_eq!(draft.value("radius"), Some(""));
         assert_eq!(draft.value("min_points"), Some(""));
+    }
+
+    #[test]
+    fn begin_avoids_existing_cluster_column_name() {
+        let cols: Vec<String> = ["x", "y", "cluster"]
+            .iter()
+            .map(|c| (*c).to_string())
+            .collect();
+        let facts = vec![
+            test_fact("x", "DOUBLE"),
+            test_fact("y", "DOUBLE"),
+            test_fact("cluster", "BIGINT"),
+        ];
+        let d = empty_description("cluster-rows");
+        let q = |s: &str| s.to_string();
+        let draft = begin(&Begin {
+            start: Start::Cell,
+            table: Some("pts_clustered"),
+            column: Some("x"),
+            columns: &cols,
+            facts: &facts,
+            description: &d,
+            taken: &[],
+            model: None,
+            transforms: super::super::transforms(),
+            quote: &q,
+        })
+        .expect("begins");
+        assert_eq!(draft.value("cluster_column"), Some("cluster_2"));
     }
 }

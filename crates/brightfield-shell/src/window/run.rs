@@ -522,6 +522,7 @@ impl MeridianApp {
         // Acquire the run guard right as `arc` spawns (past Download and
         // Secrets preflight sheets) so waiting on sheets never reports a run.
         let db_path = arc::spec::protocol_db_path(&dir).unwrap_or_else(|_| dir.clone());
+        self.model_summary_cache.clear();
         let db_guard = brightfield_engine::ProtocolDbGate::for_db(&db_path).begin_run_guard();
         let begin = match kind {
             asset_gate::RunKind::FirstPanel => crate::run::Run::begin_first,

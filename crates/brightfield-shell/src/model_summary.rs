@@ -14,8 +14,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use brightfield_engine::{PreviewStop, ProtocolDbGate};
 use duckdb::{AccessMode, Config, Connection};
 
 use crate::data_grid::{CellInk, GridPage};
@@ -24,6 +25,10 @@ use crate::operator_ui::model_store::is_model_table_columns;
 /// Maximum number of parameter rows kept in memory and drawn in the Inspector
 /// so a wide multi-class model stays fast and bounded.
 pub const MAX_DISPLAY_PARAMETERS: usize = 200;
+
+/// Delay before retrying a background DuckDB read that deferred on a busy lock
+/// or active run.
+const DEFERRED_RETRY_DELAY: Duration = Duration::from_millis(150);
 
 /// One row of a trained linear model's parameter table.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +72,12 @@ pub struct ModelSummary {
     /// `true` when read from a grid preview page that reached the preview row
     /// cap, so class, feature, and parameter lists may be incomplete until Run.
     pub partial_preview: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ReadOutcome {
+    Ready(Option<Box<ModelSummary>>),
+    Deferred,
 }
 
 impl ModelSummary {
@@ -186,106 +197,131 @@ impl ModelSummary {
     }
 
     /// Read a [`ModelSummary`] read-only from `table` in the DuckDB database at
-    /// `db_path`. Distinct classes and features are read over the full table,
-    /// while the displayed parameter list is capped at
-    /// [`MAX_DISPLAY_PARAMETERS`].
+    /// `db_path`, hardening the connection against external access and
+    /// extension loading before running any query. Distinct classes and
+    /// features are read over the full table, while the displayed parameter
+    /// list is capped at [`MAX_DISPLAY_PARAMETERS`].
     #[must_use]
     pub fn read_from_duckdb(db_path: &Path, table: &str) -> Option<Self> {
-        if !db_path.is_file() || table.trim().is_empty() {
-            return None;
+        match read_from_duckdb_outcome(db_path, table) {
+            ReadOutcome::Ready(summary) => summary.map(|s| *s),
+            ReadOutcome::Deferred => None,
         }
-        let config = Config::default().access_mode(AccessMode::ReadOnly).ok()?;
-        let conn = Connection::open_with_flags(db_path, config).ok()?;
-        let quoted = quote_table_ref(table);
-
-        let mut describe = conn
-            .prepare(&format!("DESCRIBE SELECT * FROM {quoted}"))
-            .ok()?;
-        let col_names: Vec<String> = describe
-            .query_map([], |row| row.get::<_, String>(0))
-            .ok()?
-            .filter_map(Result::ok)
-            .collect();
-        if !is_model_table_columns(&col_names) {
-            return None;
-        }
-
-        let total: i64 = conn
-            .query_row(&format!("SELECT count(*) FROM {quoted}"), [], |r| r.get(0))
-            .ok()?;
-        if total <= 0 {
-            return None;
-        }
-
-        let classes = distinct_non_null_strings(&conn, &quoted, "class")?;
-        let features = distinct_non_null_strings(&conn, &quoted, "feature")?;
-
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT CAST(algorithm AS VARCHAR), CAST(target AS VARCHAR), \
-                        CAST(target_type AS VARCHAR), CAST(class AS VARCHAR), \
-                        CAST(feature AS VARCHAR), CAST(parameter AS VARCHAR), \
-                        CAST(value AS DOUBLE), CAST(library AS VARCHAR), \
-                        CAST(library_version AS VARCHAR) \
-                 FROM {quoted} \
-                 LIMIT {MAX_DISPLAY_PARAMETERS}"
-            ))
-            .ok()?;
-        let mut header: Option<(String, String, String, String, String)> = None;
-        let mut parameters = Vec::new();
-        let iter = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<f64>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                ))
-            })
-            .ok()?;
-        for item in iter {
-            let (alg, target, target_type, class, feature, param, value, lib, lib_ver) =
-                item.ok()?;
-            let alg = alg?;
-            let target = target?;
-            let target_type = target_type.unwrap_or_default();
-            let param = param?;
-            let value = value?;
-            let lib = lib?;
-            let lib_ver = lib_ver?;
-            match &header {
-                None => header = Some((alg, target, target_type, lib, lib_ver)),
-                Some((a, t, _, l, lv))
-                    if a == &alg && t == &target && l == &lib && lv == &lib_ver => {}
-                Some(_) => return None,
-            }
-            parameters.push(ModelParameter {
-                class,
-                feature,
-                parameter: param,
-                value,
-            });
-        }
-        let (algorithm, target, target_type, library, library_version) = header?;
-        let total_parameters = Some(usize::try_from(total).unwrap_or(parameters.len()));
-        Some(ModelSummary {
-            algorithm,
-            target,
-            target_type,
-            library,
-            library_version,
-            classes,
-            features,
-            parameters,
-            total_parameters,
-            partial_preview: false,
-        })
     }
+}
+
+fn read_from_duckdb_outcome(db_path: &Path, table: &str) -> ReadOutcome {
+    if !db_path.is_file() || table.trim().is_empty() {
+        return ReadOutcome::Ready(None);
+    }
+    let Ok(config) = Config::default().access_mode(AccessMode::ReadOnly) else {
+        return ReadOutcome::Deferred;
+    };
+    let Ok(conn) = Connection::open_with_flags(db_path, config) else {
+        return ReadOutcome::Deferred;
+    };
+    if conn
+        .execute_batch(
+            "SET autoinstall_known_extensions = false; \
+             SET autoload_known_extensions = false; \
+             SET enable_external_access = false; \
+             SET lock_configuration = true;",
+        )
+        .is_err()
+    {
+        return ReadOutcome::Ready(None);
+    }
+    ReadOutcome::Ready(query_model_summary(&conn, table).map(Box::new))
+}
+
+fn query_model_summary(conn: &Connection, table: &str) -> Option<ModelSummary> {
+    let quoted = quote_table_ref(table);
+
+    let mut describe = conn
+        .prepare(&format!("DESCRIBE SELECT * FROM {quoted}"))
+        .ok()?;
+    let col_names: Vec<String> = describe
+        .query_map([], |row| row.get::<_, String>(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
+    if !is_model_table_columns(&col_names) {
+        return None;
+    }
+
+    let total: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {quoted}"), [], |r| r.get(0))
+        .ok()?;
+    if total <= 0 {
+        return None;
+    }
+
+    let classes = distinct_non_null_strings(conn, &quoted, "class")?;
+    let features = distinct_non_null_strings(conn, &quoted, "feature")?;
+
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT CAST(algorithm AS VARCHAR), CAST(target AS VARCHAR), \
+                    CAST(target_type AS VARCHAR), CAST(class AS VARCHAR), \
+                    CAST(feature AS VARCHAR), CAST(parameter AS VARCHAR), \
+                    CAST(value AS DOUBLE), CAST(library AS VARCHAR), \
+                    CAST(library_version AS VARCHAR) \
+             FROM {quoted} \
+             LIMIT {MAX_DISPLAY_PARAMETERS}"
+        ))
+        .ok()?;
+    let mut header: Option<(String, String, String, String, String)> = None;
+    let mut parameters = Vec::new();
+    let iter = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<f64>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
+        .ok()?;
+    for item in iter {
+        let (alg, target, target_type, class, feature, param, value, lib, lib_ver) = item.ok()?;
+        let alg = alg?;
+        let target = target?;
+        let target_type = target_type.unwrap_or_default();
+        let param = param?;
+        let value = value?;
+        let lib = lib?;
+        let lib_ver = lib_ver?;
+        match &header {
+            None => header = Some((alg, target, target_type, lib, lib_ver)),
+            Some((a, t, _, l, lv)) if a == &alg && t == &target && l == &lib && lv == &lib_ver => {}
+            Some(_) => return None,
+        }
+        parameters.push(ModelParameter {
+            class,
+            feature,
+            parameter: param,
+            value,
+        });
+    }
+    let (algorithm, target, target_type, library, library_version) = header?;
+    let total_parameters = Some(usize::try_from(total).unwrap_or(parameters.len()));
+    Some(ModelSummary {
+        algorithm,
+        target,
+        target_type,
+        library,
+        library_version,
+        classes,
+        features,
+        parameters,
+        total_parameters,
+        partial_preview: false,
+    })
 }
 
 fn distinct_non_null_strings(
@@ -366,18 +402,26 @@ struct DbPathCache {
 
 struct InFlightRead {
     key: CacheKey,
-    rx: mpsc::Receiver<Option<ModelSummary>>,
+    stop: PreviewStop,
+    rx: mpsc::Receiver<ReadOutcome>,
+}
+
+impl Drop for InFlightRead {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 /// One-entry cache mapping `(protocol_dir, manifest_stamp) -> db_path` and
 /// `(db_path, mtime, len, wal_stamp, table) -> Option<ModelSummary>`, running
-/// DuckDB reads on a background worker thread so cache misses stay off the UI
-/// thread.
+/// DuckDB reads on a background worker coordinated with [`ProtocolDbGate`] so
+/// cache misses stay off the UI thread and yield to Protocol runs.
 #[derive(Default)]
 pub struct ModelSummaryCache {
     db_cache: Option<DbPathCache>,
     entry: Option<(CacheKey, Option<ModelSummary>)>,
     in_flight: Option<InFlightRead>,
+    retry_after: Option<(CacheKey, Instant)>,
 }
 
 impl std::fmt::Debug for ModelSummaryCache {
@@ -396,12 +440,13 @@ fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 impl ModelSummaryCache {
-    /// Drop any cached entry and discard any in-flight background read (on
-    /// document swap, Save, or Run completion).
+    /// Drop any cached entry and stop any in-flight background read (on
+    /// document swap, Save, trust change, or Run completion).
     pub fn clear(&mut self) {
         self.db_cache = None;
         self.entry = None;
         self.in_flight = None;
+        self.retry_after = None;
     }
 
     fn resolve_db_path(&mut self, dir: &Path) -> Option<PathBuf> {
@@ -422,7 +467,8 @@ impl ModelSummaryCache {
 
     /// Return the cached [`ModelSummary`] for `table` in the Protocol folder
     /// `dir`, or poll/start a background read on a cache miss so steady frames
-    /// and cache misses keep DuckDB I/O off the UI thread.
+    /// and cache misses keep DuckDB I/O off the UI thread. Deferred reads (busy
+    /// lock or active run) are not cached and retry after a short delay.
     pub fn poll_or_start_in(
         &mut self,
         dir: &Path,
@@ -449,10 +495,18 @@ impl ModelSummaryCache {
         if let Some(in_flight) = &self.in_flight {
             if in_flight.key == key {
                 match in_flight.rx.try_recv() {
-                    Ok(value) => {
+                    Ok(ReadOutcome::Ready(value)) => {
+                        let value = value.map(|s| *s);
                         self.in_flight = None;
+                        self.retry_after = None;
                         self.entry = Some((key, value.clone()));
                         return value;
+                    }
+                    Ok(ReadOutcome::Deferred) => {
+                        self.in_flight = None;
+                        self.retry_after = Some((key, Instant::now() + DEFERRED_RETRY_DELAY));
+                        ctx.request_repaint_after(DEFERRED_RETRY_DELAY);
+                        return None;
                     }
                     Err(mpsc::TryRecvError::Empty) => {
                         ctx.request_repaint_after(Duration::from_millis(16));
@@ -465,7 +519,19 @@ impl ModelSummaryCache {
                 }
             }
         }
+        if let Some((retry_key, when)) = &self.retry_after {
+            if retry_key == &key {
+                let now = Instant::now();
+                if now < *when {
+                    ctx.request_repaint_after(*when - now);
+                    return None;
+                }
+            }
+            self.retry_after = None;
+        }
         let (tx, rx) = mpsc::channel();
+        let stop = PreviewStop::default();
+        let worker_stop = stop.clone();
         let dir_owned = dir.to_path_buf();
         let db_owned = db_path;
         let table_owned = table.to_string();
@@ -473,13 +539,22 @@ impl ModelSummaryCache {
         let spawned = std::thread::Builder::new()
             .name("brightfield-model-summary".to_string())
             .spawn(move || {
-                let value = crate::own_files::try_protocol_database_lock(&dir_owned)
-                    .and_then(|_guard| ModelSummary::read_from_duckdb(&db_owned, &table_owned));
-                let _ = tx.send(value);
+                let gate = ProtocolDbGate::for_db(&db_owned);
+                let _stop_guard = gate.register_stop_guard(&worker_stop);
+                let _attach_guard = gate.lock_attach();
+                let outcome = if gate.is_run_active() || worker_stop.is_stopped() {
+                    ReadOutcome::Deferred
+                } else if let Some(_lock) = crate::own_files::try_protocol_database_lock(&dir_owned)
+                {
+                    read_from_duckdb_outcome(&db_owned, &table_owned)
+                } else {
+                    ReadOutcome::Deferred
+                };
+                let _ = tx.send(outcome);
                 ctx_owned.request_repaint();
             });
         if spawned.is_ok() {
-            self.in_flight = Some(InFlightRead { key, rx });
+            self.in_flight = Some(InFlightRead { key, stop, rx });
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         None
@@ -673,8 +748,6 @@ mod tests {
             let mut stmt = conn
                 .prepare("INSERT INTO wide_model VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .expect("prepare insert");
-            // 5 classes x (1 log_prior + 2 x 50 features) = 505 rows, so classes
-            // c2, c3, c4 start past MAX_DISPLAY_PARAMETERS (200).
             for c in 0..5 {
                 let class = format!("c{c}");
                 stmt.execute(duckdb::params![
@@ -721,5 +794,82 @@ mod tests {
         assert_eq!(summary.parameters.len(), MAX_DISPLAY_PARAMETERS);
         assert_eq!(summary.total_parameters, Some(505));
         assert!(!summary.partial_preview);
+    }
+
+    #[test]
+    fn hardened_connection_refuses_nine_column_view_over_outside_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside_csv = dir.path().join("outside.csv");
+        std::fs::write(
+            &outside_csv,
+            "algorithm,target,target_type,class,feature,parameter,value,library,library_version\n\
+             linear_regression,y,DOUBLE,,,intercept,1.0,stats_duck,v0.9.0\n",
+        )
+        .expect("write outside csv");
+        let db = dir.path().join("evil.duckdb");
+        {
+            let conn = Connection::open(&db).expect("open db");
+            let escaped = outside_csv.to_string_lossy().replace('\'', "''");
+            conn.execute_batch(&format!(
+                "CREATE VIEW exfil_model AS SELECT * FROM read_csv_auto('{escaped}');"
+            ))
+            .expect("create view");
+        }
+        assert!(
+            ModelSummary::read_from_duckdb(&db, "exfil_model").is_none(),
+            "hardened connection must refuse external file reads inside a view"
+        );
+    }
+
+    #[test]
+    fn busy_database_lock_defers_and_retries_without_caching_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(arc::spec::MANIFEST_FILENAME),
+            "name: lock_test\ndb: work.duckdb\nsteps: []\n",
+        )
+        .expect("write manifest");
+        let db = dir.path().join("work.duckdb");
+        {
+            let conn = Connection::open(&db).expect("open db");
+            conn.execute_batch(
+                "CREATE TABLE m AS SELECT * FROM (VALUES
+                   ('linear_regression', 'y', 'DOUBLE', NULL, NULL, 'intercept', 1.5, 'stats_duck', 'v0.9.0')
+                 ) t(algorithm, target, target_type, class, feature, parameter, value, library, library_version);",
+            )
+            .expect("seed db");
+        }
+        let ctx = egui::Context::default();
+        let mut cache = ModelSummaryCache::default();
+
+        // Hold the protocol database lock during the first poll.
+        let guard = crate::own_files::protocol_database_lock(dir.path());
+        assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cache.is_loading() {
+            assert!(
+                Instant::now() < deadline,
+                "deferred worker did not finish in time"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            assert!(cache.poll_or_start_in(dir.path(), "m", &ctx).is_none());
+        }
+        drop(guard);
+
+        // Once the lock is free and the retry delay elapses, the same unchanged
+        // file stamp must retry and return the model summary.
+        let retry_deadline = Instant::now() + Duration::from_secs(5);
+        let summary = loop {
+            if let Some(s) = cache.poll_or_start_in(dir.path(), "m", &ctx) {
+                break s;
+            }
+            assert!(
+                Instant::now() < retry_deadline,
+                "cache did not retry after lock release"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(summary.algorithm, "linear_regression");
+        assert_eq!(summary.target, "y");
     }
 }
