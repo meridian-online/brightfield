@@ -1222,7 +1222,7 @@ impl MeridianApp {
     /// # Errors
     ///
     /// A window given no store, and a store that does not take the version.
-    fn keep_editor_buffer(&mut self) -> Result<(), String> {
+    pub(super) fn keep_editor_buffer(&mut self) -> Result<(), String> {
         if !self.editor_unsaved() {
             return Ok(());
         }

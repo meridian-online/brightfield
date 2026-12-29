@@ -213,7 +213,7 @@ Space still opens every command. On an empty query its rows read under the ribbo
 
 Three things changed what the analyst sees enough that Hugh was asked, and he accepted each on 2026-11-22.
 
-- **The console holds four tabs, with Editor the fourth.** The design named three. Leaving the chart file's text editor out would have removed the only way to edit a chart file by hand, and making it an activity would have reopened "Grid and Chart are the activities".
+- **The console holds four tabs, with Editor the fourth (later joined by Tests as the fifth).** The original design named three. Leaving the chart file's text editor out would have removed the only way to edit a chart file by hand, and making it an activity would have reopened "Grid and Chart are the activities". Tests later joined as a fifth tab to run `arc test` and inspect pass/fail outcomes alongside `tests.yaml` in the Editor tab.
 - **The bottom band no longer holds the rows, and ⌘J changes job.** Grid is an activity, and the split shows the grid beside its chart, so ⌘J stopped moving the grid and opens and closes the console. The grid therefore has two homes: beside a chart in the split, and alone as the Grid activity.
 - **The graph's key hints moved into the status band.** They had a band of their own under the canvas, which the chrome's design did not mention, and one more band was one more row.
 

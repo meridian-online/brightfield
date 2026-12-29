@@ -1411,6 +1411,17 @@ impl MeridianApp {
         if !dir.join(crate::protocol_tests::TESTS_FILENAME).is_file() {
             return Err("This Protocol has no tests.yaml file.".to_string());
         }
+        if let Some(reason) = crate::protocol_tests::parent_grant_refusal_for(
+            crate::edition::current(),
+            &dir,
+            |parent| {
+                !crate::grants::store()
+                    .needs(&[parent.to_path_buf()])
+                    .is_empty()
+            },
+        ) {
+            return Err(reason);
+        }
         Ok(dir)
     }
 
@@ -1503,12 +1514,31 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             return false;
         };
-        // Save any unsaved edits to `tests.yaml` in the Editor tab before running `arc test`.
+        // Settle open step forms and dirty step SQL buffers before running `arc test`,
+        // just as `run_protocol` does, so tests run against what is on screen.
+        if self.save_edit_before_run(ctx).is_some() {
+            return false;
+        }
+        if self.save_dirty_step_sql_before_run(ctx).is_some() {
+            return false;
+        }
+        if !self.charts.doc.pending_in_order().is_empty() {
+            self.toasts.push(Toast::new(
+                Severity::Warning,
+                "Save your unsaved steps before running tests.",
+            ));
+            ctx.request_repaint();
+            return false;
+        }
+        // Save any unsaved edits to `tests.yaml` in the Editor tab before running `arc test`,
+        // keyed off the dirty buffer's actual path rather than the file override alone.
         let tests_path = dir.join(crate::protocol_tests::TESTS_FILENAME);
-        if self.charts.doc.editor_file_override() == Some(tests_path.as_path())
-            && self.editor_unsaved()
-            && !self.save_editor_buffer()
-        {
+        let dirty_is_tests = self.charts.doc.editor_buffer().is_some_and(|(path, _)| {
+            path == &tests_path
+                || (path.canonicalize().ok().is_some()
+                    && path.canonicalize().ok() == tests_path.canonicalize().ok())
+        });
+        if dirty_is_tests && !self.save_editor_buffer() {
             return false;
         }
         self.protocol.doc.tests.reload_file();
@@ -1525,6 +1555,10 @@ impl MeridianApp {
     }
 
     /// Open the open Protocol's `tests.yaml` file in the console's Editor tab.
+    ///
+    /// When the Editor holds unsaved edits to another file (such as a chart spec),
+    /// those edits are preserved in Versions first; if Versions cannot record them,
+    /// the switch is refused with the existing banner and the Editor stays untouched.
     pub fn open_tests_in_editor(&mut self, ctx: &egui::Context) -> bool {
         let Some(dir) = self.held_protocol_dir() else {
             return false;
@@ -1532,6 +1566,22 @@ impl MeridianApp {
         let path = dir.join(crate::protocol_tests::TESTS_FILENAME);
         if !path.is_file() {
             return false;
+        }
+        if self.editor_unsaved() {
+            let already_tests = self.charts.doc.editor_buffer().is_some_and(|(open, _)| {
+                open == &path
+                    || (open.canonicalize().ok().is_some()
+                        && open.canonicalize().ok() == path.canonicalize().ok())
+            });
+            if !already_tests {
+                if let Err(why) = self.keep_editor_buffer() {
+                    self.say_unsaved_not_kept(&why);
+                    ctx.request_repaint();
+                    return false;
+                }
+                self.unsaved_kept();
+                self.drop_editor_buffer();
+            }
         }
         self.charts.doc.set_editor_file_override(Some(path));
         self.open_ledger_on(crate::editor::EDITOR);

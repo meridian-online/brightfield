@@ -1,4 +1,4 @@
-//! The bottom rail is the console: Run log, Problems, Versions and Editor.
+//! The bottom rail is the console: Run log, Problems, Versions, Editor and Tests.
 //! Put away, it draws nothing and the canvas reaches the status band; ⌘J
 //! opens and closes it, and the palette opens it on a tab.
 

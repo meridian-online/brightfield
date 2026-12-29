@@ -546,10 +546,10 @@ fn record_texts() -> Texts {
 }
 
 // ---------------------------------------------------------------------------
-// Four names, and a click on Versions opens the rail on it
+// Five names, and a click on Versions opens the rail on it
 // ---------------------------------------------------------------------------
 
-/// The strip names four panels, Run log, Problems, Versions and Editor, in
+/// The strip names five panels, Run log, Problems, Versions, Editor and Tests, in
 /// that order, with no Rows among them, since the grid lives on the canvas; and
 /// a click on Versions opens the rail on it at the ledger's own extents, 186 by
 /// default and 126 at least: 180 and 120 for its sheet, and the gap above and

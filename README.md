@@ -302,15 +302,16 @@ The chrome is what the window draws around the content: the menu bar, the title 
 
 ### The console
 
-The bottom rail is the console, with four tabs: Run log, Problems, Versions and Editor.
+The bottom rail is the console, with five tabs: Run log, Problems, Versions, Editor and Tests.
 
 - **Run log** receives each step's line as the step finishes during a run (`load · ok`, or `load · ok · 1.2s` when the stream carries a step duration or a `running` timestamp; today's `arc` writes `{step, state, ts}` on completion alone, so live lines omit the duration until `arc` emits one). When the run ends, the captured runner output follows those lines under the run's id and outcome. A run read from a record carries no log, since arc writes none, so it shows the header alone.
 - **Problems** lists each step the last run failed, and each check that warned, in run order, with what the record says of it: the asset the failure left unmade, or for a check how it fared, the risk it guards against and the rows it returned (`docs/inspector.md`, "A table's checks and measures"). The run record carries no error text of its own, so the error arc printed is in the Run log. Over a run with none, it says "The last run had no problems."
 - **Versions** is the chart's versions (see Chart versions above).
-- **Editor** is the chart file's text. Hugh accepted it as a fourth tab when the chrome was designed, since leaving it out would remove the only way to edit a chart file by hand.
+- **Editor** shows the chart file's YAML, the read-only SQL of the step in front, or the open Protocol's `tests.yaml` when opened from Tests. Hugh accepted it as a fourth tab when the chrome was designed, since leaving it out would remove the only way to edit a chart file by hand.
+- **Tests** runs `arc test` on the open Protocol (all tests or one test at a time), lists each declared test as passed, failed or not run alongside the risk it guards and what happened on failure, and opens `tests.yaml` in the Editor tab for editing.
 - **Put away, the console draws nothing,** and the canvas reaches the status band. The status band's run status says how the last run went (`Not run yet`, `Ran just now, 1.9 s`, `Failed 23 Oct`), and a click on it opens the console on the Run log.
 - **Open, the console's strip says the latest entry at its trailing end,** beside the `Close` that puts it away. During a run, the latest entry is the newest finished step's line. Otherwise it is the last run's state (`last run · failed`), or, for a run that ended before arc wrote a record, the last line of its log, which is the one place the reason is.
-- **⌘J opens and closes the console.** It used to move the grid between the canvas and the bottom rail; the grid now lives on the canvas and the split shows it beside a chart. ⇧⌘L, ⇧⌘M and ⇧⌘Y open the console on Run log, Problems and Versions; ⇧⌘M is Problems in VS Code. The palette lists all four, and Console is on the Window menu.
+- **⌘J opens and closes the console.** It used to move the grid between the canvas and the bottom rail; the grid now lives on the canvas and the split shows it beside a chart. ⇧⌘L, ⇧⌘M and ⇧⌘Y open the console on Run log, Problems and Versions; ⇧⌘M is Problems in VS Code. The palette lists all five, and Console is on the Window menu.
 
 ### Commands, menus and keys
 

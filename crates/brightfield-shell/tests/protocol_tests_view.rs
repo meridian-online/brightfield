@@ -2,7 +2,11 @@
 //! - lists tests declared in `tests.yaml` with their risk lines
 //! - runs `arc test` from the window (palette verb and Tests pane button)
 //! - shows passed and failed tests with each test's risk and what happened
-//! - opens `tests.yaml` in the console's Editor tab, saves edits, and refreshes
+//! - edits `tests.yaml` directly in the console's Editor tab, saves before running
+//!   or via Cmd+S, and invalidates cached results for edited tests
+//! - preserves unsaved chart edits in Versions when opening `tests.yaml`, allows
+//!   returning to the chart or step SQL, and drops `tests.yaml` on document swap
+//! - settles dirty step SQL in the step pane before running `arc test`
 //! - refuses to run tests on an untrusted Protocol
 
 use std::path::{Path, PathBuf};
@@ -11,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_shell::data_grid::use_own_preview_gate_on_this_thread;
 use brightfield_shell::design::Mode;
+use brightfield_shell::open_queue::OpenRequest;
 use brightfield_shell::protocol::OFFLINE_VAR;
 use brightfield_shell::protocol_tests::TestOutcome;
 use brightfield_shell::run::Runner;
@@ -18,6 +23,7 @@ use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_shell::{protocols_dir, startup, trust};
 use brightfield_workbench::arrangement::LEDGER_RAIL;
+use brightfield_workbench::PaneKey;
 
 use crate::support::agent_protocol;
 use crate::support::harness::{collect_text, open_console_tab, press, runner, ConsoleTab};
@@ -128,6 +134,42 @@ impl Window {
             modifiers: egui::Modifiers::default(),
         };
         self.run(vec![egui::Event::PointerMoved(at), btn(true), btn(false)]);
+        self.settle();
+    }
+
+    fn focus_editor_surface(&mut self) {
+        assert!(
+            self.app
+                .focus_pane(PaneKey::new(brightfield_shell::editor::EDITOR)),
+            "the editor pane is in the window"
+        );
+        self.settle();
+        let rail = self
+            .app
+            .region_rect(LEDGER_RAIL)
+            .expect("the ledger rail drew open");
+        let body_top = rail.top() + brightfield_workbench::chrome::rail_selector_height();
+        // Past the gutter line numbers and below any optional Back bar.
+        self.click(egui::pos2(rail.left() + 150.0, body_top + 48.0));
+        assert!(
+            self.ctx.memory(|m| m.focused()).is_some(),
+            "clicking into the editor surface must focus its text buffer"
+        );
+    }
+
+    fn replace_editor_text(&mut self, new_text: &str) {
+        self.focus_editor_surface();
+        self.run(vec![press(egui::Key::A, egui::Modifiers::COMMAND)]);
+        self.run(vec![egui::Event::Text(new_text.to_string())]);
+        self.settle();
+    }
+
+    fn leave_text_focus(&mut self) {
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         self.settle();
     }
 
@@ -259,10 +301,10 @@ fn tests_view_runs_arc_test_lists_pass_and_fail_and_edits_tests_yaml_in_editor()
     assert_eq!(drawn.title, "tests.yaml");
     assert!(drawn.text.contains("no_negative_amounts"));
 
-    // Update tests.yaml so both tests pass, save, and re-run through the palette (`run-protocol-tests`).
-    std::fs::write(
-        folder.join("tests.yaml"),
-        r#"- name: row_count_present
+    // Edit tests.yaml directly in the Editor buffer WITHOUT saving first, then run
+    // `run-protocol-tests` through the palette so `run_protocol_tests` must save the
+    // dirty buffer to disk before spawning `arc test`.
+    let updated_yaml = r#"- name: row_count_present
   risk: Published orders table ships empty
   checks:
     - SELECT 1 WHERE (SELECT count(*) FROM orders) = 0
@@ -271,10 +313,13 @@ fn tests_view_runs_arc_test_lists_pass_and_fail_and_edits_tests_yaml_in_editor()
   risk: Missing or zero order identifiers
   checks:
     - SELECT id FROM orders WHERE id <= 0
-"#,
-    )
-    .expect("update tests.yaml");
-    win.settle();
+"#;
+    win.replace_editor_text(updated_yaml);
+    assert!(
+        win.app.chart_doc().editor_buffer().is_some(),
+        "editing tests.yaml in the Editor tab must mark the buffer dirty"
+    );
+    win.leave_text_focus();
 
     win.run(vec![press(egui::Key::Space, egui::Modifiers::NONE)]);
     assert_eq!(win.app.open_overlay(), Some("palette"));
@@ -283,6 +328,11 @@ fn tests_view_runs_arc_test_lists_pass_and_fail_and_edits_tests_yaml_in_editor()
     win.run(vec![press(egui::Key::Enter, egui::Modifiers::NONE)]);
     win.wait_for_tests();
 
+    let on_disk = std::fs::read_to_string(folder.join("tests.yaml")).expect("read tests.yaml");
+    assert!(
+        on_disk.contains("positive_ids"),
+        "running tests must save the dirty tests.yaml buffer to disk: {on_disk}"
+    );
     assert_eq!(
         win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
         Some("Tests")
@@ -290,6 +340,235 @@ fn tests_view_runs_arc_test_lists_pass_and_fail_and_edits_tests_yaml_in_editor()
     assert_eq!(win.app.protocol_tests().counts(), (2, 0, 0));
     assert!(win.has_text_containing("2 tests passed"));
     assert!(win.has_text_containing("Missing or zero order identifiers"));
+
+    // Now edit `positive_ids`'s check in the Editor and save with Cmd+S:
+    // the edited test's cached result must invalidate back to NotRun while the
+    // untouched test keeps its Passed outcome.
+    let edit_btn = win
+        .text_pos("Edit tests.yaml")
+        .expect("Edit tests.yaml button drawn in Tests pane");
+    win.click(edit_btn);
+    let edited_check_yaml = r#"- name: row_count_present
+  risk: Published orders table ships empty
+  checks:
+    - SELECT 1 WHERE (SELECT count(*) FROM orders) = 0
+
+- name: positive_ids
+  risk: Missing or zero order identifiers
+  checks:
+    - SELECT id FROM orders WHERE id < 10
+"#;
+    win.replace_editor_text(edited_check_yaml);
+    win.run(vec![press(egui::Key::S, egui::Modifiers::COMMAND)]);
+    win.settle();
+
+    let saved_on_disk =
+        std::fs::read_to_string(folder.join("tests.yaml")).expect("read saved tests.yaml");
+    assert!(
+        saved_on_disk.contains("id < 10"),
+        "Cmd+S in the Editor must write tests.yaml: {saved_on_disk}"
+    );
+    assert!(
+        win.app.chart_doc().editor_buffer().is_none(),
+        "Cmd+S must clear the dirty editor buffer"
+    );
+
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let after_edit = win.app.protocol_tests().rows();
+    assert_eq!(after_edit.len(), 2);
+    assert_eq!(after_edit[0].name, "row_count_present");
+    assert_eq!(after_edit[0].outcome, TestOutcome::Passed);
+    assert_eq!(after_edit[1].name, "positive_ids");
+    assert_eq!(after_edit[1].outcome, TestOutcome::NotRun);
+}
+
+#[test]
+fn edit_tests_yaml_preserves_unsaved_chart_edits_returns_to_chart_and_clears_on_swap() {
+    let (_held, root) = isolate("tests_view_editor_lifecycle");
+    let input_dir = root.join("input");
+    std::fs::create_dir_all(&input_dir).expect("input dir");
+    let csv = input_dir.join("orders_chart.csv");
+    std::fs::write(&csv, "id,amount\n1,10\n2,25\n3,40\n").expect("orders_chart.csv");
+
+    let history_dir = root.join("history");
+    let mut win = Window::over(Boot::empty(), &history_dir, runner());
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.settle();
+
+    let proto_a = win
+        .app
+        .own_protocol()
+        .expect("opening CSV created a Protocol")
+        .dir
+        .clone();
+    std::fs::write(
+        proto_a.join("tests.yaml"),
+        "- name: smoke\n  risk: Empty table\n  checks:\n    - SELECT 1 WHERE false\n",
+    )
+    .expect("write tests.yaml");
+    win.settle();
+
+    let chart_file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("chart spec path");
+    let chart_title = chart_file
+        .file_name()
+        .expect("chart filename")
+        .to_string_lossy()
+        .into_owned();
+
+    // Edit the chart YAML in the Editor tab WITHOUT saving.
+    open_console_tab(&mut win, ConsoleTab::Editor, |w| &w.app, |w, e| w.run(e));
+    win.focus_editor_surface();
+    win.run(vec![press(egui::Key::Home, egui::Modifiers::NONE)]);
+    win.run(vec![egui::Event::Text(
+        "# unsaved chart note before tests\n".to_string(),
+    )]);
+    win.settle();
+    assert!(
+        win.app.chart_doc().editor_buffer().is_some(),
+        "chart YAML buffer must be dirty before clicking Edit tests.yaml"
+    );
+
+    // Switch to Tests and click Edit tests.yaml: the unsaved chart edits must be kept
+    // in Versions rather than silently discarded.
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let edit_btn = win
+        .text_pos("Edit tests.yaml")
+        .expect("Edit tests.yaml button drawn");
+    win.click(edit_btn);
+
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("tests.yaml")
+    );
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(&history_dir);
+    let versions: Vec<String> = history
+        .entries_for_file(&chart_file)
+        .expect("list chart versions")
+        .into_iter()
+        .map(|entry| {
+            history
+                .read_for_file(&chart_file, &entry.id)
+                .expect("read version")
+        })
+        .collect();
+    assert!(
+        versions
+            .iter()
+            .any(|text| text.contains("# unsaved chart note before tests")),
+        "unsaved chart YAML must be preserved in Versions when opening tests.yaml; got {versions:?}"
+    );
+
+    // Click "Back to chart" in the Editor tab and verify the chart YAML returns.
+    let back_btn = win
+        .text_pos("Back to chart")
+        .expect("Back to chart button drawn above tests.yaml");
+    win.click(back_btn);
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some(chart_title.as_str())
+    );
+    let drawn_chart = win
+        .app
+        .chart_doc()
+        .editor_drawn()
+        .expect("chart YAML redrawn after Back to chart");
+    assert_eq!(drawn_chart.title, chart_title);
+
+    // Re-open tests.yaml, then swap to a chartless Protocol B: Protocol A's tests.yaml
+    // must NOT remain open in the Editor tab.
+    open_console_tab(&mut win, ConsoleTab::Tests, |w| &w.app, |w, e| w.run(e));
+    let edit_btn = win
+        .text_pos("Edit tests.yaml")
+        .expect("Edit tests.yaml button drawn");
+    win.click(edit_btn);
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("tests.yaml")
+    );
+
+    let proto_b = root.join("chartless_b");
+    write_test_protocol(&proto_b);
+    trust::Store::current()
+        .trust(&proto_b)
+        .expect("trust proto_b");
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &proto_b.to_string_lossy());
+    win.settle();
+    open_console_tab(&mut win, ConsoleTab::Editor, |w| &w.app, |w, e| w.run(e));
+    assert_ne!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("tests.yaml"),
+        "swapping to a chartless Protocol B must not keep Protocol A's tests.yaml open"
+    );
+}
+
+#[test]
+fn run_protocol_tests_saves_dirty_step_sql_before_running() {
+    let (_held, root) = isolate("tests_view_dirty_step_sql");
+    let folder = root.join("dirty_step_orders");
+    std::fs::create_dir_all(folder.join("models")).expect("models dir");
+    std::fs::create_dir_all(folder.join("data")).expect("data dir");
+    std::fs::write(folder.join("data/orders.csv"), "id,amount\n1,10\n2,25\n").expect("orders.csv");
+    std::fs::write(
+        folder.join("models/01_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
+    )
+    .expect("01_orders.sql");
+    std::fs::write(
+        folder.join(arc::spec::MANIFEST_FILENAME),
+        "name: dirty_step_orders\nengine: duckdb\nsteps:\n  - name: load_orders\n    sql: models/01_orders.sql\n",
+    )
+    .expect("arcform.yaml");
+    std::fs::write(
+        folder.join("tests.yaml"),
+        "- name: no_negative_amounts\n  risk: Negative amounts break revenue\n  checks:\n    - SELECT id, amount FROM orders WHERE amount < 0\n",
+    )
+    .expect("tests.yaml");
+
+    trust::Store::current()
+        .trust(&folder)
+        .expect("trust folder");
+
+    let mut win = Window::over(Boot::empty(), &root.join("history"), runner());
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &folder.to_string_lossy());
+    win.settle();
+
+    // First run passes on clean SQL.
+    assert!(win.app.run_protocol_tests(None, &ctx));
+    win.wait_for_tests();
+    assert_eq!(win.app.protocol_tests().counts(), (1, 0, 0));
+
+    // Break `load_orders` SQL in the step pane WITHOUT saving, then run tests:
+    // `run_protocol_tests` must save the dirty step SQL first so `arc test`
+    // catches the regression instead of reporting a stale pass.
+    let broken_sql = "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id, -99 AS amount;\n";
+    win.app.set_step_sql_text(&ctx, "load_orders", broken_sql);
+    win.settle();
+    assert!(
+        win.app.run_protocol_tests(None, &ctx),
+        "run_protocol_tests should save dirty step SQL and start arc test"
+    );
+    win.wait_for_tests();
+
+    let sql_on_disk =
+        std::fs::read_to_string(folder.join("models/01_orders.sql")).expect("read 01_orders.sql");
+    assert_eq!(sql_on_disk, broken_sql);
+    assert_eq!(win.app.protocol_tests().counts(), (0, 1, 0));
+    match &win.app.protocol_tests().rows()[0].outcome {
+        TestOutcome::Failed { what } => {
+            assert!(
+                what.contains("-99"),
+                "failure output should reflect the unsaved step SQL edit: {what}"
+            );
+        }
+        other => panic!("expected Failed outcome after breaking step SQL, got {other:?}"),
+    }
 }
 
 #[test]

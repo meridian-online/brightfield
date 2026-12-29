@@ -13,7 +13,8 @@ use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
 
-use crate::run::{arc_command, hold_for, refusal_for_run, Runner};
+use crate::edition::{Capability, Edition};
+use crate::run::{arc_command, folders_of, refusal_for_run, Runner};
 
 /// The file beside `arcform.yaml` that holds a Protocol's tests.
 pub const TESTS_FILENAME: &str = "tests.yaml";
@@ -25,6 +26,9 @@ pub struct DeclaredTest {
     pub name: String,
     /// One-line description of the risk this test guards.
     pub risk: String,
+    /// Deterministic digest of this test's YAML definition, used to invalidate
+    /// cached pass/fail results when the test is edited.
+    pub fingerprint: u64,
 }
 
 /// What reading `<dir>/tests.yaml` produced.
@@ -111,8 +115,9 @@ pub struct ProtocolTestsState {
     pub declared: DeclaredTests,
     /// Whether a test run is currently in progress for this folder.
     pub running: bool,
-    /// Results from runs in this session, keyed by test name.
-    results_by_name: BTreeMap<String, TestCaseResult>,
+    /// Results from runs in this session, keyed by test name alongside the
+    /// definition fingerprint that was tested.
+    results_by_name: BTreeMap<String, (u64, TestCaseResult)>,
     /// Ordering of results from the last run when `tests.yaml` is invalid or
     /// tests were renamed during a run.
     last_order: Vec<String>,
@@ -164,11 +169,15 @@ impl ProtocolTestsState {
         if !same_dir || stat != self.file_stat {
             self.file_stat = stat;
             self.declared = read_declared_tests(dir);
+            if same_dir {
+                self.prune_stale_results();
+            }
         }
     }
 
     /// Force an immediate re-read of `tests.yaml` from disk (e.g. after saving
-    /// `tests.yaml` in the Editor tab).
+    /// `tests.yaml` in the Editor tab), invalidating cached results for any
+    /// test whose definition changed.
     pub fn reload_file(&mut self) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -178,6 +187,23 @@ impl ProtocolTestsState {
             .ok()
             .map(|m| (m.modified().ok(), m.len()));
         self.declared = read_declared_tests(&dir);
+        self.prune_stale_results();
+    }
+
+    /// Drop cached results for tests removed from `tests.yaml` or whose YAML
+    /// definition changed since they last ran, and clear stale setup errors.
+    fn prune_stale_results(&mut self) {
+        self.last_error = None;
+        let current: BTreeMap<&str, u64> = self
+            .declared
+            .list()
+            .iter()
+            .map(|t| (t.name.as_str(), t.fingerprint))
+            .collect();
+        self.results_by_name
+            .retain(|name, (fp, _)| current.get(name.as_str()).is_some_and(|cur| cur == fp));
+        self.last_order
+            .retain(|name| self.results_by_name.contains_key(name));
     }
 
     /// Record the outcome of a finished `arc test` run for this folder.
@@ -189,11 +215,19 @@ impl ProtocolTestsState {
             self.results_by_name.clear();
             self.last_order.clear();
         }
+        let fingerprints: BTreeMap<&str, u64> = self
+            .declared
+            .list()
+            .iter()
+            .map(|t| (t.name.as_str(), t.fingerprint))
+            .collect();
         for result in finished.results {
             if !self.last_order.contains(&result.name) {
                 self.last_order.push(result.name.clone());
             }
-            self.results_by_name.insert(result.name.clone(), result);
+            let fp = fingerprints.get(result.name.as_str()).copied().unwrap_or(0);
+            self.results_by_name
+                .insert(result.name.clone(), (fp, result));
         }
     }
 
@@ -205,31 +239,32 @@ impl ProtocolTestsState {
             return declared
                 .iter()
                 .map(|test| {
-                    if let Some(ran) = self.results_by_name.get(&test.name) {
-                        TestCaseResult {
-                            name: test.name.clone(),
-                            risk: if test.risk.is_empty() {
-                                ran.risk.clone()
-                            } else {
-                                test.risk.clone()
-                            },
-                            outcome: ran.outcome.clone(),
-                            seconds: ran.seconds,
+                    if let Some((fp, ran)) = self.results_by_name.get(&test.name) {
+                        if *fp == test.fingerprint {
+                            return TestCaseResult {
+                                name: test.name.clone(),
+                                risk: if test.risk.is_empty() {
+                                    ran.risk.clone()
+                                } else {
+                                    test.risk.clone()
+                                },
+                                outcome: ran.outcome.clone(),
+                                seconds: ran.seconds,
+                            };
                         }
-                    } else {
-                        TestCaseResult {
-                            name: test.name.clone(),
-                            risk: test.risk.clone(),
-                            outcome: TestOutcome::NotRun,
-                            seconds: None,
-                        }
+                    }
+                    TestCaseResult {
+                        name: test.name.clone(),
+                        risk: test.risk.clone(),
+                        outcome: TestOutcome::NotRun,
+                        seconds: None,
                     }
                 })
                 .collect();
         }
         self.last_order
             .iter()
-            .filter_map(|name| self.results_by_name.get(name).cloned())
+            .filter_map(|name| self.results_by_name.get(name).map(|(_, r)| r.clone()))
             .collect()
     }
 
@@ -297,9 +332,64 @@ pub fn read_declared_tests(dir: &Path) -> DeclaredTests {
             .and_then(serde_yaml::Value::as_str)
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        out.push(DeclaredTest { name, risk });
+        let fingerprint = fingerprint_yaml_entry(entry);
+        out.push(DeclaredTest {
+            name,
+            risk,
+            fingerprint,
+        });
     }
     DeclaredTests::Loaded(out)
+}
+
+/// Deterministic FNV-1a digest of one YAML test entry so editing a test's
+/// `checks:`, `fixtures:`, `break:`, or `expect:` invalidates its cached result.
+fn fingerprint_yaml_entry(entry: &serde_yaml::Value) -> u64 {
+    let serialized = serde_yaml::to_string(entry).unwrap_or_default();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in serialized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// In the managed App Sandbox edition, `arc test` creates each test's temporary
+/// copy as a hidden sibling directory beside `dir` (`<parent>/.<folder>.arc-test-*`).
+/// Return a plain refusal sentence when `edition` requires folder grants and
+/// `dir`'s parent directory is not covered by a grant.
+#[must_use]
+pub(crate) fn parent_grant_refusal_for(
+    edition: Edition,
+    dir: &Path,
+    parent_needs_grant: impl FnOnce(&Path) -> bool,
+) -> Option<String> {
+    if edition.allows(Capability::UngrantedPaths) {
+        return None;
+    }
+    let parent = dir.parent()?;
+    if !parent_needs_grant(parent) {
+        return None;
+    }
+    Some(format!(
+        "Run tests needs access to {} so Brightfield can make a temporary test copy beside this \
+         Protocol. Move the Protocol into your Protocols folder, or allow access to {}.",
+        parent.display(),
+        parent.display()
+    ))
+}
+
+/// Keep sandbox folder grants active for `dir`, its sources, the Protocols root,
+/// and `dir`'s parent folder (where `arc test` creates its temporary sibling copy).
+fn hold_for_tests(dir: &Path) -> crate::grants::GrantHold<'static> {
+    let mut folders = folders_of(dir);
+    if let Some(parent) = dir.parent() {
+        let parent_buf = parent.to_path_buf();
+        if !folders.contains(&parent_buf) {
+            folders.push(parent_buf);
+        }
+    }
+    crate::grants::store().hold(&folders)
 }
 
 /// A background `arc test` invocation, polled once per frame by the window.
@@ -425,7 +515,7 @@ fn run_to_completion(program: &Path, dir: &Path, only: Option<String>) -> TestsR
         args.push(name.into());
     }
 
-    let _hold = hold_for(dir);
+    let _hold = hold_for_tests(dir);
     let output = match arc_command(program, dir, &args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -772,19 +862,86 @@ mod tests {
         )
         .expect("write tests.yaml");
 
+        let DeclaredTests::Loaded(tests) = read_declared_tests(tmp.path()) else {
+            panic!("expected Loaded tests");
+        };
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].name, "happy_path");
         assert_eq!(
-            read_declared_tests(tmp.path()),
-            DeclaredTests::Loaded(vec![
-                DeclaredTest {
-                    name: "happy_path".to_string(),
-                    risk: "Published totals drop negative rows without warning.".to_string(),
-                },
-                DeclaredTest {
-                    name: "catches_null_id".to_string(),
-                    risk: "Null IDs slip into the final table".to_string(),
-                },
-            ])
+            tests[0].risk,
+            "Published totals drop negative rows without warning."
         );
+        assert_eq!(tests[1].name, "catches_null_id");
+        assert_eq!(tests[1].risk, "Null IDs slip into the final table");
+    }
+
+    #[test]
+    fn editing_a_tests_definition_invalidates_only_that_tests_result() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n\
+             - name: b\n  risk: risk b\n  checks:\n    - SELECT 1 WHERE 1 = 0\n",
+        )
+        .expect("write");
+
+        let mut state = ProtocolTestsState::default();
+        state.sync_dir(Some(tmp.path()));
+        state.apply_finished(TestsRunFinished {
+            dir: tmp.path().to_path_buf(),
+            only: None,
+            results: vec![
+                TestCaseResult {
+                    name: "a".to_string(),
+                    risk: "risk a".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.1),
+                },
+                TestCaseResult {
+                    name: "b".to_string(),
+                    risk: "risk b".to_string(),
+                    outcome: TestOutcome::Passed,
+                    seconds: Some(0.1),
+                },
+            ],
+            error: None,
+            log: String::new(),
+            succeeded: true,
+        });
+        assert_eq!(state.counts(), (2, 0, 0));
+
+        // Change only `b`'s check SQL and reload.
+        std::fs::write(
+            tmp.path().join(TESTS_FILENAME),
+            "- name: a\n  risk: risk a\n  checks:\n    - SELECT 1 WHERE 1 = 0\n\
+             - name: b\n  risk: risk b\n  checks:\n    - SELECT 1 WHERE 1 = 1\n",
+        )
+        .expect("rewrite");
+        state.reload_file();
+
+        assert_eq!(state.counts(), (1, 0, 1));
+        let rows = state.rows();
+        assert_eq!(rows[0].outcome, TestOutcome::Passed);
+        assert_eq!(rows[1].outcome, TestOutcome::NotRun);
+    }
+
+    #[test]
+    fn managed_edition_requires_parent_folder_grant_and_full_edition_does_not() {
+        let dir = Path::new("/tmp/outside/my_protocol");
+        assert_eq!(
+            parent_grant_refusal_for(Edition::Full, dir, |_| true),
+            None,
+            "full edition never refuses on sandbox parent grant"
+        );
+        assert_eq!(
+            parent_grant_refusal_for(Edition::Managed, dir, |_| false),
+            None,
+            "managed edition allows Protocols whose parent folder is granted"
+        );
+        let refused = parent_grant_refusal_for(Edition::Managed, dir, |_| true)
+            .expect("managed edition must refuse when parent folder lacks a grant");
+        assert!(refused.contains("/tmp/outside"), "{refused}");
+        assert!(refused.contains("Protocols folder"), "{refused}");
     }
 
     #[test]

@@ -187,7 +187,11 @@ impl ChartDoc {
     /// whether it changed.
     pub(crate) fn set_step_sql(&mut self, sql: Option<(String, String)>) -> bool {
         let changed = self.step_sql != sql;
+        let arrived = changed && sql.is_some();
         self.step_sql = sql;
+        if arrived && self.editor_buffer.is_none() {
+            self.editor_file_override = None;
+        }
         changed
     }
 

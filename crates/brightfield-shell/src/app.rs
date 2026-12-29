@@ -1329,6 +1329,9 @@ impl ChartDoc {
         self.nav_plot = 0;
         self.authored = None;
         self.spec_path = None;
+        if self.editor_buffer.is_none() {
+            self.editor_file_override = None;
+        }
         self.protocol_tables.clear();
         self.layer_profiles.clear();
         self.drawn_over = None;

@@ -1292,15 +1292,22 @@ impl Item<ChartDoc> for EditorPane {
             .or(doc.spec_path.as_deref())
             .or(behind)
             .map(PathBuf::from);
-        // A generated file no chart the window holds is drawn from, as after a
-        // move to another table, is let go: text saved into it would reach no
-        // Protocol and no version
+        // A generated file or `tests.yaml` override no chart the window holds is
+        // drawn from, as after a move to another table or a swap to a chartless
+        // Protocol, is let go: text saved into it would reach the wrong folder
         // (`the_editor_lets_go_of_the_opened_tables_generated_file_after_a_move`).
+        let is_tests_yaml = |p: &std::path::Path| {
+            p.file_name()
+                .is_some_and(|n| n == crate::protocol_tests::TESTS_FILENAME)
+        };
         if open.is_none()
             && !matches!(self.dirty(), Dirty::Edited)
-            && self.path().is_some_and(crate::data_file::is_generated_spec)
+            && self
+                .path()
+                .is_some_and(|p| crate::data_file::is_generated_spec(p) || is_tests_yaml(p))
         {
             self.file = None;
+            cx.request_repaint();
         }
         if let Some(path) = open {
             let current = self.file.as_ref().map(|f| f.path.clone());
@@ -1326,6 +1333,41 @@ impl Item<ChartDoc> for EditorPane {
             note_drawn(doc, &title, &text, true);
             self.publish_buffer(doc);
             return;
+        }
+        // When `tests.yaml` (or another file override) is open over a chart or
+        // step SQL, offer a one-click return without forcing a node change.
+        if doc.editor_file_override().is_some()
+            && (doc.spec_path.is_some() || doc.step_sql().is_some())
+        {
+            let back_label = if doc.step_sql().is_some() {
+                "Back to step SQL"
+            } else {
+                "Back to chart"
+            };
+            let mut go_back = false;
+            ui.horizontal(|ui| {
+                ui.add_space(spacing::SPACE_2);
+                if meridian_egui::button(ui, meridian_egui::Button::new(back_label).dense()).clicked
+                {
+                    go_back = true;
+                }
+            });
+            if go_back {
+                let can_leave = if matches!(self.dirty(), Dirty::Edited) {
+                    self.save_and_note(doc, true).wrote()
+                } else {
+                    true
+                };
+                if can_leave {
+                    doc.set_editor_file_override(None);
+                    if self.path().is_some_and(is_tests_yaml) {
+                        self.file = None;
+                    }
+                    self.publish_buffer(doc);
+                    cx.request_repaint();
+                    return;
+                }
+            }
         }
         let Some(file) = &mut self.file else {
             // Unreachable through the shell (the empty state draws instead

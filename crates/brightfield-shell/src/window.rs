@@ -2529,9 +2529,16 @@ impl MeridianApp {
         self.last_revealed_path = None;
         self.last_copied_uri = None;
         self.versions_hold = false;
-        self.charts.doc.set_editor_file_override(None);
+        let had_override = self.charts.doc.editor_file_override().is_some();
         if matches!(rails, RailUpdate::Defaults) {
+            self.charts.doc.set_editor_file_override(None);
+            if had_override && !self.editor_unsaved() {
+                self.drop_editor_buffer();
+            }
             self.protocol.doc.tests.reset();
+        } else if had_override && !self.editor_unsaved() {
+            self.charts.doc.set_editor_file_override(None);
+            self.drop_editor_buffer();
         }
         // The title band's Name and Location fields are open over the document that was here:
         // what is typed in one names that Protocol, so another document arriving closes them. A
