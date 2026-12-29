@@ -7287,8 +7287,8 @@ plot:
         );
         // On a plot that cannot split (holding a hexbin layer or a map
         // projection), `computed::grouped` leaves out `fx`/`fy`, so a pick on
-        // `fx` passes over the grouped mark and warns when none holds it,
-        // unless another grouped channel (such as `fill`) also returns it.
+        // `fx` passes over the grouped mark unless another grouped channel
+        // (such as `fill`) also returns it.
         let (found, warnings) = picks(
             "- { mark: hexbin, data: { from: t }, x: a, y: b }\n\
              - { mark: barX, data: { from: t }, x: { sum: a }, y: { sql: \"upper(kind)\" }, fx: region }\n\
