@@ -16,7 +16,8 @@ use crate::text::{draw_text, TextAnchor};
 use super::outline::{is_filled, outline_stroke, Outline};
 use super::series::series_column;
 use super::stack::{
-    column_is_temporal, compute_stacks, offset_is_active, snap_interval, OrderKeys, StackItem,
+    column_is_temporal, compute_stacks, offset_is_active, snap_interval, OrderKeys, StackBucketKey,
+    StackItem,
 };
 use super::{
     apply_highlight, column_as_f64, column_as_labels, draw_rect_inked, draw_rect_shape,
@@ -123,21 +124,33 @@ pub(super) fn bar_spans(
     spans
 }
 
-/// Apply `interval:` snapping to a bar's numeric/temporal value column when set.
-pub(super) fn snap_bar_values(
+/// Resolve per-row bar spans: explicit `[lo, hi]` interval spans when
+/// `interval:` is set, otherwise stacked or zero-baselined spans.
+pub(super) fn bar_spans_or_interval(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
+    bands: &[Option<String>],
     value_col: &str,
-    values: Vec<Option<f64>>,
-) -> Vec<Option<f64>> {
-    let Some(interval) = &channel_map.style().interval else {
-        return values;
-    };
-    let is_time = column_is_temporal(batch, value_col);
-    values
-        .into_iter()
-        .map(|v| v.and_then(|x| snap_interval(x, is_time, interval).map(|(lo, _)| lo)))
-        .collect()
+    values: &[Option<f64>],
+    stacked: bool,
+) -> Vec<Option<BarSpan>> {
+    if let Some(interval) = &channel_map.style().interval {
+        let is_time = column_is_temporal(batch, value_col);
+        return bands
+            .iter()
+            .zip(values)
+            .map(|(band, value)| {
+                band.as_ref()?;
+                let (lo, hi) = snap_interval((*value)?, is_time, interval)?;
+                Some(BarSpan {
+                    from: lo,
+                    to: hi,
+                    outermost: true,
+                })
+            })
+            .collect();
+    }
+    bar_spans_for_mark(batch, channel_map, bands, values, stacked)
 }
 
 /// Compute per-row bar spans honouring `z`, `order`, `offset`, and `reverse`.
@@ -171,7 +184,7 @@ pub(super) fn bar_spans_for_mark(
             let band = bands[row].as_deref()?;
             let value = values[row].filter(|v| v.is_finite())?;
             let panel = panels.as_ref().map_or(0, |p| p[row]);
-            let (stack_id, pos) = *band_ids.entry((panel, band)).or_insert_with(|| {
+            let (band_id, pos) = *band_ids.entry((panel, band)).or_insert_with(|| {
                 let id = next_id;
                 next_id += 1;
                 (id, id as f64)
@@ -179,7 +192,7 @@ pub(super) fn bar_spans_for_mark(
             Some(StackItem {
                 row,
                 panel,
-                stack_id,
+                bucket: StackBucketKey::Band(band_id),
                 pos,
                 series: series_labels
                     .as_ref()
@@ -235,13 +248,8 @@ pub(crate) fn stacked_extent(
         }
     }
     let value_col = channel_map.get(stack.value)?;
-    let values = snap_bar_values(
-        batch,
-        channel_map,
-        value_col,
-        column_as_f64(batch, value_col)?,
-    );
-    bar_spans_for_mark(batch, channel_map, &bands, &values, true)
+    let values = column_as_f64(batch, value_col)?;
+    bar_spans_or_interval(batch, channel_map, &bands, value_col, &values, true)
         .into_iter()
         .flatten()
         .map(|span| (span.from.min(span.to), span.from.max(span.to)))
@@ -363,13 +371,12 @@ pub fn plan_bar_x_labels(
     let Some(band_step) = band_scale.band_step() else {
         return Vec::new();
     };
-    let (Some(band_str), Some(raw_values)) = (
+    let (Some(band_str), Some(value_f64)) = (
         position_keys(batch, band_col, band_scale),
         column_as_f64(batch, value_col),
     ) else {
         return Vec::new();
     };
-    let value_f64 = snap_bar_values(batch, channel_map, value_col, raw_values);
 
     let baseline = value_scale.map_f64(0.0);
     let counts = selected_counts(batch);
@@ -380,10 +387,11 @@ pub fn plan_bar_x_labels(
     let size = bar_x_label_size(band_step);
     let centre_offset = label_baseline_offset(size);
 
-    let spans = bar_spans_for_mark(
+    let spans = bar_spans_or_interval(
         batch,
         channel_map,
         &band_str,
+        value_col,
         &value_f64,
         channel_map.bar_stack().is_some(),
     );
@@ -646,7 +654,7 @@ impl MarkRenderer for BarRenderer {
             None => return,
         };
         let value_f64 = match column_as_f64(batch, value_col) {
-            Some(v) => snap_bar_values(batch, channel_map, value_col, v),
+            Some(v) => v,
             None => return,
         };
 
@@ -670,10 +678,11 @@ impl MarkRenderer for BarRenderer {
         let outline = Outline::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
-        let spans = bar_spans_for_mark(
+        let spans = bar_spans_or_interval(
             batch,
             channel_map,
             &band_str,
+            value_col,
             &value_f64,
             channel_map.bar_stack().is_some(),
         );
@@ -877,6 +886,13 @@ impl MarkRenderer for BarRenderer {
             BarAxis::Y => Some(Channel::Y),
             BarAxis::X => Some(Channel::X),
         }
+    }
+
+    fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
+        if channel_map.style().interval.is_some() {
+            return None;
+        }
+        self.zero_baseline_channel()
     }
 }
 
@@ -1727,7 +1743,12 @@ mod tests {
             interval: Some(Interval::Number(2.0)),
             ..MarkStyle::default()
         });
-        let snapped = super::snap_bar_values(&batch, &cm, "v", vals.to_vec());
-        assert_eq!(snapped, vec![Some(2.0), Some(6.0)]);
+        let spans = super::bar_spans_or_interval(&batch, &cm, &bands, "v", &vals, true);
+        assert_eq!(spans[0].map(|s| (s.from, s.to)), Some((2.0, 4.0)));
+        assert_eq!(spans[1].map(|s| (s.from, s.to)), Some((6.0, 8.0)));
+        assert_eq!(
+            BarRenderer { axis: BarAxis::Y }.zero_baseline_channel_for_map(&cm),
+            None
+        );
     }
 }

@@ -1237,13 +1237,20 @@ impl ChannelMap {
             whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
         });
         cm.area_stack = match mark.kind {
+            MarkKind::Area
+                if !["x1", "x2", "y1", "y2"]
+                    .iter()
+                    .any(|k| mark.options.contains_key(*k)) =>
+            {
+                Some((Channel::X, Channel::Y))
+            }
             MarkKind::AreaY
-                if !(mark.options.contains_key("y1") && mark.options.contains_key("y2")) =>
+                if !(mark.options.contains_key("y1") || mark.options.contains_key("y2")) =>
             {
                 Some((Channel::X, Channel::Y))
             }
             MarkKind::AreaX
-                if !(mark.options.contains_key("x1") && mark.options.contains_key("x2")) =>
+                if !(mark.options.contains_key("x1") || mark.options.contains_key("x2")) =>
             {
                 Some((Channel::Y, Channel::X))
             }

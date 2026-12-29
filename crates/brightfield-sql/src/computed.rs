@@ -589,16 +589,24 @@ fn stacked(
         return Vec::new();
     }
     // Every column that splits a bin, so no two of its segments tie.
-    let order = splitting_channels(mark)
+    let grouped_key = |column: &str| {
+        keys.iter().find(|key| key.column == column).map(|key| {
+            if key.in_place {
+                key.sql.clone()
+            } else {
+                key.column.clone()
+            }
+        })
+    };
+    let default_order: Vec<String> = splitting_channels(mark)
         .into_iter()
         .filter_map(|key| channel_output(mark, key))
-        .map(|output| as_grouped(keys, quoted_name(&output.column)))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .filter_map(|output| grouped_key(&quoted_name(&output.column)))
+        .collect();
     let style = MarkStyle::of(mark, ctx.params);
     let mark_normalizes = matches!(style.offset, Some(MarkStackOffset::Normalize))
         || (style.offset.is_none() && ctx.stack_offset == StackOffset::Normalize);
-    if order.is_empty() {
+    if default_order.is_empty() {
         if !mark_normalizes {
             return Vec::new();
         }
@@ -612,10 +620,23 @@ fn stacked(
     let written = measured.to_string();
     let measure = crate::cube::find_top_level_as(&written).map_or(&*written, |at| &written[..at]);
     let z_col = match &style.series {
-        brightfield_spec::layout::Series::Column(col) => Some(as_grouped(keys, quoted_name(col))),
-        _ => None,
+        brightfield_spec::layout::Series::Column(col) => grouped_key(&quoted_name(col)),
+        brightfield_spec::layout::Series::ByColour => {
+            ["fill", "stroke"].into_iter().find_map(|ch| {
+                let output = channel_output(mark, ch)?;
+                grouped_key(&quoted_name(&output.column))
+            })
+        }
+        brightfield_spec::layout::Series::One => None,
     };
-    let (offset, order_sql) = sql_stack_config(mark, ctx, &order, measure, z_col.as_deref());
+    let (offset, order_sql) = sql_stack_config(
+        mark,
+        ctx,
+        &default_order,
+        measure,
+        z_col.as_deref(),
+        |col| grouped_key(&quoted_name(col)),
+    );
     let partition = std::iter::once(low.to_string())
         .chain(
             ctx.facet_keys(&[])
@@ -717,5 +738,91 @@ fn decomposable(call: &TransformCall) -> Option<AggregateFunction> {
         TransformName::Min => Some(AggregateFunction::Min),
         TransformName::Max => Some(AggregateFunction::Max),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_spec::ast::{Component, Mark};
+    use brightfield_spec::parse::{parse_spec, Format};
+    use indexmap::IndexMap;
+    use std::collections::BTreeSet;
+
+    use crate::lower::{LowerCtx, RectLowerer};
+    use crate::render::render_query;
+
+    fn lower_first_mark(yaml: &str) -> String {
+        let parsed = parse_spec(yaml, Format::Yaml).expect("spec parses");
+        let Some(Component::Plot(plot)) = &parsed.spec.root else {
+            panic!("expected plot");
+        };
+        let Component::Mark(mark): &Component = &plot.items[0] else {
+            panic!("expected mark");
+        };
+        let mark: &Mark = mark;
+        let geometry_keys = IndexMap::new();
+        let dates = BTreeSet::new();
+        let zoned = BTreeSet::new();
+        let ctx = LowerCtx {
+            data_sources: &parsed.spec.data,
+            params: &parsed.spec.params,
+            plot_px: None,
+            scales: Default::default(),
+            domains: Default::default(),
+            stack_offset: Default::default(),
+            axis_ends: Default::default(),
+            facets: Default::default(),
+            geometry_keys: &geometry_keys,
+            dates: &dates,
+            zoned: &zoned,
+        };
+        let plan = super::lower_computed(mark, &ctx, &RectLowerer)
+            .expect("computed lowers")
+            .expect("took computed path");
+        let mut bindings = Vec::new();
+        render_query(&plan, &mut bindings)
+    }
+
+    #[test]
+    fn computed_stacked_rect_uses_rows_frame_and_drops_ungrouped_order_column() {
+        let sql = lower_first_mark(
+            "data:\n  t: [{ x: 1, v: 2, g: a, u: 9 }]\nplot:\n  - mark: rectY\n    data: { from: t }\n    x: { bin: x }\n    y: { sum: v }\n    fill: g\n    order: u\n",
+        );
+        assert!(
+            sql.contains("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "missing ROWS frame: {sql}"
+        );
+        assert!(
+            !sql.contains("\"u\""),
+            "ungrouped order column must not appear in SQL: {sql}"
+        );
+        assert!(
+            sql.contains("ORDER BY \"g\""),
+            "expected fallback to grouped fill column: {sql}"
+        );
+    }
+
+    #[test]
+    fn computed_stacked_rect_with_order_value_breaks_ties_deterministically() {
+        let sql = lower_first_mark(
+            "data:\n  t: [{ x: 1, v: 2, g: a }]\nplot:\n  - mark: rectY\n    data: { from: t }\n    x: { bin: x }\n    y: { sum: v }\n    fill: g\n    order: value\n    reverse: true\n",
+        );
+        assert!(
+            sql.contains("ORDER BY CAST(sum(\"v\") AS DOUBLE) DESC, \"g\" DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "missing deterministic tiebreaker or ROWS frame: {sql}"
+        );
+    }
+
+    #[test]
+    fn computed_stacked_rect_with_z_absent_from_keys_falls_back_safely() {
+        // Constant/non-grouped `z` value (e.g. `z: null` or `order: z` with only `fill` grouped)
+        // must not reference an ungrouped column in `ORDER BY`.
+        let sql = lower_first_mark(
+            "data:\n  t: [{ x: 1, v: 2, g: a }]\nplot:\n  - mark: rectY\n    data: { from: t }\n    x: { bin: x }\n    y: { sum: v }\n    fill: g\n    z: null\n    order: z\n",
+        );
+        assert!(
+            sql.contains("ORDER BY \"g\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected safe fallback to grouped fill column: {sql}"
+        );
     }
 }

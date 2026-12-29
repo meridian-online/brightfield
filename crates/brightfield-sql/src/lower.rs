@@ -1723,12 +1723,17 @@ impl MarkLower for RectLowerer {
             BinAxis::X => BIN_HI_X_COL,
             BinAxis::Y => BIN_HI_Y_COL,
         };
-        // A `fill:` naming a column splits each bin into one row per category.
-        // The bin edges alone would collapse those rows back into one bar, so
-        // the category joins them as a group key, and the stack offsets that
-        // place each segment above the ones beneath it are computed here rather
-        // than at draw time — see [`stack_exprs`].
-        let group = grouping_fill(&mark.options);
+        // A `fill:` or `z:` naming a column splits each bin into one row per
+        // category. The bin edges alone would collapse those rows back into one
+        // bar, so each category joins them as a group key, and the stack
+        // offsets that place each segment above the ones beneath it are
+        // computed here rather than at draw time — see [`stack_exprs`].
+        let fill_col = grouping_fill(&mark.options);
+        let style = MarkStyle::of(mark, ctx.params);
+        let z_name = match &style.series {
+            brightfield_spec::layout::Series::Column(col) => Some(col.as_str()),
+            _ => None,
+        };
         let edge = |offset| bin_edge(&binned_value, BIN_LO_EXTENT_COL, BIN_STEP_COL, offset, kind);
         let low_edge = edge(0.0);
         let mut group_by = vec![
@@ -1740,33 +1745,70 @@ impl MarkLower for RectLowerer {
         // GROUP BY output order is unspecified in DuckDB and the renderer draws
         // in row order.
         let mut keys = vec![(binned_value.clone(), SortDir::Asc)];
+        let fill_q = fill_col.map(quoted_name);
+        let z_q = z_name.map(quoted_name);
+        let mut group_cols: Vec<String> = Vec::new();
+        let mut group_lookup: Vec<(String, String)> =
+            vec![(operand.name().to_string(), low_edge.clone())];
+        if let (Some(fill), Some(fq)) = (fill_col, fill_q.as_deref()) {
+            if !group_cols.iter().any(|c| c == fq) && fq != binned_value {
+                group_cols.push(fq.to_string());
+                group_lookup.push((fill.to_string(), fq.to_string()));
+            }
+        }
+        if let (Some(z), Some(zq)) = (z_name, z_q.as_deref()) {
+            if !group_cols.iter().any(|c| c == zq) && zq != binned_value {
+                group_cols.push(zq.to_string());
+                group_lookup.push((z.to_string(), zq.to_string()));
+            }
+        }
         // Each panel of a split plot has its own bars, so its columns are group
         // keys too, and a stack starts again in each panel.
-        let fill_q = group.map(quoted_name);
-        let held: Vec<&str> = [Some(binned_value.as_str()), fill_q.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut held: Vec<&str> = vec![binned_value.as_str()];
+        for col in &group_cols {
+            held.push(col.as_str());
+        }
         for facet in ctx.facet_keys(&held) {
             group_by.push(facet.clone());
             keys.push((facet, SortDir::Asc));
         }
-        let style = MarkStyle::of(mark, ctx.params);
+        for facet in ctx.facets.columns() {
+            let fq = quoted_name(facet);
+            if !group_lookup.iter().any(|(name, _)| name == facet) {
+                group_lookup.push((facet.to_string(), fq));
+            }
+        }
         let mark_normalizes = matches!(style.offset, Some(MarkStackOffset::Normalize))
             || (style.offset.is_none() && ctx.stack_offset == StackOffset::Normalize);
-        if let (Some(fill), Some(fill_q)) = (group, fill_q) {
-            group_by.push(fill_q.clone());
+        if !group_cols.is_empty() {
+            for col in &group_cols {
+                group_by.push(col.clone());
+            }
             let mut partition = low_edge;
             for facet in ctx.facet_keys(&[&binned_value]) {
                 partition.push_str(", ");
                 partition.push_str(&facet);
             }
+            let z_col = match &style.series {
+                brightfield_spec::layout::Series::Column(col) => group_lookup
+                    .iter()
+                    .find(|(name, _)| name == col)
+                    .map(|(_, expr)| expr.as_str()),
+                brightfield_spec::layout::Series::ByColour => fill_q.as_deref(),
+                brightfield_spec::layout::Series::One => None,
+            };
             let (offset, order_sql) = sql_stack_config(
                 mark,
                 ctx,
-                &quoted_name(fill),
+                &group_cols,
                 "CAST(COUNT(*) AS DOUBLE)",
-                Some(&quoted_name(fill)),
+                z_col,
+                |col| {
+                    group_lookup
+                        .iter()
+                        .find(|(name, _)| name == col)
+                        .map(|(_, expr)| expr.clone())
+                },
             );
             aggregates.extend(stack_exprs(&Stack {
                 partition: &partition,
@@ -1776,7 +1818,9 @@ impl MarkLower for RectLowerer {
                 axis,
                 offset,
             }));
-            keys.push((fill_q, SortDir::Asc));
+            for col in &group_cols {
+                keys.push((col.clone(), SortDir::Asc));
+            }
         } else if mark_normalizes {
             // An ungrouped binned count rect (such as a grey ghost layer behind
             // a grouped stacked foreground) shares the plot's value axis with
@@ -1909,7 +1953,9 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
     } else {
         String::new()
     };
-    let running = format!("SUM({measure}) OVER (PARTITION BY {partition}{side} ORDER BY {order})");
+    let running = format!(
+        "SUM({measure}) OVER (PARTITION BY {partition}{side} ORDER BY {order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+    );
     let whole = |of: &str| format!("SUM({of}) OVER (PARTITION BY {partition})");
     let measured = |expr: String| match offset {
         StackOffset::None => format!("({expr})"),
@@ -1938,9 +1984,10 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
 pub(crate) fn sql_stack_config(
     mark: &Mark,
     ctx: &LowerCtx<'_>,
-    default_order: &str,
+    default_order: &[String],
     measure: &str,
     z_col: Option<&str>,
+    grouped_col: impl Fn(&str) -> Option<String>,
 ) -> (StackOffset, String) {
     let style = MarkStyle::of(mark, ctx.params);
     if matches!(
@@ -1950,7 +1997,7 @@ pub(crate) fn sql_stack_config(
         style.order,
         Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut)
     ) {
-        return (StackOffset::None, default_order.to_string());
+        return (StackOffset::None, default_order.join(", "));
     }
     let offset = match style.offset {
         Some(MarkStackOffset::Normalize) => StackOffset::Normalize,
@@ -1958,14 +2005,27 @@ pub(crate) fn sql_stack_config(
         _ => ctx.stack_offset,
     };
     let dir = if style.reverse { " DESC" } else { "" };
-    let order_key = match &style.order {
-        Some(StackOrder::Z) => z_col.unwrap_or(default_order).to_string(),
-        Some(StackOrder::Value) => measure.to_string(),
-        Some(StackOrder::Column(col)) => quoted_name(col),
-        Some(StackOrder::None) | None => default_order.to_string(),
+    let primary = match &style.order {
+        Some(StackOrder::Z) => z_col.map(str::to_string),
+        Some(StackOrder::Value) => Some(measure.to_string()),
+        Some(StackOrder::Column(col)) => grouped_col(col),
+        Some(StackOrder::None) | None => None,
         _ => unreachable!("handled above"),
     };
-    (offset, format!("{order_key}{dir}"))
+    let mut terms: Vec<String> = Vec::new();
+    if let Some(key) = primary {
+        terms.push(format!("{key}{dir}"));
+        for d in default_order {
+            if d != &key {
+                terms.push(format!("{d}{dir}"));
+            }
+        }
+    } else {
+        for d in default_order {
+            terms.push(format!("{d}{dir}"));
+        }
+    }
+    (offset, terms.join(", "))
 }
 
 /// What [`stack_exprs`] stacks.
@@ -5083,9 +5143,98 @@ mod tests {
         .spec;
         let emitted = crate::emit::emit_query(&spec, 0, None, None).expect("emits sql");
         assert!(
-            emitted.sql.contains("ORDER BY \"version\" DESC"),
-            "expected descending z stack order in SQL: {}",
+            emitted.sql.contains(
+                "ORDER BY \"version\" DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+            ),
+            "expected descending z stack order with ROWS frame in SQL: {}",
             emitted.sql
+        );
+    }
+
+    #[test]
+    fn rect_lowerer_groups_by_z_and_guards_rows_frame_and_ungrouped_order() {
+        // 1. `z` alone with constant `fill` groups and stacks by `z`.
+        let spec_z_only = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, version: v1 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             z: version\n    fill: steelblue\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_z_only = crate::emit::emit_query(&spec_z_only, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_z_only
+                .contains("ORDER BY \"version\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected grouping/stacking by z when fill is constant: {sql_z_only}"
+        );
+        assert!(
+            sql_z_only.contains("GROUP BY") && sql_z_only.contains("\"version\""),
+            "expected version in GROUP BY: {sql_z_only}"
+        );
+
+        // 2. Distinct `fill` and `z` with `order: z` orders by `z`, breaking ties with `fill`.
+        let spec_both = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a, version: v1 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    z: version\n    order: z\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_both = crate::emit::emit_query(&spec_both, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_both.contains("ORDER BY \"version\", \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected order: z to order by version then species: {sql_both}"
+        );
+
+        // 3. `order: value` appends tiebreaker and ROWS frame so tied counts never overlap.
+        let spec_value = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    order: value\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_value = crate::emit::emit_query(&spec_value, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_value.contains(
+                "ORDER BY CAST(COUNT(*) AS DOUBLE), \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+            ),
+            "expected value order with tiebreaker and ROWS frame: {sql_value}"
+        );
+
+        // 4. `order: ungrouped` must not emit an ungrouped column reference.
+        let spec_ungrouped = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a, extra: 7 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    order: extra\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_ungrouped = crate::emit::emit_query(&spec_ungrouped, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            !sql_ungrouped.contains("\"extra\""),
+            "ungrouped order column must not appear in SQL: {sql_ungrouped}"
+        );
+        assert!(
+            sql_ungrouped
+                .contains("ORDER BY \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected fallback to species: {sql_ungrouped}"
         );
     }
 }

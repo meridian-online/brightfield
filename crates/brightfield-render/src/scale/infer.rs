@@ -259,6 +259,9 @@ pub fn infer_scales_in(
         if *channel == Channel::R {
             continue;
         }
+        if normalized_stack_value(channel_map, *channel) {
+            continue;
+        }
         let col_idx = match batch.schema().index_of(col_name) {
             Ok(idx) => idx,
             Err(_) => continue,
@@ -455,6 +458,9 @@ pub fn infer_scales_multi_in(
         // Collect per-batch scales for this channel and union them.
         let mut scales_for_channel: Vec<Scale> = Vec::new();
         for (batch, cm) in entries {
+            if normalized_stack_value(cm, *channel) {
+                continue;
+            }
             if let Some(col_name) = cm.get(*channel) {
                 let col_idx = match batch.schema().index_of(col_name) {
                     Ok(idx) => idx,
@@ -607,6 +613,19 @@ fn widen_by_mapped_geometry(
             merge_linear_scale(set, Channel::Y, lat0, lat1, y_range);
         }
     }
+}
+
+/// Whether `channel` is the value axis of a stacked bar or area with
+/// `offset: normalize`, whose drawn extent is `[0, 1]` rather than its raw
+/// column range.
+fn normalized_stack_value(cm: &ChannelMap, channel: Channel) -> bool {
+    matches!(
+        cm.style().offset,
+        Some(brightfield_spec::layout::MarkStackOffset::Normalize)
+    ) && cm
+        .bar_stack()
+        .or(cm.area_stack())
+        .is_some_and(|stack| stack.value == channel)
 }
 
 /// Widen a bar's or a split area's value axis to the ends of its stacks. The column pass above

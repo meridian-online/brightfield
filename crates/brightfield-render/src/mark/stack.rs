@@ -32,11 +32,22 @@ impl OrderKey<'_> {
     }
 }
 
+/// Exact bucket key within a panel so distinct stack buckets cannot collide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum StackBucketKey {
+    /// Single value position (used by `area*` and binned `rect*`).
+    Pos(u64),
+    /// Interval pair `(lo, hi)` (used by unbinned `rect*`).
+    Span(u64, u64),
+    /// Category band index assigned in first-appearance order (used by `bar*`).
+    Band(u64),
+}
+
 /// One row entering a stack computation.
 pub(super) struct StackItem<'a> {
     pub(super) row: usize,
     pub(super) panel: usize,
-    pub(super) stack_id: u64,
+    pub(super) bucket: StackBucketKey,
     pub(super) pos: f64,
     pub(super) series: Option<&'a str>,
     pub(super) order_key: Option<OrderKey<'a>>,
@@ -148,15 +159,15 @@ pub(super) fn compute_stacks(
     for panel_items in by_panel.into_values() {
         let series_rank = build_series_rank(&panel_items, order);
 
-        // Group by stack bucket and sort buckets by `pos` (needed for wiggle).
-        let mut buckets: HashMap<u64, (f64, Vec<StackItem<'_>>)> = HashMap::new();
+        // Group by exact bucket key and sort buckets by `pos` (needed for wiggle).
+        let mut buckets: HashMap<StackBucketKey, (f64, Vec<StackItem<'_>>)> = HashMap::new();
         for item in panel_items {
             let entry = buckets
-                .entry(item.stack_id)
+                .entry(item.bucket)
                 .or_insert_with(|| (item.pos, Vec::new()));
             entry.1.push(item);
         }
-        let mut sorted_buckets: Vec<(u64, f64, Vec<StackItem<'_>>)> = buckets
+        let mut sorted_buckets: Vec<(StackBucketKey, f64, Vec<StackItem<'_>>)> = buckets
             .into_iter()
             .map(|(id, (pos, rows))| (id, pos, rows))
             .collect();
@@ -273,6 +284,14 @@ fn build_series_rank<'a>(
     order: Option<&StackOrder>,
 ) -> Option<HashMap<Option<&'a str>, usize>> {
     match order {
+        None if items.iter().any(|item| item.series.is_some()) => {
+            let mut rank: HashMap<Option<&'a str>, usize> = HashMap::new();
+            for item in items {
+                let next = rank.len();
+                rank.entry(item.series).or_insert(next);
+            }
+            Some(rank)
+        }
         Some(StackOrder::Sum) => {
             let mut totals: HashMap<Option<&'a str>, f64> = HashMap::new();
             for item in items {
@@ -341,7 +360,12 @@ fn sort_bucket<'a>(
     series_rank: &Option<HashMap<Option<&'a str>, usize>>,
 ) {
     match order {
-        None | Some(StackOrder::None) => {}
+        Some(StackOrder::None) => {}
+        None | Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut) => {
+            if let Some(rank) = series_rank {
+                bucket.sort_by_key(|item| rank.get(&item.series).copied().unwrap_or(usize::MAX));
+            }
+        }
         Some(StackOrder::Z) => {
             bucket.sort_by(|a, b| match (a.series, b.series) {
                 (Some(sa), Some(sb)) => sa.cmp(sb),
@@ -360,11 +384,6 @@ fn sort_bucket<'a>(
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             });
-        }
-        Some(StackOrder::Sum | StackOrder::Appearance | StackOrder::InsideOut) => {
-            if let Some(rank) = series_rank {
-                bucket.sort_by_key(|item| rank.get(&item.series).copied().unwrap_or(usize::MAX));
-            }
         }
     }
 }
@@ -428,11 +447,10 @@ pub(super) fn recompute_binned_stack(
             let pos = bins[row].filter(|v| v.is_finite())?;
             let value = measures[row].filter(|v| v.is_finite())?;
             let panel = panels.as_ref().map_or(0, |p| p[row]);
-            let stack_id = combine_panel_key(panel, value_key(pos));
             Some(StackItem {
                 row,
                 panel,
-                stack_id,
+                bucket: StackBucketKey::Pos(value_key(pos)),
                 pos,
                 series: groups[row].as_deref(),
                 order_key: order_keys.as_ref().and_then(|k| k.get(row)),
@@ -451,12 +469,6 @@ pub(super) fn recompute_binned_stack(
     let lo = spans.iter().map(|s| s.map(|sp| sp.from)).collect();
     let hi = spans.iter().map(|s| s.map(|sp| sp.to)).collect();
     Some((lo, hi))
-}
-
-/// Mix a panel index with a numeric key hash so buckets in different panels
-/// cannot collide.
-fn combine_panel_key(panel: usize, key: u64) -> u64 {
-    key ^ (panel as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 /// Resolve a `SortSpec`'s per-row sort keys for `area*` and `line*` marks.
@@ -662,4 +674,48 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use brightfield_spec::layout::MarkStackOffset;
+
+    use super::{compute_stacks, StackBucketKey, StackItem};
+
+    #[test]
+    fn exact_bucket_keys_do_not_collide_under_xor_rotate_collision() {
+        // Construct two distinct (lo, hi) bit patterns whose `lo ^ hi.rotate_left(17)`
+        // are equal: `(0, 0)` and `(1 << 17, 1)`.
+        let lo1 = f64::from_bits(0);
+        let hi1 = f64::from_bits(0);
+        let lo2 = f64::from_bits(1_u64 << 17);
+        let hi2 = f64::from_bits(1);
+        assert_eq!(
+            lo1.to_bits() ^ hi1.to_bits().rotate_left(17),
+            lo2.to_bits() ^ hi2.to_bits().rotate_left(17)
+        );
+        let items = vec![
+            StackItem {
+                row: 0,
+                panel: 0,
+                bucket: StackBucketKey::Span(lo1.to_bits(), hi1.to_bits()),
+                pos: lo1,
+                series: Some("a"),
+                order_key: None,
+                value: 3.0,
+            },
+            StackItem {
+                row: 1,
+                panel: 0,
+                bucket: StackBucketKey::Span(lo2.to_bits(), hi2.to_bits()),
+                pos: lo2,
+                series: Some("b"),
+                order_key: None,
+                value: 5.0,
+            },
+        ];
+        let spans = compute_stacks(2, items, None, false, MarkStackOffset::None);
+        assert_eq!(spans[0].map(|s| (s.from, s.to)), Some((0.0, 3.0)));
+        assert_eq!(spans[1].map(|s| (s.from, s.to)), Some((0.0, 5.0)));
+    }
 }

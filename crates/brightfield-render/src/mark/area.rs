@@ -12,7 +12,9 @@ use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 
 use super::outline::{is_filled, Outline};
 use super::series::{curve_of, series_column, split_into_series};
-use super::stack::{compute_stacks, offset_is_active, OrderKeys, RowSortKeys, StackItem};
+use super::stack::{
+    compute_stacks, offset_is_active, OrderKeys, RowSortKeys, StackBucketKey, StackItem,
+};
 use super::{
     column_as_f64, column_as_labels, scale_alpha, value_key, FillColour, HighlightState,
     MarkRenderer,
@@ -109,11 +111,10 @@ fn area_spans(
             let pos = along[row].filter(|v| v.is_finite())?;
             let value = values[row].filter(|v| v.is_finite())?;
             let panel = panels.as_ref().map_or(0, |p| p[row]);
-            let stack_id = value_key(pos) ^ (panel as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
             Some(StackItem {
                 row,
                 panel,
-                stack_id,
+                bucket: StackBucketKey::Pos(value_key(pos)),
                 pos,
                 series: series_labels
                     .as_ref()
@@ -445,8 +446,12 @@ impl MarkRenderer for AreaRenderer {
     }
 
     fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
+        let any_end = [Channel::X1, Channel::X2, Channel::Y1, Channel::Y2]
+            .iter()
+            .any(|ch| has_channel(channel_map, *ch));
         match self.axis {
-            AreaAxis::Both => None,
+            AreaAxis::Both if any_end => None,
+            AreaAxis::Both => Some(Channel::Y),
             AreaAxis::Y
                 if has_channel(channel_map, Channel::Y1)
                     && has_channel(channel_map, Channel::Y2) =>
@@ -748,5 +753,122 @@ mod tests {
         let s_scales = infer_scales(&stacked, &scm, (40.0, 400.0), (300.0, 20.0));
         let shapes = super::area_shapes(AreaAxis::Y, &stacked, &scm, &s_scales).expect("shapes");
         assert_eq!(shapes.len(), 2);
+    }
+
+    #[test]
+    fn default_area_stack_preserves_first_appearance_order_when_rows_interleave() {
+        use arrow::array::{ArrayRef, StringArray};
+        use brightfield_spec::layout::{MarkStyle, StackOrder};
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![0.0, 0.0, 1.0, 1.0])) as ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0]))),
+            ("s", Arc::new(StringArray::from(vec!["A", "B", "B", "A"]))),
+        ])
+        .expect("batch");
+        let along = [Some(0.0), Some(0.0), Some(1.0), Some(1.0)];
+        let vals = [Some(1.0), Some(2.0), Some(3.0), Some(4.0)];
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        cm.insert(Channel::Fill, "s".into());
+
+        // Default `order: None` keeps first-appearance series order (A below B at x=1).
+        let spans = super::area_spans(&batch, &cm, &along, &vals);
+        assert_eq!(
+            spans,
+            [
+                Some((0.0, 1.0)),
+                Some((1.0, 3.0)),
+                Some((4.0, 7.0)),
+                Some((0.0, 4.0)),
+            ]
+        );
+
+        // Explicit `order: none` keeps raw batch order (B below A at x=1).
+        cm.set_style(MarkStyle {
+            order: Some(StackOrder::None),
+            ..MarkStyle::default()
+        });
+        let raw_spans = super::area_spans(&batch, &cm, &along, &vals);
+        assert_eq!(
+            raw_spans,
+            [
+                Some((0.0, 1.0)),
+                Some((1.0, 3.0)),
+                Some((0.0, 3.0)),
+                Some((3.0, 7.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn bare_area_without_end_channels_wires_stack_extent_and_zero_baseline() {
+        use arrow::array::{ArrayRef, StringArray};
+        use brightfield_spec::ast::Component;
+        use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_spec::vocab::MarkKind;
+
+        assert_eq!(MarkKind::Area.summary_axes(), &[("y", "x")]);
+
+        let spec = parse_spec(
+            "data:\n  t: [{ x: 1, y: 2, s: a }]\nplot:\n  - { mark: area, data: { from: t }, x: x, y: y, fill: s }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("plot");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("mark");
+        };
+        let cm = ChannelMap::from_mark_in(mark, Some(plot));
+        assert!(cm.area_stack().is_some());
+        assert_eq!(
+            AreaRenderer {
+                axis: AreaAxis::Both
+            }
+            .zero_baseline_channel_for_map(&cm),
+            Some(Channel::Y)
+        );
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.0, 1.0, 2.0, 2.0])) as ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![2.0, 6.0, 4.0, 4.0]))),
+            ("s", Arc::new(StringArray::from(vec!["a", "b", "a", "b"]))),
+        ])
+        .expect("batch");
+        assert_eq!(super::stacked_area_extent(&batch, &cm), Some((0.0, 8.0)));
+        let scales = infer_scales(&batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        assert_eq!(scales.get(Channel::Y).unwrap().domain_max(), Some(8.0));
+
+        // Under `offset: normalize`, raw `[2, 6]` must contract to `[0, 1]`.
+        let norm_spec = parse_spec(
+            "data:\n  t: [{ x: 1, y: 2, s: a }]\nplot:\n  - { mark: area, data: { from: t }, x: x, y: y, fill: s, offset: normalize }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(Component::Plot(norm_plot)) = &norm_spec.root else {
+            panic!("plot");
+        };
+        let Component::Mark(norm_mark) = &norm_plot.items[0] else {
+            panic!("mark");
+        };
+        let norm_cm = ChannelMap::from_mark_in(norm_mark, Some(norm_plot));
+        assert_eq!(
+            super::stacked_area_extent(&batch, &norm_cm),
+            Some((0.0, 1.0))
+        );
+        let norm_scales = infer_scales(&batch, &norm_cm, (40.0, 400.0), (300.0, 20.0));
+        assert_eq!(norm_scales.get(Channel::Y).unwrap().domain_min(), Some(0.0));
+        assert_eq!(norm_scales.get(Channel::Y).unwrap().domain_max(), Some(1.0));
     }
 }

@@ -16,7 +16,7 @@ use crate::text::{measure_width, TextAnchor};
 
 use super::area::{area_shapes, AreaAxis};
 use super::arrow_mark::arrow_shapes;
-use super::bar::{bar_spans_for_mark, snap_bar_values};
+use super::bar::bar_spans_or_interval;
 use super::cell::{cell_rects, CellAxis};
 use super::delaunay::{net_shapes, DelaunayKind};
 use super::dot::{dot_position, DotRadius};
@@ -347,8 +347,15 @@ fn bars(
     let half = band_scale.band_width()? / 2.0;
     let keys = position_keys(batch, map.get(band)?, band_scale)?;
     let value_col = map.get(value)?;
-    let values = snap_bar_values(batch, map, value_col, column_as_f64(batch, value_col)?);
-    let spans = bar_spans_for_mark(batch, map, &keys, &values, map.bar_stack().is_some());
+    let values = column_as_f64(batch, value_col)?;
+    let spans = bar_spans_or_interval(
+        batch,
+        map,
+        &keys,
+        value_col,
+        &values,
+        map.bar_stack().is_some(),
+    );
     let insets = mark_side_insets(map);
     let radii = rect_radii(map);
     Some(

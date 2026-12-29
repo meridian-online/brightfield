@@ -319,7 +319,9 @@ impl MarkKind {
     #[must_use]
     pub fn summary_axes(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
+            Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::Area | Self::AreaY => {
+                &[("y", "x")]
+            }
             Self::BarX | Self::WaffleX | Self::LineX | Self::AreaX => &[("x", "y")],
             Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
             _ => &[],
