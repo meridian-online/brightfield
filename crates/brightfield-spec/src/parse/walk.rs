@@ -16,8 +16,8 @@ use crate::vocab::{
 
 use super::transforms::{
     banded_aggregate, binned_histogram, consumed_option_shape_is_readable, inline_source_columns,
-    is_drawn_unasked, mark_sort, shadowed_colour, InlineColumns, AGGREGATE_CHANNEL_FIELDS,
-    CHANNEL_TRANSFORM_KEYS, NOT_CHANNEL_FIELDS, RENDERED_CHANNEL_FIELDS,
+    is_drawn_unasked, mark_sort, row_sort_is_readable, shadowed_colour, InlineColumns,
+    AGGREGATE_CHANNEL_FIELDS, CHANNEL_TRANSFORM_KEYS, NOT_CHANNEL_FIELDS, RENDERED_CHANNEL_FIELDS,
 };
 use super::{
     dollar_ident, is_regions_off, maybe_lift, string_to_spec_value, version_matches,
@@ -1159,7 +1159,10 @@ impl Walker {
         };
         if status == ImplStatus::Implemented {
             self.warn_unconsumed_mark_options(&mark, name, parent);
-            if sort.is_none() && parent.contains_key(serde_yaml::Value::String("sort".into())) {
+            if sort.is_none()
+                && !row_sort_is_readable(kind, parent)
+                && parent.contains_key(serde_yaml::Value::String("sort".into()))
+            {
                 self.warnings
                     .push(ParseWarning::UnconsumedSort { mark: name.into() });
             }
@@ -2933,8 +2936,8 @@ plot:
                 .iter()
                 .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { key, .. } if key == "z"))
         };
-        assert!(unread_on("dot", "x"));
-        assert!(!unread_on("dot", "z"));
+        assert!(unread_on("tickX", "x"));
+        assert!(!unread_on("tickX", "z"));
         // A cell coloured by a count keeps no `shop` for a region to read.
         assert!(unread_on("cell, fill: { count: }", "z"));
     }

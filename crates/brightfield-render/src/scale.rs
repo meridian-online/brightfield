@@ -239,6 +239,15 @@ pub enum Scale {
         /// (true unless both `rDomain` and `rRange` were written explicitly).
         anchored_to_data: bool,
     },
+    /// Categorical symbol scale mapping discrete values to dot shapes.
+    Symbol {
+        categories: Vec<String>,
+        range: Vec<brightfield_spec::layout::Symbol>,
+        filled: bool,
+        /// `true` when `categories` were inferred from drawn data rather than
+        /// an explicit `symbolDomain`, mirroring [`Self::Sqrt`].
+        anchored_to_data: bool,
+    },
 }
 
 /// How many sorted values a [`Scale::Quantile`] keeps to be cut again over
@@ -886,7 +895,8 @@ impl Scale {
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
             | Self::Quantile { .. }
-            | Self::Sqrt { .. } => None,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. } => None,
         }
     }
 
@@ -947,6 +957,21 @@ impl Scale {
                     return None;
                 }
                 Some((range_end - range_start).abs() / n)
+            }
+            _ => None,
+        }
+    }
+
+    /// Map a category name to its shape on a [`Scale::Symbol`], cycling
+    /// through `range` when categories outnumber shapes.
+    #[must_use]
+    pub fn map_symbol(&self, category: &str) -> Option<brightfield_spec::layout::Symbol> {
+        match self {
+            Self::Symbol {
+                categories, range, ..
+            } if !range.is_empty() => {
+                let idx = categories.iter().position(|c| c == category)?;
+                Some(range[idx % range.len()])
             }
             _ => None,
         }
@@ -1103,7 +1128,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. } => 0.0,
+            | Self::Quantile { .. }
+            | Self::Symbol { .. } => 0.0,
         }
     }
 
@@ -1122,7 +1148,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. } => 0.0,
+            | Self::Quantile { .. }
+            | Self::Symbol { .. } => 0.0,
         }
     }
 
@@ -1205,7 +1232,8 @@ impl Scale {
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
             | Self::Quantile { .. }
-            | Self::Sqrt { .. }) => other,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. }) => other,
         }
     }
 
@@ -1302,7 +1330,8 @@ impl Scale {
             | Self::Symlog { .. }
             | Self::Band { .. }
             | Self::Time { .. }
-            | Self::Sqrt { .. }) => other,
+            | Self::Sqrt { .. }
+            | Self::Symbol { .. }) => other,
         }
     }
 }
@@ -1343,6 +1372,7 @@ pub struct ScaleSet {
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
+    tile_width: Option<f64>,
     navigated: bool,
     navigated_axes: (bool, bool),
     view_extent_axes: (bool, bool),
@@ -1456,6 +1486,7 @@ impl ScaleSet {
             geo_extent: None,
             shape_frame: None,
             plot_frame: None,
+            tile_width: None,
             navigated: false,
             navigated_axes: (false, false),
             view_extent_axes: (false, false),
@@ -1527,6 +1558,21 @@ impl ScaleSet {
     /// logical pixels ([`Self::plot_frame`]).
     pub fn set_plot_frame(&mut self, frame: (f64, f64, f64, f64)) {
         self.plot_frame = Some(frame);
+    }
+
+    /// The full logical tile width in the same coordinate space as
+    /// [`Self::plot_frame`], set from `ChartLayout::width` when scales are
+    /// inferred from a layout. Used by explicit `axisX` marks so horizontal
+    /// tick-label containment matches `render_x_axis_line` even when the left
+    /// margin is wide.
+    #[must_use]
+    pub fn tile_width(&self) -> Option<f64> {
+        self.tile_width
+    }
+
+    /// Record the full logical tile width ([`Self::tile_width`]).
+    pub fn set_tile_width(&mut self, width: f64) {
+        self.tile_width = Some(width);
     }
 
     /// Record the plot's projection and the geographic extent its projected

@@ -13,7 +13,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{
-    DomainReadings, MarkFacets, PlotAxis, PlotScales, ScaleType, StackOffset,
+    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotScales, ScaleType,
+    StackOffset, StackOrder,
 };
 use brightfield_spec::vocab::MarkKind;
 
@@ -253,6 +254,179 @@ fn is_constant_rule(mark: &Mark, ctx: &LowerCtx<'_>) -> bool {
     })
 }
 
+/// Reserved output column emitted for `ruleX`/`ruleY` (and inline scalar
+/// `dotX`/`dotY`/`textX`/`textY`) marks with inline scalar array data
+/// (`data: [0]`). Must match `brightfield-render::channel`'s `RULE_VALUE_COL`.
+pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
+
+/// Reserved output column emitted when a `text`/`textX`/`textY` mark binds
+/// `text:` to a `$param` reference. Must match `brightfield-render::channel`'s
+/// `TEXT_VALUE_COL`.
+pub(crate) const TEXT_VALUE_COL: &str = "__bf_text";
+
+/// Maximum number of inline rows/scalars accepted on a mark (`source.rs` limit).
+const MAX_INLINE_RULE_ITEMS: usize = 1000;
+
+/// Whether `name` in `params` holds a Mosaic `{ date: '...' }` value.
+fn is_date_param(name: &str, params: &IndexMap<String, ParamNode>) -> bool {
+    matches!(
+        params.get(name),
+        Some(ParamNode::Value(SpecValue::Object(map)))
+            if map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
+    )
+}
+
+/// Projection SQL for a positional `$param` channel, leaving `{ date: ... }`
+/// params typed as `DATE`/`TIMESTAMP` instead of casting them to `DOUBLE`.
+fn param_channel_expr(name: &str, params: &IndexMap<String, ParamNode>) -> String {
+    if is_date_param(name, params) {
+        format!("${name} AS {}", quoted_name(name))
+    } else {
+        format!("CAST(${name} AS DOUBLE) AS {}", quoted_name(name))
+    }
+}
+
+/// Whether `item` in a rule's `data: [...]` list is a scalar value (including
+/// a `{ date: '...' }` object or `$param` ref) rather than a row object/array.
+fn is_rule_scalar(item: &SpecValue) -> bool {
+    match item {
+        SpecValue::Object(map) => {
+            map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
+        }
+        SpecValue::Array(_) => false,
+        _ => true,
+    }
+}
+
+/// Lower a `ruleX`/`ruleY`, inline-scalar `dotX`/`dotY`/`textX`/`textY`, or
+/// dataless `text`/`textX`/`textY`/`dot`/`dotX`/`dotY`/`circle` mark without a
+/// table source. Returns `None` for any other mark or data shape.
+fn lower_mark_without_table(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+) -> Option<Result<QueryPlan, EmitError>> {
+    match &mark.data {
+        Some(MarkData::Inline(items))
+            if matches!(
+                mark.kind,
+                MarkKind::RuleX
+                    | MarkKind::RuleY
+                    | MarkKind::DotX
+                    | MarkKind::DotY
+                    | MarkKind::TextX
+                    | MarkKind::TextY
+            ) && !items.is_empty()
+                && items.iter().all(is_rule_scalar) =>
+        {
+            if items.len() > MAX_INLINE_RULE_ITEMS {
+                return Some(Err(EmitError::InlineRowLimit { count: items.len() }));
+            }
+            let rows = items
+                .iter()
+                .map(|v| vec![crate::emit::param_literal(v)])
+                .collect();
+            let base = QueryPlan::InlineRows {
+                columns: vec![RULE_VALUE_COL.to_string()],
+                rows,
+            };
+            Some(Ok(project_param_channels(mark, base, ctx.params)))
+        }
+        None if matches!(mark.kind, MarkKind::RuleX | MarkKind::RuleY) => {
+            let pos_key = match mark.kind {
+                MarkKind::RuleX => "x",
+                _ => "y",
+            };
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
+            if columns.is_empty() {
+                if matches!(
+                    mark.options.get(pos_key),
+                    Some(ValueOrParamRef::Value(
+                        SpecValue::Integer(_) | SpecValue::Float(_)
+                    ))
+                ) {
+                    columns.push("1 AS __bf_rule".to_string());
+                } else {
+                    return None;
+                }
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
+        None if matches!(
+            mark.kind,
+            MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+        ) =>
+        {
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
+            if let Some(ValueOrParamRef::Param(pr)) = mark.options.get("text") {
+                columns.push(format!(
+                    "CAST(${} AS VARCHAR) AS {}",
+                    pr.0,
+                    quoted_name(TEXT_VALUE_COL)
+                ));
+            }
+            if columns.is_empty() {
+                columns.push("1 AS __bf_text_row".to_string());
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
+        None if matches!(
+            mark.kind,
+            MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle
+        ) =>
+        {
+            let has_column_pos = ["x", "y"].iter().any(|k| {
+                matches!(
+                    mark.options.get(*k),
+                    Some(ValueOrParamRef::Value(SpecValue::String(_)))
+                )
+            });
+            if has_column_pos {
+                return None;
+            }
+            let has_constant_or_anchor = mark.options.contains_key("frameAnchor")
+                || ["x", "y"].iter().any(|k| {
+                    matches!(
+                        mark.options.get(*k),
+                        Some(
+                            ValueOrParamRef::Param(_)
+                                | ValueOrParamRef::Value(
+                                    SpecValue::Integer(_) | SpecValue::Float(_)
+                                )
+                        )
+                    )
+                });
+            if !has_constant_or_anchor {
+                return None;
+            }
+            let mut columns = collect_param_singleton_columns(mark, ctx.params);
+            if columns.is_empty() {
+                columns.push("1 AS __bf_row".to_string());
+            }
+            Some(Ok(QueryPlan::Singleton { columns }))
+        }
+        _ => None,
+    }
+}
+
+/// Collect deduplicated positional `$param` projection columns for a singleton
+/// mark plan.
+fn collect_param_singleton_columns(
+    mark: &Mark,
+    params: &IndexMap<String, ParamNode>,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut columns: Vec<String> = Vec::new();
+    for key in POSITIONAL_CHANNEL_KEYS {
+        if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
+            if !seen.iter().any(|s| s == &pr.0) {
+                seen.push(pr.0.clone());
+                columns.push(param_channel_expr(&pr.0, params));
+            }
+        }
+    }
+    columns
+}
+
 impl MarkLower for SimpleLowerer {
     fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         if is_constant_rule(mark, ctx) {
@@ -260,13 +434,16 @@ impl MarkLower for SimpleLowerer {
                 columns: vec!["1 AS __bf_rule".to_string()],
             });
         }
+        if let Some(plan) = lower_mark_without_table(mark, ctx) {
+            return plan;
+        }
         match &mark.data {
             Some(MarkData::From { source, extras, .. }) => {
                 let base = QueryPlan::Source {
                     table: source.clone(),
                 };
                 let filtered = apply_data_filter(extras, base);
-                Ok(project_param_channels(mark, filtered))
+                Ok(project_param_channels(mark, filtered, ctx.params))
             }
             Some(MarkData::Inline(rows)) => {
                 let (columns, values) =
@@ -283,7 +460,7 @@ impl MarkLower for SimpleLowerer {
                     columns,
                     rows: values,
                 };
-                Ok(project_param_channels(mark, base))
+                Ok(project_param_channels(mark, base, ctx.params))
             }
             None => Err(EmitError::UnsupportedMark {
                 kind: mark.kind.wire_name().to_string(),
@@ -386,7 +563,7 @@ impl MarkLower for GeoLowerer {
         } else if src == canon {
             // Inline VARCHAR GeoJSON, default column — pass through unwrapped,
             // exactly like SimpleLowerer (byte-identical).
-            Ok(project_param_channels(mark, filtered))
+            Ok(project_param_channels(mark, filtered, ctx.params))
         } else {
             // Inline VARCHAR GeoJSON under a custom `geometry:` column — rename it
             // to the canonical `geom` so the renderer finds it (no ST_AsGeoJSON:
@@ -605,23 +782,34 @@ fn mark_filter_projection(mark: &Mark) -> Option<String> {
 /// `{ sql: ... }` `filter:` expression, wrap `base` in a Projection that keeps
 /// `*` and adds each projected column. A no-op when neither is present, leaving
 /// the plain `SELECT *` plan (and every existing test) untouched.
-fn project_param_channels(mark: &Mark, base: QueryPlan) -> QueryPlan {
+fn project_param_channels(
+    mark: &Mark,
+    base: QueryPlan,
+    params: &IndexMap<String, ParamNode>,
+) -> QueryPlan {
     let mut seen: Vec<String> = Vec::new();
     let mut cols: Vec<String> = vec!["*".to_string()];
     for key in POSITIONAL_CHANNEL_KEYS {
         if let Some(ValueOrParamRef::Param(pr)) = mark.options.get(*key) {
             if !seen.iter().any(|s| s == &pr.0) {
                 seen.push(pr.0.clone());
-                // CAST to DOUBLE so a FRACTIONAL param value doesn't type the
-                // column as DECIMAL — the renderer's column_as_f64 reads
-                // Float/Int but not Decimal, so a bare `3.5 AS "k"` would silently
-                // render nothing. DOUBLE covers integer and float params alike.
-                cols.push(format!(
-                    "CAST(${} AS DOUBLE) AS {}",
-                    pr.0,
-                    quoted_name(&pr.0)
-                ));
+                // CAST numeric params to DOUBLE so a fractional value does not
+                // type as DECIMAL (which `column_as_f64` skips); keep
+                // `{ date: ... }` params typed as `DATE`/`TIMESTAMP`.
+                cols.push(param_channel_expr(&pr.0, params));
             }
+        }
+    }
+    if matches!(
+        mark.kind,
+        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+    ) {
+        if let Some(ValueOrParamRef::Param(pr)) = mark.options.get("text") {
+            cols.push(format!(
+                "CAST(${} AS VARCHAR) AS {}",
+                pr.0,
+                quoted_name(TEXT_VALUE_COL)
+            ));
         }
     }
     if let Some(filter_col) = mark_filter_projection(mark) {
@@ -696,10 +884,11 @@ fn opt_f64(options: &IndexMap<String, ValueOrParamRef<SpecValue>>, key: &str) ->
 
 /// Lowerer for regression marks (regressionY, regressionX).
 ///
-/// Emits a one-row AggregateScalar with regr_* aggregates. When `stroke`
-/// names a column, wraps in an Aggregation with that grouping (one row per
-/// category). A colour written out (`stroke: steelblue`) is the ink of one
-/// line. The lowerer rejects polynomial/exponential
+/// Emits a one-row AggregateScalar with regr_* aggregates. When `z` or a
+/// non-constant `stroke` names a column, wraps in an Aggregation with that
+/// grouping (one row per group), ordered deterministically by group keys.
+/// `z: null` suppresses grouping. A colour written out (`stroke: steelblue`)
+/// is the ink of one line. The lowerer rejects polynomial/exponential
 /// regression upfront.
 pub struct RegressionLowerer;
 
@@ -718,8 +907,10 @@ impl MarkLower for RegressionLowerer {
             }
         }
 
-        let source = match &mark.data {
-            Some(MarkData::From { source, .. }) => source.clone(),
+        let (source, data_filter) = match &mark.data {
+            Some(MarkData::From { source, extras, .. }) => {
+                (source.clone(), data_filter_sql(extras))
+            }
             _ => {
                 return Err(EmitError::UnsupportedMark {
                     kind: mark.kind.wire_name().to_string(),
@@ -737,10 +928,14 @@ impl MarkLower for RegressionLowerer {
         let x_q = quoted_name(x_col);
         let y_q = quoted_name(y_col);
 
-        // Filter out NULLs in x or y so DuckDB's regr_* aggregates run cleanly.
+        // Filter out NULLs in x or y (plus any data-level filter) so DuckDB's
+        // regr_* aggregates run cleanly.
+        let extra = data_filter
+            .map(|f| format!(" AND ({f})"))
+            .unwrap_or_default();
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL")),
+            predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL{extra}")),
         };
 
         // Typed aggregate calls (function + arguments as data) — every
@@ -784,22 +979,189 @@ impl MarkLower for RegressionLowerer {
             extent(AggregateFunction::Max, y_col, "y_max"),
         ];
 
-        // Group by the stroke column when there is one. (The Aggregation IR variant
-        // places group_by columns first via render_query, so the group key
-        // appears in the projection without duplicating it here.)
-        if let Some(stroke_col) = opt_string(&mark.options, "stroke")
-            .filter(|stroke| !brightfield_spec::vocab::is_colour_literal(stroke))
-        {
-            return Ok(QueryPlan::Aggregation {
-                input: Box::new(filtered),
-                group_by: vec![quoted_name(stroke_col)],
-                aggregates,
+        // Group by `z` and/or non-constant `stroke`, unless `z: null` explicitly
+        // forces a single fit. Order deterministically by the group keys.
+        let z_is_null = matches!(
+            mark.options.get("z"),
+            Some(ValueOrParamRef::Value(SpecValue::Null))
+        );
+        let mut group_by = Vec::new();
+        if !z_is_null {
+            if let Some(z_col) = opt_string(&mark.options, "z") {
+                group_by.push(quoted_name(z_col));
+            }
+            if let Some(stroke_col) = opt_string(&mark.options, "stroke")
+                .filter(|stroke| !brightfield_spec::vocab::is_colour_literal(stroke))
+            {
+                let q = quoted_name(stroke_col);
+                if !group_by.contains(&q) {
+                    group_by.push(q);
+                }
+            }
+        }
+        if !group_by.is_empty() {
+            let keys = group_by.iter().map(|k| (k.clone(), SortDir::Asc)).collect();
+            return Ok(QueryPlan::Order {
+                input: Box::new(QueryPlan::Aggregation {
+                    input: Box::new(filtered),
+                    group_by,
+                    aggregates,
+                }),
+                keys,
             });
         }
 
         Ok(QueryPlan::AggregateScalar {
             input: Box::new(filtered),
             aggregates,
+        })
+    }
+}
+
+/// Output column holding each error-bar group's mean (matches Mosaic's `ErrorBarMark`).
+pub(crate) const ERRORBAR_AVG_COL: &str = "__avg__";
+
+/// Output column holding each error-bar group's standard error (matches Mosaic's `ErrorBarMark`).
+pub(crate) const ERRORBAR_SE_COL: &str = "__se__";
+
+/// Lowerer for `errorbarX` and `errorbarY`.
+///
+/// Aggregates the value column (`x` for `errorbarX`, `y` for `errorbarY`) per
+/// group into `AVG(val) AS "__avg__"` and
+/// `CAST(STDDEV_SAMP(val) / SQRT(COUNT(val)) AS DOUBLE) AS "__se__"`, matching
+/// Mosaic's `ErrorBarMark` SQL columns. `ci` is intentionally not baked into
+/// SQL so parameter updates re-render intervals without re-querying DuckDB.
+pub struct ErrorbarLowerer;
+
+impl MarkLower for ErrorbarLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        let (value_key, band_key) = match mark.kind {
+            MarkKind::ErrorbarX => ("x", "y"),
+            MarkKind::ErrorbarY => ("y", "x"),
+            _ => return SimpleLowerer.lower(mark, ctx),
+        };
+        let (source, data_filter) = match &mark.data {
+            Some(MarkData::From { source, extras, .. }) => {
+                (source.clone(), data_filter_sql(extras))
+            }
+            _ => {
+                return Err(EmitError::UnsupportedMark {
+                    kind: format!("{} (requires data: {{ from: ... }})", mark.kind.wire_name()),
+                })
+            }
+        };
+        let value_col =
+            opt_string(&mark.options, value_key).ok_or_else(|| EmitError::UnsupportedMark {
+                kind: format!("{} (missing {value_key})", mark.kind.wire_name()),
+            })?;
+        let value_q = quoted_name(value_col);
+        let mut predicates = vec![format!("{value_q} IS NOT NULL")];
+        let mut group_by: Vec<String> = Vec::new();
+        let mut push_group = |col: &str| {
+            let q = quoted_name(col);
+            if !group_by.contains(&q) {
+                group_by.push(q);
+            }
+        };
+        let band_q = opt_string(&mark.options, band_key).map(|col| {
+            let q = quoted_name(col);
+            predicates.push(format!("{q} IS NOT NULL"));
+            push_group(col);
+            q
+        });
+        let z_is_null = matches!(
+            mark.options.get("z"),
+            Some(ValueOrParamRef::Value(SpecValue::Null))
+        );
+        if !z_is_null {
+            for key in ["stroke", "fill"] {
+                if let Some(col) = opt_string(&mark.options, key)
+                    .filter(|s| !brightfield_spec::vocab::is_colour_literal(s))
+                {
+                    push_group(col);
+                }
+            }
+            if let Some(z_col) = opt_string(&mark.options, "z") {
+                push_group(z_col);
+            }
+        }
+        let existing: Vec<&str> = group_by.iter().map(String::as_str).collect();
+        let facets = ctx.facet_keys(&existing);
+        group_by.extend(facets.iter().cloned());
+
+        if let Some(f) = data_filter {
+            predicates.push(format!("({f})"));
+        }
+        let filtered = QueryPlan::Filter {
+            input: Box::new(QueryPlan::Source { table: source }),
+            predicate: Predicate::Expr(predicates.join(" AND ")),
+        };
+
+        let aggregates = vec![
+            AggregateExpr::Call(AggregateCall {
+                func: AggregateFunction::Avg,
+                args: vec![value_q.clone()],
+                filter: None,
+                cast: Some("DOUBLE".to_string()),
+                alias: Some(quoted_name(ERRORBAR_AVG_COL)),
+            }),
+            AggregateExpr::Raw(format!(
+                "CAST(STDDEV_SAMP({value_q}) / SQRT(COUNT({value_q})) AS DOUBLE) AS {}",
+                quoted_name(ERRORBAR_SE_COL)
+            )),
+        ];
+
+        if group_by.is_empty() {
+            return Ok(QueryPlan::AggregateScalar {
+                input: Box::new(filtered),
+                aggregates,
+            });
+        }
+
+        let avg_q = quoted_name(ERRORBAR_AVG_COL);
+        let sort = opt_sort(&mark.options);
+        let aggregated = QueryPlan::Aggregation {
+            input: Box::new(filtered),
+            group_by: group_by.clone(),
+            aggregates,
+        };
+        if let (Some(sort), Some(band)) = (sort, band_q.as_deref()) {
+            let extra_groups: Vec<String> = group_by
+                .iter()
+                .filter(|k| k.as_str() != band)
+                .cloned()
+                .collect();
+            if !facets.is_empty() || (sort.1.is_some() && !extra_groups.is_empty()) {
+                return Ok(apply_split_sort(
+                    aggregated,
+                    &avg_q,
+                    Some(band),
+                    sort,
+                    &extra_groups,
+                ));
+            }
+            let dir = if sort.0 { SortDir::Desc } else { SortDir::Asc };
+            let mut keys = vec![(avg_q, dir), (band.to_string(), SortDir::Asc)];
+            for key in extra_groups {
+                keys.push((key, SortDir::Asc));
+            }
+            let ordered = QueryPlan::Order {
+                input: Box::new(aggregated),
+                keys,
+            };
+            return Ok(match sort.1 {
+                Some(n) => QueryPlan::Limit {
+                    input: Box::new(ordered),
+                    limit: usize::try_from(n).unwrap_or(usize::MAX),
+                    offset: None,
+                },
+                None => ordered,
+            });
+        }
+
+        Ok(QueryPlan::Order {
+            input: Box::new(aggregated),
+            keys: group_by.into_iter().map(|k| (k, SortDir::Asc)).collect(),
         })
     }
 }
@@ -1625,12 +1987,17 @@ impl MarkLower for RectLowerer {
             BinAxis::X => BIN_HI_X_COL,
             BinAxis::Y => BIN_HI_Y_COL,
         };
-        // A `fill:` naming a column splits each bin into one row per category.
-        // The bin edges alone would collapse those rows back into one bar, so
-        // the category joins them as a group key, and the stack offsets that
-        // place each segment above the ones beneath it are computed here rather
-        // than at draw time — see [`stack_exprs`].
-        let group = grouping_fill(&mark.options);
+        // A `fill:` or `z:` naming a column splits each bin into one row per
+        // category. The bin edges alone would collapse those rows back into one
+        // bar, so each category joins them as a group key, and the stack
+        // offsets that place each segment above the ones beneath it are
+        // computed here rather than at draw time — see [`stack_exprs`].
+        let fill_col = grouping_fill(&mark.options);
+        let style = MarkStyle::of(mark, ctx.params);
+        let z_name = match &style.series {
+            brightfield_spec::layout::Series::Column(col) => Some(col.as_str()),
+            _ => None,
+        };
         let edge = |offset| bin_edge(&binned_value, BIN_LO_EXTENT_COL, BIN_STEP_COL, offset, kind);
         let low_edge = edge(0.0);
         let mut group_by = vec![
@@ -1642,34 +2009,83 @@ impl MarkLower for RectLowerer {
         // GROUP BY output order is unspecified in DuckDB and the renderer draws
         // in row order.
         let mut keys = vec![(binned_value.clone(), SortDir::Asc)];
+        let fill_q = fill_col.map(quoted_name);
+        let z_q = z_name.map(quoted_name);
+        let mut group_cols: Vec<String> = Vec::new();
+        let mut group_lookup: Vec<(String, String)> =
+            vec![(operand.name().to_string(), low_edge.clone())];
+        if let (Some(fill), Some(fq)) = (fill_col, fill_q.as_deref()) {
+            if !group_cols.iter().any(|c| c == fq) && fq != binned_value {
+                group_cols.push(fq.to_string());
+                group_lookup.push((fill.to_string(), fq.to_string()));
+            }
+        }
+        if let (Some(z), Some(zq)) = (z_name, z_q.as_deref()) {
+            if !group_cols.iter().any(|c| c == zq) && zq != binned_value {
+                group_cols.push(zq.to_string());
+                group_lookup.push((z.to_string(), zq.to_string()));
+            }
+        }
         // Each panel of a split plot has its own bars, so its columns are group
         // keys too, and a stack starts again in each panel.
-        let fill_q = group.map(quoted_name);
-        let held: Vec<&str> = [Some(binned_value.as_str()), fill_q.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut held: Vec<&str> = vec![binned_value.as_str()];
+        for col in &group_cols {
+            held.push(col.as_str());
+        }
         for facet in ctx.facet_keys(&held) {
             group_by.push(facet.clone());
             keys.push((facet, SortDir::Asc));
         }
-        if let (Some(fill), Some(fill_q)) = (group, fill_q) {
-            group_by.push(fill_q.clone());
+        for facet in ctx.facets.columns() {
+            let fq = quoted_name(facet);
+            if !group_lookup.iter().any(|(name, _)| name == facet) {
+                group_lookup.push((facet.to_string(), fq));
+            }
+        }
+        let mark_normalizes = matches!(style.offset, Some(MarkStackOffset::Normalize))
+            || (style.offset.is_none() && ctx.stack_offset == StackOffset::Normalize);
+        if !group_cols.is_empty() {
+            for col in &group_cols {
+                group_by.push(col.clone());
+            }
             let mut partition = low_edge;
             for facet in ctx.facet_keys(&[&binned_value]) {
                 partition.push_str(", ");
                 partition.push_str(&facet);
             }
+            let z_col = match &style.series {
+                brightfield_spec::layout::Series::Column(col) => group_lookup
+                    .iter()
+                    .find(|(name, _)| name == col)
+                    .map(|(_, expr)| expr.as_str()),
+                brightfield_spec::layout::Series::ByColour => fill_q.as_deref(),
+                brightfield_spec::layout::Series::One => None,
+            };
+            let (offset, order_sql) = sql_stack_config(
+                mark,
+                ctx,
+                &group_cols,
+                "CAST(COUNT(*) AS DOUBLE)",
+                z_col,
+                |col| {
+                    group_lookup
+                        .iter()
+                        .find(|(name, _)| name == col)
+                        .map(|(_, expr)| expr.clone())
+                },
+            );
             aggregates.extend(stack_exprs(&Stack {
                 partition: &partition,
-                order: &quoted_name(fill),
+                order: &order_sql,
                 measure: "CAST(COUNT(*) AS DOUBLE)",
                 signed: false,
                 axis,
-                offset: ctx.stack_offset,
+                offset,
             }));
-            keys.push((fill_q, SortDir::Asc));
-        } else if ctx.stack_offset == StackOffset::Normalize {
+            for col in &group_cols {
+                keys.push((col.clone(), SortDir::Asc));
+            }
+        } else if mark_normalizes {
             // An ungrouped binned count rect (such as a grey ghost layer behind
             // a grouped stacked foreground) shares the plot's value axis with
             // its grouped sibling. Under `stackOffset: normalize` every
@@ -1682,6 +2098,17 @@ impl MarkLower for RectLowerer {
             )));
             aggregates.push(AggregateExpr::Raw(format!(
                 "CAST(1.0 AS DOUBLE) AS {hi_col}"
+            )));
+        } else if fill_col.is_some() || z_name.is_some() {
+            // The only splitting column (`fill:` or `z:`) is the binned column
+            // itself, so each bin holds one segment from 0 to its count; emit
+            // the stack columns `ChannelMap::bind_stacked_value_axis` binds.
+            let (lo_col, hi_col) = axis.stack_columns();
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(0.0 AS DOUBLE) AS {lo_col}"
+            )));
+            aggregates.push(AggregateExpr::Raw(format!(
+                "CAST(COUNT(*) AS DOUBLE) AS {hi_col}"
             )));
         }
         Ok(QueryPlan::Order {
@@ -1801,7 +2228,9 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
     } else {
         String::new()
     };
-    let running = format!("SUM({measure}) OVER (PARTITION BY {partition}{side} ORDER BY {order})");
+    let running = format!(
+        "SUM({measure}) OVER (PARTITION BY {partition}{side} ORDER BY {order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+    );
     let whole = |of: &str| format!("SUM({of}) OVER (PARTITION BY {partition})");
     let measured = |expr: String| match offset {
         StackOffset::None => format!("({expr})"),
@@ -1820,6 +2249,67 @@ pub(crate) fn stack_exprs(stack: &Stack<'_>) -> Vec<AggregateExpr> {
         )),
         AggregateExpr::Raw(format!("{} AS {hi_col}", measured(running.clone()))),
     ]
+}
+
+/// Resolve the SQL-computable stack offset and `ORDER BY` clause for a binned
+/// rect. Modes requiring cross-bin or nested-window passes (`center`, `wiggle`,
+/// `sum`, `appearance`, `inside-out`) fall back to unshifted `StackOffset::None`
+/// edges in default order so `brightfield-render` recomputes them cleanly from
+/// the emitted measure column without double-applying `reverse`.
+pub(crate) fn sql_stack_config(
+    mark: &Mark,
+    ctx: &LowerCtx<'_>,
+    default_order: &[String],
+    measure: &str,
+    z_col: Option<&str>,
+    grouped_col: impl Fn(&str) -> Option<String>,
+) -> (StackOffset, String) {
+    let style = MarkStyle::of(mark, ctx.params);
+    let (base_order, order_descending) = match &style.order {
+        Some(order) => {
+            let (base, desc) = order.unwrap_direction();
+            (Some(base), desc)
+        }
+        None => (None, false),
+    };
+    if matches!(
+        style.offset,
+        Some(MarkStackOffset::Center | MarkStackOffset::Wiggle)
+    ) || base_order.is_some_and(StackOrder::is_whole_panel)
+    {
+        return (StackOffset::None, default_order.join(", "));
+    }
+    let offset = match style.offset {
+        Some(MarkStackOffset::Normalize) => StackOffset::Normalize,
+        Some(MarkStackOffset::None) => StackOffset::None,
+        _ => ctx.stack_offset,
+    };
+    let dir = if style.reverse ^ order_descending {
+        " DESC"
+    } else {
+        ""
+    };
+    let primary = match base_order {
+        Some(StackOrder::Z) => z_col.map(str::to_string),
+        Some(StackOrder::Value) => Some(measure.to_string()),
+        Some(StackOrder::Column(col)) => grouped_col(col),
+        Some(StackOrder::None) | None => None,
+        _ => unreachable!("handled above"),
+    };
+    let mut terms: Vec<String> = Vec::new();
+    if let Some(key) = primary {
+        terms.push(format!("{key}{dir}"));
+        for d in default_order {
+            if d != &key {
+                terms.push(format!("{d}{dir}"));
+            }
+        }
+    } else {
+        for d in default_order {
+            terms.push(format!("{d}{dir}"));
+        }
+    }
+    (offset, terms.join(", "))
 }
 
 /// What [`stack_exprs`] stacks.
@@ -2165,7 +2655,10 @@ pub(crate) fn label_aggregate(mark: &Mark) -> Option<AggregateExpr> {
     else {
         return None;
     };
-    if mark.kind != MarkKind::Text {
+    if !matches!(
+        mark.kind,
+        MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+    ) {
         return None;
     }
     Some(match hex_aggregate_expr(&(*func, column.clone())) {
@@ -2554,6 +3047,40 @@ impl MarkLower for HexgridLowerer {
     }
 }
 
+/// Lowerer for explicit axis and grid marks (`axisX`/`axisY`/`axisFx`/`axisFy`,
+/// `gridX`/`gridY`/`gridFx`/`gridFy`). Emits a trivial singleton query when
+/// no `data:` is supplied, or delegates to `SimpleLowerer` when explicit data
+/// or scalar tick values are given.
+pub struct AxisGridLowerer;
+
+impl MarkLower for AxisGridLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        match &mark.data {
+            None => Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_axis".to_string()],
+            }),
+            Some(MarkData::Inline(items)) if items.is_empty() => Ok(QueryPlan::Singleton {
+                columns: vec!["1 AS __bf_axis".to_string()],
+            }),
+            Some(MarkData::Inline(items)) if items.iter().all(is_rule_scalar) => {
+                if items.len() > MAX_INLINE_RULE_ITEMS {
+                    return Err(EmitError::InlineRowLimit { count: items.len() });
+                }
+                let rows = items
+                    .iter()
+                    .map(|v| vec![crate::emit::param_literal(v)])
+                    .collect();
+                let base = QueryPlan::InlineRows {
+                    columns: vec![RULE_VALUE_COL.to_string()],
+                    rows,
+                };
+                Ok(project_param_channels(mark, base, ctx.params))
+            }
+            Some(_) => SimpleLowerer.lower(mark, ctx),
+        }
+    }
+}
+
 /// The aggregate expression for a hexbin/cell fill aggregate, as a typed
 /// call. `count`, of rows or of a column's values, folds to the reserved
 /// `__bf_count`; a column aggregate
@@ -2602,9 +3129,13 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
 pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
     vec![
         (MarkKind::Dot, Box::new(SummaryLowerer)),
+        (MarkKind::DotX, Box::new(SummaryLowerer)),
+        (MarkKind::DotY, Box::new(SummaryLowerer)),
+        (MarkKind::Circle, Box::new(SummaryLowerer)),
         (MarkKind::Line, Box::new(SummaryLowerer)),
         (MarkKind::LineY, Box::new(SummaryLowerer)),
         (MarkKind::LineX, Box::new(SummaryLowerer)),
+        (MarkKind::Area, Box::new(SummaryLowerer)),
         (MarkKind::AreaY, Box::new(SummaryLowerer)),
         (MarkKind::AreaX, Box::new(SummaryLowerer)),
         (MarkKind::RuleX, Box::new(SimpleLowerer)),
@@ -2614,6 +3145,8 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::Link, Box::new(SimpleLowerer)),
         (MarkKind::Arrow, Box::new(SimpleLowerer)),
         (MarkKind::Text, Box::new(SummaryLowerer)),
+        (MarkKind::TextX, Box::new(SummaryLowerer)),
+        (MarkKind::TextY, Box::new(SummaryLowerer)),
         // Bar family — a pre-aggregated bar delegates to SimpleLowerer; a
         // positional aggregate on the value axis with a column on the band
         // axis becomes a GROUP BY on the band. Registered for exactly the
@@ -2654,6 +3187,8 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::CellY, Box::new(CellLowerer)),
         (MarkKind::RegressionY, Box::new(RegressionLowerer)),
         (MarkKind::RegressionX, Box::new(RegressionLowerer)),
+        (MarkKind::ErrorbarX, Box::new(ErrorbarLowerer)),
+        (MarkKind::ErrorbarY, Box::new(ErrorbarLowerer)),
         (
             MarkKind::DensityX,
             Box::new(DensityLowerer {
@@ -2705,6 +3240,16 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         // Hexgrid and frame — decorative dataless marks; emit a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
         (MarkKind::Frame, Box::new(HexgridLowerer)),
+        // Explicit axis and grid marks — dataless by default, lowering `data:`
+        // when provided.
+        (MarkKind::AxisX, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisY, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisFx, Box::new(AxisGridLowerer)),
+        (MarkKind::AxisFy, Box::new(AxisGridLowerer)),
+        (MarkKind::GridX, Box::new(AxisGridLowerer)),
+        (MarkKind::GridY, Box::new(AxisGridLowerer)),
+        (MarkKind::GridFx, Box::new(AxisGridLowerer)),
+        (MarkKind::GridFy, Box::new(AxisGridLowerer)),
         // The globe's outline and graticule are drawn from the projection.
         (MarkKind::Sphere, Box::new(HexgridLowerer)),
         (MarkKind::Graticule, Box::new(HexgridLowerer)),
@@ -3410,10 +3955,26 @@ mod tests {
             MarkKind::Frame,
             MarkKind::CellX,
             MarkKind::CellY,
+            MarkKind::Area,
+            MarkKind::DotX,
+            MarkKind::DotY,
+            MarkKind::Circle,
+            MarkKind::TextX,
+            MarkKind::TextY,
+            MarkKind::ErrorbarX,
+            MarkKind::ErrorbarY,
+            MarkKind::AxisX,
+            MarkKind::AxisY,
+            MarkKind::AxisFx,
+            MarkKind::AxisFy,
+            MarkKind::GridX,
+            MarkKind::GridY,
+            MarkKind::GridFx,
+            MarkKind::GridFy,
         ] {
             assert!(kinds.contains(&kind), "{kind:?}");
         }
-        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.len(), 66);
     }
 
     #[test]
@@ -3687,12 +4248,198 @@ mod tests {
         let ctx = make_ctx();
         let plan = RegressionLowerer.lower(&mark, &ctx).expect("lowers");
         match plan {
-            QueryPlan::Aggregation { group_by, .. } => {
-                assert_eq!(group_by.len(), 1);
-                assert!(group_by[0].contains("sport"));
+            QueryPlan::Order { input, keys } => {
+                assert_eq!(keys, vec![("\"sport\"".to_string(), SortDir::Asc)]);
+                match *input {
+                    QueryPlan::Aggregation { group_by, .. } => {
+                        assert_eq!(group_by, vec!["\"sport\"".to_string()]);
+                    }
+                    other => panic!("expected grouped Aggregation, got {other:?}"),
+                }
             }
-            other => panic!("expected grouped Aggregation, got {other:?}"),
+            other => panic!("expected ordered Aggregation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn regression_lowerer_groups_by_z_and_suppresses_with_z_null() {
+        let grouped = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("z", SpecValue::String("grp".to_string())),
+                ("stroke", SpecValue::String("steelblue".to_string())),
+            ],
+        );
+        let plan = RegressionLowerer
+            .lower(&grouped, &make_ctx())
+            .expect("lowers");
+        match plan {
+            QueryPlan::Order { input, .. } => match *input {
+                QueryPlan::Aggregation { group_by, .. } => {
+                    assert_eq!(group_by, vec!["\"grp\"".to_string()]);
+                }
+                other => panic!("expected Aggregation, got {other:?}"),
+            },
+            other => panic!("expected Order, got {other:?}"),
+        }
+
+        let ungrouped = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        assert!(matches!(
+            RegressionLowerer
+                .lower(&ungrouped, &make_ctx())
+                .expect("lowers"),
+            QueryPlan::AggregateScalar { .. }
+        ));
+    }
+
+    #[test]
+    fn errorbar_lowerer_emits_avg_se_and_groups_and_sort() {
+        let mark = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("fill", SpecValue::String("steelblue".to_string())),
+                ("z", SpecValue::String("sex".to_string())),
+                (
+                    "sort",
+                    SpecValue::Sort {
+                        channel: "y".to_string(),
+                        by: "x".to_string(),
+                        descending: true,
+                        limit: None,
+                    },
+                ),
+            ],
+        );
+        let plan = ErrorbarLowerer.lower(&mark, &make_ctx()).expect("lowers");
+        let mut bindings = Vec::new();
+        let sql = crate::render::render_query(&plan, &mut bindings);
+        assert!(
+            sql.contains("CAST(avg(\"height\") AS DOUBLE) AS \"__avg__\""),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "STDDEV_SAMP(\"height\") / SQRT(COUNT(\"height\")) AS DOUBLE) AS \"__se__\""
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "SELECT \"sport\", \"sex\", CAST(avg(\"height\") AS DOUBLE) AS \"__avg__\""
+            ),
+            "{sql}"
+        );
+        assert!(sql.contains("GROUP BY 1, 2"), "{sql}");
+        assert!(
+            sql.contains("ORDER BY \"__avg__\" DESC, \"sport\" ASC, \"sex\" ASC"),
+            "{sql}"
+        );
+
+        let y_mark = make_mark_with_options(
+            MarkKind::ErrorbarY,
+            vec![
+                ("x", SpecValue::String("grp".to_string())),
+                ("y", SpecValue::String("val".to_string())),
+            ],
+        );
+        let y_sql = crate::render::render_query(
+            &ErrorbarLowerer.lower(&y_mark, &make_ctx()).expect("lowers"),
+            &mut bindings,
+        );
+        assert!(
+            y_sql.contains("SELECT \"grp\", CAST(avg(\"val\") AS DOUBLE) AS \"__avg__\""),
+            "{y_sql}"
+        );
+        assert!(y_sql.contains("GROUP BY 1"), "{y_sql}");
+
+        let limited = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                (
+                    "sort",
+                    SpecValue::Sort {
+                        channel: "y".to_string(),
+                        by: "x".to_string(),
+                        descending: true,
+                        limit: Some(5),
+                    },
+                ),
+            ],
+        );
+        let limited_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&limited, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(limited_sql.contains("dense_rank()"), "{limited_sql}");
+        assert!(limited_sql.contains("<= 5"), "{limited_sql}");
+
+        let scalar = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![("x", SpecValue::String("height".to_string()))],
+        );
+        assert!(matches!(
+            ErrorbarLowerer.lower(&scalar, &make_ctx()).expect("lowers"),
+            QueryPlan::AggregateScalar { .. }
+        ));
+
+        // `z: null` suppresses stroke/fill grouping while keeping band axis.
+        let z_null_x = make_mark_with_options(
+            MarkKind::ErrorbarX,
+            vec![
+                ("x", SpecValue::String("height".to_string())),
+                ("y", SpecValue::String("sport".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("fill", SpecValue::String("team".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let z_null_x_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&z_null_x, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(z_null_x_sql.contains("GROUP BY 1"), "{z_null_x_sql}");
+        assert!(
+            !z_null_x_sql.contains("\"sex\"") && !z_null_x_sql.contains("\"team\""),
+            "{z_null_x_sql}"
+        );
+
+        let z_null_y = make_mark_with_options(
+            MarkKind::ErrorbarY,
+            vec![
+                ("x", SpecValue::String("grp".to_string())),
+                ("y", SpecValue::String("val".to_string())),
+                ("stroke", SpecValue::String("sex".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let z_null_y_sql = crate::render::render_query(
+            &ErrorbarLowerer
+                .lower(&z_null_y, &make_ctx())
+                .expect("lowers"),
+            &mut bindings,
+        );
+        assert!(z_null_y_sql.contains("GROUP BY 1"), "{z_null_y_sql}");
+        assert!(!z_null_y_sql.contains("\"sex\""), "{z_null_y_sql}");
     }
 
     /// `stroke: black` colours the one line, and names no column to fit by.
@@ -4589,15 +5336,23 @@ mod tests {
             "SELECT * FROM (VALUES ('O''Hare', NULL), ('JFK', 'busy')) AS _i(\"label\", \"note\")"
         );
 
-        // Scalar inline rows (e.g. `data: [0]` on ruleY) stay unsupported.
-        let scalar = brightfield_spec::parse_spec(
+        // Scalar inline rows lower for `ruleY` (`data: [0]`), while non-rule
+        // marks still reject scalar inline data.
+        let scalar_rule = brightfield_spec::parse_spec(
             "plot:\n  - mark: ruleY\n    data: [0]\n",
             brightfield_spec::Format::Yaml,
         )
         .expect("parses")
         .spec;
+        assert!(crate::emit::emit_query(&scalar_rule, 0, None, None).is_ok());
+        let scalar_dot = brightfield_spec::parse_spec(
+            "plot:\n  - mark: dot\n    data: [0]\n",
+            brightfield_spec::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
         assert!(matches!(
-            crate::emit::emit_query(&scalar, 0, None, None),
+            crate::emit::emit_query(&scalar_dot, 0, None, None),
             Err(EmitError::UnsupportedMark { .. })
         ));
     }
@@ -4858,6 +5613,326 @@ mod tests {
         assert!(
             matches!(stroke_plan, QueryPlan::Source { .. }),
             "{stroke_plan:?}"
+        );
+    }
+
+    #[test]
+    fn inline_scalar_and_dataless_rules_lower_cleanly() {
+        let mut ctx = make_ctx();
+        let inline_rule = Mark {
+            kind: MarkKind::RuleY,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: Some(MarkData::Inline(vec![SpecValue::Integer(0)])),
+            options: IndexMap::new(),
+        };
+        let plan = SimpleLowerer
+            .lower(&inline_rule, &ctx)
+            .expect("inline scalar rule lowers");
+        match plan {
+            QueryPlan::InlineRows { columns, rows } => {
+                assert_eq!(columns, vec![RULE_VALUE_COL]);
+                assert_eq!(rows, vec![vec!["0"]]);
+            }
+            other => panic!("expected InlineRows, got {other:?}"),
+        }
+
+        let mut params = IndexMap::new();
+        let mut date_obj = IndexMap::new();
+        date_obj.insert("date".into(), SpecValue::String("2013-05-13".into()));
+        params.insert(
+            "point".into(),
+            ParamNode::Value(SpecValue::Object(date_obj)),
+        );
+        ctx.params = &params;
+        let mut opts = IndexMap::new();
+        opts.insert(
+            "x".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        let dataless_rule = Mark {
+            kind: MarkKind::RuleX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: None,
+            options: opts,
+        };
+        let plan = SimpleLowerer
+            .lower(&dataless_rule, &ctx)
+            .expect("dataless date rule lowers");
+        assert_eq!(
+            plan,
+            QueryPlan::Singleton {
+                columns: vec!["$point AS \"point\"".into()],
+            }
+        );
+
+        // Dataless `textX` with `$point` on both `x` and `text` (as in normalize.yaml).
+        let mut text_opts = IndexMap::new();
+        text_opts.insert(
+            "x".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        text_opts.insert(
+            "text".into(),
+            ValueOrParamRef::Param(brightfield_spec::ast::ParamRef::new("point")),
+        );
+        let dataless_text = Mark {
+            kind: MarkKind::TextX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: None,
+            options: text_opts,
+        };
+        let plan = SimpleLowerer
+            .lower(&dataless_text, &ctx)
+            .expect("dataless textX lowers");
+        assert_eq!(
+            plan,
+            QueryPlan::Singleton {
+                columns: vec![
+                    "$point AS \"point\"".into(),
+                    "CAST($point AS VARCHAR) AS \"__bf_text\"".into(),
+                ],
+            }
+        );
+
+        // Inline scalar `dotX` and `textX`.
+        let inline_dot = Mark {
+            kind: MarkKind::DotX,
+            status: brightfield_spec::vocab::ImplStatus::Implemented,
+            data: Some(MarkData::Inline(vec![
+                SpecValue::Integer(2),
+                SpecValue::Integer(6),
+            ])),
+            options: IndexMap::new(),
+        };
+        assert_eq!(
+            SimpleLowerer.lower(&inline_dot, &ctx).expect("dotX lowers"),
+            QueryPlan::InlineRows {
+                columns: vec![RULE_VALUE_COL.into()],
+                rows: vec![vec!["2".into()], vec!["6".into()]],
+            }
+        );
+
+        // All new dot and text kinds are registered in default_lowerers.
+        let kinds: Vec<_> = default_lowerers().into_iter().map(|(k, _)| k).collect();
+        for kind in [
+            MarkKind::DotX,
+            MarkKind::DotY,
+            MarkKind::Circle,
+            MarkKind::TextX,
+            MarkKind::TextY,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?} not registered");
+        }
+    }
+
+    #[test]
+    fn area_is_registered_and_stacked_binned_rect_honours_order_z_reverse() {
+        let kinds: Vec<_> = default_lowerers().into_iter().map(|(k, _)| k).collect();
+        assert!(kinds.contains(&MarkKind::Area));
+
+        let spec = brightfield_spec::parse::parse_spec(
+            "data:\n  proteins: [{ plddt_total: 70, version: a }]\n\
+             plot:\n  - mark: rectY\n    data: { from: proteins }\n    \
+             x: { bin: plddt_total, steps: 60 }\n    y: { count: null }\n    \
+             z: version\n    fill: version\n    order: z\n    reverse: true\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let emitted = crate::emit::emit_query(&spec, 0, None, None).expect("emits sql");
+        assert!(
+            emitted.sql.contains(
+                "ORDER BY \"version\" DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+            ),
+            "expected descending z stack order with ROWS frame in SQL: {}",
+            emitted.sql
+        );
+    }
+
+    #[test]
+    fn rect_lowerer_groups_by_z_and_guards_rows_frame_and_ungrouped_order() {
+        // 1. `z` alone with constant `fill` groups and stacks by `z`.
+        let spec_z_only = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, version: v1 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             z: version\n    fill: steelblue\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_z_only = crate::emit::emit_query(&spec_z_only, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_z_only
+                .contains("ORDER BY \"version\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected grouping/stacking by z when fill is constant: {sql_z_only}"
+        );
+        assert!(
+            sql_z_only.contains("GROUP BY") && sql_z_only.contains("\"version\""),
+            "expected version in GROUP BY: {sql_z_only}"
+        );
+
+        // 2. Distinct `fill` and `z` with `order: z` orders by `z`, breaking ties with `fill`.
+        let spec_both = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a, version: v1 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    z: version\n    order: z\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_both = crate::emit::emit_query(&spec_both, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_both.contains("ORDER BY \"version\", \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected order: z to order by version then species: {sql_both}"
+        );
+
+        // 3. `order: value` appends tiebreaker and ROWS frame so tied counts never overlap.
+        let spec_value = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    order: value\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_value = crate::emit::emit_query(&spec_value, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            sql_value.contains(
+                "ORDER BY CAST(COUNT(*) AS DOUBLE), \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+            ),
+            "expected value order with tiebreaker and ROWS frame: {sql_value}"
+        );
+
+        // 4. `order: ungrouped` must not emit an ungrouped column reference.
+        let spec_ungrouped = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: a, extra: 7 }]\n\
+             plot:\n  - mark: rectY\n    data: { from: t }\n    \
+             x: { bin: x, steps: 10 }\n    y: { count: null }\n    \
+             fill: species\n    order: extra\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let sql_ungrouped = crate::emit::emit_query(&spec_ungrouped, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            !sql_ungrouped.contains("\"extra\""),
+            "ungrouped order column must not appear in SQL: {sql_ungrouped}"
+        );
+        assert!(
+            sql_ungrouped
+                .contains("ORDER BY \"species\" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+            "expected fallback to species: {sql_ungrouped}"
+        );
+    }
+
+    #[test]
+    fn dot_grouped_summary_keeps_symbol_and_rotate_columns_and_allows_constant_symbol() {
+        for agg in ["avg", "median"] {
+            let spec = brightfield_spec::parse::parse_spec(
+                &format!(
+                    "data:\n  t: [{{ x: a, v: 10, species: s1, angle: 30 }}]\n\
+                     plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: {{ {agg}: v }}, symbol: species, rotate: angle }}\n"
+                ),
+                brightfield_spec::parse::Format::Yaml,
+            )
+            .expect("parses")
+            .spec;
+            let sql = crate::emit::emit_query(&spec, 0, None, None)
+                .expect("emits")
+                .sql;
+            assert!(
+                sql.contains("GROUP BY")
+                    && sql.contains("\"species\"")
+                    && sql.contains("\"angle\""),
+                "{agg}: expected GROUP BY to keep symbol and rotate columns: {sql}"
+            );
+        }
+
+        // Constant shape word on `symbol` and numeric `rotate` stay on the plain summary.
+        let const_spec = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: a, v: 10 }]\n\
+             plot:\n  - { mark: dot, data: { from: t }, x: x, y: { avg: v }, symbol: triangle, rotate: 15 }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let const_sql = crate::emit::emit_query(&const_spec, 0, None, None)
+            .expect("emits")
+            .sql;
+        assert!(
+            !const_sql.contains("\"triangle\"") && !const_sql.contains("\"15\""),
+            "constant symbol/rotate must not be grouped as columns: {const_sql}"
+        );
+
+        // `splitting_channels` must not treat `symbol` as splitting binned rects.
+        let rect_spec = brightfield_spec::parse::parse_spec(
+            "data:\n  t: [{ x: 1, species: s1 }]\n\
+             plot:\n  - { mark: rectY, data: { from: t }, x: { bin: x, steps: 5 }, y: { count: null }, symbol: species }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(brightfield_spec::ast::Component::Plot(plot)) = &rect_spec.root else {
+            panic!("plot");
+        };
+        let brightfield_spec::ast::Component::Mark(rect_mark) = &plot.items[0] else {
+            panic!("mark");
+        };
+        assert!(!brightfield_spec::transform::splitting_channels(rect_mark).contains(&"symbol"));
+        assert!(matches!(
+            rect_mark.options.get("x"),
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(
+                brightfield_spec::ast::SpecValue::Bin { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn dataless_rule_with_string_column_position_fails_closed() {
+        let col_spec = brightfield_spec::parse::parse_spec(
+            "plot:\n  - { mark: ruleX, x: date }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let err = crate::emit::emit_query(&col_spec, 0, None, None)
+            .expect_err("dataless ruleX with column name must fail closed");
+        assert!(
+            matches!(err, crate::error::EmitError::UnsupportedMark { .. }),
+            "expected UnsupportedMark, got {err:?}"
+        );
+
+        let num_spec = brightfield_spec::parse::parse_spec(
+            "plot:\n  - { mark: ruleY, y: 0 }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        assert!(
+            crate::emit::emit_query(&num_spec, 0, None, None).is_ok(),
+            "dataless numeric ruleY must still emit"
+        );
+
+        let param_spec = brightfield_spec::parse::parse_spec(
+            "params:\n  point: { value: 3 }\nplot:\n  - { mark: ruleX, x: $point }\n",
+            brightfield_spec::parse::Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        assert!(
+            crate::emit::emit_query(&param_spec, 0, None, None).is_ok(),
+            "dataless $param ruleX must still emit"
         );
     }
 }

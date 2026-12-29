@@ -256,7 +256,10 @@ pub fn infer_scales_in(
     ));
 
     for (channel, col_name) in channel_map.iter() {
-        if *channel == Channel::R {
+        if matches!(*channel, Channel::R | Channel::Symbol) {
+            continue;
+        }
+        if normalized_stack_value(channel_map, *channel) {
             continue;
         }
         let col_idx = match batch.schema().index_of(col_name) {
@@ -289,6 +292,9 @@ pub fn infer_scales_in(
 
     if let Some(r_scale) = infer_radius_scale(&[(batch, channel_map)]) {
         set.insert(Channel::R, r_scale);
+    }
+    if let Some(symbol_scale) = infer_symbol_scale(&[(batch, channel_map)], ink) {
+        set.insert(Channel::Symbol, symbol_scale);
     }
 
     extend_scales_with_literals(&mut set, channel_map.literals_iter(), x_range, y_range);
@@ -387,6 +393,130 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
     })
 }
 
+/// Infer the categorical symbol scale for `Channel::Symbol` across the layers
+/// on a plot, matching `symbol_legend` in the shell crate: explicit
+/// `symbolDomain` wins over inferred distinct categories, explicit
+/// `symbolRange` wins over `Symbol::FILLED` / `Symbol::OUTLINED`, and `filled`
+/// comes from the first mark that sets `symbol:`.
+fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) -> Option<Scale> {
+    enum SymbolColKind {
+        Empty,
+        Date,
+        Number,
+        Text,
+    }
+
+    let mut written_domain: Option<Vec<String>> = None;
+    let mut written_range: Option<Vec<brightfield_spec::layout::Symbol>> = None;
+    let mut filled: Option<bool> = None;
+    let mut has_symbol_channel = false;
+    let mut col_kind = SymbolColKind::Empty;
+    let mut days = std::collections::BTreeSet::new();
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    for (batch, cm) in entries {
+        if written_domain.is_none() {
+            written_domain = cm.symbol_domain().map(<[String]>::to_vec);
+        }
+        if written_range.is_none() {
+            written_range = cm
+                .symbol_range()
+                .map(<[brightfield_spec::layout::Symbol]>::to_vec);
+        }
+        if filled.is_none() {
+            filled = cm.symbol_filled();
+        }
+        let Some(col_name) = cm.get(Channel::Symbol) else {
+            continue;
+        };
+        has_symbol_channel = true;
+        if filled.is_none() {
+            filled = Some(crate::mark::mark_is_filled(cm, ink));
+        }
+        let Ok(idx) = batch.schema().index_of(col_name) else {
+            continue;
+        };
+        let col = batch.column(idx);
+        match col.data_type() {
+            DataType::Date32 => {
+                if matches!(col_kind, SymbolColKind::Empty | SymbolColKind::Date) {
+                    col_kind = SymbolColKind::Date;
+                    if let Some(arr) = col.as_any().downcast_ref::<arrow::array::Date32Array>() {
+                        days.extend(arr.iter().flatten());
+                    }
+                } else {
+                    col_kind = SymbolColKind::Text;
+                }
+            }
+            DataType::Utf8 | DataType::Boolean => {
+                col_kind = SymbolColKind::Text;
+            }
+            _ => {
+                if matches!(col_kind, SymbolColKind::Empty | SymbolColKind::Number) {
+                    if let Some(vals) = crate::mark::column_as_f64(batch, col_name) {
+                        col_kind = SymbolColKind::Number;
+                        numbers.extend(
+                            vals.into_iter()
+                                .flatten()
+                                .filter(|v| v.is_finite())
+                                .map(|v| v + 0.0),
+                        );
+                    } else {
+                        col_kind = SymbolColKind::Text;
+                    }
+                } else {
+                    col_kind = SymbolColKind::Text;
+                }
+            }
+        }
+        if let Some(values) = crate::mark::distinct_categories(batch, col_name) {
+            for value in values {
+                if seen.insert(value.clone()) {
+                    categories.push(value);
+                }
+            }
+        }
+    }
+
+    if !has_symbol_channel && written_domain.is_none() {
+        return None;
+    }
+
+    let filled = filled.unwrap_or(false);
+    let anchored_to_data = written_domain.is_none();
+    let categories = if let Some(domain) = written_domain {
+        domain
+    } else {
+        match col_kind {
+            SymbolColKind::Date => sorted_day_categories(days),
+            SymbolColKind::Number => {
+                numbers.sort_by(f64::total_cmp);
+                numbers.dedup();
+                numbers.into_iter().map(|v| v.to_string()).collect()
+            }
+            SymbolColKind::Empty | SymbolColKind::Text => {
+                order_categories(&mut categories);
+                categories
+            }
+        }
+    };
+    let range = written_range.unwrap_or_else(|| {
+        if filled {
+            brightfield_spec::layout::Symbol::FILLED.to_vec()
+        } else {
+            brightfield_spec::layout::Symbol::OUTLINED.to_vec()
+        }
+    });
+    Some(Scale::Symbol {
+        categories,
+        range,
+        filled,
+        anchored_to_data,
+    })
+}
+
 /// Infer scales from multiple (RecordBatch, ChannelMap) pairs with unioned domains.
 ///
 /// For each channel that appears in any channel map, collects domain values from
@@ -439,7 +569,7 @@ pub fn infer_scales_multi_in(
     ));
 
     for channel in &all_channels {
-        if *channel == Channel::R {
+        if matches!(*channel, Channel::R | Channel::Symbol) {
             continue;
         }
         let (range_start, range_end) = match channel {
@@ -455,6 +585,9 @@ pub fn infer_scales_multi_in(
         // Collect per-batch scales for this channel and union them.
         let mut scales_for_channel: Vec<Scale> = Vec::new();
         for (batch, cm) in entries {
+            if normalized_stack_value(cm, *channel) {
+                continue;
+            }
             if let Some(col_name) = cm.get(*channel) {
                 let col_idx = match batch.schema().index_of(col_name) {
                     Ok(idx) => idx,
@@ -564,6 +697,9 @@ pub fn infer_scales_multi_in(
     if let Some(r_scale) = infer_radius_scale(entries) {
         set.insert(Channel::R, r_scale);
     }
+    if let Some(symbol_scale) = infer_symbol_scale(entries, ink) {
+        set.insert(Channel::Symbol, symbol_scale);
+    }
 
     for (_, cm) in entries {
         extend_scales_with_literals(&mut set, cm.literals_iter(), x_range, y_range);
@@ -609,6 +745,21 @@ fn widen_by_mapped_geometry(
     }
 }
 
+/// Whether `channel` is the value axis of a stacked bar (excluding waffles),
+/// area, or unbinned `rectX`/`rectY` with `offset: normalize`, whose drawn
+/// extent is `[0, 1]` rather than its raw column range.
+fn normalized_stack_value(cm: &ChannelMap, channel: Channel) -> bool {
+    matches!(
+        cm.style().offset,
+        Some(brightfield_spec::layout::MarkStackOffset::Normalize)
+    ) && cm
+        .bar_stack()
+        .filter(|stack| !stack.whole)
+        .or_else(|| cm.area_stack())
+        .or_else(|| cm.rect_stack())
+        .is_some_and(|stack| stack.value == channel)
+}
+
 /// Widen a bar's or a split area's value axis to the ends of its stacks. The column pass above
 /// reads the rows one at a time, so it stops at the largest row, and a bar over
 /// rows that share a category ends at their total.
@@ -634,7 +785,7 @@ fn widen_by_stacked_bars(
             Channel::X => x_range,
             _ => y_range,
         };
-        merge_linear_scale(set, stack.value, min, max, range);
+        merge_cell_extent(set, stack.value, min, max, range);
     }
 }
 
@@ -948,7 +1099,8 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
         Scale::Quantized { .. }
         | Scale::Quantile { .. }
         | Scale::LogSequential { .. }
-        | Scale::Sqrt { .. } => Some(scales[0].clone()),
+        | Scale::Sqrt { .. }
+        | Scale::Symbol { .. } => Some(scales[0].clone()),
     }
 }
 
@@ -1460,7 +1612,7 @@ fn infer_column_scale(
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{Float64Array, StringArray, TimestampMicrosecondArray};
+    use arrow::array::{Array, Float64Array, StringArray, TimestampMicrosecondArray};
     use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use arrow::record_batch::RecordBatch;
 
@@ -2513,5 +2665,213 @@ mod tests {
             y_range,
         );
         assert!(matches!(band_set.get(Channel::X), Some(Scale::Band { .. })));
+    }
+
+    #[test]
+    fn infer_symbol_scale_preserves_numeric_and_negative_year_date_order() {
+        use arrow::array::Date32Array;
+        use brightfield_spec::layout::Symbol;
+
+        // Multi-layer numeric symbols sort numerically (`["1", "2", "10"]`, not `["1", "10", "2"]`).
+        let b1 = RecordBatch::try_from_iter([(
+            "s",
+            Arc::new(Float64Array::from(vec![10.0, 2.0])) as Arc<dyn Array>,
+        )])
+        .expect("b1");
+        let b2 = RecordBatch::try_from_iter([(
+            "s",
+            Arc::new(Float64Array::from(vec![1.0, -0.0])) as Arc<dyn Array>,
+        )])
+        .expect("b2");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Symbol, "s".into());
+        let num_scales = infer_scales_multi(&[(&b1, &cm), (&b2, &cm)], (0.0, 100.0), (100.0, 0.0));
+        match num_scales.get(Channel::Symbol) {
+            Some(Scale::Symbol {
+                categories, range, ..
+            }) => {
+                assert_eq!(categories, &["0", "1", "2", "10"]);
+                assert_eq!(
+                    num_scales
+                        .get(Channel::Symbol)
+                        .and_then(|s| s.map_symbol("2")),
+                    Some(range[2])
+                );
+                assert_eq!(
+                    num_scales
+                        .get(Channel::Symbol)
+                        .and_then(|s| s.map_symbol("10")),
+                    Some(range[3])
+                );
+                assert_eq!(range, &Symbol::FILLED);
+            }
+            other => panic!("expected Scale::Symbol, got {other:?}"),
+        }
+
+        // Negative-year `Date32` values sort chronologically by day number.
+        // -1000-01-01 (-1_084_775) < -0050-01-01 (-737_790) < 2000-01-01 (10_957).
+        let d_batch = RecordBatch::try_from_iter([(
+            "s",
+            Arc::new(Date32Array::from(vec![10_957, -1_084_775, -737_790])) as Arc<dyn Array>,
+        )])
+        .expect("d_batch");
+        let date_scales = infer_scales(&d_batch, &cm, (0.0, 100.0), (100.0, 0.0));
+        match date_scales.get(Channel::Symbol) {
+            Some(Scale::Symbol { categories, .. }) => {
+                let expected = crate::scale::sorted_day_categories(
+                    [-1_084_775, -737_790, 10_957].into_iter().collect(),
+                );
+                assert_eq!(categories, &expected);
+            }
+            other => panic!("expected Date32 Scale::Symbol, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn temporal_bar_interval_widens_time_scale() {
+        use brightfield_spec::ast::Component;
+        use brightfield_spec::{parse_spec, Format};
+
+        let spec = parse_spec(
+            "data:\n  t: [{ k: a, d: '2024-01-01' }]\nplot:\n  - { mark: barY, data: { from: t }, x: k, y: d, interval: '1 day' }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let Some(Component::Plot(plot)) = &spec.root else {
+            panic!("plot");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("mark");
+        };
+        let cm = ChannelMap::from_mark_in(mark, Some(plot));
+        // 2024-01-01T12:00:00Z in microseconds: snaps to [2024-01-01 00:00, 2024-01-02 00:00].
+        let day_us: i64 = 86_400_000_000;
+        let base_day: i64 = 19_723 * day_us;
+        let batch = RecordBatch::try_from_iter([
+            (
+                "k",
+                Arc::new(StringArray::from(vec!["a"])) as Arc<dyn Array>,
+            ),
+            (
+                "d",
+                Arc::new(TimestampMicrosecondArray::from(vec![base_day + day_us / 2]))
+                    as Arc<dyn Array>,
+            ),
+        ])
+        .expect("batch");
+        let scales = infer_scales(&batch, &cm, (0.0, 200.0), (200.0, 0.0));
+        match scales.get(Channel::Y) {
+            Some(Scale::Time {
+                domain_min_us,
+                domain_max_us,
+                ..
+            }) => {
+                assert_eq!(*domain_min_us, base_day);
+                assert_eq!(*domain_max_us, base_day + day_us);
+            }
+            other => panic!("expected widened Scale::Time, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn normalized_stack_value_excludes_waffles_and_includes_unbinned_rect() {
+        use crate::mark::{MarkRenderer, RectKind, RectRenderer};
+        use brightfield_spec::ast::Component;
+        use brightfield_spec::{parse_spec, Format};
+
+        let parse_cm = |yaml: &str| {
+            let spec = parse_spec(yaml, Format::Yaml).expect("parses").spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("mark");
+            };
+            ChannelMap::from_mark_in(mark, Some(plot))
+        };
+
+        // Waffle with `offset: normalize` is NOT skipped by `normalized_stack_value`.
+        let waffle_cm = parse_cm(
+            "data:\n  t: [{ x: a, y: 10, s: p }]\nplot:\n  - { mark: waffleY, data: { from: t }, x: x, y: y, fill: s, offset: normalize }\n",
+        );
+        assert!(!super::normalized_stack_value(&waffle_cm, Channel::Y));
+        let waffle_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(StringArray::from(vec!["a"])) as Arc<dyn Array>,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![10.0])) as Arc<dyn Array>,
+            ),
+            (
+                "s",
+                Arc::new(StringArray::from(vec!["p"])) as Arc<dyn Array>,
+            ),
+        ])
+        .expect("waffle batch");
+        let waffle_scales = infer_scales(&waffle_batch, &waffle_cm, (0.0, 200.0), (200.0, 0.0));
+        assert_eq!(
+            waffle_scales.get(Channel::Y).and_then(Scale::domain_max),
+            Some(10.0)
+        );
+
+        // Unbinned `rectY` with `offset: normalize` skips raw `y` during `infer_scales`,
+        // and `RectRenderer::augment_scales` establishes `[0.0, 1.0]`.
+        let rect_cm = parse_cm(
+            "data:\n  t: [{ x1: 0, x2: 1, y: 10, s: p }]\nplot:\n  - { mark: rectY, data: { from: t }, x1: x1, x2: x2, y: y, fill: s, offset: normalize }\n",
+        );
+        assert!(super::normalized_stack_value(&rect_cm, Channel::Y));
+        let rect_batch = RecordBatch::try_from_iter([
+            (
+                "x1",
+                Arc::new(Float64Array::from(vec![0.0, 0.0])) as Arc<dyn Array>,
+            ),
+            (
+                "x2",
+                Arc::new(Float64Array::from(vec![1.0, 1.0])) as Arc<dyn Array>,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![10.0, 30.0])) as Arc<dyn Array>,
+            ),
+            (
+                "s",
+                Arc::new(StringArray::from(vec!["p", "q"])) as Arc<dyn Array>,
+            ),
+        ])
+        .expect("rect batch");
+        let mut rect_scales = infer_scales(&rect_batch, &rect_cm, (0.0, 200.0), (200.0, 0.0));
+        assert!(rect_scales.get(Channel::Y).is_none());
+        RectRenderer { kind: RectKind::Y }.augment_scales(
+            &mut rect_scales,
+            &rect_batch,
+            &rect_cm,
+            (0.0, 200.0),
+            (200.0, 0.0),
+        );
+        assert_eq!(
+            rect_scales.get(Channel::Y).and_then(Scale::domain_min),
+            Some(0.0)
+        );
+        assert_eq!(
+            rect_scales.get(Channel::Y).and_then(Scale::domain_max),
+            Some(1.0)
+        );
+
+        // Explicit-bound `rectY`, `z: null`, and value-interval `rectY` stay excluded.
+        let explicit_rect = parse_cm(
+            "data:\n  t: [{ x1: 0, x2: 1, y1: 2, y2: 8, y: 10 }]\nplot:\n  - { mark: rectY, data: { from: t }, x1: x1, x2: x2, y1: y1, y2: y2, y: y, offset: normalize }\n",
+        );
+        assert!(!super::normalized_stack_value(&explicit_rect, Channel::Y));
+        let unstacked_rect = parse_cm(
+            "data:\n  t: [{ x1: 0, x2: 1, y: 10 }]\nplot:\n  - { mark: rectY, data: { from: t }, x1: x1, x2: x2, y: y, z: null, offset: normalize }\n",
+        );
+        assert!(!super::normalized_stack_value(&unstacked_rect, Channel::Y));
+        let iv_rect = parse_cm(
+            "data:\n  t: [{ x1: 0, x2: 1, y: 10 }]\nplot:\n  - { mark: rectY, data: { from: t }, x1: x1, x2: x2, y: y, interval: 2, offset: normalize }\n",
+        );
+        assert!(!super::normalized_stack_value(&iv_rect, Channel::Y));
     }
 }

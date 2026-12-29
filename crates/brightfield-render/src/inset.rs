@@ -79,7 +79,8 @@ pub fn resolve_insets_for_marks(
                 if rows.is_empty() {
                     Insets::default()
                 } else {
-                    renderer.reach(&batch, channels)
+                    let remapped = channels.with_rows(&rows);
+                    renderer.reach(&batch, remapped.as_ref().unwrap_or(channels))
                 }
             }
         };
@@ -156,7 +157,7 @@ fn axis_default(
 fn zero_pinned_end(entries: &[MarkInsetEntry<'_>], axis: Channel) -> Option<RangeEnd> {
     let baselined = entries
         .iter()
-        .any(|(_, _, r)| r.zero_baseline_channel() == Some(axis));
+        .any(|(_, cm, r)| r.zero_baseline_channel_for_map(cm) == Some(axis));
     if !baselined {
         return None;
     }

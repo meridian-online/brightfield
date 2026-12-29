@@ -15,78 +15,128 @@ use super::{
     BEYOND_FRAME_DASH, BEYOND_FRAME_GAP, LINE_STROKE_WIDTH,
 };
 
-/// Two-tailed Student-t critical value for confidence level `ci` and sample
-/// size `n`. Degrees of freedom is `n - 2` (OLS with one slope + one intercept).
-///
-/// Implementation: small lookup table for the canonical CIs (0.90, 0.95, 0.99)
-/// at common df values, with linear interpolation between bracketing rows.
-/// For df ≥ 30 the values approach the normal-distribution z-quantiles
-/// (1.645, 1.96, 2.576), and for df ≥ 60 we use those directly. For df < 1
-/// the band is undefined; the caller (`band_enabled`) gates this and we
-/// return 0 here as a safe fallback.
-fn t_critical(ci: f64, n: f64) -> f64 {
-    let df = (n - 2.0).max(0.0);
-
-    // Pick the bracketing CI column. We support 0.90 / 0.95 / 0.99 exactly;
-    // values in between snap to the nearest standard column. Out-of-range
-    // values clamp to 0.95.
-    let column = if ci >= 0.99 {
-        2 // 0.99
-    } else if ci >= 0.95 {
-        1 // 0.95
-    } else if ci >= 0.90 {
-        0 // 0.90
-    } else {
-        1 // default to 0.95
-    };
-
-    // Two-tailed critical values t(α/2, df) for α = 0.10, 0.05, 0.01.
-    // Source: standard t-tables; values rounded to 3 decimal places.
-    // Each row: (df, t_0.10, t_0.05, t_0.01).
-    const ROWS: &[(f64, [f64; 3])] = &[
-        (1.0, [6.314, 12.706, 63.657]),
-        (2.0, [2.920, 4.303, 9.925]),
-        (3.0, [2.353, 3.182, 5.841]),
-        (4.0, [2.132, 2.776, 4.604]),
-        (5.0, [2.015, 2.571, 4.032]),
-        (6.0, [1.943, 2.447, 3.707]),
-        (7.0, [1.895, 2.365, 3.499]),
-        (8.0, [1.860, 2.306, 3.355]),
-        (9.0, [1.833, 2.262, 3.250]),
-        (10.0, [1.812, 2.228, 3.169]),
-        (12.0, [1.782, 2.179, 3.055]),
-        (15.0, [1.753, 2.131, 2.947]),
-        (20.0, [1.725, 2.086, 2.845]),
-        (25.0, [1.708, 2.060, 2.787]),
-        (30.0, [1.697, 2.042, 2.750]),
-        (60.0, [1.671, 2.000, 2.660]),
+/// Natural log of the gamma function via Lanczos approximation (`g = 7`).
+fn ln_gamma(x: f64) -> f64 {
+    const COEFFS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
     ];
-    const Z_LIMIT: [f64; 3] = [1.645, 1.960, 2.576];
-
-    if df < 1.0 {
-        return 0.0;
+    if x < 0.5 {
+        std::f64::consts::PI.ln() - (std::f64::consts::PI * x).sin().ln() - ln_gamma(1.0 - x)
+    } else {
+        let z = x - 1.0;
+        let mut acc = COEFFS[0];
+        for (i, &c) in COEFFS[1..].iter().enumerate() {
+            acc += c / (z + (i + 1) as f64);
+        }
+        let t = z + 7.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + acc.ln()
     }
-    if df >= 60.0 {
-        return Z_LIMIT[column];
-    }
+}
 
-    // Linear interpolation between bracketing rows.
-    for w in ROWS.windows(2) {
-        let (df_lo, vals_lo) = w[0];
-        let (df_hi, vals_hi) = w[1];
-        if df >= df_lo && df <= df_hi {
-            let t = (df - df_lo) / (df_hi - df_lo);
-            return vals_lo[column] + t * (vals_hi[column] - vals_lo[column]);
+/// Continued fraction for the regularized incomplete beta function.
+fn beta_cf(x: f64, a: f64, b: f64) -> f64 {
+    const MAX_ITERS: usize = 200;
+    const EPS: f64 = 3e-15;
+    const FPMIN: f64 = 1e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_ITERS {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() < EPS {
+            break;
         }
     }
-    // df > 60 handled above; df < 1 handled above; everything in between
-    // matched a row. Safe fallback to z.
-    Z_LIMIT[column]
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)`.
+fn regularized_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * beta_cf(x, a, b) / a
+    } else {
+        1.0 - bt * beta_cf(1.0 - x, b, a) / b
+    }
+}
+
+/// Two-tailed Student-t critical value `t_{1 - (1 - ci)/2, df}` for confidence
+/// level `ci` in `[0, 1)` and sample size `n` (`df = n - 2`).
+///
+/// Uses exact inversion of the regularized incomplete beta function via
+/// bisection on `x = df / (df + t^2)`, supporting arbitrary `ci` values across
+/// `(0, 1)`. Returns `0.0` when `ci <= 0.0` or `df < 1.0`.
+fn t_critical(ci: f64, n: f64) -> f64 {
+    let df = (n - 2.0).max(0.0);
+    if df < 1.0 || !ci.is_finite() || ci <= 0.0 || ci >= 1.0 {
+        return 0.0;
+    }
+    let alpha = 1.0 - ci;
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if regularized_beta(mid, 0.5 * df, 0.5) < alpha {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let x = 0.5 * (lo + hi);
+    if x <= 0.0 {
+        return 0.0;
+    }
+    (df * (1.0 - x) / x).sqrt()
 }
 
 /// Renders a linear OLS fit line plus a 95% (or configurable) CI band.
 ///
-/// Expects a one-row aggregate batch with columns:
+/// Expects an aggregate batch with one row per regression group and columns:
 ///   - `slope` — regr_slope(y, x)
 ///   - `intercept` — regr_intercept(y, x)
 ///   - `n` — regr_count(y, x)
@@ -96,11 +146,13 @@ fn t_critical(ci: f64, n: f64) -> f64 {
 ///   - `syy` — regr_syy(y, x)  (sum (y - mean_y)^2)
 ///
 /// The fitted line is sampled at 32 evenly-spaced x values across the
-/// x-axis domain. A confidence band is drawn as a filled path between
-/// upper and lower bounds at each sample point.
+/// x-axis domain by default, or at pixel steps driven by `precision` when set.
+/// A confidence band is drawn as a filled path between upper and lower bounds
+/// at each sample point unless `ci` is `0` or `n < 3`.
 pub struct RegressionRenderer {
-    /// Confidence level (e.g. 0.95). The renderer uses the normal-approximation
-    /// `z_{1-alpha/2}` for `n >= 30`, defaulting to 1.96 for 95%.
+    /// Default confidence level (e.g. 0.95) used when the mark does not set
+    /// `ci`. Uses exact two-tailed Student-t quantiles for all `df >= 1`,
+    /// suppressing the band when `ci` is `0`.
     pub ci: f64,
 }
 
@@ -195,7 +247,16 @@ impl RegressionRenderer {
             None => return,
         };
 
-        const SAMPLES: usize = 32;
+        const DEFAULT_SAMPLES: usize = 32;
+        let ci = channel_map.style().ci.unwrap_or(self.ci);
+        let samples = channel_map
+            .style()
+            .precision
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .map_or(DEFAULT_SAMPLES, |precision| {
+                let span = (x_scale.range_end() - x_scale.range_start()).abs();
+                ((span / precision.max(0.5)).ceil() as usize).clamp(2, 2048)
+            });
         let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(LINE_STROKE_WIDTH));
         let stroke_colour = StrokeColour::of(scales, channel_map, batch);
 
@@ -209,14 +270,13 @@ impl RegressionRenderer {
                 Some(v) => v,
                 None => continue,
             };
-            // Spec: render the fitted line for n >= 2; suppress only the CI
-            // band when df = n - 2 < 1 (n < 3) — variance estimate undefined.
+            // Spec: render the fitted line for n >= 2; suppress the CI band
+            // when df = n - 2 < 1 (n < 3) or when `ci <= 0`.
             let n = match n_vals[row] {
                 Some(v) if v >= 2.0 => v,
                 _ => continue,
             };
-            // band_enabled: whether to draw the CI band on top of the line.
-            let band_enabled = n >= 3.0;
+            let band_enabled = n >= 3.0 && ci > 0.0 && ci < 1.0;
             let x_bar = x_bar_vals[row].unwrap_or(0.0);
             let sxx = sxx_vals[row].unwrap_or(0.0);
             let sxy = sxy_vals[row].unwrap_or(0.0);
@@ -235,11 +295,12 @@ impl RegressionRenderer {
             let colour = stroke_colour.resolve(row);
 
             // Sample CI band points.
-            let mut upper: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES);
-            let mut lower: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES);
-            let mut line_pts: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES);
-            for i in 0..SAMPLES {
-                let t = (i as f64) / ((SAMPLES - 1) as f64);
+            let mut upper: Vec<(f64, f64)> = Vec::with_capacity(samples);
+            let mut lower: Vec<(f64, f64)> = Vec::with_capacity(samples);
+            let mut line_pts: Vec<(f64, f64)> = Vec::with_capacity(samples);
+            let t_crit = t_critical(ci, n);
+            for i in 0..samples {
+                let t = (i as f64) / ((samples - 1) as f64);
                 let xv = x_min + (x_max - x_min) * t;
                 let yhat = slope * xv + intercept;
                 // se(ŷ|x) = s · √(1/n + (x - x_bar)² / sxx)
@@ -248,7 +309,7 @@ impl RegressionRenderer {
                 } else {
                     0.0
                 };
-                let half = t_critical(self.ci, n) * se;
+                let half = t_crit * se;
 
                 let px = x_scale.map_f64(xv);
                 let py_line = y_scale.map_f64(yhat);
@@ -385,6 +446,30 @@ mod tests {
 
     use super::super::{count_scene_paths, dash_polyline, BEYOND_FRAME_DASH, BEYOND_FRAME_GAP};
     use super::{MarkRenderer, RegressionRenderer};
+
+    #[test]
+    fn t_critical_matches_exact_student_t_values() {
+        let cases = [
+            (1.0, 0.95, 12.706_204_736_2),
+            (2.0, 0.95, 4.302_652_729_7),
+            (9.0, 0.95, 2.262_157_162_8),
+            (10.0, 0.50, 0.699_812_061_3),
+            (10.0, 0.80, 1.372_183_641_1),
+            (10.0, 0.90, 1.812_461_122_8),
+            (10.0, 0.95, 2.228_138_852_0),
+            (10.0, 0.99, 3.169_272_672_6),
+            (1000.0, 0.95, 1.962_339_080_8),
+        ];
+        for (df, ci, want) in cases {
+            let got = super::t_critical(ci, df + 2.0);
+            assert!(
+                (got - want).abs() < 1e-8,
+                "t_critical({ci}, df={df}) = {got}, want {want}"
+            );
+        }
+        assert_eq!(super::t_critical(0.0, 12.0), 0.0);
+        assert_eq!(super::t_critical(0.95, 2.0), 0.0);
+    }
 
     #[test]
     fn regression_renders_line_and_ci_band() {

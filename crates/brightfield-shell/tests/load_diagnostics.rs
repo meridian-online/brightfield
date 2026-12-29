@@ -99,8 +99,8 @@ fn an_unrenderable_feature_is_named_in_the_window() {
     );
 }
 
-/// A feature with no plain name is titled by the word the author wrote, and
-/// one written more than once makes one banner that says how often.
+/// A feature written more than once makes one banner that says how often, and
+/// one with no plain name is titled by the word the author wrote.
 #[test]
 fn a_feature_without_a_plain_name_is_titled_by_its_wire_name_and_counted() {
     let spec = r#"
@@ -112,14 +112,13 @@ plot:
     data: { from: t }
     x: a
     y: b
-  - mark: dotX
+  - mark: rule
     data: { from: t }
     x: a
-  - mark: dotX
+  - mark: rule
     data: { from: t }
     x: b
 "#;
-    assert_eq!(brightfield_conformance::plain_feature_name("dotX"), None);
     let app = window_over(spec);
     let blocking: Vec<_> = app
         .notifications()
@@ -127,9 +126,45 @@ plot:
         .filter(|n| n.severity == meridian_egui::Severity::Error)
         .collect();
     assert_eq!(blocking.len(), 1, "{}", banner_text(&app));
-    assert_eq!(blocking[0].title, "Cannot show `dotX`");
+    assert_eq!(blocking[0].title, "Cannot show rule line (`rule`)");
     assert_eq!(
         blocking[0].body.as_deref(),
+        Some(
+            "Brightfield does not support this feature yet, so that part of the chart is not \
+             shown. It is used 2 times in this chart."
+        )
+    );
+
+    // When a blocking diagnostic names a feature with no plain form, the
+    // banner titles it by its wire name and counts repeated occurrences.
+    assert_eq!(
+        brightfield_conformance::plain_feature_name("customMark"),
+        None
+    );
+    let mut composed = compose_spec_str(CLEAN, None).expect("clean fixture composes");
+    for _ in 0..2 {
+        composed
+            .diagnostics
+            .diagnostics
+            .push(brightfield_conformance::Diagnostic {
+                severity: brightfield_conformance::DiagnosticSeverity::Blocking,
+                wire_name: "customMark".to_string(),
+                surface: "mark",
+                message: "unimplemented mark".to_string(),
+                advisory_kind: None,
+            });
+    }
+    let fallback_app =
+        MeridianApp::headless_with_layout(Boot::charts(composed), default_layout(), Mode::Light);
+    let fallback: Vec<_> = fallback_app
+        .notifications()
+        .iter()
+        .filter(|n| n.severity == meridian_egui::Severity::Error)
+        .collect();
+    assert_eq!(fallback.len(), 1, "{}", banner_text(&fallback_app));
+    assert_eq!(fallback[0].title, "Cannot show `customMark`");
+    assert_eq!(
+        fallback[0].body.as_deref(),
         Some(
             "Brightfield does not support this feature yet, so that part of the chart is not \
              shown. It is used 2 times in this chart."

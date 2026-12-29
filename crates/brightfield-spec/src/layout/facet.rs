@@ -55,9 +55,13 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
     matches!(
         kind,
         MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
+            | MarkKind::Area
             | MarkKind::AreaX
             | MarkKind::AreaY
             | MarkKind::BarX
@@ -74,7 +78,11 @@ pub fn mark_kind_splits(kind: MarkKind) -> bool {
             | MarkKind::TickY
             | MarkKind::Link
             | MarkKind::Arrow
+            | MarkKind::ErrorbarX
+            | MarkKind::ErrorbarY
             | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
             | MarkKind::WaffleX
             | MarkKind::WaffleY
             | MarkKind::Hexagon

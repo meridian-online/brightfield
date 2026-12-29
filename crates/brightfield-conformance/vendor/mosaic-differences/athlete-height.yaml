@@ -1,20 +1,10 @@
 - layer: 3
-  at: plot 1, mark 1 (errorbarX)
-  mosaic: drawn
-  brightfield: 'not drawn: emit failed: unsupported mark kind: errorbarX'
-  cause: common-marks
-- layer: 3
-  at: plot 1, x scale
-  mosaic: linear 1.5 to 2.1
-  brightfield: none
-  cause: common-marks
-- layer: 3
   at: plot 1, y scale
   mosaic: 'point, basketball first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  brightfield: 'band, aquatics first, wrestling last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
-  cause: common-marks
-- layer: 3
-  at: plot 1, color scale
-  mosaic: ordinal female to male
-  brightfield: none
-  cause: common-marks
+  brightfield: 'band, basketball first, gymnastics last, 28 values, 28 different: aquatics x1, archery x1, athletics x1 (#b4794fc8)'
+  cause: errorbar-sort-and-ci
+- layer: 4
+  at: input 2 (slider), move to, plot 1 mark 1 (errorbarX)
+  mosaic: as it opened
+  brightfield: changed, 56 rows
+  cause: errorbar-sort-and-ci

@@ -41,7 +41,18 @@ const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
 fn acts_on_nothing(mark: &str, key: &str) -> bool {
     let strokes_only = matches!(
         mark,
-        "ruleX" | "ruleY" | "tickX" | "tickY" | "arrow" | "hexgrid"
+        "ruleX"
+            | "ruleY"
+            | "tickX"
+            | "tickY"
+            | "errorbarX"
+            | "errorbarY"
+            | "arrow"
+            | "hexgrid"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     // Drawn as one picture, which has no edge to stroke.
     let picture = matches!(mark, "heatmap" | "raster");
@@ -49,7 +60,24 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
     // A line's ends and corners show only where it has some.
     let no_corners = matches!(
         mark,
-        "ruleX" | "ruleY" | "tickX" | "tickY" | "dot" | "dotX" | "dotY" | "circle"
+        "ruleX"
+            | "ruleY"
+            | "tickX"
+            | "tickY"
+            | "errorbarX"
+            | "errorbarY"
+            | "dot"
+            | "dotX"
+            | "dotY"
+            | "circle"
+            | "axisX"
+            | "axisY"
+            | "axisFx"
+            | "axisFy"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     let closed = !matches!(
         mark,
@@ -57,6 +85,8 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             | "ruleY"
             | "tickX"
             | "tickY"
+            | "errorbarX"
+            | "errorbarY"
             | "line"
             | "lineX"
             | "lineY"
@@ -65,27 +95,65 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
             | "contour"
             | "regressionX"
             | "regressionY"
+            | "axisX"
+            | "axisY"
+            | "axisFx"
+            | "axisFy"
+            | "gridX"
+            | "gridY"
+            | "gridFx"
+            | "gridFy"
     );
     // Lines, the least of which cross at their ends and not at corners.
     let mesh = matches!(mark, "voronoiMesh" | "delaunayMesh" | "delaunayLink");
     match key {
+        // A circle is rotationally symmetric, so `rotate` has no visible effect.
+        "rotate" => mark == "circle",
+        // Series/grouping metadata with no visual effect on ungrouped points or labels.
+        "z" => matches!(
+            mark,
+            "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY"
+        ),
         // Which way a browser fetches tiles ahead of a pan.
         "dim" => true,
         "fill" | "fillOpacity" if strokes_only => true,
-        // A 2-point tick or rule has no middle vertex for `markerMid`, and a
-        // 2-point link has no interior control point for `tension`.
-        "markerMid" => matches!(mark, "tickX" | "tickY" | "ruleX" | "ruleY"),
+        // A 2-point tick, rule, or error bar has no middle vertex for
+        // `markerMid`, and a 2-point link has no interior control point for
+        // `tension`.
+        "markerMid" => matches!(
+            mark,
+            "tickX" | "tickY" | "ruleX" | "ruleY" | "errorbarX" | "errorbarY"
+        ),
         "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
-        // column there leaves the rule where it was.
-        "y" => mark == "ruleX",
-        "x" => mark == "ruleY",
+        // column there leaves the rule where it was. Facet axis and grid marks
+        // take their tick positions from the plot's `fx`/`fy` grid rather than
+        // from `x`/`y`.
+        "y" => matches!(
+            mark,
+            "ruleX" | "gridX" | "gridFx" | "gridFy" | "axisX" | "axisFx" | "axisFy"
+        ),
+        "x" => matches!(
+            mark,
+            "ruleY" | "gridY" | "gridFx" | "gridFy" | "axisY" | "axisFx" | "axisFy"
+        ),
         // A fill and a stroke on one shape are what the order is about.
         "paintOrder" => {
             strokes_only
                 || picture
                 || regression
-                || matches!(mark, "line" | "lineX" | "lineY" | "link" | "contour")
+                || matches!(
+                    mark,
+                    "line"
+                        | "lineX"
+                        | "lineY"
+                        | "link"
+                        | "contour"
+                        | "axisX"
+                        | "axisY"
+                        | "axisFx"
+                        | "axisFy"
+                )
         }
         // Mosaic colours a regression's line and its band by `stroke`.
         "fill" if regression => true,
@@ -118,6 +186,7 @@ const SHAPES: &str = r#"data:
 /// The channels a mark needs to draw something.
 fn channels(mark: &str) -> &'static str {
     match mark {
+        "area" => "x1: a, x2: n, y1: b, y2: m",
         "barX" => "x: b, y: c",
         "barY" => "x: c, y: b",
         "cell" => "x: c, y: d",
@@ -130,16 +199,18 @@ fn channels(mark: &str) -> &'static str {
         "ruleY" => "x: a, y: b",
         "tickX" => "x: a, y: c",
         "tickY" => "x: c, y: b",
+        "errorbarX" => "x: a, y: c",
+        "errorbarY" => "x: c, y: b",
         "link" | "arrow" => "x1: a, y1: b, x2: n, y2: m",
         "frame" => "",
-        "text" => "x: a, y: b, text: c",
+        "text" | "textX" | "textY" => "x: a, y: b, text: lbl",
         "densityX" => "x: a",
         "densityY" => "y: a",
         "geo" => "geometry: outline",
         "waffleX" => "x: b, y: c",
         "waffleY" => "x: c, y: b",
         "image" => "x: a, y: b, src: c",
-        "sphere" | "graticule" => "",
+        "sphere" | "graticule" | "axisFx" | "axisFy" | "gridFx" | "gridFy" => "",
         _ => "x: a, y: b",
     }
 }
@@ -153,10 +224,14 @@ fn beside(key: &str) -> &'static str {
         "tension" => "curve: cardinal",
         "markerStart" | "markerMid" | "markerEnd" => "marker: dot",
         "sweep" => "bend: 20",
+        "order" | "reverse" => "z: d",
         "facet" => "fx: d",
         "preserveAspectRatio" => "width: 40, height: 10",
         "weight" => "pixelSize: 20",
         "round" => "unit: 1.5",
+        "lineHeight" | "textOverflow" => "lineWidth: 3",
+        "textStrokeOpacity" | "textStrokeWidth" => "textStroke: white",
+        "labelAnchor" | "labelArrow" | "labelOffset" => "label: 'Axis Title'",
         _ => "",
     }
 }
@@ -181,14 +256,18 @@ fn values(key: &str) -> &'static [&'static str] {
         "sweep" => &["-x", "-1"],
         "headAngle" => &["30"],
         "headLength" => &["16"],
+        "offset" => &["normalize", "center", "wiggle"],
+        "order" => &["value", "sum", "appearance", "inside-out", "z"],
+        "reverse" => &["true"],
+        "interval" => &["2", "3"],
         "curve" => &["step"],
         "tension" => &["0.8"],
         "marker" | "markerStart" | "markerMid" | "markerEnd" => &["arrow", "none"],
-        "z" => &["c"],
+        "z" => &["c", "m"],
         "r" => &["9", "n"],
         "fontSize" => &["20"],
         "x" | "y" => &["n", "d"],
-        "x1" | "y1" | "x2" | "y2" => &["m", "a"],
+        "x1" | "y1" | "x2" | "y2" => &["m", "a", "b"],
         "text" => &["d"],
         "geometry" => &["shape"],
         "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }"],
@@ -197,15 +276,28 @@ fn values(key: &str) -> &'static [&'static str] {
         "bins" => &["4"],
         "binWidth" => &["50"],
         "type" => &["pointy"],
-        "label" => &["value", "percent"],
+        "label" => &["value", "percent", "'Axis Title'"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
         "filter" => &["{ sql: a % 2 = 1 }"],
-        "frameAnchor" => &["top-left"],
+        "frameAnchor" => &["top-left", "bottom-right"],
         "length" | "width" | "height" => &["30"],
         "rotate" => &["45"],
         "shape" => &["arrow", "spike"],
-        "anchor" => &["top", "start", "end"],
+        "anchor" => &["top", "bottom", "left", "right", "start", "end"],
+        "color" => &["orange"],
+        "ticks" => &["2", "[1, 5]"],
+        "tickSize" => &["0", "12"],
+        "tickPadding" => &["14"],
+        "tickRotate" => &["45"],
+        "tickSpacing" => &["20", "120"],
+        "tickFormat" => &["'.2f'", "'%'"],
+        "labelAnchor" => &["left", "right", "top", "bottom", "center"],
+        "labelArrow" => &["up", "right", "down", "left", "true"],
+        "labelOffset" => &["60"],
+        "textStroke" => &["white", "orange"],
+        "textStrokeOpacity" => &["0.4"],
+        "textStrokeWidth" => &["2", "8"],
         "src" => &["d"],
         "preserveAspectRatio" => &["none"],
         "imageRendering" => &["pixelated"],
@@ -215,6 +307,18 @@ fn values(key: &str) -> &'static [&'static str] {
         "multiple" => &["2", "5"],
         "normalize" => &["false"],
         "origin" => &["[5, 5]"],
+        "symbol" => &["star", "c"],
+        "lineAnchor" => &["bottom", "top"],
+        "textAnchor" => &["start", "end"],
+        "lineHeight" => &["2"],
+        "lineWidth" => &["3"],
+        "textOverflow" => &["ellipsis", "clip"],
+        "monospace" => &["true"],
+        "fontWeight" => &["bold"],
+        "fontStyle" => &["italic"],
+        "ci" => &["0.5", "0.99"],
+        "precision" => &["40", "2"],
+        "select" => &["first", "last"],
         _ => &["3", "n", "true"],
     }
 }
@@ -309,9 +413,20 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
         .zip(renderers)
         .map(|((batch, map), renderer)| (batch, map, renderer))
         .collect();
-    // The plot fits a globe to its frame, and there are no axes without it.
-    let globe = |kind| matches!(kind, MarkKind::Sphere | MarkKind::Graticule);
-    let scene = if split || marks.iter().any(|mark| globe(mark.kind)) {
+    // The plot fits a globe to its frame, and facet axis/grid marks only draw
+    // against a faceted grid built by `whole_plot`.
+    let needs_whole_plot = |kind| {
+        matches!(
+            kind,
+            MarkKind::Sphere
+                | MarkKind::Graticule
+                | MarkKind::AxisFx
+                | MarkKind::AxisFy
+                | MarkKind::GridFx
+                | MarkKind::GridFy
+        )
+    };
+    let scene = if split || marks.iter().any(|mark| needs_whole_plot(mark.kind)) {
         whole_plot(&layers, layout)
     } else {
         marks_alone(&layers, layout)
@@ -360,6 +475,30 @@ fn pictures() -> Arc<Pictures> {
     Arc::new(pictures)
 }
 
+/// Stacked inline data with repeated positions per series so `order`, `reverse`,
+/// and `offset` visibly reorder or rescale stacked marks.
+const STACK_DATA: &str = "data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2 }
+    - { a: 1, b: 7, c: q, d: v, n: 2, m: 0.9 }
+    - { a: 2, b: 5, c: p, d: u, n: 3, m: 0.4 }
+    - { a: 2, b: 2, c: q, d: v, n: 4, m: 0.6 }
+    - { a: 3, b: 9, c: p, d: u, n: 5, m: 0.8 }
+    - { a: 3, b: 3, c: q, d: v, n: 6, m: 0.3 }
+";
+
+/// Multi-word text fixtures so `lineWidth`, `lineHeight`, and `textOverflow`
+/// visibly wrap, space, and truncate labels.
+const TEXT_DATA: &str = "data:
+  t:
+    - { a: 1, b: 4, c: p, d: u, n: 1, m: 0.2, lbl: 'alpha beta gamma' }
+    - { a: 2, b: 7, c: q, d: u, n: 2, m: 0.9, lbl: 'delta epsilon' }
+    - { a: 3, b: 5, c: p, d: v, n: 3, m: 0.4, lbl: 'zeta eta theta' }
+    - { a: 5, b: 9, c: q, d: v, n: 4, m: 0.6, lbl: 'iota kappa' }
+    - { a: 6, b: 2, c: p, d: w, n: 5, m: 0.8, lbl: 'lambda mu nu' }
+    - { a: 8, b: 6, c: q, d: w, n: 6, m: 0.3, lbl: 'xi omicron pi' }
+";
+
 /// A chart of one `mark` with `options`, each written as `key: value`. A later
 /// one takes the place of an earlier one with its key.
 fn chart(mark: &str, options: &[(&str, &str)]) -> String {
@@ -374,14 +513,56 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
         .iter()
         .map(|(key, value)| format!("    {key}: {value}\n"))
         .collect();
-    let data = if mark == "geo" { SHAPES } else { DATA };
+    let uses_stack_data = matches!(mark, "area" | "areaX" | "areaY")
+        && kept
+            .iter()
+            .any(|(k, _)| matches!(*k, "offset" | "order" | "reverse"));
+    let data = if mark == "geo" {
+        SHAPES
+    } else if matches!(
+        mark,
+        "text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy"
+    ) {
+        TEXT_DATA
+    } else if uses_stack_data {
+        STACK_DATA
+    } else {
+        DATA
+    };
     // A globe is drawn through a projection, and only there.
     let plot = if matches!(mark, "sphere" | "graticule") {
         "projectionType: orthographic\n"
     } else {
         ""
     };
-    format!("params:\n  p: {{ select: single }}\n{data}plot:\n  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
+    // Facet axis and grid marks only draw on a faceted plot; supply a sibling
+    // `dot` with matching `fx` or `fy` facets (using multi-word `lbl` when
+    // probing text wrapping/overflow/weight on facet axes).
+    let sibling = if matches!(mark, "axisFx" | "axisFy" | "gridFx" | "gridFy") {
+        let multi_word = matches!(mark, "axisFx" | "axisFy")
+            && kept.iter().any(|(k, _)| {
+                matches!(
+                    *k,
+                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight"
+                )
+            });
+        let facet_col = if multi_word {
+            "lbl"
+        } else if matches!(mark, "axisFx" | "gridFx") {
+            "a"
+        } else {
+            "b"
+        };
+        let facet_ch = if matches!(mark, "axisFx" | "gridFx") {
+            "fx"
+        } else {
+            "fy"
+        };
+        format!("  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, {facet_ch}: {facet_col} }}\n")
+    } else {
+        String::new()
+    };
+    format!("params:\n  p: {{ select: single }}\n{data}plot:\n{sibling}  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
 }
 
 fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
@@ -410,18 +591,125 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if key == "fill" {
                 with.retain(|(name, _)| *name != "stroke");
             }
+            if key == "color" {
+                with.retain(|(name, _)| !matches!(*name, "fill" | "stroke"));
+            }
             // A label with a place on both axes has no use for the frame.
-            if key == "frameAnchor" {
+            if key == "frameAnchor" && !matches!(mark, "axisX" | "axisY" | "axisFx" | "axisFy") {
                 with.retain(|(name, _)| !matches!(*name, "x" | "y"));
+            }
+            // On axis marks, pair each inset side with the matching anchor edge
+            // and use multi-word band labels when probing wrapping/overflow/weight.
+            if matches!(mark, "axisX" | "axisY" | "axisFx" | "axisFy") {
+                match key {
+                    "insetTop" => with.push(("anchor", "top")),
+                    "insetBottom" => with.push(("anchor", "bottom")),
+                    "insetLeft" => with.push(("anchor", "left")),
+                    "insetRight" => with.push(("anchor", "right")),
+                    "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight"
+                        if matches!(mark, "axisX" | "axisY") =>
+                    {
+                        let ch = if mark == "axisX" { "x" } else { "y" };
+                        with.retain(|(name, _)| *name != ch);
+                        with.push((ch, "lbl"));
+                    }
+                    _ => {}
+                }
+            }
+            // On facet grid marks, `anchor` chooses which edge a single-bound
+            // gridline attaches to (`y` on `gridFx`, `x` on `gridFy`).
+            if key == "anchor" && mark == "gridFx" {
+                with.push(("y", "b"));
+            } else if key == "anchor" && mark == "gridFy" {
+                with.push(("x", "a"));
+            }
+            // Facet axes default to `tickSize: 0`; enable ticks when probing
+            // stroke options so ticks/domain line are present to compare.
+            if matches!(mark, "axisFx" | "axisFy")
+                && matches!(
+                    key,
+                    "stroke"
+                        | "strokeOpacity"
+                        | "strokeWidth"
+                        | "strokeDasharray"
+                        | "strokeDashoffset"
+                        | "strokeLinecap"
+                )
+            {
+                with.push(("tickSize", "5"));
             }
             // A link or arrow with both x1 and x2 set has no fallback for `x`
             // (and symmetrically for `y`).
-            if matches!(mark, "link" | "arrow") {
+            if matches!(mark, "link" | "arrow" | "area") {
                 if key == "x" {
                     with.retain(|(name, _)| *name != "x2");
                 } else if key == "y" {
                     with.retain(|(name, _)| *name != "y2");
                 }
+            }
+            // On `bar*` / `rect*`, `z` alone only splits series; pair it with
+            // `order: z` so grouping affects segment stacking order.
+            if matches!(mark, "barX" | "barY" | "rect" | "rectX" | "rectY") && key == "z" {
+                with.push(("order", "z"));
+            }
+            // Bare `area` with explicit x1/x2/y1/y2 ignores stack options and
+            // has no bare `x` channel for `{ channel: '-x' }`; switch to
+            // single-value `y: b` over `x: a` so offset/order/reverse/sort
+            // exercise stacking and row sorting.
+            if mark == "area" && matches!(key, "offset" | "order" | "reverse" | "sort") {
+                with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                with.push(("x", "a"));
+                with.push(("y", "b"));
+            }
+            // `areaX` has `y` as its along axis; pair `offset`/`order`/`reverse`
+            // with `x: b, y: a` so `STACK_DATA` stacks two series at each `y`.
+            if mark == "areaX" && matches!(key, "offset" | "order" | "reverse") {
+                with.push(("x", "b"));
+                with.push(("y", "a"));
+            }
+            // `rect` / `rectX` / `rectY` with `interval` expand a single
+            // positional channel instead of pre-specified end pairs.
+            if key == "interval" {
+                match mark {
+                    "rect" => {
+                        with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                        with.push(("x", "a"));
+                        with.push(("y", "b"));
+                    }
+                    "rectY" => {
+                        with.retain(|(name, _)| !matches!(*name, "x1" | "x2"));
+                        with.push(("x", "a"));
+                    }
+                    "rectX" => {
+                        with.retain(|(name, _)| !matches!(*name, "y1" | "y2"));
+                        with.push(("y", "a"));
+                    }
+                    _ => {}
+                }
+            }
+            // `rectX` / `rectY` with `order` / `reverse` / `z` need rows sharing
+            // an interval bucket so stacking order changes pixel positions.
+            if matches!(mark, "rectX" | "rectY")
+                && matches!(key, "offset" | "order" | "reverse" | "z")
+            {
+                with.retain(|(name, _)| !matches!(*name, "x1" | "x2" | "y1" | "y2"));
+                if mark == "rectY" {
+                    with.push(("x1", "0"));
+                    with.push(("x2", "1"));
+                    with.push(("y", "b"));
+                } else {
+                    with.push(("y1", "0"));
+                    with.push(("y2", "1"));
+                    with.push(("x", "b"));
+                }
+            }
+            // `rect` with `offset` / `order` / `reverse` / `z`: use `y` value
+            // stacking over a shared x interval.
+            if mark == "rect" && matches!(key, "offset" | "order" | "reverse" | "z") {
+                with.retain(|(name, _)| !matches!(*name, "y1" | "y2"));
+                with.push(("x1", "0"));
+                with.push(("x2", "1"));
+                with.push(("y", "b"));
             }
             // A straight 2-point link has no interior vertex or corner; a step
             // curve has both.
@@ -429,10 +717,15 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             {
                 with.push(("curve", "step"));
             }
+            // A default dot is a circle, which is rotationally symmetric; use a
+            // triangle so `rotate` visibly turns the symbol.
+            if matches!(mark, "dot" | "dotX" | "dotY") && key == "rotate" {
+                with.push(("symbol", "triangle"));
+            }
             with.extend(pairs(beside(key)));
-            // The plot drops the rows a `filter` leaves out before the mark
-            // is asked to draw them.
-            let split = FACET_OPTION_KEYS.contains(&key) || key == "filter";
+            // The plot drops the rows a `filter` or `select` leaves out before
+            // the mark is asked to draw them.
+            let split = FACET_OPTION_KEYS.contains(&key) || matches!(key, "filter" | "select");
             let without = drawn(&chart(mark, &with), split).unwrap_or_default();
             !values(key).iter().any(|&value| {
                 let mut set = with.clone();

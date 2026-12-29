@@ -72,7 +72,8 @@ impl PinnedDomain {
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
             | Scale::Quantile { .. }
-            | Scale::Sqrt { .. } => None,
+            | Scale::Sqrt { .. }
+            | Scale::Symbol { .. } => None,
         }
     }
 

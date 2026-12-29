@@ -12,7 +12,9 @@ use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{paint_option_reads, MarkStyle, NumberOrColumn, Series};
+use brightfield_spec::layout::{
+    paint_option_reads, MarkStyle, NumberOrColumn, Series, SymbolOrColumn,
+};
 use brightfield_spec::vocab::{
     mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
 };
@@ -165,6 +167,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
     if kind.wire_name().starts_with("regression") {
         names.extend(FIT.map(|(theirs, ours)| (theirs.to_string(), ours.to_string())));
     }
+    if matches!(kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
+        names.push(("__avg__".to_string(), "__avg__".to_string()));
+        names.push(("__se__".to_string(), "__se__".to_string()));
+    }
     // A specialist mark names some of its columns in options of its own.
     names.extend(
         map.specialist()
@@ -288,9 +294,12 @@ fn constants(map: &ChannelMap, out: &mut Encoded) {
             Value::String(anchor.wire_name().to_string()),
         );
     }
+    if let Some(texts) = map.literal_texts() {
+        out.constants.insert("text".to_string(), json!(texts));
+    }
 }
 
-/// Shape, inset and arrow options resolved through `MarkStyle`.
+/// Shape, inset, stack and arrow options resolved through `MarkStyle`.
 const SHAPE_OPTION_KEYS: &[&str] = &[
     "insetTop",
     "insetRight",
@@ -302,6 +311,23 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
     "sweep",
     "headAngle",
     "headLength",
+    "offset",
+    "order",
+    "reverse",
+    "interval",
+    "symbol",
+    "rotate",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
+    "ci",
+    "precision",
+    "select",
 ];
 
 /// The paint, line and shape options `mark` sets to one value, where its
@@ -330,10 +356,20 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
         {
             continue;
         }
-        let takes_a_column = matches!(*key, "fillOpacity" | "strokeOpacity" | "strokeWidth");
+        let takes_a_column = matches!(
+            *key,
+            "fillOpacity" | "strokeOpacity" | "strokeWidth" | "rotate"
+        );
         let value = match written {
             _ if takes_a_column => match NumberOrColumn::read(written) {
                 Some(NumberOrColumn::Number(number)) => json!(number),
+                _ => continue,
+            },
+            _ if *key == "symbol" => match SymbolOrColumn::read(written) {
+                Some(SymbolOrColumn::Constant(_)) => match written {
+                    SpecValue::String(s) => json!(s),
+                    _ => continue,
+                },
                 _ => continue,
             },
             SpecValue::Null => Value::Null,
@@ -367,6 +403,69 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
             }
         }
     }
+    if matches!(
+        mark.kind,
+        MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
+    ) {
+        for key in [
+            "anchor",
+            "color",
+            "frameAnchor",
+            "inset",
+            "insetTop",
+            "insetBottom",
+            "insetLeft",
+            "insetRight",
+            "ticks",
+            "tickSpacing",
+            "tickSize",
+            "tickPadding",
+            "tickRotate",
+            "tickFormat",
+            "label",
+            "labelAnchor",
+            "labelArrow",
+            "labelOffset",
+            "fontSize",
+            "textStroke",
+            "textStrokeOpacity",
+            "textStrokeWidth",
+        ] {
+            if !mark_option_is_consumed_by(mark.kind.wire_name(), key) {
+                continue;
+            }
+            if let Some(val) = resolve(key) {
+                let encoded = match val {
+                    SpecValue::Null => Value::Null,
+                    SpecValue::Bool(b) => json!(b),
+                    SpecValue::Integer(n) => json!(n),
+                    SpecValue::Float(f) => json!(f),
+                    SpecValue::String(s) => json!(s),
+                    SpecValue::Array(items) => {
+                        let arr: Vec<Value> = items
+                            .iter()
+                            .filter_map(|item| match item {
+                                SpecValue::Integer(n) => Some(json!(n)),
+                                SpecValue::Float(f) => Some(json!(f)),
+                                SpecValue::String(s) => Some(json!(s)),
+                                _ => None,
+                            })
+                            .collect();
+                        Value::Array(arr)
+                    }
+                    _ => continue,
+                };
+                out.constants.insert(key.to_string(), encoded);
+            }
+        }
+    }
 }
 
 /// The paint and line options read from a column, with the column.
@@ -375,6 +474,10 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
         Series::Column(column) => Some(column.as_str()),
         _ => None,
     };
+    let order_col = style
+        .order
+        .as_ref()
+        .and_then(brightfield_spec::layout::StackOrder::column);
     [
         (
             "fillOpacity",
@@ -392,6 +495,15 @@ fn painted_columns(kind: MarkKind, style: &MarkStyle) -> Vec<(&'static str, &str
             style.stroke_width.as_ref().and_then(NumberOrColumn::column),
         ),
         ("z", series),
+        ("order", order_col),
+        (
+            "rotate",
+            style.rotate.as_ref().and_then(NumberOrColumn::column),
+        ),
+        (
+            "symbol",
+            style.symbol.as_ref().and_then(SymbolOrColumn::column),
+        ),
     ]
     .into_iter()
     .filter(|(option, _)| mark_option_is_consumed_by(kind.wire_name(), option))
@@ -578,6 +690,7 @@ pub fn scales(plot: &PlotHandle) -> BTreeMap<String, Scale> {
         ("r", Channel::R),
         ("color", Channel::Fill),
         ("color", Channel::Stroke),
+        ("symbol", Channel::Symbol),
     ];
     for (name, channel) in named {
         if (name == "x" || name == "y") && plot.scales.projection().is_some() {
@@ -625,7 +738,9 @@ fn scale(s: &Drawn) -> Scale {
             ..
         } => ("pow", ends(*domain_min, *domain_max)),
         Drawn::Band { categories, .. } => ("band", names(categories)),
-        Drawn::Colour { categories, .. } => ("ordinal", names(categories)),
+        Drawn::Colour { categories, .. } | Drawn::Symbol { categories, .. } => {
+            ("ordinal", names(categories))
+        }
         Drawn::Time {
             domain_min_us,
             domain_max_us,

@@ -1,18 +1,14 @@
 # What Brightfield does not do yet, or the check cannot compare yet, each cited
 # as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
-- id: common-marks
-  missing: The marks errorbarX, textX, gridX, gridY, axisX, axisY and axisFy (and dataless ruleX and ruleY) are not drawn, and an axis does not reach over them.
 - id: density-curves
   missing: The marks densityX and densityY are not drawn.
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
-  missing: An option written on the mark is not read, such as a title, a tip, a clip or the `y1` and `y2` of an area.
+  missing: An option written on the mark is not read, such as a title, a tip or a clip.
 - id: inherited-colour
   missing: '`currentColor` is drawn in the mark''s default colour.'
-- id: written-labels
-  missing: 'Labels listed in the spec itself as `text: [''2019'']` are not drawn.'
 - id: interactions
   missing: Brushing a split plot selects nothing.
 - id: legends
@@ -23,12 +19,10 @@
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
   missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
-- id: grouping-column
-  missing: The column `z` that splits a line or a stack, or `null` to keep it whole, is not read.
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`.
 - id: scale-types
-  missing: No size or symbol scale is made for the mark, because its channel is not read.
+  missing: No radius scale is made for a hexbin mark, because its `r` channel is not read.
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection
@@ -45,3 +39,7 @@
   missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
 - id: rows-past-a-limit
   missing: The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.
+- id: errorbar-sort-and-ci
+  missing: Errorbar sorting orders bands by the group mean rather than the upper interval end, and a confidence-level slider updates the mark's recorded option where the capture leaves its rows unchanged.
+- id: param-date-constant
+  missing: A dataless mark driven by a date parameter reports its exact timestamp or ISO date and updates on hover, where the capture rounds the constant or leaves the dataless mark unchanged.

@@ -104,7 +104,7 @@ vocab_enum! {
     /// renderer for it.
     pub enum MarkKind {
         // Area / bar / column
-        Area => ("area", Unimplemented),
+        Area => ("area", Implemented),
         AreaY => ("areaY", Implemented),
         AreaX => ("areaX", Implemented),
         BarY => ("barY", Implemented),
@@ -120,9 +120,9 @@ vocab_enum! {
         CellY => ("cellY", Implemented),
         // Dots / circles
         Dot => ("dot", Implemented),
-        DotX => ("dotX", Unimplemented),
-        DotY => ("dotY", Unimplemented),
-        Circle => ("circle", Unimplemented),
+        DotX => ("dotX", Implemented),
+        DotY => ("dotY", Implemented),
+        Circle => ("circle", Implemented),
         Hexagon => ("hexagon", Implemented),
         // Lines
         Line => ("line", Implemented),
@@ -143,8 +143,8 @@ vocab_enum! {
         TickY => ("tickY", Implemented),
         // Text
         Text => ("text", Implemented),
-        TextX => ("textX", Unimplemented),
-        TextY => ("textY", Unimplemented),
+        TextX => ("textX", Implemented),
+        TextY => ("textY", Implemented),
         // Links / vectors / arrows
         Link => ("link", Implemented),
         Vector => ("vector", Implemented),
@@ -179,18 +179,18 @@ vocab_enum! {
         // Regression / error
         RegressionY => ("regressionY", Implemented),
         RegressionX => ("regressionX", Implemented),
-        ErrorbarX => ("errorbarX", Unimplemented),
-        ErrorbarY => ("errorbarY", Unimplemented),
+        ErrorbarX => ("errorbarX", Implemented),
+        ErrorbarY => ("errorbarY", Implemented),
         // Frame / axis / grid
         Frame => ("frame", Implemented),
-        AxisX => ("axisX", Unimplemented),
-        AxisY => ("axisY", Unimplemented),
-        AxisFx => ("axisFx", Unimplemented),
-        AxisFy => ("axisFy", Unimplemented),
-        GridX => ("gridX", Unimplemented),
-        GridY => ("gridY", Unimplemented),
-        GridFx => ("gridFx", Unimplemented),
-        GridFy => ("gridFy", Unimplemented),
+        AxisX => ("axisX", Implemented),
+        AxisY => ("axisY", Implemented),
+        AxisFx => ("axisFx", Implemented),
+        AxisFy => ("axisFy", Implemented),
+        GridX => ("gridX", Implemented),
+        GridY => ("gridY", Implemented),
+        GridFx => ("gridFx", Implemented),
+        GridFy => ("gridFy", Implemented),
         // Geo — projected GeoJSON basemap / choropleth (last mark).
         // GeoLowerer (near-clone of SimpleLowerer + ST_AsGeoJSON on a spatial
         // geometry column) feeds a render-side GeoRenderer that projects each
@@ -255,6 +255,14 @@ impl MarkKind {
                 | Self::RegressionY
                 | Self::RasterTile
                 | Self::Frame
+                | Self::AxisX
+                | Self::AxisY
+                | Self::AxisFx
+                | Self::AxisFy
+                | Self::GridX
+                | Self::GridY
+                | Self::GridFx
+                | Self::GridFy
                 | Self::Sphere
                 | Self::Graticule
         )
@@ -270,8 +278,8 @@ impl MarkKind {
     #[must_use]
     pub fn band_channels(self) -> &'static [&'static str] {
         match self {
-            Self::BarY | Self::WaffleY | Self::TickY => &["x"],
-            Self::BarX | Self::WaffleX | Self::TickX => &["y"],
+            Self::BarY | Self::WaffleY | Self::TickY | Self::ErrorbarY => &["x"],
+            Self::BarX | Self::WaffleX | Self::TickX | Self::ErrorbarX => &["y"],
             Self::Cell | Self::CellX | Self::CellY => &["x", "y"],
             _ => &[],
         }
@@ -319,9 +327,13 @@ impl MarkKind {
     #[must_use]
     pub fn summary_axes(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::AreaY => &[("y", "x")],
+            Self::BarY | Self::WaffleY | Self::Line | Self::LineY | Self::Area | Self::AreaY => {
+                &[("y", "x")]
+            }
             Self::BarX | Self::WaffleX | Self::LineX | Self::AreaX => &[("x", "y")],
-            Self::Dot | Self::Text => &[("y", "x"), ("x", "y")],
+            Self::Dot | Self::Circle | Self::Text => &[("y", "x"), ("x", "y")],
+            Self::DotX | Self::TextX => &[("x", "y")],
+            Self::DotY | Self::TextY => &[("y", "x")],
             _ => &[],
         }
     }
@@ -350,6 +362,9 @@ impl MarkKind {
         matches!(
             self,
             Self::Dot
+                | Self::DotX
+                | Self::DotY
+                | Self::Circle
                 | Self::Geo
                 | Self::Hexagon
                 | Self::Image
@@ -363,6 +378,10 @@ impl MarkKind {
                 | Self::DelaunayLink
                 | Self::Hull
                 | Self::Frame
+                | Self::AxisFx
+                | Self::AxisFy
+                | Self::GridFx
+                | Self::GridFy
                 | Self::Sphere
                 | Self::Graticule
         )
@@ -632,34 +651,42 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
-/// - `text`: `dx`, `dy`, `fontSize`, `frameAnchor` — read by
-///   `brightfield_render::channel::ChannelMap::from_mark` into
-///   `ChannelMap::dx`, `ChannelMap::dy`, `ChannelMap::font_size` and
-///   `ChannelMap::frame_anchor`, and drawn by
-///   `brightfield_render::mark::TextRenderer`.
-/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`, `cellX`, `cellY`:
-///   `RECT_BOX_KEYS` (`inset`, `insetTop`, `insetRight`, `insetBottom`,
-///   `insetLeft`, `rx`, `ry`) — read via `ChannelMap::inset` and `MarkStyle`
-///   into `mark_side_insets` and `rect_radii`, and applied by `BarRenderer`,
-///   `RectRenderer` and `CellRenderer`
+/// - `text`, `textX`, `textY`: `TEXT_KEYS` (`dx`, `dy`, `fontSize`,
+///   `frameAnchor`, `lineAnchor`, `textAnchor`, `lineHeight`, `lineWidth`,
+///   `textOverflow`, `monospace`, `fontWeight`, `fontStyle`, `rotate`, `z`,
+///   plus `interval` on `textX`/`textY`) — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
+///   drawn by `brightfield_render::mark::TextRenderer`.
+/// - `barX`, `barY`, `rect`, `rectX`, `rectY`: `STACK_RECT_KEYS` (`inset`,
+///   `insetTop`, `insetRight`, `insetBottom`, `insetLeft`, `rx`, `ry`, `z`,
+///   `offset`, `order`, `reverse`, `interval`) — read via `ChannelMap::inset`
+///   and `MarkStyle`, and applied by `BarRenderer` and `RectRenderer`
 ///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
+/// - `cell`, `cellX`, `cellY`: `RECT_BOX_KEYS` (`inset`, `insetTop`,
+///   `insetRight`, `insetBottom`, `insetLeft`, `rx`, `ry`) — read via
+///   `ChannelMap::inset` and `MarkStyle` into `mark_side_insets` and
+///   `rect_radii`, and applied by `CellRenderer`.
 /// - `frame`: `FRAME_KEYS` (`RECT_BOX_KEYS` plus `anchor`) — read by
 ///   `FrameRenderer` via `mark_side_insets`, `rect_radii` and `MarkStyle::anchor`.
 /// - `tickX`, `tickY`: `TICK_X_KEYS` / `TICK_Y_KEYS` (cross-axis insets) —
 ///   read by `TickRenderer` via `mark_side_insets`.
 /// - `ruleX`, `ruleY`: cross-axis insets (`inset` plus `insetTop`/`insetBottom`
-///   or `insetLeft`/`insetRight`) — read by `RuleRenderer` via
-///   `mark_side_insets`.
+///   or `insetLeft`/`insetRight`), `interval`, and rule markers (`marker`,
+///   `markerStart`, `markerMid`, `markerEnd`) — read by `RuleRenderer`.
+/// - `area`, `areaX`, `areaY`: `offset`, `order`, `reverse`, `sort` — read by
+///   `AreaRenderer`.
+/// - `line`, `lineX`, `lineY`: `sort`, `reverse` — read by `LineRenderer`.
 /// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
 ///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
 ///   `ChannelMap::inset` and `MarkStyle`.
-/// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
-///   as `Channel::R` (a constant pixel radius or a data column mapped through a
-///   square-root scale in `brightfield_render::scale`), and drawn by
-///   `brightfield_render::mark::DotRenderer`.
-/// - `dot`: `channels` — read by `brightfield_shell::pipeline`'s hover layer
-///   as additional `(label, column)` pairs included in the hover readout
-///   alongside the mark's encoded channels.
+/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `channels`, `symbol`,
+///   `rotate`, `frameAnchor`, `z`), `DOT_XY_KEYS` (`r`, `symbol`, `rotate`,
+///   `frameAnchor`, `z`, `interval`), and `CIRCLE_KEYS` (`r`, `rotate`,
+///   `frameAnchor`, `z`) — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
+///   drawn by `brightfield_render::mark::DotRenderer` (with `channels` read by
+///   `brightfield_shell::pipeline`'s hover layer as additional `(label, column)`
+///   pairs).
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
 /// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of
@@ -668,22 +695,41 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["tip"]),
-    ("text", &["dx", "dy", "fontSize", "frameAnchor"]),
-    ("barX", RECT_BOX_KEYS),
-    ("barY", RECT_BOX_KEYS),
-    ("rect", RECT_BOX_KEYS),
-    ("rectX", RECT_BOX_KEYS),
-    ("rectY", RECT_BOX_KEYS),
+    ("text", TEXT_KEYS),
+    ("textX", TEXT_XY_KEYS),
+    ("textY", TEXT_XY_KEYS),
+    ("area", AREA_KEYS),
+    ("areaX", AREA_KEYS),
+    ("areaY", AREA_KEYS),
+    ("line", LINE_ORDER_KEYS),
+    ("lineX", LINE_ORDER_KEYS),
+    ("lineY", LINE_ORDER_KEYS),
+    ("barX", STACK_RECT_KEYS),
+    ("barY", STACK_RECT_KEYS),
+    ("rect", STACK_RECT_KEYS),
+    ("rectX", STACK_RECT_KEYS),
+    ("rectY", STACK_RECT_KEYS),
     ("cell", RECT_BOX_KEYS),
     ("cellX", RECT_BOX_KEYS),
     ("cellY", RECT_BOX_KEYS),
     ("frame", FRAME_KEYS),
+    ("axisX", AXIS_X_KEYS),
+    ("axisFx", AXIS_X_KEYS),
+    ("axisY", AXIS_Y_KEYS),
+    ("axisFy", AXIS_Y_KEYS),
+    ("gridX", GRID_X_KEYS),
+    ("gridFx", GRID_X_KEYS),
+    ("gridY", GRID_Y_KEYS),
+    ("gridFy", GRID_Y_KEYS),
     ("tickX", TICK_X_KEYS),
     ("tickY", TICK_Y_KEYS),
-    ("ruleX", &["inset", "insetTop", "insetBottom"]),
-    ("ruleY", &["inset", "insetLeft", "insetRight"]),
+    ("ruleX", RULE_X_KEYS),
+    ("ruleY", RULE_Y_KEYS),
     ("arrow", ARROW_KEYS),
-    ("dot", &["r", "channels"]),
+    ("dot", DOT_KEYS),
+    ("dotX", DOT_XY_KEYS),
+    ("dotY", DOT_XY_KEYS),
+    ("circle", CIRCLE_KEYS),
     ("hexagon", HEXAGON_KEYS),
     ("vector", VECTOR_KEYS),
     ("vectorX", VECTOR_KEYS),
@@ -699,10 +745,112 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("delaunayMesh", DELAUNAY_KEYS),
     ("delaunayLink", DELAUNAY_KEYS),
     ("hull", DELAUNAY_KEYS),
+    ("errorbarX", ERRORBAR_KEYS),
+    ("errorbarY", ERRORBAR_KEYS),
+    ("regressionX", REGRESSION_KEYS),
+    ("regressionY", REGRESSION_KEYS),
 ];
 
-/// Read by `BarRenderer`, `RectRenderer` and `CellRenderer`: per-side insets
-/// and corner radii.
+/// Read by `ErrorbarRenderer` and `ErrorbarLowerer`.
+const ERRORBAR_KEYS: &[&str] = &["ci", "marker", "markerStart", "markerMid", "markerEnd", "z"];
+
+/// Read by `RegressionRenderer` and `RegressionLowerer`.
+const REGRESSION_KEYS: &[&str] = &["ci", "precision", "z"];
+
+/// Read by `DotRenderer` for `dot`.
+const DOT_KEYS: &[&str] = &["r", "channels", "symbol", "rotate", "frameAnchor", "z"];
+
+/// Read by `DotRenderer` for `dotX` and `dotY`.
+const DOT_XY_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z", "interval"];
+
+/// Read by `DotRenderer` for `circle`.
+const CIRCLE_KEYS: &[&str] = &["r", "rotate", "frameAnchor", "z"];
+
+/// Read by `TextRenderer` for `text`.
+const TEXT_KEYS: &[&str] = &[
+    "dx",
+    "dy",
+    "fontSize",
+    "frameAnchor",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
+    "rotate",
+    "z",
+];
+
+/// Read by `TextRenderer` for `textX` and `textY`.
+const TEXT_XY_KEYS: &[&str] = &[
+    "dx",
+    "dy",
+    "fontSize",
+    "frameAnchor",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "monospace",
+    "fontWeight",
+    "fontStyle",
+    "rotate",
+    "z",
+    "interval",
+];
+
+/// Read by `BarRenderer` and `RectRenderer`: per-side insets, corner radii,
+/// series grouping, stack order/offset/reverse, and interval snapping.
+const STACK_RECT_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetRight",
+    "insetBottom",
+    "insetLeft",
+    "rx",
+    "ry",
+    "z",
+    "offset",
+    "order",
+    "reverse",
+    "interval",
+];
+
+/// Read by `AreaRenderer`: stack order/offset/reverse and row sorting.
+const AREA_KEYS: &[&str] = &["offset", "order", "reverse", "sort"];
+
+/// Read by `LineRenderer`: row sorting and reversal.
+const LINE_ORDER_KEYS: &[&str] = &["sort", "reverse"];
+
+/// Read by `RuleRenderer` for vertical rules (`ruleX`).
+const RULE_X_KEYS: &[&str] = &[
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `RuleRenderer` for horizontal rules (`ruleY`).
+const RULE_Y_KEYS: &[&str] = &[
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+];
+
+/// Read by `CellRenderer`: per-side insets and corner radii.
 const RECT_BOX_KEYS: &[&str] = &[
     "inset",
     "insetTop",
@@ -724,6 +872,92 @@ const FRAME_KEYS: &[&str] = &[
     "insetLeft",
     "rx",
     "ry",
+];
+
+/// Read by `AxisMarkRenderer` for horizontal axes (`axisX`, `axisFx`).
+const AXIS_X_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "frameAnchor",
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "ticks",
+    "tickSize",
+    "tickPadding",
+    "tickRotate",
+    "tickSpacing",
+    "tickFormat",
+    "labelAnchor",
+    "labelArrow",
+    "labelOffset",
+    "fontSize",
+    "fontStyle",
+    "fontWeight",
+    "monospace",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "rotate",
+    "textStroke",
+    "textStrokeOpacity",
+    "textStrokeWidth",
+];
+
+/// Read by `AxisMarkRenderer` for vertical axes (`axisY`, `axisFy`).
+const AXIS_Y_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "frameAnchor",
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "ticks",
+    "tickSize",
+    "tickPadding",
+    "tickRotate",
+    "tickSpacing",
+    "tickFormat",
+    "labelAnchor",
+    "labelArrow",
+    "labelOffset",
+    "fontSize",
+    "fontStyle",
+    "fontWeight",
+    "monospace",
+    "lineAnchor",
+    "textAnchor",
+    "lineHeight",
+    "lineWidth",
+    "textOverflow",
+    "rotate",
+    "textStroke",
+    "textStrokeOpacity",
+    "textStrokeWidth",
+];
+
+/// Read by `AxisMarkRenderer` for vertical grids (`gridX`, `gridFx`).
+const GRID_X_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "inset",
+    "insetTop",
+    "insetBottom",
+    "ticks",
+    "tickSpacing",
+];
+
+/// Read by `AxisMarkRenderer` for horizontal grids (`gridY`, `gridFy`).
+const GRID_Y_KEYS: &[&str] = &[
+    "anchor",
+    "color",
+    "inset",
+    "insetLeft",
+    "insetRight",
+    "ticks",
+    "tickSpacing",
 ];
 
 /// Read by `TickRenderer` for vertical ticks (`tickX`).
@@ -848,7 +1082,7 @@ fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
         return false;
     }
     if PAINT_OPTION_KEYS.contains(&key) {
-        return kind != MarkKind::Text;
+        return true;
     }
     match kind {
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY => LINE_OPTION_KEYS.contains(&key),
@@ -856,7 +1090,9 @@ fn mark_reads_style(kind: MarkKind, key: &str) -> bool {
             key,
             "curve" | "tension" | "marker" | "markerStart" | "markerMid" | "markerEnd"
         ),
-        MarkKind::AreaX | MarkKind::AreaY => matches!(key, "curve" | "tension" | "z"),
+        MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY => {
+            matches!(key, "curve" | "tension" | "z")
+        }
         _ => false,
     }
 }
@@ -896,10 +1132,22 @@ const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
 /// author of a file that sets one is told it had no effect.
 fn mark_passes_over(mark: &str, key: &str) -> bool {
     match key {
-        "sort" => !matches!(mark, "barX" | "barY"),
-        "text" => mark != "text",
+        "sort" => !matches!(
+            mark,
+            "barX"
+                | "barY"
+                | "area"
+                | "areaX"
+                | "areaY"
+                | "line"
+                | "lineX"
+                | "lineY"
+                | "errorbarX"
+                | "errorbarY"
+        ),
+        "text" => !matches!(mark, "text" | "textX" | "textY"),
         "type" => !matches!(mark, "regressionX" | "regressionY"),
-        "stroke" => mark == "text" || PICTURES.contains(&mark),
+        "stroke" => PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
         // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
@@ -914,8 +1162,6 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         // Each bins the axis it is named for, and the counts make the other.
         "x" => mark == "densityY",
         "y" => mark == "densityX",
-        "x1" | "x2" => matches!(mark, "areaX" | "rectX" | "ruleY"),
-        "y1" | "y2" => matches!(mark, "areaY" | "rectY" | "ruleX"),
         _ => false,
     }
 }
@@ -939,6 +1185,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
         || (key == crate::layout::MARK_FILTER_KEY
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
+        || (key == "select"
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -1392,7 +1640,14 @@ mod tests {
     fn an_option_is_read_only_on_the_marks_that_draw_it() {
         assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "strokeWidth"));
-        assert!(!mark_option_is_consumed_by("text", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("text", "strokeWidth"));
+        assert!(mark_option_is_consumed_by("text", "stroke"));
+        assert!(mark_option_is_consumed_by("textX", "text"));
+        assert!(mark_option_is_consumed_by("textY", "interval"));
+        assert!(mark_option_is_consumed_by("dotX", "symbol"));
+        assert!(mark_option_is_consumed_by("dotY", "interval"));
+        assert!(!mark_option_is_consumed_by("circle", "symbol"));
+        assert!(mark_option_is_consumed_by("circle", "rotate"));
         assert!(mark_option_is_consumed_by("voronoi", "strokeWidth"));
         assert!(!mark_option_is_consumed_by("image", "strokeWidth"));
         assert!(mark_option_is_consumed_by("lineY", "curve"));
@@ -1418,7 +1673,7 @@ mod tests {
         }
         assert!(!mark_option_is_consumed_by("dot", "inset"));
         assert!(mark_option_is_consumed_by("rectY", "x1"));
-        assert!(!mark_option_is_consumed_by("rectY", "y1"));
+        assert!(mark_option_is_consumed_by("rectY", "y1"));
         assert!(mark_option_is_consumed_by("barX", "sort"));
         assert!(!mark_option_is_consumed_by("dot", "sort"));
     }

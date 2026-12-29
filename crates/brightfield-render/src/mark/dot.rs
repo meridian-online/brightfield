@@ -1,7 +1,8 @@
 //! Dot mark renderer (`dot`).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::Circle;
+use brightfield_spec::layout::{FrameAnchor, NumberOrColumn, Symbol, SymbolOrColumn};
+use kurbo::{Affine, Circle};
 use peniko::Color;
 use vello::Scene;
 
@@ -11,12 +12,390 @@ use crate::scale::{
     anchor_scale, diverging_scale, diverging_stops, merge_linear_scale, ColourScale, Scale,
     ScaleSet, SequentialScheme,
 };
+use crate::symbol::symbol_path;
 
 use super::outline::{augment_stroke_ramp, is_filled, ring_stroke, Outline};
+use super::stack::{column_is_temporal, snap_interval, widen_interval_axis};
 use super::{
     apply_highlight, aspect_fit_domains, column_as_f64, position_keys, resolve_position,
     FillColour, HighlightState, Interpolation, MarkRenderer, Projection, DOT_RADIUS,
 };
+
+/// Orientation mode of a [`DotRenderer`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DotAxis {
+    /// Both `x` and `y` positional (`dot`, `circle`).
+    #[default]
+    Xy,
+    /// `x` primary; `y` defaults to `frameAnchor` (or `middle`) (`dotX`).
+    X,
+    /// `y` primary; `x` defaults to `frameAnchor` (or `middle`) (`dotY`).
+    Y,
+}
+
+/// One placed dot, shared by [`DotRenderer`] and `drawn::dots` so rendering
+/// and pointer hit-testing agree on every row's position, radius, shape, and
+/// rotation.
+pub(super) struct PlacedDot {
+    pub row: usize,
+    pub x: f64,
+    pub y: f64,
+    pub r: f64,
+    pub symbol: Symbol,
+    pub rotate_deg: f64,
+}
+
+/// Resolved symbol source for a dot mark.
+enum DotSymbol<'a> {
+    Constant(Symbol),
+    Scaled {
+        keys: Vec<Option<String>>,
+        scale: &'a Scale,
+    },
+}
+
+impl<'a> DotSymbol<'a> {
+    fn of(
+        scales: &'a ScaleSet,
+        channel_map: &ChannelMap,
+        batch: &RecordBatch,
+        circle_only: bool,
+    ) -> Self {
+        if circle_only {
+            return Self::Constant(Symbol::Circle);
+        }
+        if let Some(SymbolOrColumn::Constant(symbol)) = channel_map.style().symbol {
+            return Self::Constant(symbol);
+        }
+        if let Some(col) = channel_map.get(Channel::Symbol) {
+            if let (Some(keys), Some(scale @ Scale::Symbol { .. })) =
+                (symbol_keys(batch, col), scales.get(Channel::Symbol))
+            {
+                return Self::Scaled { keys, scale };
+            }
+        }
+        Self::Constant(Symbol::Circle)
+    }
+
+    fn at(&self, row: usize) -> Option<Symbol> {
+        match self {
+            Self::Constant(symbol) => Some(*symbol),
+            Self::Scaled { keys, scale } => {
+                let key = keys.get(row)?.as_deref()?;
+                Some(scale.map_symbol(key).unwrap_or(Symbol::Circle))
+            }
+        }
+    }
+}
+
+/// Read a symbol column into the string spellings `distinct_categories` emits.
+fn symbol_keys(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<String>>> {
+    use arrow::array::{Array, BooleanArray, Date32Array, StringArray};
+    use arrow::datatypes::DataType;
+
+    let col = batch.column(batch.schema().index_of(col_name).ok()?);
+    match col.data_type() {
+        DataType::Utf8 => {
+            let arr = col.as_any().downcast_ref::<StringArray>()?;
+            Some(
+                (0..arr.len())
+                    .map(|i| (!arr.is_null(i)).then(|| arr.value(i).to_string()))
+                    .collect(),
+            )
+        }
+        DataType::Boolean => {
+            let arr = col.as_any().downcast_ref::<BooleanArray>()?;
+            Some(
+                (0..arr.len())
+                    .map(|i| (!arr.is_null(i)).then(|| arr.value(i).to_string()))
+                    .collect(),
+            )
+        }
+        DataType::Date32 => {
+            let arr = col.as_any().downcast_ref::<Date32Array>()?;
+            Some(
+                (0..arr.len())
+                    .map(|i| arr.value_as_date(i).map(|d| d.to_string()))
+                    .collect(),
+            )
+        }
+        _ => {
+            let values = column_as_f64(batch, col_name)?;
+            Some(
+                values
+                    .into_iter()
+                    .map(|v| v.filter(|n| n.is_finite()).map(|n| (n + 0.0).to_string()))
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// Resolved rotation angle in clockwise degrees for a dot mark.
+enum DotRotate {
+    Constant(f64),
+    Column(Vec<Option<f64>>),
+}
+
+impl DotRotate {
+    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+        match &channel_map.style().rotate {
+            Some(NumberOrColumn::Number(deg)) if deg.is_finite() => Self::Constant(*deg),
+            Some(NumberOrColumn::Column(col)) => {
+                column_as_f64(batch, col).map_or(Self::Constant(0.0), Self::Column)
+            }
+            _ => Self::Constant(0.0),
+        }
+    }
+
+    fn at(&self, row: usize) -> f64 {
+        let deg = match self {
+            Self::Constant(deg) => *deg,
+            Self::Column(values) => values.get(row).copied().flatten().unwrap_or(0.0),
+        };
+        if deg.is_finite() {
+            deg
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Resolve every drawable dot in `batch` to its pixel centre, radius, symbol
+/// shape, and rotation angle, in drawing order (descending radius when `r` is
+/// mapped from a column).
+pub(super) fn placed_dots(
+    axis: DotAxis,
+    circle_only: bool,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<PlacedDot>> {
+    enum AxisPos<'a> {
+        Column {
+            scale: &'a Scale,
+            nums: Option<Vec<Option<f64>>>,
+            keys: Option<Vec<Option<String>>>,
+            is_time: bool,
+        },
+        Literal(f64),
+        Frame(f64),
+    }
+
+    let frame = scales.plot_frame().or_else(|| {
+        let xs = scales.get(Channel::X)?;
+        let ys = scales.get(Channel::Y)?;
+        Some((
+            xs.range_start().min(xs.range_end()),
+            xs.range_start().max(xs.range_end()),
+            ys.range_start().min(ys.range_end()),
+            ys.range_start().max(ys.range_end()),
+        ))
+    });
+    let frame_anchor = channel_map.frame_anchor();
+    let interval = channel_map.style().interval.as_ref();
+
+    let x_source = if let Some(col) = channel_map.get(Channel::X) {
+        let scale = scales.get(Channel::X)?;
+        AxisPos::Column {
+            scale,
+            nums: column_as_f64(batch, col),
+            keys: position_keys(batch, col, scale),
+            is_time: column_is_temporal(batch, col),
+        }
+    } else if let Some(lit) = channel_map.literal(Channel::X) {
+        let scale = scales.get(Channel::X)?;
+        let snapped = if axis == DotAxis::Y {
+            interval.map_or(Some(lit), |iv| {
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
+            })?
+        } else {
+            lit
+        };
+        AxisPos::Literal(scale.map_f64(snapped))
+    } else {
+        let anchor = frame_anchor.or((axis == DotAxis::Y).then_some(FrameAnchor::Middle))?;
+        let (left, right, _, _) = frame?;
+        let px = match anchor {
+            FrameAnchor::Left | FrameAnchor::TopLeft | FrameAnchor::BottomLeft => left,
+            FrameAnchor::Right | FrameAnchor::TopRight | FrameAnchor::BottomRight => right,
+            FrameAnchor::Middle | FrameAnchor::Top | FrameAnchor::Bottom => {
+                f64::midpoint(left, right)
+            }
+        };
+        AxisPos::Frame(px)
+    };
+
+    let y_source = if let Some(col) = channel_map.get(Channel::Y) {
+        let scale = scales.get(Channel::Y)?;
+        AxisPos::Column {
+            scale,
+            nums: column_as_f64(batch, col),
+            keys: position_keys(batch, col, scale),
+            is_time: column_is_temporal(batch, col),
+        }
+    } else if let Some(lit) = channel_map.literal(Channel::Y) {
+        let scale = scales.get(Channel::Y)?;
+        let snapped = if axis == DotAxis::X {
+            interval.map_or(Some(lit), |iv| {
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
+            })?
+        } else {
+            lit
+        };
+        AxisPos::Literal(scale.map_f64(snapped))
+    } else {
+        let anchor = frame_anchor.or((axis == DotAxis::X).then_some(FrameAnchor::Middle))?;
+        let (_, _, top, bottom) = frame?;
+        let py = match anchor {
+            FrameAnchor::Top | FrameAnchor::TopLeft | FrameAnchor::TopRight => top,
+            FrameAnchor::Bottom | FrameAnchor::BottomLeft | FrameAnchor::BottomRight => bottom,
+            FrameAnchor::Middle | FrameAnchor::Left | FrameAnchor::Right => {
+                f64::midpoint(top, bottom)
+            }
+        };
+        AxisPos::Frame(py)
+    };
+
+    let radius = DotRadius::of(scales, channel_map, batch);
+    let symbols = DotSymbol::of(scales, channel_map, batch, circle_only);
+    let rotate = DotRotate::of(channel_map, batch);
+    let projection = channel_map.projection();
+
+    let mut draw_order: Vec<(usize, f64)> = (0..batch.num_rows())
+        .filter_map(|i| Some((i, radius.radius(i)?)))
+        .collect();
+    if radius.is_channel() {
+        // Observable Plot sorts data-driven bubbles by descending radius so
+        // smaller circles are drawn on top and not occluded by larger ones.
+        draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+
+    let mut out = Vec::with_capacity(draw_order.len());
+    for (row, r) in draw_order {
+        let Some(symbol) = symbols.at(row) else {
+            continue;
+        };
+        let (px, py) = match (&x_source, &y_source) {
+            (
+                AxisPos::Column {
+                    scale: xs,
+                    nums: x_nums,
+                    keys: x_keys,
+                    is_time: x_time,
+                },
+                AxisPos::Column {
+                    scale: ys,
+                    nums: y_nums,
+                    keys: y_keys,
+                    is_time: y_time,
+                },
+            ) => {
+                let mut xf = x_nums.as_ref().and_then(|v| v[row]);
+                let xs_key = x_keys.as_ref().and_then(|v| v[row].as_deref());
+                let mut yf = y_nums.as_ref().and_then(|v| v[row]);
+                let ys_key = y_keys.as_ref().and_then(|v| v[row].as_deref());
+                if axis == DotAxis::X {
+                    if let (Some(iv), Some(v)) = (interval, yf) {
+                        yf = snap_interval(v, *y_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
+                    }
+                } else if axis == DotAxis::Y {
+                    if let (Some(iv), Some(v)) = (interval, xf) {
+                        xf = snap_interval(v, *x_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
+                    }
+                }
+                let Some(pos) = dot_position(projection, xs, ys, xf, xs_key, yf, ys_key) else {
+                    continue;
+                };
+                pos
+            }
+            _ => {
+                let px = match &x_source {
+                    AxisPos::Column {
+                        scale,
+                        nums,
+                        keys,
+                        is_time,
+                    } => {
+                        let mut xf = nums.as_ref().and_then(|v| v[row]);
+                        if axis == DotAxis::Y {
+                            if let (Some(iv), Some(v)) = (interval, xf) {
+                                xf = snap_interval(v, *is_time, iv)
+                                    .map(|(lo, hi)| f64::midpoint(lo, hi));
+                            }
+                        }
+                        let Some(p) = resolve_position(
+                            scale,
+                            xf,
+                            keys.as_ref().and_then(|v| v[row].as_deref()),
+                        ) else {
+                            continue;
+                        };
+                        p
+                    }
+                    AxisPos::Literal(p) | AxisPos::Frame(p) => *p,
+                };
+                let py = match &y_source {
+                    AxisPos::Column {
+                        scale,
+                        nums,
+                        keys,
+                        is_time,
+                    } => {
+                        let mut yf = nums.as_ref().and_then(|v| v[row]);
+                        if axis == DotAxis::X {
+                            if let (Some(iv), Some(v)) = (interval, yf) {
+                                yf = snap_interval(v, *is_time, iv)
+                                    .map(|(lo, hi)| f64::midpoint(lo, hi));
+                            }
+                        }
+                        let Some(p) = resolve_position(
+                            scale,
+                            yf,
+                            keys.as_ref().and_then(|v| v[row].as_deref()),
+                        ) else {
+                            continue;
+                        };
+                        p
+                    }
+                    AxisPos::Literal(p) | AxisPos::Frame(p) => *p,
+                };
+                (px, py)
+            }
+        };
+        if !(px.is_finite() && py.is_finite()) {
+            continue;
+        }
+        out.push(PlacedDot {
+            row,
+            x: px,
+            y: py,
+            r,
+            symbol,
+            rotate_deg: rotate.at(row),
+        });
+    }
+    Some(out)
+}
+
+/// Transform a non-circle dot symbol path to pixel position `(x, y)` with
+/// clockwise rotation `rotate_deg`.
+pub(super) fn placed_symbol_path(
+    symbol: Symbol,
+    r: f64,
+    x: f64,
+    y: f64,
+    rotate_deg: f64,
+) -> kurbo::BezPath {
+    let mut path = symbol_path(symbol, r);
+    let xform = if rotate_deg != 0.0 {
+        Affine::translate((x, y)) * Affine::rotate(rotate_deg.to_radians())
+    } else {
+        Affine::translate((x, y))
+    };
+    path.apply_affine(xform);
+    path
+}
 
 /// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
 /// column mapped through [`Scale::Sqrt`]. When a column-valued `r` cannot be
@@ -292,6 +671,10 @@ pub struct DotRenderer {
     /// number column about a pivot, as [`crate::scale::diverging_scale`] builds
     /// it, and the other mark kinds keep the ramp they draw whatever this says.
     pub colour_scale: ColourScale,
+    /// Axis orientation (`dot` / `circle` = `Xy`, `dotX` = `X`, `dotY` = `Y`).
+    pub axis: DotAxis,
+    /// Always draw circles regardless of any `symbol:` option (`circle` mark).
+    pub circle_only: bool,
 }
 
 /// Widen a mark's linear X and Y domains so a unit is as long on both, for a
@@ -370,6 +753,11 @@ impl MarkRenderer for DotRenderer {
     ) {
         Self::augment_fill_ramp(self.scheme, self.colour_scale, scales, batch, channel_map);
         augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        match self.axis {
+            DotAxis::X => widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range),
+            DotAxis::Y => widen_interval_axis(scales, batch, channel_map, Channel::X, x_range),
+            DotAxis::Xy => {}
+        }
         fit_to_frame(scales, channel_map, x_range, y_range);
     }
 
@@ -381,75 +769,55 @@ impl MarkRenderer for DotRenderer {
         scales: &ScaleSet,
         highlight: Option<&HighlightState>,
     ) {
-        let x_col = match channel_map.get(Channel::X) {
-            Some(c) => c,
-            None => return,
+        let Some(dots) = placed_dots(self.axis, self.circle_only, batch, channel_map, scales)
+        else {
+            return;
         };
-        let y_col = match channel_map.get(Channel::Y) {
-            Some(c) => c,
-            None => return,
-        };
-        let x_scale = match scales.get(Channel::X) {
-            Some(s) => s,
-            None => return,
-        };
-        let y_scale = match scales.get(Channel::Y) {
-            Some(s) => s,
-            None => return,
-        };
-
-        // No graticule here: it belongs to the PLOT, not to a layer, and the
-        // scene builders draw it once behind the layers ([`PlotGraticule`],
-        // `a_plot_strokes_its_graticule_once_whatever_its_layer_count`).
-        // Drawn from here, a point map's ghost and its brushed subset each laid
-        // the same hairlines down, and two coincident 0.5 px strokes read
-        // darker than one.
-        let projection = channel_map.projection();
-
-        let x_f64 = column_as_f64(batch, x_col);
-        let x_str = position_keys(batch, x_col, x_scale);
-        let y_f64 = column_as_f64(batch, y_col);
-        let y_str = position_keys(batch, y_col, y_scale);
-
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
-        let radius = DotRadius::of(scales, channel_map, batch);
         let paint = Paint::of(channel_map, batch, ring_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
-        let n = batch.num_rows();
-        let mut draw_order: Vec<(usize, f64)> = (0..n)
-            .filter_map(|i| Some((i, radius.radius(i)?)))
-            .collect();
-        if radius.is_channel() {
-            // Observable Plot sorts data-driven bubbles by descending radius so
-            // smaller circles are drawn on top and not occluded by larger ones.
-            draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
-        }
-        for (i, r) in draw_order {
-            let xf = x_f64.as_ref().and_then(|v| v[i]);
-            let xs = x_str.as_ref().and_then(|v| v[i].as_deref());
-            let yf = y_f64.as_ref().and_then(|v| v[i]);
-            let ys = y_str.as_ref().and_then(|v| v[i].as_deref());
-
-            let Some((px, py)) = dot_position(projection, x_scale, y_scale, xf, xs, yf, ys) else {
-                continue;
-            };
-
+        for dot in dots {
+            let i = dot.row;
             let colour = match &fill {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let circle = Circle::new((px, py), r);
-            paint.draw(
-                scene,
-                i,
-                &circle,
-                filled.then(|| apply_highlight(colour, i, highlight)),
-                outline
-                    .as_ref()
-                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
-            );
+            if dot.symbol == Symbol::Circle {
+                let circle = Circle::new((dot.x, dot.y), dot.r);
+                paint.draw(
+                    scene,
+                    i,
+                    &circle,
+                    filled.then(|| apply_highlight(colour, i, highlight)),
+                    outline
+                        .as_ref()
+                        .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+                );
+            } else {
+                let path = placed_symbol_path(dot.symbol, dot.r, dot.x, dot.y, dot.rotate_deg);
+                if dot.symbol.is_lines() {
+                    let line_ink = outline.as_ref().map_or(colour, |stroke| stroke.colour(i));
+                    paint.draw(
+                        scene,
+                        i,
+                        &path,
+                        None,
+                        Some(apply_highlight(line_ink, i, highlight)),
+                    );
+                } else {
+                    paint.draw(
+                        scene,
+                        i,
+                        &path,
+                        filled.then(|| apply_highlight(colour, i, highlight)),
+                        outline
+                            .as_ref()
+                            .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+                    );
+                }
+            }
         }
     }
 
@@ -476,76 +844,63 @@ impl MarkRenderer for DotRenderer {
         interpolation: Interpolation<'_>,
         highlight: Option<&HighlightState>,
     ) {
-        let x_col = match channel_map.get(Channel::X) {
-            Some(c) => c,
-            None => return,
+        let Some(dots) = placed_dots(self.axis, self.circle_only, batch, channel_map, scales)
+        else {
+            return;
         };
-        let y_col = match channel_map.get(Channel::Y) {
-            Some(c) => c,
-            None => return,
-        };
-        let x_scale = match scales.get(Channel::X) {
-            Some(s) => s,
-            None => return,
-        };
-        let y_scale = match scales.get(Channel::Y) {
-            Some(s) => s,
-            None => return,
-        };
-
-        let x_f64 = column_as_f64(batch, x_col);
-        let x_str = position_keys(batch, x_col, x_scale);
-        let y_f64 = column_as_f64(batch, y_col);
-        let y_str = position_keys(batch, y_col, y_scale);
-
         let fill = NumberFill::of(scales, channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
-        let radius = DotRadius::of(scales, channel_map, batch);
         let paint = Paint::of(channel_map, batch, ring_stroke());
         let filled = is_filled(channel_map, scales);
         let outline = Outline::of(scales, channel_map, batch);
-        let n = batch.num_rows();
-        let mut draw_order: Vec<(usize, f64)> = (0..n)
-            .filter_map(|i| Some((i, radius.radius(i)?)))
-            .collect();
-        if radius.is_channel() {
-            draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
-        }
-        for (i, r) in draw_order {
-            let xf = x_f64.as_ref().and_then(|v| v[i]);
-            let xs = x_str.as_ref().and_then(|v| v[i].as_deref());
-            let yf = y_f64.as_ref().and_then(|v| v[i]);
-            let ys = y_str.as_ref().and_then(|v| v[i].as_deref());
-
-            let Some((target_px, target_py)) =
-                dot_position(channel_map.projection(), x_scale, y_scale, xf, xs, yf, ys)
-            else {
-                continue;
-            };
-
+        for dot in dots {
+            let i = dot.row;
             // Lerp from prev to current
             let (px, py) = if let Some(&(prev_x, prev_y)) = interpolation.prev_positions.get(i) {
-                let x = prev_x + (target_px - prev_x) * interpolation.t;
-                let y = prev_y + (target_py - prev_y) * interpolation.t;
+                let x = prev_x + (dot.x - prev_x) * interpolation.t;
+                let y = prev_y + (dot.y - prev_y) * interpolation.t;
                 (x, y)
             } else {
-                (target_px, target_py)
+                (dot.x, dot.y)
             };
-
             let colour = match &fill {
                 Some(fill) => fill.colour(i),
                 None => fill_colour.resolve(i),
             };
-            let circle = Circle::new((px, py), r);
-            paint.draw(
-                scene,
-                i,
-                &circle,
-                filled.then(|| apply_highlight(colour, i, highlight)),
-                outline
-                    .as_ref()
-                    .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
-            );
+            if dot.symbol == Symbol::Circle {
+                let circle = Circle::new((px, py), dot.r);
+                paint.draw(
+                    scene,
+                    i,
+                    &circle,
+                    filled.then(|| apply_highlight(colour, i, highlight)),
+                    outline
+                        .as_ref()
+                        .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+                );
+            } else {
+                let path = placed_symbol_path(dot.symbol, dot.r, px, py, dot.rotate_deg);
+                if dot.symbol.is_lines() {
+                    let line_ink = outline.as_ref().map_or(colour, |stroke| stroke.colour(i));
+                    paint.draw(
+                        scene,
+                        i,
+                        &path,
+                        None,
+                        Some(apply_highlight(line_ink, i, highlight)),
+                    );
+                } else {
+                    paint.draw(
+                        scene,
+                        i,
+                        &path,
+                        filled.then(|| apply_highlight(colour, i, highlight)),
+                        outline
+                            .as_ref()
+                            .map(|stroke| apply_highlight(stroke.colour(i), i, highlight)),
+                    );
+                }
+            }
         }
     }
 }
@@ -956,5 +1311,345 @@ mod tests {
             counts[scale.step_of(*v).expect("a step")] += 1;
         }
         assert_eq!(counts, [10; 9]);
+    }
+
+    #[test]
+    fn symbol_scale_maps_species_and_respects_filled_outlined_domain_and_range() {
+        use brightfield_spec::ast::{Component, Mark};
+        use brightfield_spec::layout::Symbol;
+        use brightfield_spec::{parse_spec, Format};
+
+        let first = |yaml: &str| {
+            let parsed = parse_spec(yaml, Format::Yaml).expect("parse");
+            let Some(Component::Plot(plot)) = parsed.spec.root else {
+                panic!("expected plot");
+            };
+            let mark: Mark = match &plot.items[0] {
+                Component::Mark(m) => m.clone(),
+                _ => panic!("expected mark"),
+            };
+            ChannelMap::from_mark_in_spec(&mark, Some(&plot), &parsed.spec.params)
+        };
+
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])) as _),
+            ("y", Arc::new(Float64Array::from(vec![4.0, 5.0, 6.0])) as _),
+            (
+                "species",
+                Arc::new(StringArray::from(vec!["Gentoo", "Adelie", "Chinstrap"])) as _,
+            ),
+        ])
+        .unwrap();
+
+        let stroked_cm = first(
+            "plot:\n  - mark: dot\n    data: { from: penguins }\n    x: x\n    y: y\n    stroke: species\n    symbol: species\n",
+        );
+        let stroked_scales = infer_scales(&batch, &stroked_cm, (0.0, 100.0), (100.0, 0.0));
+        match stroked_scales.get(Channel::Symbol) {
+            Some(Scale::Symbol {
+                categories,
+                range,
+                filled,
+                ..
+            }) => {
+                assert_eq!(categories, &["Adelie", "Chinstrap", "Gentoo"]);
+                assert_eq!(range, &Symbol::OUTLINED);
+                assert!(!filled);
+            }
+            other => panic!("expected outlined Scale::Symbol, got {other:?}"),
+        }
+
+        let filled_cm = first(
+            "plot:\n  - mark: dot\n    data: { from: penguins }\n    x: x\n    y: y\n    fill: species\n    symbol: species\nsymbolDomain: [Gentoo, Adelie, Chinstrap]\nsymbolRange: [star, plus]\n",
+        );
+        let filled_scales = infer_scales(&batch, &filled_cm, (0.0, 100.0), (100.0, 0.0));
+        assert_eq!(
+            filled_scales
+                .get(Channel::Symbol)
+                .and_then(|s| s.map_symbol("Gentoo")),
+            Some(Symbol::Star)
+        );
+        assert_eq!(
+            filled_scales
+                .get(Channel::Symbol)
+                .and_then(|s| s.map_symbol("Adelie")),
+            Some(Symbol::Plus)
+        );
+        assert_eq!(
+            filled_scales
+                .get(Channel::Symbol)
+                .and_then(|s| s.map_symbol("Chinstrap")),
+            Some(Symbol::Star)
+        );
+
+        let mut scene = Scene::new();
+        DotRenderer::default().render(&mut scene, &batch, &filled_cm, &filled_scales, None);
+        assert!(!scene.encoding().path_data.is_empty());
+
+        // `circle` forces circles even if `symbol` is set.
+        let circle_placed =
+            super::placed_dots(super::DotAxis::Xy, true, &batch, &filled_cm, &filled_scales)
+                .expect("placed");
+        assert!(circle_placed.iter().all(|d| d.symbol == Symbol::Circle));
+    }
+
+    #[test]
+    fn stroke_only_symbols_draw_with_fill_or_stroke() {
+        use brightfield_spec::layout::{MarkStyle, Symbol, SymbolOrColumn};
+
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![5.0])) as _),
+            ("y", Arc::new(Float64Array::from(vec![5.0])) as _),
+        ])
+        .unwrap();
+        for sym in [Symbol::Asterisk, Symbol::Plus, Symbol::Times] {
+            for (fill, stroke) in [
+                (Some(peniko::Color::from_rgb8(0x46, 0x82, 0xb4)), None),
+                (None, Some(peniko::Color::from_rgb8(0xdc, 0x14, 0x3c))),
+                (
+                    Some(peniko::Color::from_rgb8(0x46, 0x82, 0xb4)),
+                    Some(peniko::Color::from_rgb8(0xdc, 0x14, 0x3c)),
+                ),
+            ] {
+                let mut cm = ChannelMap::new();
+                cm.insert(Channel::X, "x".into());
+                cm.insert(Channel::Y, "y".into());
+                if let Some(c) = fill {
+                    cm.insert_colour(Channel::Fill, c);
+                }
+                if let Some(c) = stroke {
+                    cm.insert_colour(Channel::Stroke, c);
+                }
+                cm.set_style(MarkStyle {
+                    symbol: Some(SymbolOrColumn::Constant(sym)),
+                    ..MarkStyle::default()
+                });
+                let scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
+                let mut scene = Scene::new();
+                DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+                assert!(!scene.encoding().path_data.is_empty(), "{sym:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dot_x_and_dot_y_default_to_middle_and_snap_interval_and_rotate_column() {
+        use arrow::array::Date32Array;
+        use brightfield_spec::layout::{
+            Interval, MarkStyle, NumberOrColumn, Symbol, SymbolOrColumn, TimeIntervalUnit,
+        };
+
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![1.5, 3.8])) as _),
+            ("y", Arc::new(Float64Array::from(vec![1.5, 3.8])) as _),
+            ("deg", Arc::new(Float64Array::from(vec![15.0, 60.0])) as _),
+        ])
+        .unwrap();
+        // `dotX` without `y` leaves `x` untouched and defaults `y` to frame middle (50).
+        let mut cm_default = ChannelMap::new();
+        cm_default.insert(Channel::X, "x".into());
+        cm_default.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            symbol: Some(SymbolOrColumn::Constant(Symbol::Triangle)),
+            rotate: Some(NumberOrColumn::Column("deg".into())),
+            ..MarkStyle::default()
+        });
+        let mut scales = infer_scales(&batch, &cm_default, (0.0, 100.0), (100.0, 0.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        scales.set_plot_frame((0.0, 100.0, 20.0, 80.0));
+
+        let dots = super::placed_dots(super::DotAxis::X, false, &batch, &cm_default, &scales)
+            .expect("dotX placed");
+        assert_eq!(dots.len(), 2);
+        assert!((dots[0].x - 15.0).abs() < 1e-6);
+        assert!((dots[1].x - 38.0).abs() < 1e-6);
+        assert!((dots[0].y - 50.0).abs() < 1e-6);
+        assert_eq!((dots[0].rotate_deg, dots[1].rotate_deg), (15.0, 60.0));
+
+        // `dotX` with `y` bound snaps `y` to the interval midpoint (1.5 -> 1.0, 3.8 -> 3.0)
+        // and leaves `x` alone.
+        let mut cm_x = cm_default.clone();
+        cm_x.insert(Channel::Y, "y".into());
+        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm_x, &scales)
+            .expect("dotX placed");
+        assert!((dots_x[0].x - 15.0).abs() < 1e-6);
+        assert!((dots_x[1].x - 38.0).abs() < 1e-6);
+        assert!((dots_x[0].y - 90.0).abs() < 1e-6);
+        assert!((dots_x[1].y - 70.0).abs() < 1e-6);
+
+        // Literal `dotX` with `x: 3.7, y: 1.5, interval: 2` draws at `x = 3.7, y = 1.0`.
+        let mut cm_lit = ChannelMap::new();
+        cm_lit.insert_literal(Channel::X, 3.7);
+        cm_lit.insert_literal(Channel::Y, 1.5);
+        cm_lit.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let dots_lit = super::placed_dots(super::DotAxis::X, false, &batch, &cm_lit, &scales)
+            .expect("literal dotX placed");
+        assert!((dots_lit[0].x - 37.0).abs() < 1e-6);
+        assert!((dots_lit[0].y - 90.0).abs() < 1e-6);
+
+        // Temporal `y` on `dotX` with `interval: day` snaps `ts` to day midpoint without dropping dots.
+        let day0 = 19_723; // 2024-01-01
+        let day1 = 19_724; // 2024-01-02
+        let us_per_day = 86_400_i64 * 1_000_000;
+        let t_batch = RecordBatch::try_from_iter([
+            ("amount", Arc::new(Float64Array::from(vec![3.0, 7.0])) as _),
+            ("ts", Arc::new(Date32Array::from(vec![day0, day1])) as _),
+        ])
+        .unwrap();
+        let mut cm_t = ChannelMap::new();
+        cm_t.insert(Channel::X, "amount".into());
+        cm_t.insert(Channel::Y, "ts".into());
+        cm_t.set_style(MarkStyle {
+            interval: Some(Interval::Time {
+                unit: TimeIntervalUnit::Day,
+                count: 1,
+            }),
+            ..MarkStyle::default()
+        });
+        let mut scales_t = ScaleSet::new();
+        scales_t.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales_t.insert(
+            Channel::Y,
+            Scale::Time {
+                domain_min_us: day0 as i64 * us_per_day,
+                domain_max_us: (day1 + 1) as i64 * us_per_day,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        let dots_t = super::placed_dots(super::DotAxis::X, false, &t_batch, &cm_t, &scales_t)
+            .expect("temporal dotX placed");
+        assert_eq!(dots_t.len(), 2);
+        assert!((dots_t[0].x - 30.0).abs() < 1e-6);
+        assert!((dots_t[1].x - 70.0).abs() < 1e-6);
+        // Noon on day 0 is 1/4 of the 2-day span (y = 75); noon on day 1 is 3/4 (y = 25).
+        assert!((dots_t[0].y - 75.0).abs() < 1e-6);
+        assert!((dots_t[1].y - 25.0).abs() < 1e-6);
+
+        // `dotY` leaves `y` untouched and snaps `x` to the interval midpoint (1.5 -> 1.0, 3.8 -> 3.0).
+        let mut cm_y = ChannelMap::new();
+        cm_y.insert(Channel::X, "x".into());
+        cm_y.insert(Channel::Y, "y".into());
+        cm_y.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales_y = infer_scales(&batch, &cm_y, (10.0, 90.0), (100.0, 0.0));
+        scales_y.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales_y.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        scales_y.set_plot_frame((10.0, 90.0, 0.0, 100.0));
+        let dots_y = super::placed_dots(super::DotAxis::Y, false, &batch, &cm_y, &scales_y)
+            .expect("dotY placed");
+        assert!((dots_y[0].x - 10.0).abs() < 1e-6);
+        assert!((dots_y[1].x - 30.0).abs() < 1e-6);
+        assert!((dots_y[0].y - 85.0).abs() < 1e-6);
+        assert!((dots_y[1].y - 62.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dot_x_and_dot_y_interval_widen_axis_domain_and_leave_xy_untouched() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales_x = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_x.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::DotRenderer {
+            axis: super::DotAxis::X,
+            ..super::DotRenderer::default()
+        }
+        .augment_scales(&mut scales_x, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_max(), Some(4.0));
+        let dots_x = super::placed_dots(super::DotAxis::X, false, &batch, &cm, &scales_x)
+            .expect("dotX placed");
+        assert!(dots_x.iter().all(|d| (20.0..=80.0).contains(&d.y)));
+
+        let mut scales_y = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_y.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::DotRenderer {
+            axis: super::DotAxis::Y,
+            ..super::DotRenderer::default()
+        }
+        .augment_scales(&mut scales_y, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_max(), Some(3.8));
+
+        let mut scales_xy = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        super::DotRenderer::default().augment_scales(
+            &mut scales_xy,
+            &batch,
+            &cm,
+            (10.0, 110.0),
+            (80.0, 20.0),
+        );
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_max(), Some(3.8));
     }
 }

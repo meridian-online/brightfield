@@ -9,11 +9,16 @@
 //! looks different, carrying that part's sum, so the stack still ends at its
 //! total.
 
-use brightfield_spec::analysis::{stacked_area, stacked_rows, StackedRows, SELECTED_COLUMN};
+use brightfield_spec::analysis::{
+    stacked_area, stacked_rect, stacked_rows, StackedRows, SELECTED_COLUMN,
+};
 use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{MarkFacets, NumberOrColumn};
-use brightfield_spec::transform::computed_column;
-use brightfield_spec::vocab::is_colour_literal;
+use brightfield_spec::layout::{
+    mark_row_select, read_sort_spec, read_stack_order, MarkFacets, NumberOrColumn, SortSpec,
+    StackOffset,
+};
+use brightfield_spec::transform::{channel_output, computed_column};
+use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use crate::binding::ParamValues;
 use crate::ir::{AggregateExpr, Predicate, QueryPlan, SortDir};
@@ -53,27 +58,60 @@ impl BarSumPass {
         mark: &Mark,
         params: Option<&ParamValues>,
         facets: &MarkFacets,
+        plot_offset: StackOffset,
     ) -> Option<Self> {
-        if brightfield_spec::layout::resolve_mark_filter(mark).is_some() {
+        if brightfield_spec::layout::resolve_mark_filter(mark).is_some()
+            || mark_row_select(mark, params).is_some()
+        {
             return None;
         }
-        let StackedRows { band, value, .. } = stacked_rows(mark, params)?;
+        let is_stacked_rect = stacked_rect(mark, params, plot_offset).is_some();
+        if is_stacked_rect && mark.options.contains_key("interval") {
+            return None;
+        }
+        let StackedRows { band, value, .. } = stacked_rows(mark, params, plot_offset)?;
         let mut keys = vec![band];
+        // Unbinned stacked rects with explicit span bounds (`x1`/`x2` on
+        // `rectY`, `y1`/`y2` on `rectX`) must keep both bound columns so
+        // distinct spans are not collapsed together.
+        if is_stacked_rect {
+            let span_keys = match mark.kind {
+                MarkKind::Rect | MarkKind::RectY => ["x1", "x2"],
+                MarkKind::RectX => ["y1", "y2"],
+                _ => unreachable!("stacked_rect only matches Rect, RectX, and RectY"),
+            };
+            for span_key in span_keys {
+                let aggregated = matches!(
+                    mark.options.get(span_key),
+                    Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if t.expr.aggregates()
+                );
+                if aggregated {
+                    continue;
+                }
+                if let Some(output) = channel_output(mark, span_key) {
+                    if !keys.contains(&output.column) {
+                        keys.push(output.column);
+                    }
+                }
+            }
+        }
         for facet in facets.columns() {
             if !keys.iter().any(|key| key == facet) {
                 keys.push(facet.to_string());
             }
         }
-        // `z` splits an area into its series, and does nothing to a bar.
-        let series = stacked_area(mark, params).map(|_| "z");
-        for channel in series.into_iter().chain([
+        // `z` splits areas, bars, and unbinned stacked rects into series, and
+        // `order` may name a column whose row values control stack ordering.
+        for channel in [
+            "z",
             "fill",
             "stroke",
             "opacity",
             "fillOpacity",
             "strokeOpacity",
             "strokeWidth",
-        ]) {
+            "order",
+        ] {
             let written = match mark.options.get(channel) {
                 Some(ValueOrParamRef::Value(value)) => Some(value),
                 Some(ValueOrParamRef::Param(param)) => params.and_then(|p| p.get(&param.0)),
@@ -85,6 +123,9 @@ impl BarSumPass {
                 ("fill" | "stroke", Some(SpecValue::String(name))) => {
                     (!is_colour_literal(name)).then(|| name.clone())
                 }
+                ("order", Some(value)) => {
+                    read_stack_order(value).and_then(|o| o.column().map(str::to_string))
+                }
                 ("z" | "fill" | "stroke", _) => None,
                 (_, Some(value)) => match NumberOrColumn::read(value) {
                     Some(NumberOrColumn::Column(name)) => Some(name),
@@ -93,6 +134,25 @@ impl BarSumPass {
                 _ => None,
             };
             keys.extend(name.filter(|name| !keys.contains(name)));
+        }
+        if stacked_area(mark, params).is_some() {
+            let written_sort = match mark.options.get("sort") {
+                Some(ValueOrParamRef::Value(v)) => Some(v),
+                Some(ValueOrParamRef::Param(p)) => params.and_then(|held| held.get(&p.0)),
+                None => None,
+            };
+            if let Some(sort) = written_sort.and_then(read_sort_spec) {
+                let unkept = match sort {
+                    SortSpec::Column { name, .. } => !keys.contains(&name),
+                    SortSpec::Channel { channel, .. } => {
+                        channel_output(mark, &channel).is_some_and(|o| !keys.contains(&o.column))
+                    }
+                    SortSpec::None => false,
+                };
+                if unkept {
+                    return None;
+                }
+            }
         }
         (!keys.contains(&value)).then_some(Self { keys, value })
     }
@@ -168,7 +228,8 @@ mod tests {
         let yaml = format!("plot:\n  - {{ data: {{ from: t }}, {mark} }}\n");
         let spec = parse_spec(&yaml, Format::Yaml).expect("it parses").spec;
         let marks = collect_marks(&spec);
-        BarSumPass::for_mark(marks[0], None, &MarkFacets::default()).map(|pass| pass.keys)
+        BarSumPass::for_mark(marks[0], None, &MarkFacets::default(), StackOffset::None)
+            .map(|pass| pass.keys)
     }
 
     #[test]
@@ -209,7 +270,105 @@ mod tests {
         .spec;
         let plain_mark = crate::emit::collect_marks(&plain)[0];
         let filtered_mark = crate::emit::collect_marks(&filtered)[0];
-        assert!(BarSumPass::for_mark(plain_mark, None, &MarkFacets::default()).is_some());
-        assert!(BarSumPass::for_mark(filtered_mark, None, &MarkFacets::default()).is_none());
+        assert!(
+            BarSumPass::for_mark(plain_mark, None, &MarkFacets::default(), StackOffset::None)
+                .is_some()
+        );
+        assert!(BarSumPass::for_mark(
+            filtered_mark,
+            None,
+            &MarkFacets::default(),
+            StackOffset::None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn bar_sum_pass_handles_bar_z_order_interval_select_and_rect_span_bounds() {
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, z: series"),
+            Some(vec!["cat".to_string(), "series".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, order: weight_col"),
+            Some(vec!["cat".to_string(), "weight_col".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, order: sum"),
+            Some(vec!["cat".to_string()])
+        );
+        assert_eq!(keys("mark: barY, x: cat, y: val, interval: 2"), None);
+        assert_eq!(keys("mark: barY, x: cat, y: val, select: maxY"), None);
+        assert_eq!(
+            keys("mark: rectY, x1: lo, x2: hi, y: val, fill: series"),
+            Some(vec![
+                "lo".to_string(),
+                "hi".to_string(),
+                "series".to_string()
+            ])
+        );
+        assert_eq!(
+            keys("mark: rectY, x1: lo, x2: hi, y: val, fill: series, interval: 2"),
+            None
+        );
+        // An interval-stacked rect with a plain band cannot group by raw band.
+        assert_eq!(
+            keys("mark: rectY, x: ts, interval: day, y: val, fill: series"),
+            None
+        );
+        // A stacked area sorted by a column outside the sum keys skips BarSumPass,
+        // while sorting by an already-kept column (such as the band) stays summed.
+        assert_eq!(
+            keys("mark: areaY, x: day, y: val, fill: series, sort: seq"),
+            None
+        );
+        assert_eq!(
+            keys("mark: areaY, x: day, y: val, fill: series, sort: day"),
+            Some(vec!["day".to_string(), "series".to_string()])
+        );
+
+        // `$param` on `order:` resolves through `params`.
+        let param_spec = parse_spec(
+            "params: { ord: weight_col }\nplot:\n  - { data: { from: t }, mark: barY, x: cat, y: val, order: $ord }\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let marks = collect_marks(&param_spec);
+        let mut params = ParamValues::new();
+        params.insert(
+            "ord".to_string(),
+            SpecValue::String("weight_col".to_string()),
+        );
+        assert_eq!(
+            BarSumPass::for_mark(
+                marks[0],
+                Some(&params),
+                &MarkFacets::default(),
+                StackOffset::None,
+            )
+            .map(|pass| pass.keys),
+            Some(vec!["cat".to_string(), "weight_col".to_string()])
+        );
+
+        // Descending built-in orders (`-sum`, `-value`) do not invent a fake
+        // column key, while descending column orders (`-weight_col`) group by
+        // the unprefixed column name.
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -sum"),
+            Some(vec!["cat".to_string(), "series".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -value"),
+            Some(vec!["cat".to_string(), "series".to_string()])
+        );
+        assert_eq!(
+            keys("mark: barY, x: cat, y: val, fill: series, order: -weight_col"),
+            Some(vec![
+                "cat".to_string(),
+                "series".to_string(),
+                "weight_col".to_string()
+            ])
+        );
     }
 }

@@ -80,8 +80,8 @@ impl Surface {
 }
 
 /// The plain name of a Mosaic feature this build does not draw, for the
-/// sentence and the banner that say so: `errorbarY` is an "error bar layer". A
-/// singular noun phrase that reads after "the" and after "Cannot show".
+/// sentence and the banner that say so: `rule` is a "rule line". A singular
+/// noun phrase that reads after "the" and after "Cannot show".
 ///
 /// `None` for a name with no plain form here, which a caller shows as the
 /// word the author wrote. Each name listed is one the vocabulary registry
@@ -89,12 +89,7 @@ impl Surface {
 #[must_use]
 pub fn plain_feature_name(wire_name: &str) -> Option<&'static str> {
     Some(match wire_name {
-        "errorbarX" | "errorbarY" => "error bar layer",
         "rule" => "rule line",
-        "textX" | "textY" => "text label layer",
-        "circle" => "circle layer",
-        "axisX" | "axisY" | "axisFx" | "axisFy" => "custom axis layer",
-        "gridX" | "gridY" | "gridFx" | "gridFy" => "custom gridline layer",
         "interval" => "drag selection",
         _ => return None,
     })
@@ -161,7 +156,8 @@ mod tests {
     #[test]
     fn plain_feature_name_knows_common_features_and_no_implemented_one() {
         assert_eq!(plain_feature_name("rule"), Some("rule line"));
-        assert_eq!(plain_feature_name("errorbarY"), Some("error bar layer"));
+        assert_eq!(plain_feature_name("interval"), Some("drag selection"));
+        assert_eq!(plain_feature_name("errorbarY"), None);
         assert_eq!(plain_feature_name("barY"), None);
         assert_eq!(plain_feature_name("no-such-feature"), None);
     }
@@ -189,6 +185,6 @@ mod tests {
             }
         }
         // Fewer names are left each time a feature is built.
-        assert!(named >= 10, "only {named} registry names have a plain name");
+        assert!(named >= 2, "only {named} registry names have a plain name");
     }
 }

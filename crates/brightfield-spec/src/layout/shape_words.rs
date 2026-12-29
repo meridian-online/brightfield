@@ -290,3 +290,615 @@ impl ArrowSweep {
         }
     }
 }
+
+/// How a mark's stacked series are offset along the value axis (`offset:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum MarkStackOffset {
+    /// Stack from zero without rescaling.
+    #[default]
+    None,
+    /// Rescale each stack to fill `[0, 1]`.
+    Normalize,
+    /// Centre each stack around its midpoint and shift the lowest edge to zero.
+    Center,
+    /// Shift stacks to minimise slope wiggle and shift the lowest edge to zero.
+    Wiggle,
+}
+
+impl MarkStackOffset {
+    /// Parse a Mosaic / Observable Plot stack offset word (`none`, `normalize`,
+    /// `center`, `wiggle`), matching case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "normalize" => Self::Normalize,
+            "center" => Self::Center,
+            "wiggle" => Self::Wiggle,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Normalize => "normalize",
+            Self::Center => "center",
+            Self::Wiggle => "wiggle",
+        }
+    }
+}
+
+/// How stacked series are ordered within each stack (`order:`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
+pub enum StackOrder {
+    /// Keep input / default order.
+    #[default]
+    None,
+    /// Order by each segment's value.
+    Value,
+    /// Order by each series' total sum across the plot.
+    Sum,
+    /// Order by the position where each series reaches its maximum value.
+    Appearance,
+    /// Place the earliest-peaking series on the inside (for streamgraphs).
+    InsideOut,
+    /// Order by the series key (`z`, or the grouping colour channel).
+    Z,
+    /// Order by an explicit column name.
+    Column(String),
+    /// Descending variant of another stack order (`-value`, `-sum`,
+    /// `-appearance`, `-inside-out`, `-z`, or `-<column>`).
+    Descending(Box<Self>),
+}
+
+impl StackOrder {
+    /// Parse a Mosaic / Observable Plot stack order word or column name,
+    /// stripping an optional leading `-` to mark descending order.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (descending, base) = match trimmed.strip_prefix('-') {
+            Some(rest) if !rest.is_empty() => (true, rest),
+            Some(_) => return None,
+            None => (false, trimmed),
+        };
+        let inner = match base.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "value" | "x" | "y" => Self::Value,
+            "sum" => Self::Sum,
+            "appearance" => Self::Appearance,
+            "inside-out" => Self::InsideOut,
+            "z" => Self::Z,
+            _ => Self::Column(base.to_string()),
+        };
+        Some(if descending && inner != Self::None {
+            Self::Descending(Box::new(inner))
+        } else {
+            inner
+        })
+    }
+
+    /// Unwrap any [`Self::Descending`] wrapper, returning `(base_order, is_descending)`.
+    #[must_use]
+    pub fn unwrap_direction(&self) -> (&Self, bool) {
+        let mut current = self;
+        let mut descending = false;
+        while let Self::Descending(inner) = current {
+            current = inner;
+            descending = !descending;
+        }
+        (current, descending)
+    }
+
+    /// The unprefixed column name when this order sorts by an explicit column,
+    /// whether ascending (`col`) or descending (`-col`).
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        match self.unwrap_direction().0 {
+            Self::Column(col) => Some(col.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether this order depends on whole-panel statistics (`sum`,
+    /// `appearance`, `inside-out`, ascending or descending).
+    #[must_use]
+    pub fn is_whole_panel(&self) -> bool {
+        matches!(
+            self.unwrap_direction().0,
+            Self::Sum | Self::Appearance | Self::InsideOut
+        )
+    }
+}
+
+/// A named calendar interval unit understood by `interval:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeIntervalUnit {
+    /// Seconds.
+    Second,
+    /// Minutes.
+    Minute,
+    /// Hours.
+    Hour,
+    /// Days.
+    Day,
+    /// Weeks (starting Sunday).
+    Week,
+    /// Calendar months.
+    Month,
+    /// Calendar quarters.
+    Quarter,
+    /// Calendar years.
+    Year,
+}
+
+impl TimeIntervalUnit {
+    /// Parse a time interval unit name (singular or plural, case-insensitive).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        let bare = lower.strip_prefix("utc-").unwrap_or(&lower);
+        Some(match bare {
+            "second" | "seconds" => Self::Second,
+            "minute" | "minutes" => Self::Minute,
+            "hour" | "hours" => Self::Hour,
+            "day" | "days" => Self::Day,
+            "week" | "weeks" => Self::Week,
+            "month" | "months" => Self::Month,
+            "quarter" | "quarters" => Self::Quarter,
+            "year" | "years" => Self::Year,
+            _ => return None,
+        })
+    }
+}
+
+/// A positional interval step (`interval:`): either a positive numeric step or
+/// a calendar interval (with optional positive multiplier, e.g. `"3 months"`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Interval {
+    /// Snap numeric values to integer multiples of this positive step.
+    Number(f64),
+    /// Snap dates/timestamps to multiples of this calendar interval.
+    Time {
+        /// Calendar unit.
+        unit: TimeIntervalUnit,
+        /// Positive multiplier (1 for `"month"`, 3 for `"3 months"`).
+        count: u32,
+    },
+}
+
+impl Interval {
+    /// Parse a time-interval string such as `"day"` or `"3 months"`.
+    #[must_use]
+    pub fn from_time_wire(text: &str) -> Option<Self> {
+        let trimmed = text.trim();
+        if let Some(unit) = TimeIntervalUnit::from_wire(trimmed) {
+            return Some(Self::Time { unit, count: 1 });
+        }
+        let (count_str, unit_str) = trimmed.split_once(char::is_whitespace)?;
+        let count: u32 = count_str.parse().ok()?;
+        if count == 0 {
+            return None;
+        }
+        let unit = TimeIntervalUnit::from_wire(unit_str.trim())?;
+        Some(Self::Time { unit, count })
+    }
+}
+
+/// Row-ordering specification (`sort:`) for `area`, `areaX`, `areaY`, `line`,
+/// `lineX`, and `lineY`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortSpec {
+    /// `sort: null`: preserve input row order without re-sorting.
+    None,
+    /// Sort rows within each series by a named column.
+    Column {
+        /// Column name in the batch.
+        name: String,
+        /// Descending order when `true` (leading `-` in the spec).
+        descending: bool,
+    },
+    /// Sort rows within each series by a mark channel (`{ channel: "-x" }`).
+    Channel {
+        /// Channel wire name (`x`, `y`, `x1`, `x2`, `y1`, `y2`, `fill`, `stroke`, etc.).
+        channel: String,
+        /// Descending order when `true`.
+        descending: bool,
+    },
+}
+
+/// Vertical anchor of a single- or multi-line text block (`lineAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineAnchor {
+    /// Anchor sits at the top edge of the text block.
+    Top,
+    /// Anchor sits at the vertical centre of the text block.
+    Middle,
+    /// Anchor sits at the baseline of the last line.
+    Bottom,
+}
+
+impl LineAnchor {
+    /// Parse a `lineAnchor` word (`top`, `middle`, `bottom`), case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "top" => Self::Top,
+            "middle" => Self::Middle,
+            "bottom" => Self::Bottom,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Middle => "middle",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// Horizontal alignment of a text label (`textAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAnchorWord {
+    /// Left edge of the text sits at the anchor x.
+    Start,
+    /// Horizontal centre of the text sits at the anchor x.
+    Middle,
+    /// Right edge of the text sits at the anchor x.
+    End,
+}
+
+impl TextAnchorWord {
+    /// Parse a `textAnchor` word (`start`, `middle`, `end`), case-insensitively.
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "start" => Self::Start,
+            "middle" => Self::Middle,
+            "end" => Self::End,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Middle => "middle",
+            Self::End => "end",
+        }
+    }
+}
+
+/// How text exceeding `lineWidth` is truncated (`textOverflow:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextOverflow {
+    /// Clip from the start (left).
+    ClipStart,
+    /// Clip from the end (right).
+    ClipEnd,
+    /// Truncate from the start and prepend an ellipsis (`…`).
+    EllipsisStart,
+    /// Truncate from the middle and insert an ellipsis (`…`).
+    EllipsisMiddle,
+    /// Truncate from the end and append an ellipsis (`…`).
+    EllipsisEnd,
+}
+
+impl TextOverflow {
+    /// Parse a `textOverflow` word (`clip`, `ellipsis`, `clip-start`,
+    /// `clip-end`, `ellipsis-start`, `ellipsis-middle`, `ellipsis-end`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "clip" | "clip-end" => Self::ClipEnd,
+            "clip-start" => Self::ClipStart,
+            "ellipsis" | "ellipsis-end" => Self::EllipsisEnd,
+            "ellipsis-start" => Self::EllipsisStart,
+            "ellipsis-middle" => Self::EllipsisMiddle,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::ClipStart => "clip-start",
+            Self::ClipEnd => "clip-end",
+            Self::EllipsisStart => "ellipsis-start",
+            Self::EllipsisMiddle => "ellipsis-middle",
+            Self::EllipsisEnd => "ellipsis-end",
+        }
+    }
+}
+
+/// Font weight mapped onto the bundled typeface weights (`fontWeight:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontWeight {
+    /// Regular weight (400).
+    #[default]
+    Normal,
+    /// Medium weight (500).
+    Medium,
+    /// Semi-bold weight (600).
+    SemiBold,
+    /// Bold weight (700).
+    Bold,
+}
+
+impl FontWeight {
+    /// Parse a CSS `fontWeight` keyword (`normal`, `lighter`, `medium`,
+    /// `semibold`, `bold`, `bolder`) or numeric string (`"100"` to `"900"`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "normal" | "regular" | "lighter" => Some(Self::Normal),
+            "medium" => Some(Self::Medium),
+            "semibold" | "semi-bold" | "demibold" => Some(Self::SemiBold),
+            "bold" | "bolder" => Some(Self::Bold),
+            other => other.parse::<f64>().ok().and_then(Self::from_number),
+        }
+    }
+
+    /// Map a numeric CSS font weight in `1..=1000` to the closest bundled weight.
+    #[must_use]
+    pub fn from_number(weight: f64) -> Option<Self> {
+        if !weight.is_finite() || !(1.0..=1000.0).contains(&weight) {
+            return None;
+        }
+        Some(if weight < 450.0 {
+            Self::Normal
+        } else if weight < 550.0 {
+            Self::Medium
+        } else if weight < 650.0 {
+            Self::SemiBold
+        } else {
+            Self::Bold
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Medium => "medium",
+            Self::SemiBold => "semibold",
+            Self::Bold => "bold",
+        }
+    }
+}
+
+/// Font slant (`fontStyle:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontStyle {
+    /// Upright glyphs.
+    #[default]
+    Normal,
+    /// Italic slant.
+    Italic,
+    /// Oblique slant.
+    Oblique,
+}
+
+impl FontStyle {
+    /// Parse a CSS `fontStyle` keyword (`normal`, `italic`, `oblique`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "normal" => Self::Normal,
+            "italic" => Self::Italic,
+            "oblique" => Self::Oblique,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Italic => "italic",
+            Self::Oblique => "oblique",
+        }
+    }
+}
+
+/// A dot's `symbol:` option: either a fixed built-in shape or a column name
+/// mapped through the plot's symbol scale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SymbolOrColumn {
+    /// A constant built-in shape name (`star`, `triangle`, ...).
+    Constant(Symbol),
+    /// A column whose distinct values map through the symbol scale.
+    Column(String),
+}
+
+impl SymbolOrColumn {
+    /// Parse a `symbol` spec value: known symbol keywords become
+    /// [`Self::Constant`], any other non-empty string becomes [`Self::Column`].
+    #[must_use]
+    pub fn read(value: &crate::ast::SpecValue) -> Option<Self> {
+        match value {
+            crate::ast::SpecValue::String(name) => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                Some(match Symbol::from_wire(trimmed) {
+                    Some(symbol) => Self::Constant(symbol),
+                    None => Self::Column(name.clone()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The constant symbol, when written as a shape name.
+    #[must_use]
+    pub const fn constant(&self) -> Option<Symbol> {
+        match self {
+            Self::Constant(symbol) => Some(*symbol),
+            Self::Column(_) => None,
+        }
+    }
+
+    /// The column name, when mapped from data.
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            Self::Constant(_) => None,
+            Self::Column(name) => Some(name.as_str()),
+        }
+    }
+}
+
+/// Row-picking mode for mark-level `select:` (`first`, `last`, `minX`, `maxX`,
+/// `minY`, `maxY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowSelect {
+    /// Keep the first row in each group.
+    First,
+    /// Keep the last row in each group.
+    Last,
+    /// Keep the row with the smallest `x` value in each group.
+    MinX,
+    /// Keep the row with the largest `x` value in each group.
+    MaxX,
+    /// Keep the row with the smallest `y` value in each group.
+    MinY,
+    /// Keep the row with the largest `y` value in each group.
+    MaxY,
+}
+
+impl RowSelect {
+    /// Parse a Mosaic / Observable Plot row-picking `select` word. Returns
+    /// `None` for interactive or unsupported modes (such as `nearestX`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "first" => Self::First,
+            "last" => Self::Last,
+            "minx" => Self::MinX,
+            "maxx" => Self::MaxX,
+            "miny" => Self::MinY,
+            "maxy" => Self::MaxY,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Last => "last",
+            Self::MinX => "minX",
+            Self::MaxX => "maxX",
+            Self::MinY => "minY",
+            Self::MaxY => "maxY",
+        }
+    }
+}
+
+/// Where an axis mark places its label relative to the plot frame
+/// (`labelAnchor:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelAnchor {
+    /// Top end of a vertical axis.
+    Top,
+    /// Bottom end of a vertical axis.
+    Bottom,
+    /// Left end of a horizontal axis.
+    Left,
+    /// Right end of a horizontal axis.
+    Right,
+    /// Centred along the axis.
+    Center,
+}
+
+impl LabelAnchor {
+    /// Parse a `labelAnchor` word (`top`, `bottom`, `left`, `right`, `center`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "center" | "centre" => Self::Center,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+        }
+    }
+}
+
+/// Directional arrow appended to an axis mark's label (`labelArrow:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelArrow {
+    /// Pick an arrow from the axis orientation and direction for continuous scales.
+    Auto,
+    /// Upward arrow (`↑`).
+    Up,
+    /// Rightward arrow (`→`).
+    Right,
+    /// Downward arrow (`↓`).
+    Down,
+    /// Leftward arrow (`←`).
+    Left,
+    /// Suppress any directional arrow.
+    None,
+}
+
+impl LabelArrow {
+    /// Parse a `labelArrow` word (`auto`, `up`, `right`, `down`, `left`, `none`).
+    #[must_use]
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "up" => Self::Up,
+            "right" => Self::Right,
+            "down" => Self::Down,
+            "left" => Self::Left,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+
+    /// Canonical wire name.
+    #[must_use]
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Up => "up",
+            Self::Right => "right",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::None => "none",
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Rect mark renderer (`rect`, `rectX`, and `rectY`).
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::{MarkStackOffset, Series};
 use kurbo::Rect;
 use vello::Scene;
 
@@ -9,10 +10,16 @@ use crate::paint::Paint;
 use crate::scale::{merge_cell_extent, ScaleSet};
 
 use super::outline::{is_filled, outline_stroke, Outline};
+use super::series::series_column;
+use super::stack::{
+    binned_stack_series_rank, column_is_temporal, compute_stacks, needs_render_recompute,
+    offset_is_active, plot_series_rank, recompute_binned_stack, snap_interval, OrderKeys,
+    StackBucketKey, StackItem,
+};
 use super::{
-    apply_highlight, column_as_f64, draw_rect_shape, inset_rect_sides, mark_side_insets,
-    rect_radii, remainder_ink, selected_counts, selected_fraction_of, selected_tip, FillColour,
-    HighlightState, MarkRenderer, DENSITY_COUNT_COL,
+    apply_highlight, column_as_f64, column_as_labels, draw_rect_shape, inset_rect_sides,
+    mark_side_insets, rect_radii, remainder_ink, selected_counts, selected_fraction_of,
+    selected_tip, value_key, FillColour, HighlightState, MarkRenderer, DENSITY_COUNT_COL,
 };
 
 /// Which ranged form a rect mark takes.
@@ -55,36 +62,203 @@ fn columns_extent(cols: &[&[Option<f64>]]) -> Option<(f64, f64)> {
 /// Each row's two edges on one axis, one column for each edge.
 type Edges = (Vec<Option<f64>>, Vec<Option<f64>>);
 
+/// Whether `channel` is bound to a column or numeric literal.
+fn has_bound(channel_map: &ChannelMap, channel: Channel) -> bool {
+    channel_map.get(channel).is_some() || channel_map.literal(channel).is_some()
+}
+
+/// Read a positional channel as column values or a repeated literal.
+fn bound_values(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    channel: Channel,
+) -> Option<Vec<Option<f64>>> {
+    if let Some(col) = channel_map.get(channel) {
+        column_as_f64(batch, col)
+    } else {
+        channel_map
+            .literal(channel)
+            .map(|lit| vec![Some(lit); batch.num_rows()])
+    }
+}
+
+/// Expand a single positional channel via `interval:` into `(lo, hi)` edges.
+fn interval_edges(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    channel: Channel,
+) -> Option<Edges> {
+    let interval = channel_map.style().interval.as_ref()?;
+    let col = channel_map.get(channel);
+    let vals = bound_values(batch, channel_map, channel)?;
+    let is_time = col.is_some_and(|c| column_is_temporal(batch, c));
+    let mut lo = Vec::with_capacity(vals.len());
+    let mut hi = Vec::with_capacity(vals.len());
+    for v in vals {
+        match v.and_then(|x| snap_interval(x, is_time, interval)) {
+            Some((a, b)) => {
+                lo.push(Some(a));
+                hi.push(Some(b));
+            }
+            None => {
+                lo.push(None);
+                hi.push(None);
+            }
+        }
+    }
+    Some((lo, hi))
+}
+
+/// Parameters describing one axis resolved by [`RectRenderer::axis_edges`].
+struct AxisSpec<'a> {
+    ranged: bool,
+    interval: (Channel, Channel),
+    value: Channel,
+    stack_lo: &'a str,
+    other_edges: Option<&'a Edges>,
+    other_explicit: bool,
+}
+
 impl RectRenderer {
-    /// Per-row data-space edges `(a, b)` for one axis. For a ranged axis these
-    /// are the two interval columns; for a value axis they are the zero baseline
-    /// and the value column. `None` when a required channel/column is absent.
+    /// Per-row data-space edges `(a, b)` for one axis. Supports SQL-stacked
+    /// binned rects (recomputing `center`, `wiggle`, `sum`, `appearance`, and
+    /// `inside-out` from the raw measure), explicit `x1`/`x2` or `y1`/`y2`
+    /// bounds (columns or literals), `interval:` expansion, and zero-baselined
+    /// values.
     fn axis_edges(
         &self,
-        ranged: bool,
         batch: &RecordBatch,
         channel_map: &ChannelMap,
-        interval: (Channel, Channel),
-        value: Channel,
-        stack_lo: &str,
+        spec: AxisSpec<'_>,
     ) -> Option<Edges> {
-        // A STACKED value axis is read as a ranged one. `bind_stacked_value_axis`
-        // binds the interval channels to the reserved running-total columns for a
-        // binned rect split by a `fill:` column, and a segment there runs from the
-        // total beneath it to the total including it — a pair of edges, not a
-        // value over a baseline. The binding is recognised by the reserved name
-        // rather than by the channel being bound, so an author's own `y1`/`y2`
-        // on a rectY reads as it did before.
-        let stacked = channel_map.get(interval.0).is_some_and(|c| c == stack_lo);
-        if ranged || stacked {
+        let AxisSpec {
+            ranged,
+            interval,
+            value,
+            stack_lo,
+            other_edges,
+            other_explicit,
+        } = spec;
+        let style = channel_map.style();
+        let sql_stacked = channel_map.get(interval.0).is_some_and(|c| c == stack_lo);
+        if sql_stacked {
+            if needs_render_recompute(style) {
+                let bin_ch = match value {
+                    Channel::Y => Channel::X,
+                    _ => Channel::Y,
+                };
+                let measure_col = channel_map.stack_measure().unwrap_or(DENSITY_COUNT_COL);
+                let group_col = channel_map
+                    .stacked_group()
+                    .or_else(|| series_column(channel_map, Channel::Fill))
+                    .or_else(|| series_column(channel_map, Channel::Stroke));
+                if let Some(group_col) = group_col {
+                    if let Some(edges) =
+                        recompute_binned_stack(batch, channel_map, bin_ch, group_col, measure_col)
+                    {
+                        return Some(edges);
+                    }
+                }
+            }
             let a = column_as_f64(batch, channel_map.get(interval.0)?)?;
             let b = column_as_f64(batch, channel_map.get(interval.1)?)?;
-            Some((a, b))
-        } else {
-            let v = column_as_f64(batch, channel_map.get(value)?)?;
-            let baseline = vec![Some(0.0); v.len()];
-            Some((baseline, v))
+            return Some((a, b));
         }
+
+        let has_lo = has_bound(channel_map, interval.0);
+        let has_hi = has_bound(channel_map, interval.1);
+        if ranged || (has_lo && has_hi) {
+            if has_lo && has_hi {
+                let a = bound_values(batch, channel_map, interval.0)?;
+                let b = bound_values(batch, channel_map, interval.1)?;
+                return Some((a, b));
+            }
+            if let Some(edges) = interval_edges(batch, channel_map, value) {
+                return Some(edges);
+            }
+            if !has_lo && !has_hi && other_edges.is_some() && has_bound(channel_map, value) {
+                // Fall through to single-value stacking for bare `rect` when
+                // `y1`/`y2` are omitted and `y` is bound.
+            } else {
+                let a = bound_values(batch, channel_map, interval.0)?;
+                let b = bound_values(batch, channel_map, interval.1)?;
+                return Some((a, b));
+            }
+        }
+
+        // Single-value axis on `rectX`/`rectY`: allow optional single explicit end
+        // (`y1`/`y2` or `x1`/`x2`) paired with the value channel or zero.
+        if has_lo || has_hi {
+            let zeros = || vec![Some(0.0); batch.num_rows()];
+            return Some(if has_lo {
+                (
+                    bound_values(batch, channel_map, interval.0)?,
+                    bound_values(batch, channel_map, value).unwrap_or_else(zeros),
+                )
+            } else {
+                (
+                    bound_values(batch, channel_map, value).unwrap_or_else(zeros),
+                    bound_values(batch, channel_map, interval.1)?,
+                )
+            });
+        }
+
+        // When the ranged axis already had explicit bounds (so it did not
+        // consume `interval`), apply `interval` on the value axis.
+        if other_explicit {
+            if let Some(edges) = interval_edges(batch, channel_map, value) {
+                return Some(edges);
+            }
+        }
+
+        let v = bound_values(batch, channel_map, value)?;
+        let series_col = series_column(channel_map, Channel::Fill)
+            .or_else(|| series_column(channel_map, Channel::Stroke));
+        let should_stack = !matches!(style.series, Series::One)
+            && (offset_is_active(style)
+                || style.order.is_some()
+                || style.reverse
+                || series_col.is_some());
+        if should_stack {
+            if let Some((oa, ob)) = other_edges {
+                let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+                let order_keys = OrderKeys::of(batch, style, series_col);
+                let panels = (!channel_map.facets().is_empty())
+                    .then(|| crate::facet::row_panels(batch, channel_map.facets()));
+                let items: Vec<StackItem<'_>> = (0..batch.num_rows())
+                    .filter_map(|row| {
+                        let lo = oa[row].filter(|x| x.is_finite())?;
+                        let hi = ob[row].filter(|x| x.is_finite())?;
+                        let value = v[row].filter(|x| x.is_finite())?;
+                        let panel = panels.as_ref().map_or(0, |p| p[row]);
+                        Some(StackItem {
+                            row,
+                            panel,
+                            bucket: StackBucketKey::Span(value_key(lo), value_key(hi)),
+                            pos: lo,
+                            series: series_labels
+                                .as_ref()
+                                .and_then(|labels| labels[row].as_deref()),
+                            order_key: order_keys.as_ref().and_then(|k| k.get(row)),
+                            value,
+                        })
+                    })
+                    .collect();
+                let spans = compute_stacks(
+                    batch.num_rows(),
+                    items,
+                    style.order.as_ref(),
+                    style.reverse,
+                    style.offset.unwrap_or(MarkStackOffset::None),
+                    channel_map.stack_series_rank(),
+                );
+                let lo = spans.iter().map(|s| s.map(|sp| sp.from)).collect();
+                let hi = spans.iter().map(|s| s.map(|sp| sp.to)).collect();
+                return Some((lo, hi));
+            }
+        }
+        let baseline = vec![Some(0.0); v.len()];
+        Some((baseline, v))
     }
 
     /// Each row's edges on x and on y, in the data's units.
@@ -93,24 +267,91 @@ impl RectRenderer {
         batch: &RecordBatch,
         channel_map: &ChannelMap,
     ) -> Option<(Edges, Edges)> {
-        // X ranged for rect/rectY; a value (baseline→x) for rectX.
-        let x = self.axis_edges(
-            matches!(self.kind, RectKind::Xy | RectKind::Y),
-            batch,
-            channel_map,
-            (Channel::X1, Channel::X2),
-            Channel::X,
-            crate::channel::STACK_LO_X_COL,
-        )?;
-        let y = self.axis_edges(
-            matches!(self.kind, RectKind::Xy | RectKind::X),
-            batch,
-            channel_map,
-            (Channel::Y1, Channel::Y2),
-            Channel::Y,
-            crate::channel::STACK_LO_Y_COL,
-        )?;
-        Some((x, y))
+        let explicit_x = has_bound(channel_map, Channel::X1) && has_bound(channel_map, Channel::X2);
+        let explicit_y = has_bound(channel_map, Channel::Y1) && has_bound(channel_map, Channel::Y2);
+        match self.kind {
+            RectKind::Xy => {
+                let x = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: true,
+                        interval: (Channel::X1, Channel::X2),
+                        value: Channel::X,
+                        stack_lo: crate::channel::STACK_LO_X_COL,
+                        other_edges: None,
+                        other_explicit: explicit_y,
+                    },
+                )?;
+                let y = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: true,
+                        interval: (Channel::Y1, Channel::Y2),
+                        value: Channel::Y,
+                        stack_lo: crate::channel::STACK_LO_Y_COL,
+                        other_edges: Some(&x),
+                        other_explicit: explicit_x,
+                    },
+                )?;
+                Some((x, y))
+            }
+            RectKind::Y => {
+                let x = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: true,
+                        interval: (Channel::X1, Channel::X2),
+                        value: Channel::X,
+                        stack_lo: crate::channel::STACK_LO_X_COL,
+                        other_edges: None,
+                        other_explicit: explicit_y,
+                    },
+                )?;
+                let y = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: false,
+                        interval: (Channel::Y1, Channel::Y2),
+                        value: Channel::Y,
+                        stack_lo: crate::channel::STACK_LO_Y_COL,
+                        other_edges: Some(&x),
+                        other_explicit: explicit_x,
+                    },
+                )?;
+                Some((x, y))
+            }
+            RectKind::X => {
+                let y = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: true,
+                        interval: (Channel::Y1, Channel::Y2),
+                        value: Channel::Y,
+                        stack_lo: crate::channel::STACK_LO_Y_COL,
+                        other_edges: None,
+                        other_explicit: explicit_x,
+                    },
+                )?;
+                let x = self.axis_edges(
+                    batch,
+                    channel_map,
+                    AxisSpec {
+                        ranged: false,
+                        interval: (Channel::X1, Channel::X2),
+                        value: Channel::X,
+                        stack_lo: crate::channel::STACK_LO_X_COL,
+                        other_edges: Some(&y),
+                        other_explicit: explicit_y,
+                    },
+                )?;
+                Some((x, y))
+            }
+        }
     }
 }
 
@@ -283,6 +524,128 @@ impl MarkRenderer for RectRenderer {
         }
     }
 
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        let style = channel_map.style();
+        let (interval, value, stack_lo, bin_ch, other_interval, other_value, other_stack_lo) =
+            match self.kind {
+                RectKind::Xy | RectKind::Y => (
+                    (Channel::Y1, Channel::Y2),
+                    Channel::Y,
+                    crate::channel::STACK_LO_Y_COL,
+                    Channel::X,
+                    (Channel::X1, Channel::X2),
+                    Channel::X,
+                    crate::channel::STACK_LO_X_COL,
+                ),
+                RectKind::X => (
+                    (Channel::X1, Channel::X2),
+                    Channel::X,
+                    crate::channel::STACK_LO_X_COL,
+                    Channel::Y,
+                    (Channel::Y1, Channel::Y2),
+                    Channel::Y,
+                    crate::channel::STACK_LO_Y_COL,
+                ),
+            };
+        let sql_stacked = channel_map.get(interval.0).is_some_and(|c| c == stack_lo);
+        if sql_stacked {
+            if !needs_render_recompute(style) {
+                return None;
+            }
+            let measure_col = channel_map.stack_measure().unwrap_or(DENSITY_COUNT_COL);
+            let group_col = channel_map
+                .stacked_group()
+                .or_else(|| series_column(channel_map, Channel::Fill))
+                .or_else(|| series_column(channel_map, Channel::Stroke))?;
+            return binned_stack_series_rank(batch, channel_map, bin_ch, group_col, measure_col);
+        }
+        if has_bound(channel_map, interval.0) || has_bound(channel_map, interval.1) {
+            return None;
+        }
+        let other_explicit =
+            has_bound(channel_map, other_interval.0) && has_bound(channel_map, other_interval.1);
+        if other_explicit && style.interval.is_some() {
+            return None;
+        }
+        let series_col = series_column(channel_map, Channel::Fill)
+            .or_else(|| series_column(channel_map, Channel::Stroke));
+        let should_stack = !matches!(style.series, Series::One)
+            && (offset_is_active(style)
+                || style.order.is_some()
+                || style.reverse
+                || series_col.is_some());
+        if !should_stack {
+            return None;
+        }
+        let other_edges = self.axis_edges(
+            batch,
+            channel_map,
+            AxisSpec {
+                ranged: true,
+                interval: other_interval,
+                value: other_value,
+                stack_lo: other_stack_lo,
+                other_edges: None,
+                other_explicit: false,
+            },
+        )?;
+        let v = bound_values(batch, channel_map, value)?;
+        let series_labels = series_col.and_then(|col| column_as_labels(batch, col));
+        let items: Vec<StackItem<'_>> = (0..batch.num_rows())
+            .filter_map(|row| {
+                let lo = other_edges.0[row].filter(|x| x.is_finite())?;
+                let hi = other_edges.1[row].filter(|x| x.is_finite())?;
+                let value = v[row].filter(|x| x.is_finite())?;
+                Some(StackItem {
+                    row,
+                    panel: 0,
+                    bucket: StackBucketKey::Span(value_key(lo), value_key(hi)),
+                    pos: lo,
+                    series: series_labels
+                        .as_ref()
+                        .and_then(|labels| labels[row].as_deref()),
+                    order_key: None,
+                    value,
+                })
+            })
+            .collect();
+        plot_series_rank(&items, style)
+    }
+
+    fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
+        let explicit_pair = |lo: Channel, hi: Channel, stack_lo: &str| {
+            has_bound(channel_map, lo)
+                && has_bound(channel_map, hi)
+                && channel_map.get(lo) != Some(stack_lo)
+        };
+        let value_interval = |lo: Channel, hi: Channel| {
+            channel_map.style().interval.is_some()
+                && has_bound(channel_map, lo)
+                && has_bound(channel_map, hi)
+        };
+        match self.kind {
+            RectKind::Xy => None,
+            RectKind::Y
+                if explicit_pair(Channel::Y1, Channel::Y2, crate::channel::STACK_LO_Y_COL)
+                    || value_interval(Channel::X1, Channel::X2) =>
+            {
+                None
+            }
+            RectKind::X
+                if explicit_pair(Channel::X1, Channel::X2, crate::channel::STACK_LO_X_COL)
+                    || value_interval(Channel::Y1, Channel::Y2) =>
+            {
+                None
+            }
+            RectKind::Y => Some(Channel::Y),
+            RectKind::X => Some(Channel::X),
+        }
+    }
+
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -299,6 +662,23 @@ impl MarkRenderer for RectRenderer {
             return;
         }
         merge_ends(scales, batch, channel_map, x_range, y_range);
+        // Expand interval/recomputed stack edges so they never clip outside the
+        // inferred domain.
+        if channel_map.style().interval.is_some()
+            || needs_render_recompute(channel_map.style())
+            || channel_map.style().offset.is_some()
+            || has_bound(channel_map, Channel::X1)
+            || has_bound(channel_map, Channel::Y1)
+        {
+            if let Some(((xa, xb), (ya, yb))) = self.edges(batch, channel_map) {
+                if let Some((min, max)) = columns_extent(&[&xa, &xb]) {
+                    merge_cell_extent(scales, Channel::X, min, max, x_range);
+                }
+                if let Some((min, max)) = columns_extent(&[&ya, &yb]) {
+                    merge_cell_extent(scales, Channel::Y, min, max, y_range);
+                }
+            }
+        }
     }
 }
 
@@ -911,5 +1291,141 @@ mod tests {
             coords.iter().any(|&v| (v - 25.0).abs() < 0.01),
             "fallback edge span ybv-yav=4 with selected=3 must reach y=25, got {coords:?}"
         );
+    }
+
+    #[test]
+    fn rect_explicit_bounds_interval_and_stack_recompute() {
+        use arrow::array::ArrayRef;
+        use brightfield_spec::layout::{Interval, MarkStackOffset, MarkStyle, Series, StackOrder};
+
+        // Explicit `y1`/`y2` on `rectY` drops forced zero baseline.
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x1",
+                Arc::new(Float64Array::from(vec![0.0, 1.0])) as ArrayRef,
+            ),
+            ("x2", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("y1", Arc::new(Float64Array::from(vec![10.0, 12.0]))),
+            ("y2", Arc::new(Float64Array::from(vec![20.0, 22.0]))),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X1, "x1".into());
+        cm.insert(Channel::X2, "x2".into());
+        cm.insert(Channel::Y1, "y1".into());
+        cm.insert(Channel::Y2, "y2".into());
+        let rect_y = RectRenderer { kind: RectKind::Y };
+        assert_eq!(rect_y.zero_baseline_channel_for_map(&cm), None);
+        let mut scales = infer_scales(&batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        rect_y.augment_scales(&mut scales, &batch, &cm, (40.0, 400.0), (300.0, 20.0));
+        assert_eq!(scales.get(Channel::Y).unwrap().domain_min(), Some(10.0));
+
+        // `interval` expands single `x` into `[floor(x/step)*step, +step]`.
+        let iv_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 4.2])) as ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![5.0, 8.0]))),
+        ])
+        .expect("iv batch");
+        let mut iv_cm = ChannelMap::new();
+        iv_cm.insert(Channel::X, "x".into());
+        iv_cm.insert(Channel::Y, "y".into());
+        iv_cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let ((xa, xb), _) = rect_y.edges(&iv_batch, &iv_cm).expect("edges");
+        assert_eq!(xa, vec![Some(0.0), Some(4.0)]);
+        assert_eq!(xb, vec![Some(2.0), Some(6.0)]);
+
+        // Unbinned `rectY` with `z`, `order: z`, `reverse: true`, and `offset: center`.
+        let s_batch = RecordBatch::try_from_iter([
+            (
+                "x1",
+                Arc::new(Float64Array::from(vec![0.0, 0.0])) as ArrayRef,
+            ),
+            ("x2", Arc::new(Float64Array::from(vec![1.0, 1.0]))),
+            ("y", Arc::new(Float64Array::from(vec![2.0, 6.0]))),
+            ("v", Arc::new(StringArray::from(vec!["a", "b"]))),
+        ])
+        .expect("s batch");
+        let mut s_cm = ChannelMap::new();
+        s_cm.insert(Channel::X1, "x1".into());
+        s_cm.insert(Channel::X2, "x2".into());
+        s_cm.insert(Channel::Y, "y".into());
+        s_cm.set_style(MarkStyle {
+            series: Series::Column("v".into()),
+            order: Some(StackOrder::Z),
+            reverse: true,
+            offset: Some(MarkStackOffset::Center),
+            ..MarkStyle::default()
+        });
+        let (_, (ya, yb)) = rect_y.edges(&s_batch, &s_cm).expect("stacked edges");
+        assert_eq!(ya, vec![Some(6.0), Some(0.0)]);
+        assert_eq!(yb, vec![Some(8.0), Some(6.0)]);
+
+        // Unbinned `rectY` with categorical `fill` (no explicit `z`) stacks too.
+        let mut fill_cm = ChannelMap::new();
+        fill_cm.insert(Channel::X1, "x1".into());
+        fill_cm.insert(Channel::X2, "x2".into());
+        fill_cm.insert(Channel::Y, "y".into());
+        fill_cm.insert(Channel::Fill, "v".into());
+        let (_, (fya, fyb)) = rect_y.edges(&s_batch, &fill_cm).expect("fill stacked");
+        assert_eq!(fya, vec![Some(0.0), Some(2.0)]);
+        assert_eq!(fyb, vec![Some(2.0), Some(8.0)]);
+
+        // `rectY` with explicit `x1`/`x2` and `interval` expands `y` into `[lo, hi]`.
+        let vi_batch = RecordBatch::try_from_iter([
+            (
+                "x1",
+                Arc::new(Float64Array::from(vec![0.0, 1.0])) as ArrayRef,
+            ),
+            ("x2", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("y", Arc::new(Float64Array::from(vec![3.5, 7.2]))),
+        ])
+        .expect("vi batch");
+        let mut vi_cm = ChannelMap::new();
+        vi_cm.insert(Channel::X1, "x1".into());
+        vi_cm.insert(Channel::X2, "x2".into());
+        vi_cm.insert(Channel::Y, "y".into());
+        vi_cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        assert_eq!(rect_y.zero_baseline_channel_for_map(&vi_cm), None);
+        let (_, (vya, vyb)) = rect_y.edges(&vi_batch, &vi_cm).expect("val interval");
+        assert_eq!(vya, vec![Some(2.0), Some(6.0)]);
+        assert_eq!(vyb, vec![Some(4.0), Some(8.0)]);
+
+        // `rectY` with bare `x` and `y` under `interval` expands `x` and leaves `y` at `[0, y]`.
+        let ((_, _), (iya, iyb)) = rect_y.edges(&iv_batch, &iv_cm).expect("x interval edges");
+        assert_eq!(iya, vec![Some(0.0), Some(0.0)]);
+        assert_eq!(iyb, vec![Some(5.0), Some(8.0)]);
+
+        // Mirror check for `rectX` with explicit `y1`/`y2` and `interval` on `x`.
+        let rect_x = RectRenderer { kind: RectKind::X };
+        let xi_batch = RecordBatch::try_from_iter([
+            (
+                "y1",
+                Arc::new(Float64Array::from(vec![0.0, 1.0])) as ArrayRef,
+            ),
+            ("y2", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("x", Arc::new(Float64Array::from(vec![3.5, 7.2]))),
+        ])
+        .expect("xi batch");
+        let mut xi_cm = ChannelMap::new();
+        xi_cm.insert(Channel::Y1, "y1".into());
+        xi_cm.insert(Channel::Y2, "y2".into());
+        xi_cm.insert(Channel::X, "x".into());
+        xi_cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        assert_eq!(rect_x.zero_baseline_channel_for_map(&xi_cm), None);
+        let ((xxa, xxb), _) = rect_x.edges(&xi_batch, &xi_cm).expect("x val interval");
+        assert_eq!(xxa, vec![Some(2.0), Some(6.0)]);
+        assert_eq!(xxb, vec![Some(4.0), Some(8.0)]);
     }
 }

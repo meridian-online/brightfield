@@ -65,7 +65,8 @@ pub use frame::{
     DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
 };
 pub use mark_style::{
-    paint_option_reads, BlendMode, LineCap, LineJoin, MarkStyle, NumberOrColumn, Series,
+    mark_kind_row_selects, mark_row_select, paint_option_reads, read_sort_spec, read_stack_offset,
+    read_stack_order, BlendMode, LineCap, LineJoin, MarkStyle, NumberOrColumn, Series,
 };
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
@@ -82,7 +83,11 @@ pub use scale::{
     resolve_plot_stack_offset, PlotAxis, PlotScaleReadings, PlotScales, ScaleReading, ScaleType,
     StackOffset, STACK_OFFSET_KEY,
 };
-pub use shape_words::{ArrowSweep, Curve, FrameEdge, Marker, Symbol};
+pub use shape_words::{
+    ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LabelAnchor, LabelArrow,
+    LineAnchor, MarkStackOffset, Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn,
+    TextAnchorWord, TextOverflow, TimeIntervalUnit,
+};
 
 // ---------------------------------------------------------------------------
 // Rect

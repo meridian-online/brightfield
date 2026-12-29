@@ -98,6 +98,21 @@ impl Paint {
         })
     }
 
+    /// The styled stroke configuration (caps, joins, miter limit, dashes).
+    pub(crate) fn stroke_style(&self) -> &Stroke {
+        &self.stroke
+    }
+
+    /// The resolved blend mode, when set.
+    pub(crate) fn blend(&self) -> Option<peniko::BlendMode> {
+        self.blend
+    }
+
+    /// Whether `paintOrder` draws the stroke behind the fill.
+    pub(crate) fn stroke_first(&self) -> bool {
+        self.stroke_first
+    }
+
     /// `colour` as `row`'s fill.
     pub(crate) fn fill_colour(&self, colour: Color, row: usize) -> Color {
         self.fill_opacity

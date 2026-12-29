@@ -59,9 +59,13 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
     matches!(
         kind,
         MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
+            | MarkKind::Area
             | MarkKind::AreaX
             | MarkKind::AreaY
             | MarkKind::BarX
@@ -79,6 +83,8 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::Link
             | MarkKind::Arrow
             | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
             | MarkKind::Geo
     )
 }
@@ -127,12 +133,18 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
             .band_aggregate_axes()
             .is_some_and(|(value_key, band_key)| has_agg(value_key) && has_plain_col(band_key)),
         MarkKind::Dot
+        | MarkKind::DotX
+        | MarkKind::DotY
+        | MarkKind::Circle
         | MarkKind::Line
         | MarkKind::LineX
         | MarkKind::LineY
+        | MarkKind::Area
         | MarkKind::AreaX
         | MarkKind::AreaY
-        | MarkKind::Text => mark
+        | MarkKind::Text
+        | MarkKind::TextX
+        | MarkKind::TextY => mark
             .kind
             .summary_axes()
             .iter()
@@ -145,6 +157,7 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
         | MarkKind::TickY
         | MarkKind::Link
         | MarkKind::Arrow => false,
+        MarkKind::ErrorbarX | MarkKind::ErrorbarY => true,
         _ => true,
     }
 }

@@ -93,7 +93,9 @@ pub(super) struct MarkSort {
 /// The options that, bound to a column, give each mark a value of its own that
 /// a grouped row does not carry. A `dot` or a `line` that writes one is not
 /// summarised, since the grouped query holds the group and its summary alone.
-pub(crate) const PER_ROW_FIELDS: &[&str] = &["r", "size", "opacity", "text", "channels"];
+pub(crate) const PER_ROW_FIELDS: &[&str] = &[
+    "r", "size", "opacity", "text", "channels", "symbol", "rotate",
+];
 
 /// One mark's lifted positional aggregate over the column on its other axis:
 /// `x: {sum: gold}` with `y: nationality` on a `barX`.
@@ -198,14 +200,15 @@ pub(super) fn banded_aggregate(
     {
         return None;
     }
+    let is_text = matches!(kind, MarkKind::Text | MarkKind::TextX | MarkKind::TextY);
     if kind.band_aggregate_axes().is_none()
         && PER_ROW_FIELDS
             .iter()
-            .any(|f| !(kind == MarkKind::Text && *f == "text") && per_row(parent, f))
+            .any(|f| !(is_text && *f == "text") && per_row(parent, f))
     {
         return None;
     }
-    let label = (kind == MarkKind::Text)
+    let label = is_text
         .then(|| channel_map_at(parent, "text"))
         .flatten()
         .and_then(aggregate_transform);
@@ -217,11 +220,7 @@ pub(super) fn banded_aggregate(
                 return None;
             }
             let names_the_group = || group_key_at(parent, "text").as_ref() == Some(&group_key);
-            if kind == MarkKind::Text
-                && per_row(parent, "text")
-                && label.is_none()
-                && !names_the_group()
-            {
+            if is_text && per_row(parent, "text") && label.is_none() && !names_the_group() {
                 return None;
             }
             let (func, column) = aggregate_transform(channel_map_at(parent, value_channel)?)?;
@@ -254,12 +253,18 @@ fn mark_facet_matches(parent: &serde_yaml::Mapping, col: &str) -> bool {
         .any(|f| plain_column_at(parent, f).is_some_and(|c| !c.is_empty() && c == col))
 }
 
-/// Whether `field` holds something other than one constant for the whole mark:
-/// a column, a map or a `$param`. A number written as text is a constant.
+/// Whether `field` holds a per-row value rather than a mark-wide constant or a
+/// group aggregate: a column, a non-aggregate map, or a `$param`. A number
+/// written as text is a constant.
 fn per_row(parent: &serde_yaml::Mapping, field: &str) -> bool {
     match parent.get(serde_yaml::Value::String(field.to_string())) {
+        Some(serde_yaml::Value::String(s)) if field == "symbol" => names_a_column(field, s),
         Some(serde_yaml::Value::String(s)) => s.trim().parse::<f64>().is_err(),
-        Some(serde_yaml::Value::Mapping(_)) => true,
+        Some(serde_yaml::Value::Mapping(map)) => !map.keys().any(|k| {
+            k.as_str()
+                .and_then(crate::transform::TransformName::from_wire)
+                .is_some_and(|t| t.kind() == crate::transform::TransformKind::Aggregate)
+        }),
         _ => false,
     }
 }
@@ -291,7 +296,11 @@ fn per_row(parent: &serde_yaml::Mapping, field: &str) -> bool {
 ///   of a map that does would order the bars while silently dropping the rest
 ///   of the instruction.
 pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<MarkSort> {
-    let (value_channel, band_channel) = kind.band_aggregate_axes()?;
+    let (value_channel, band_channel) = match kind {
+        MarkKind::ErrorbarX => ("x", "y"),
+        MarkKind::ErrorbarY => ("y", "x"),
+        _ => kind.band_aggregate_axes()?,
+    };
     let m = channel_map_at(parent, "sort")?;
     let mut descending = None;
     let mut limit = None;
@@ -321,6 +330,45 @@ pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<
         by: value_channel,
         descending: descending?,
         limit,
+    })
+}
+
+/// Whether `parent`'s `sort:` option is a row-ordering specification that
+/// `area`, `areaX`, `areaY`, `line`, `lineX`, or `lineY` honours directly.
+pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping) -> bool {
+    if !matches!(
+        kind,
+        MarkKind::Area
+            | MarkKind::AreaX
+            | MarkKind::AreaY
+            | MarkKind::Line
+            | MarkKind::LineX
+            | MarkKind::LineY
+    ) {
+        return false;
+    }
+    let Some(raw) = parent.get(serde_yaml::Value::String("sort".to_string())) else {
+        return false;
+    };
+    let Some(value) = yaml_to_sort_value(raw) else {
+        return false;
+    };
+    crate::layout::read_sort_spec(&value).is_some()
+}
+
+fn yaml_to_sort_value(raw: &serde_yaml::Value) -> Option<SpecValue> {
+    Some(match raw {
+        serde_yaml::Value::Null => SpecValue::Null,
+        serde_yaml::Value::Bool(b) => SpecValue::Bool(*b),
+        serde_yaml::Value::String(s) => SpecValue::String(s.clone()),
+        serde_yaml::Value::Mapping(m) => {
+            let mut obj = indexmap::IndexMap::new();
+            for (k, v) in m {
+                obj.insert(k.as_str()?.to_string(), yaml_to_sort_value(v)?);
+            }
+            SpecValue::Object(obj)
+        }
+        _ => return None,
     })
 }
 
@@ -638,6 +686,7 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
     }) || parent.iter().any(|(key, value)| {
         matches!((key.as_str(), value.as_str()), (Some(key), Some(name))
             if key != "fill"
+                && key != "symbol"
                 && FIELD_CHANNELS.contains(&key)
                 && !PLACING_CHANNELS.contains(&key)
                 && dollar_ident(name).is_none()
@@ -712,9 +761,9 @@ pub(super) fn consumed_option_shape_is_readable(
     if maybe_lift(val).is_some() {
         return true;
     }
-    // A paint or line option has one reader, which says what it takes. `text`
-    // reads its own offsets, below.
-    if mark_name != "text" {
+    // A paint, line, or text-style option has one reader, which says what it
+    // takes. Text marks read their own `dx`/`dy` offsets below.
+    if !(matches!(mark_name, "text" | "textX" | "textY") && matches!(key, "dx" | "dy")) {
         let written = match val {
             serde_yaml::Value::Null => SpecValue::Null,
             serde_yaml::Value::Bool(on) => SpecValue::Bool(*on),
@@ -733,7 +782,7 @@ pub(super) fn consumed_option_shape_is_readable(
             key,
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
         );
-        if names_a_transform(val) && (takes_a_column || key == "z") {
+        if names_a_transform(val) && (takes_a_column || matches!(key, "z" | "symbol" | "rotate")) {
             return key == "z" || !summarises;
         }
         if summarises
@@ -753,15 +802,16 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot", "r") => {
+        ("dot" | "dotX" | "dotY" | "circle", "r") => {
             is_finite_number(val)
                 || matches!(val, serde_yaml::Value::String(_))
                 || names_a_transform(val)
         }
-        ("text", "dx" | "dy")
+        ("text" | "textX" | "textY", "dx" | "dy")
         | (
             "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame"
-            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow",
+            | "tickX" | "tickY" | "ruleX" | "ruleY" | "arrow" | "axisX" | "axisY" | "axisFx"
+            | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
             "inset",
         ) => is_finite_number(val),
         ("frame", "anchor") => {
@@ -770,6 +820,81 @@ pub(super) fn consumed_option_shape_is_readable(
                     .as_str()
                     .is_some_and(|s| crate::layout::FrameEdge::from_wire(s).is_some())
         }
+        ("axisX" | "axisFx" | "gridX" | "gridFx", "anchor") => val.as_str().is_some_and(|s| {
+            matches!(
+                crate::layout::FrameEdge::from_wire(s),
+                Some(crate::layout::FrameEdge::Top | crate::layout::FrameEdge::Bottom)
+            )
+        }),
+        ("axisY" | "axisFy" | "gridY" | "gridFy", "anchor") => val.as_str().is_some_and(|s| {
+            matches!(
+                crate::layout::FrameEdge::from_wire(s),
+                Some(crate::layout::FrameEdge::Left | crate::layout::FrameEdge::Right)
+            )
+        }),
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "ticks",
+        ) => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| {
+                v.is_finite() && (0.0..=crate::layout::MAX_TICK_COUNT as f64).contains(&v)
+            }),
+            serde_yaml::Value::Sequence(items) => items.iter().all(|item| {
+                matches!(
+                    item,
+                    serde_yaml::Value::Number(_) | serde_yaml::Value::String(_)
+                )
+            }),
+            _ => false,
+        },
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "tickSpacing",
+        ) => val.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy",
+            "tickSize" | "tickPadding" | "tickRotate" | "labelOffset",
+        ) => is_finite_number(val),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "tickFormat") => match val {
+            serde_yaml::Value::Null => true,
+            serde_yaml::Value::String(s) => matches!(
+                crate::layout::read_tick_format(&SpecValue::String(s.clone())),
+                crate::layout::TickFormatReading::Format(_)
+            ),
+            _ => false,
+        },
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "labelAnchor") => val
+            .as_str()
+            .is_some_and(|s| crate::layout::LabelAnchor::from_wire(s).is_some()),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "labelArrow") => match val {
+            serde_yaml::Value::Null | serde_yaml::Value::Bool(_) => true,
+            serde_yaml::Value::String(s) => crate::layout::LabelArrow::from_wire(s).is_some(),
+            _ => false,
+        },
+        (
+            "axisX" | "axisY" | "axisFx" | "axisFy" | "gridX" | "gridY" | "gridFx" | "gridFy",
+            "color",
+        ) => val.as_str().is_some_and(crate::vocab::is_colour_literal),
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStroke") => {
+            matches!(val, serde_yaml::Value::Null)
+                || val.as_str().is_some_and(crate::vocab::is_colour_literal)
+        }
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStrokeOpacity") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+            serde_yaml::Value::String(s) => s.trim().parse::<f64>().is_ok_and(f64::is_finite),
+            _ => false,
+        },
+        ("axisX" | "axisY" | "axisFx" | "axisFy", "textStrokeWidth") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v >= 0.0),
+            serde_yaml::Value::String(s) => s
+                .trim()
+                .strip_suffix("px")
+                .unwrap_or(s.trim())
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v >= 0.0),
+            _ => false,
+        },
         (
             "barX" | "barY" | "rect" | "rectX" | "rectY" | "cell" | "cellX" | "cellY" | "frame",
             "rx" | "ry",
@@ -803,23 +928,31 @@ pub(super) fn consumed_option_shape_is_readable(
         // A hexbin is coloured by a summary of each hexagon's rows, and not by
         // one colour or by a column that splits them.
         ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
-        ("text", "frameAnchor") => val
+        (
+            "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY" | "axisX" | "axisY"
+            | "axisFx" | "axisFy",
+            "frameAnchor",
+        ) => val
             .as_str()
             .is_some_and(|s| crate::layout::FrameAnchor::from_wire(s).is_some()),
-        ("text", "fontSize") => match val {
-            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
-            serde_yaml::Value::String(s) => {
-                let trimmed = s.trim();
-                let num = trimmed
-                    .strip_suffix("px")
-                    .or_else(|| trimmed.strip_suffix("pt"))
-                    .or_else(|| trimmed.strip_suffix("em"))
-                    .unwrap_or(trimmed)
-                    .trim();
-                num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+        ("text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy", "fontSize") => {
+            match val {
+                serde_yaml::Value::Number(n) => {
+                    n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0)
+                }
+                serde_yaml::Value::String(s) => {
+                    let trimmed = s.trim();
+                    let num = trimmed
+                        .strip_suffix("px")
+                        .or_else(|| trimmed.strip_suffix("pt"))
+                        .or_else(|| trimmed.strip_suffix("em"))
+                        .unwrap_or(trimmed)
+                        .trim();
+                    num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         (_, "opacity") => {
             is_finite_number(val)
                 || names_a_transform(val)
@@ -1549,5 +1682,44 @@ mod tests {
         let serialised = serde_yaml::to_string(&a.spec).expect("serialise");
         let b = parse_spec(&serialised, Format::Yaml).expect("second parse");
         assert_eq!(a.spec, b.spec, "serialised:\n{serialised}");
+    }
+
+    #[test]
+    fn text_marks_validate_paint_and_styling_options_and_numeric_offsets() {
+        for mark_name in ["text", "textX", "textY"] {
+            for (opt, key) in [
+                ("lineAnchor: bogus", "lineAnchor"),
+                ("textOverflow: bogus", "textOverflow"),
+                ("strokeWidth: -1", "strokeWidth"),
+                ("dx: '5'", "dx"),
+            ] {
+                let src = format!(
+                    "data:\n  t: [{{ x: 1, y: 2, label: a }}]\n\
+                     plot:\n  - {{ mark: {mark_name}, data: {{ from: t }}, x: x, y: y, text: label, {opt} }}\n"
+                );
+                let out = parse_spec(&src, Format::Yaml).expect("parses");
+                assert!(
+                    out.warnings.iter().any(|w| matches!(
+                        w,
+                        ParseWarning::UnconsumedMarkOption { mark, key: k }
+                            if mark == mark_name && k == key
+                    )),
+                    "{mark_name} with `{opt}` must warn on `{key}`: {:?}",
+                    out.warnings
+                );
+            }
+            let valid = format!(
+                "data:\n  t: [{{ x: 1, y: 2, label: a }}]\n\
+                 plot:\n  - {{ mark: {mark_name}, data: {{ from: t }}, x: x, y: y, text: label, lineAnchor: top, strokeWidth: 2, dx: 5 }}\n"
+            );
+            let out = parse_spec(&valid, Format::Yaml).expect("valid parses");
+            assert!(
+                !out.warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::UnconsumedMarkOption { .. })),
+                "{mark_name} valid styling/offset options must not warn: {:?}",
+                out.warnings
+            );
+        }
     }
 }

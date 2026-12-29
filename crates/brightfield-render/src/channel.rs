@@ -11,9 +11,11 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    plot_scale_key, read_domains_in, resolve_fixed_domains, resolve_mark_facets,
-    resolve_plot_scales_in, resolve_plot_stack_offset, FixedDomains, FrameAnchor, MarkFacets,
-    MarkStyle, NumberOrColumn, PlotAxis, PlotScales, ScaleType, StackOffset,
+    grid_switch, mark_kind_row_selects, plot_scale_key, read_domains_in, read_tick_format,
+    resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
+    AxisFormat, FixedDomains, FrameAnchor, LabelAnchor, LabelArrow, MarkFacets, MarkStackOffset,
+    MarkStyle, NumberOrColumn, PlotAxis, PlotScales, RowSelect, ScaleType, StackOffset, Symbol,
+    TickFormatReading,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -56,6 +58,24 @@ pub(crate) const STACK_HI_X_COL: &str = "__bf_stack_x2";
 pub(crate) const STACK_LO_Y_COL: &str = "__bf_stack_y1";
 pub(crate) const STACK_HI_Y_COL: &str = "__bf_stack_y2";
 
+/// Reserved output column emitted for `ruleX`/`ruleY` (and inline scalar
+/// `dotX`/`dotY`/`textX`/`textY`) marks with inline scalar array data
+/// (`data: [0]`). Must match `brightfield-sql`'s `RULE_VALUE_COL`.
+pub(crate) const RULE_VALUE_COL: &str = "__bf_rule_value";
+
+/// Reserved output column emitted when a `text`/`textX`/`textY` mark binds
+/// `text:` to a `$param` reference. Must match `brightfield-sql`'s
+/// `TEXT_VALUE_COL`.
+pub(crate) const TEXT_VALUE_COL: &str = "__bf_text";
+
+/// Reserved output column holding each error-bar group's mean. Must match
+/// `brightfield-sql`'s `ERRORBAR_AVG_COL` and Mosaic's `ErrorBarMark`.
+pub(crate) const ERRORBAR_AVG_COL: &str = "__avg__";
+
+/// Reserved output column holding each error-bar group's standard error. Must
+/// match `brightfield-sql`'s `ERRORBAR_SE_COL` and Mosaic's `ErrorBarMark`.
+pub(crate) const ERRORBAR_SE_COL: &str = "__se__";
+
 /// Visual encoding channels recognised by the rendering pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Channel {
@@ -72,6 +92,8 @@ pub enum Channel {
     Text,
     /// Radius channel (`r` on `dot` marks — constant pixel radius or data column).
     R,
+    /// Categorical symbol channel (`symbol` on `dot`, `dotX`, `dotY`).
+    Symbol,
 }
 
 impl Channel {
@@ -89,6 +111,7 @@ impl Channel {
             Self::Y2 => "y2",
             Self::Text => "text",
             Self::R => "r",
+            Self::Symbol => "symbol",
         }
     }
 
@@ -106,6 +129,7 @@ impl Channel {
             Self::Y2,
             Self::Text,
             Self::R,
+            Self::Symbol,
         ]
     }
 
@@ -123,6 +147,7 @@ impl Channel {
             "y2" => Some(Self::Y2),
             "text" => Some(Self::Text),
             "r" => Some(Self::R),
+            "symbol" => Some(Self::Symbol),
             _ => None,
         }
     }
@@ -186,6 +211,345 @@ impl LabelForm {
     }
 }
 
+/// Which explicit axis or grid mark kind a [`ChannelMap`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AxisMarkKind {
+    /// `axisX`: horizontal cartesian axis.
+    AxisX,
+    /// `axisY`: vertical cartesian axis.
+    AxisY,
+    /// `axisFx`: horizontal facet column header axis.
+    AxisFx,
+    /// `axisFy`: vertical facet row header axis.
+    AxisFy,
+    /// `gridX`: vertical cartesian gridlines.
+    GridX,
+    /// `gridY`: horizontal cartesian gridlines.
+    GridY,
+    /// `gridFx`: vertical facet gridlines.
+    GridFx,
+    /// `gridFy`: horizontal facet gridlines.
+    GridFy,
+}
+
+impl AxisMarkKind {
+    /// Convert a [`MarkKind`] into its [`AxisMarkKind`], if it is one of the 8.
+    #[must_use]
+    pub const fn from_mark_kind(kind: MarkKind) -> Option<Self> {
+        match kind {
+            MarkKind::AxisX => Some(Self::AxisX),
+            MarkKind::AxisY => Some(Self::AxisY),
+            MarkKind::AxisFx => Some(Self::AxisFx),
+            MarkKind::AxisFy => Some(Self::AxisFy),
+            MarkKind::GridX => Some(Self::GridX),
+            MarkKind::GridY => Some(Self::GridY),
+            MarkKind::GridFx => Some(Self::GridFx),
+            MarkKind::GridFy => Some(Self::GridFy),
+            _ => None,
+        }
+    }
+
+    /// Whether this mark is an axis (as opposed to a grid).
+    #[must_use]
+    pub const fn is_axis(self) -> bool {
+        matches!(
+            self,
+            Self::AxisX | Self::AxisY | Self::AxisFx | Self::AxisFy
+        )
+    }
+
+    /// Whether this mark runs along the horizontal (`x`/`fx`) dimension.
+    #[must_use]
+    pub const fn is_horizontal(self) -> bool {
+        matches!(
+            self,
+            Self::AxisX | Self::AxisFx | Self::GridX | Self::GridFx
+        )
+    }
+
+    /// Whether this mark targets a facet scale (`fx`/`fy`).
+    #[must_use]
+    pub const fn is_facet(self) -> bool {
+        matches!(
+            self,
+            Self::AxisFx | Self::AxisFy | Self::GridFx | Self::GridFy
+        )
+    }
+}
+
+/// One explicit tick value passed in `ticks: [...]` on an axis or grid mark.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TickValue {
+    /// Numeric value mapped through a continuous scale.
+    Number(f64),
+    /// Category string mapped through a band scale.
+    Text(String),
+}
+
+/// Options specific to explicit `axis*` and `grid*` marks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AxisMarkOptions {
+    /// Target tick count when `ticks:` is a number.
+    pub ticks_count: Option<usize>,
+    /// Explicit tick values when `ticks:` is an array.
+    pub ticks_values: Option<Vec<TickValue>>,
+    /// Desired approximate pixel spacing between adjacent ticks (`tickSpacing:`).
+    pub tick_spacing: Option<f64>,
+    /// Tick mark length in pixels (`tickSize:`). `0.0` hides tick marks.
+    pub tick_size: Option<f64>,
+    /// Gap between tick mark and label in pixels (`tickPadding:`).
+    pub tick_padding: Option<f64>,
+    /// Clockwise rotation of tick labels in degrees (`tickRotate:`).
+    pub tick_rotate: Option<f64>,
+    /// Tick label formatter (`tickFormat:`).
+    pub tick_format: Option<AxisFormat>,
+    /// Explicit axis label: `None` = unspecified, `Some(None)` = `null`,
+    /// `Some(Some(s))` = label string.
+    pub label: Option<Option<String>>,
+    /// Placement of the axis label (`labelAnchor:`).
+    pub label_anchor: Option<LabelAnchor>,
+    /// Directional arrow appended to the axis label (`labelArrow:`).
+    pub label_arrow: Option<LabelArrow>,
+    /// Outward offset of the axis label in pixels (`labelOffset:`).
+    pub label_offset: Option<f64>,
+    /// Shorthand colour for both fill and stroke (`color:`).
+    pub color: Option<Color>,
+    /// Whether `color:` named `var(--plot-background)`.
+    pub color_plot_background: bool,
+    /// Outline stroke colour for tick text (`textStroke:`).
+    pub text_stroke: Option<Color>,
+    /// Whether `textStroke:` named `var(--plot-background)`.
+    pub text_stroke_plot_background: bool,
+    /// Whether `textStroke: null` explicitly disabled the text stroke.
+    pub text_stroke_disabled: bool,
+    /// Opacity multiplier for `textStroke` (`textStrokeOpacity:`).
+    pub text_stroke_opacity: Option<f64>,
+    /// Stroke width in pixels for `textStroke` (`textStrokeWidth:`).
+    pub text_stroke_width: Option<f64>,
+}
+
+impl AxisMarkOptions {
+    /// Resolve `color:` for the active theme ink.
+    #[must_use]
+    pub fn color_in(&self, ink: crate::ink::ChartInk) -> Option<Color> {
+        if self.color_plot_background {
+            Some(ink.background)
+        } else {
+            self.color
+        }
+    }
+
+    /// Resolve `textStroke:` for the active theme ink.
+    #[must_use]
+    pub fn text_stroke_in(&self, ink: crate::ink::ChartInk) -> Option<Color> {
+        if self.text_stroke_disabled {
+            None
+        } else if self.text_stroke_plot_background {
+            Some(ink.background)
+        } else {
+            self.text_stroke
+        }
+    }
+}
+
+/// Kind and options carried by an explicit axis or grid mark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxisMarkConfig {
+    /// Which of the 8 axis/grid marks this is.
+    pub kind: AxisMarkKind,
+    /// Parsed axis/grid-specific options.
+    pub options: AxisMarkOptions,
+}
+
+/// Whether the plot explicitly enabled, disabled, or left unset its implicit axis
+/// for a positional or facet scale (`xAxis`, `yAxis`, `fxAxis`, `fyAxis`, `axis`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImplicitAxisState {
+    /// Neither the axis-specific key nor `axis` was explicitly set.
+    #[default]
+    Unset,
+    /// Explicitly disabled (`null` or `false`).
+    Off,
+    /// Explicitly requested (`top`, `bottom`, `left`, `right`, `both`, or `true`).
+    On,
+}
+
+/// Plot-level axis/grid overrides read from a `PlotNode` so explicit `axis*`
+/// and `grid*` marks follow the implicit axis suppression rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlotAxisOverrides {
+    /// State of `xAxis` (falling back to `axis`).
+    pub x: ImplicitAxisState,
+    /// State of `yAxis` (falling back to `axis`).
+    pub y: ImplicitAxisState,
+    /// State of `fxAxis` (falling back to `axis`).
+    pub fx: ImplicitAxisState,
+    /// State of `fyAxis` (falling back to `axis`).
+    pub fy: ImplicitAxisState,
+    /// Whether `xGrid` or `grid` was explicitly set to a boolean.
+    pub x_grid_explicit: bool,
+    /// Whether `yGrid` or `grid` was explicitly set to a boolean.
+    pub y_grid_explicit: bool,
+}
+
+/// Parse an axis/grid mark's options, resolving `$param` references via `params`.
+fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) -> AxisMarkOptions {
+    let val = |key: &str| {
+        mark.options
+            .get(key)
+            .and_then(|o| resolve_option_value(o, params))
+    };
+    let finite = |key: &str| val(key).and_then(spec_number);
+    let numeric_str = |v: &SpecValue| match v {
+        SpecValue::Integer(n) => Some(*n as f64),
+        SpecValue::Float(f) if f.is_finite() => Some(*f),
+        SpecValue::String(s) => s
+            .trim()
+            .strip_suffix("px")
+            .unwrap_or(s.trim())
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite()),
+        _ => None,
+    };
+
+    let max_ticks = brightfield_spec::layout::MAX_TICK_COUNT;
+    let (ticks_count, ticks_values) = match val("ticks") {
+        Some(SpecValue::Integer(n)) if (0..=max_ticks as i64).contains(n) => {
+            (Some(*n as usize), None)
+        }
+        Some(SpecValue::Float(f)) if f.is_finite() && (0.0..=max_ticks as f64).contains(f) => {
+            (Some(f.round() as usize), None)
+        }
+        Some(SpecValue::Array(items)) => {
+            let parsed: Vec<TickValue> = items
+                .iter()
+                .filter_map(|item| match item {
+                    SpecValue::Integer(n) => Some(TickValue::Number(*n as f64)),
+                    SpecValue::Float(f) if f.is_finite() => Some(TickValue::Number(*f)),
+                    SpecValue::String(s) => Some(TickValue::Text(s.clone())),
+                    _ => None,
+                })
+                .collect();
+            (None, Some(parsed))
+        }
+        _ => (None, None),
+    };
+
+    let tick_format = val("tickFormat").and_then(|v| match read_tick_format(v) {
+        TickFormatReading::Format(fmt) => Some(fmt),
+        _ => None,
+    });
+
+    let label = match val("label") {
+        Some(SpecValue::Null) => Some(None),
+        Some(SpecValue::String(s)) => Some(Some(s.clone())),
+        _ => None,
+    };
+    let label_anchor = val("labelAnchor").and_then(|v| match v {
+        SpecValue::String(s) => LabelAnchor::from_wire(s),
+        _ => None,
+    });
+    let label_arrow = val("labelArrow").and_then(|v| match v {
+        SpecValue::Bool(true) => Some(LabelArrow::Auto),
+        SpecValue::Bool(false) | SpecValue::Null => Some(LabelArrow::None),
+        SpecValue::String(s) => LabelArrow::from_wire(s),
+        _ => None,
+    });
+
+    let (color, color_plot_background) = match val("color") {
+        Some(SpecValue::String(s)) if is_colour_literal(s) => {
+            if crate::mark::names_plot_background(s) {
+                (Some(crate::ink::ChartInk::LIGHT.background), true)
+            } else {
+                (crate::mark::parse_colour_literal(s), false)
+            }
+        }
+        _ => (None, false),
+    };
+
+    let (text_stroke, text_stroke_plot_background, text_stroke_disabled) = match val("textStroke") {
+        Some(SpecValue::Null) => (None, false, true),
+        Some(SpecValue::String(s)) if is_colour_literal(s) => {
+            if crate::mark::names_plot_background(s) {
+                (Some(crate::ink::ChartInk::LIGHT.background), true, false)
+            } else {
+                (crate::mark::parse_colour_literal(s), false, false)
+            }
+        }
+        _ => (None, false, false),
+    };
+
+    AxisMarkOptions {
+        ticks_count,
+        ticks_values,
+        tick_spacing: finite("tickSpacing").filter(|s| *s > 0.0),
+        tick_size: finite("tickSize"),
+        tick_padding: finite("tickPadding"),
+        tick_rotate: finite("tickRotate"),
+        tick_format,
+        label,
+        label_anchor,
+        label_arrow,
+        label_offset: finite("labelOffset"),
+        color,
+        color_plot_background,
+        text_stroke,
+        text_stroke_plot_background,
+        text_stroke_disabled,
+        text_stroke_opacity: val("textStrokeOpacity").and_then(numeric_str),
+        text_stroke_width: val("textStrokeWidth")
+            .and_then(numeric_str)
+            .filter(|w| *w >= 0.0),
+    }
+}
+
+/// Read plot-level `xAxis`/`yAxis`/`fxAxis`/`fyAxis`/`axis` and `xGrid`/`yGrid`/`grid`
+/// overrides from a [`PlotNode`].
+fn read_plot_axis_overrides(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+) -> PlotAxisOverrides {
+    let resolved = |key: &str| match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => Some(v),
+            _ => None,
+        },
+        v => Some(v),
+    };
+    let axis_state = |own: &str, sides: &[&str]| -> ImplicitAxisState {
+        let Some(v) = resolved(own).or_else(|| resolved("axis")) else {
+            return ImplicitAxisState::Unset;
+        };
+        match v {
+            SpecValue::Null | SpecValue::Bool(false) => ImplicitAxisState::Off,
+            SpecValue::Bool(true) => ImplicitAxisState::On,
+            SpecValue::String(s) => {
+                let lower = s.trim().to_ascii_lowercase();
+                if lower == "both" || sides.iter().any(|side| *side == lower) {
+                    ImplicitAxisState::On
+                } else {
+                    ImplicitAxisState::Unset
+                }
+            }
+            _ => ImplicitAxisState::Unset,
+        }
+    };
+    let grid_explicit = |own: &str| {
+        resolved(own).and_then(grid_switch).is_some()
+            || resolved("grid").and_then(grid_switch).is_some()
+    };
+    PlotAxisOverrides {
+        x: axis_state("xAxis", &["top", "bottom"]),
+        y: axis_state("yAxis", &["left", "right"]),
+        fx: axis_state("fxAxis", &["top", "bottom"]),
+        fy: axis_state("fyAxis", &["left", "right"]),
+        x_grid_explicit: grid_explicit("xGrid"),
+        y_grid_explicit: grid_explicit("yGrid"),
+    }
+}
+
 /// Maps visual encoding channels to column names in the RecordBatch, plus any
 /// channels bound to a constant **literal** value (e.g. `y: 0` for a baseline
 /// rule, or `fill: steelblue` for constant ink). Columns and literals are kept
@@ -224,9 +588,15 @@ pub struct ChannelMap {
     opacity_column: Option<String>,
     opacity_ranges: OpacityRanges,
     opacity_scale: crate::opacity::OpacityScale,
+    stack_series_rank: Option<HashMap<Option<String>, usize>>,
     filter_column: Option<String>,
+    row_select: Option<RowSelect>,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
+    literal_texts: Option<Vec<Option<String>>>,
+    symbol_domain: Option<Vec<String>>,
+    symbol_range: Option<Vec<Symbol>>,
+    symbol_filled: Option<bool>,
     projection: MarkProjection,
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
@@ -241,11 +611,14 @@ pub struct ChannelMap {
     stack_measure: Option<String>,
     bar_stack: Option<BarStack>,
     area_stack: Option<BarStack>,
+    rect_stack: Option<BarStack>,
     facets: MarkFacets,
     specialist: SpecialistOptions,
     grid_bins: Option<i64>,
     grid_cell_size: (Option<f64>, Option<f64>),
     style: MarkStyle,
+    axis_mark: Option<AxisMarkConfig>,
+    plot_axis_overrides: PlotAxisOverrides,
 }
 
 /// The range each opacity option's column is held to, clear at the first end and
@@ -389,6 +762,107 @@ fn apply_opacity_option(cm: &mut ChannelMap, kind: MarkKind, v: &SpecValue) {
     } else if matches!(v, SpecValue::Transform(_)) && !kind.draws_a_summary() {
         cm.set_opacity_column(computed_column("opacity"));
     }
+}
+
+/// Format a literal spec value inside an inline `text: [...]` array as a label.
+fn spec_value_as_label(value: &SpecValue) -> Option<String> {
+    match value {
+        SpecValue::String(s) => Some(s.clone()),
+        SpecValue::Integer(n) => Some(n.to_string()),
+        SpecValue::Float(f) => f.is_finite().then(|| (f + 0.0).to_string()),
+        SpecValue::Bool(b) => Some(b.to_string()),
+        SpecValue::Object(map) if map.len() == 1 => match map.get("date") {
+            Some(SpecValue::String(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve a plot attribute as a list of domain strings (`symbolDomain`).
+fn string_list_attr(
+    plot: &PlotNode,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Option<Vec<String>> {
+    let val = match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => v,
+            _ => return None,
+        },
+        v => v,
+    };
+    let SpecValue::Array(items) = val else {
+        return None;
+    };
+    items.iter().map(spec_value_as_label).collect()
+}
+
+/// Resolve a plot attribute as a non-empty list of symbol shapes (`symbolRange`).
+fn symbol_list_attr(
+    plot: &PlotNode,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Option<Vec<Symbol>> {
+    let val = match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => v,
+            _ => return None,
+        },
+        v => v,
+    };
+    let SpecValue::Array(items) = val else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            SpecValue::String(name) => Symbol::from_wire(name),
+            _ => None,
+        })
+        .collect::<Option<Vec<Symbol>>>()
+        .filter(|shapes| !shapes.is_empty())
+}
+
+/// Bind a resolved `fill`/`stroke` value onto `cm` without invoking
+/// `from_mark` (so param-bound colours resolve silently and non-recursively).
+fn apply_colour_value(cm: &mut ChannelMap, ch: Channel, value: &SpecValue) {
+    match value {
+        SpecValue::String(s) if is_colour_literal(s) => {
+            if crate::mark::names_plot_background(s) {
+                cm.insert_plot_background(ch);
+            } else if let Some(colour) = crate::mark::parse_colour_literal(s) {
+                cm.insert_colour(ch, colour);
+            }
+        }
+        SpecValue::String(col) => cm.insert(ch, col.clone()),
+        SpecValue::Aggregate { .. } => cm.insert(ch, AGGREGATE_COUNT_COL.to_string()),
+        SpecValue::Transform(_) => cm.insert(ch, computed_column(ch.wire_name())),
+        _ => {}
+    }
+}
+
+/// Whether the first mark in `plot` that sets `symbol:` fills its shapes,
+/// resolving `$param` refs for `fill` and `stroke` to match the symbol
+/// legend's filled/outlined default without emitting per-layer warnings.
+fn plot_symbols_filled(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Option<bool> {
+    plot.items.iter().find_map(|item| match item {
+        Component::Mark(mark) if mark.options.contains_key("symbol") => {
+            let mut cm = ChannelMap::new();
+            for (ch, key) in [(Channel::Fill, "fill"), (Channel::Stroke, "stroke")] {
+                if let Some(opt) = mark.options.get(key) {
+                    if let Some(value) = resolve_option_value(opt, params) {
+                        apply_colour_value(&mut cm, ch, value);
+                    }
+                }
+            }
+            Some(crate::mark::mark_is_filled(
+                &cm,
+                crate::ink::ChartInk::LIGHT,
+            ))
+        }
+        _ => None,
+    })
 }
 
 /// Read a two-number plot attribute (`rDomain`, `rRange`), resolving a `$param`
@@ -749,6 +1223,24 @@ impl ChannelMap {
         self.style = style;
     }
 
+    /// Explicit axis/grid mark kind and options, when this map belongs to an
+    /// `axis*` or `grid*` mark.
+    #[must_use]
+    pub fn axis_mark(&self) -> Option<&AxisMarkConfig> {
+        self.axis_mark.as_ref()
+    }
+
+    /// Set explicit axis/grid configuration (used by unit tests and custom builders).
+    pub fn set_axis_mark(&mut self, config: AxisMarkConfig) {
+        self.axis_mark = Some(config);
+    }
+
+    /// Plot-level implicit axis/grid overrides read from the enclosing plot.
+    #[must_use]
+    pub fn plot_axis_overrides(&self) -> PlotAxisOverrides {
+        self.plot_axis_overrides
+    }
+
     /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
     pub fn set_opacity(&mut self, opacity: f64) {
         self.opacity = Some(opacity.clamp(0.0, 1.0));
@@ -802,6 +1294,19 @@ impl ChannelMap {
         self.opacity_ranges
     }
 
+    /// Hold the plot-wide series rank for a stacked mark drawn a panel at a
+    /// time, so every facet panel stacks series in the same order as scale
+    /// inference.
+    pub(crate) fn set_stack_series_rank(&mut self, rank: HashMap<Option<String>, usize>) {
+        self.stack_series_rank = Some(rank);
+    }
+
+    /// The plot-wide series rank held by [`Self::set_stack_series_rank`].
+    #[must_use]
+    pub(crate) fn stack_series_rank(&self) -> Option<&HashMap<Option<String>, usize>> {
+        self.stack_series_rank.as_ref()
+    }
+
     /// What the owning plot writes of its opacity scale: the opacities its
     /// range lists and whether the scale is straight, logarithmic or stepped.
     /// A mark outside a plot has the plain scale.
@@ -830,6 +1335,78 @@ impl ChannelMap {
     #[must_use]
     pub fn r_range(&self) -> Option<(f64, f64)> {
         self.r_range
+    }
+
+    /// Set inline literal text values (`text: ['2019']` or dataless literal text).
+    pub fn set_literal_texts(&mut self, texts: Vec<Option<String>>) {
+        self.literal_texts = Some(texts);
+    }
+
+    /// Inline literal text values bound to `text:`, if any.
+    #[must_use]
+    pub fn literal_texts(&self) -> Option<&[Option<String>]> {
+        self.literal_texts.as_deref()
+    }
+
+    /// Return a copy of this map with multi-element inline `text:` literals
+    /// compacted to `kept_rows`, or `None` when no remapping is needed (no
+    /// `literal_texts`, or a single-element array that repeats across rows).
+    #[must_use]
+    pub fn with_rows(&self, kept_rows: &[usize]) -> Option<Self> {
+        let texts = self.literal_texts.as_ref().filter(|t| t.len() > 1)?;
+        let mut copy = self.clone();
+        copy.literal_texts = Some(
+            kept_rows
+                .iter()
+                .map(|&row| texts.get(row).cloned().flatten())
+                .collect(),
+        );
+        Some(copy)
+    }
+
+    /// Set the owning plot's explicit `symbolDomain` category order.
+    pub fn set_symbol_domain(&mut self, domain: Vec<String>) {
+        self.symbol_domain = Some(domain);
+    }
+
+    /// The owning plot's explicit `symbolDomain`, if set.
+    #[must_use]
+    pub fn symbol_domain(&self) -> Option<&[String]> {
+        self.symbol_domain.as_deref()
+    }
+
+    /// Set the owning plot's explicit `symbolRange` shape cycle.
+    pub fn set_symbol_range(&mut self, range: Vec<Symbol>) {
+        self.symbol_range = Some(range);
+    }
+
+    /// The owning plot's explicit `symbolRange`, if set.
+    #[must_use]
+    pub fn symbol_range(&self) -> Option<&[Symbol]> {
+        self.symbol_range.as_deref()
+    }
+
+    /// Record whether the plot's symbol scale defaults to filled shapes.
+    pub fn set_symbol_filled(&mut self, filled: bool) {
+        self.symbol_filled = Some(filled);
+    }
+
+    /// Whether the plot's symbol scale defaults to filled shapes, when known.
+    #[must_use]
+    pub fn symbol_filled(&self) -> Option<bool> {
+        self.symbol_filled
+    }
+
+    /// Set the row-picking mode (`select: first|last|minX|maxX|minY|maxY`) for
+    /// this mark.
+    pub fn set_row_select(&mut self, select: Option<RowSelect>) {
+        self.row_select = select;
+    }
+
+    /// Row-picking mode (`select:`), when this mark kind supports row picking.
+    #[must_use]
+    pub fn row_select(&self) -> Option<RowSelect> {
+        self.row_select
     }
 
     /// Set the transform each positional axis of this mark's plot asked for.
@@ -1017,8 +1594,28 @@ impl ChannelMap {
                             cm.insert_colour(*ch, colour);
                         }
                     }
+                    ValueOrParamRef::Value(SpecValue::String(col))
+                        if *ch == Channel::Symbol && Symbol::from_wire(col.trim()).is_some() =>
+                    {
+                        // Constant symbol words live on `MarkStyle::symbol`, not
+                        // as a data column in the symbol scale.
+                    }
+                    ValueOrParamRef::Value(SpecValue::String(s))
+                        if *ch == Channel::Text
+                            && mark.data.is_none()
+                            && matches!(
+                                mark.kind,
+                                MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                            ) =>
+                    {
+                        cm.set_literal_texts(vec![Some(s.clone())]);
+                    }
                     ValueOrParamRef::Value(SpecValue::String(col)) => {
                         cm.insert(*ch, col.clone());
+                    }
+                    ValueOrParamRef::Value(SpecValue::Array(items)) if *ch == Channel::Text => {
+                        let texts = items.iter().map(spec_value_as_label).collect();
+                        cm.set_literal_texts(texts);
                     }
                     // Numeric literals bind the channel to a constant for all
                     // rows (e.g. `y: 0` for a baseline rule).
@@ -1119,9 +1716,16 @@ impl ChannelMap {
                                 | Channel::Y2
                         ) {
                             cm.insert(*ch, param_ref.0.clone());
-                        } else if *ch == Channel::R {
+                        } else if matches!(*ch, Channel::R | Channel::Symbol) {
                             // Resolved against `params` in `from_mark_in_spec`; do not
                             // emit a false unsupported-param warning on stderr here.
+                        } else if *ch == Channel::Text
+                            && matches!(
+                                mark.kind,
+                                MarkKind::Text | MarkKind::TextX | MarkKind::TextY
+                            )
+                        {
+                            cm.insert(Channel::Text, TEXT_VALUE_COL.to_string());
                         } else {
                             cm.param_bound.push(*ch);
                             eprintln!(
@@ -1196,6 +1800,26 @@ impl ChannelMap {
             cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
         }
         cm.style = MarkStyle::of(mark, &IndexMap::new());
+        if let Some(kind) = AxisMarkKind::from_mark_kind(mark.kind) {
+            cm.axis_mark = Some(AxisMarkConfig {
+                kind,
+                options: parse_axis_mark_options(mark, &IndexMap::new()),
+            });
+        }
+        cm.row_select = mark_kind_row_selects(mark.kind)
+            .then_some(cm.style.select)
+            .flatten();
+        if matches!(mark.kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
+            let value_ch = if mark.kind == MarkKind::ErrorbarX {
+                Channel::X
+            } else {
+                Channel::Y
+            };
+            if let Some(source_col) = cm.get(value_ch).map(str::to_string) {
+                cm.computed_labels.entry(value_ch).or_insert(source_col);
+                cm.insert(value_ch, ERRORBAR_AVG_COL.to_string());
+            }
+        }
         if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
             cm.set_filter_column(filter.column_name().to_string());
         }
@@ -1233,8 +1857,23 @@ impl ChannelMap {
             whole: matches!(mark.kind, MarkKind::WaffleX | MarkKind::WaffleY),
         });
         cm.area_stack = match mark.kind {
-            MarkKind::AreaY => Some((Channel::X, Channel::Y)),
-            MarkKind::AreaX => Some((Channel::Y, Channel::X)),
+            MarkKind::Area
+                if !["x1", "x2", "y1", "y2"]
+                    .iter()
+                    .any(|k| mark.options.contains_key(*k)) =>
+            {
+                Some((Channel::X, Channel::Y))
+            }
+            MarkKind::AreaY
+                if !(mark.options.contains_key("y1") || mark.options.contains_key("y2")) =>
+            {
+                Some((Channel::X, Channel::Y))
+            }
+            MarkKind::AreaX
+                if !(mark.options.contains_key("x1") || mark.options.contains_key("x2")) =>
+            {
+                Some((Channel::Y, Channel::X))
+            }
             _ => None,
         }
         .map(|(band, value)| BarStack {
@@ -1242,6 +1881,100 @@ impl ChannelMap {
             value,
             whole: false,
         });
+        cm.rect_stack = if matches!(cm.style.series, brightfield_spec::layout::Series::One) {
+            None
+        } else {
+            match mark.kind {
+                MarkKind::Rect
+                    if cm.has(Channel::Y)
+                        && !(mark.options.contains_key("y1")
+                            || mark.options.contains_key("y2"))
+                        && cm.style.interval.is_none()
+                        && mark.options.contains_key("x1")
+                        && mark.options.contains_key("x2") =>
+                {
+                    Some(BarStack {
+                        band: Channel::X,
+                        value: Channel::Y,
+                        whole: false,
+                    })
+                }
+                MarkKind::RectY
+                    if cm.has(Channel::Y)
+                        && !(mark.options.contains_key("y1")
+                            || mark.options.contains_key("y2"))
+                        && cm.get(Channel::Y1) != Some(STACK_LO_Y_COL)
+                        && !(cm.style.interval.is_some()
+                            && mark.options.contains_key("x1")
+                            && mark.options.contains_key("x2")) =>
+                {
+                    Some(BarStack {
+                        band: Channel::X,
+                        value: Channel::Y,
+                        whole: false,
+                    })
+                }
+                MarkKind::RectX
+                    if cm.has(Channel::X)
+                        && !(mark.options.contains_key("x1")
+                            || mark.options.contains_key("x2"))
+                        && cm.get(Channel::X1) != Some(STACK_LO_X_COL)
+                        && !(cm.style.interval.is_some()
+                            && mark.options.contains_key("y1")
+                            && mark.options.contains_key("y2")) =>
+                {
+                    Some(BarStack {
+                        band: Channel::Y,
+                        value: Channel::X,
+                        whole: false,
+                    })
+                }
+                _ => None,
+            }
+        };
+        // Inline scalar array data (`data: [0]` or `data: [2, 6]`) on oriented
+        // rule, dot, text, axis, and grid marks reads its primary position from
+        // the reserved column emitted by `SimpleLowerer` / `AxisGridLowerer`.
+        // Facet axis/grid marks (`axisFx`, `axisFy`, `gridFx`, `gridFy`) are
+        // excluded so their inline facet filters do not populate panel X/Y
+        // scales (`facet_grid_fx_inline_data_preserves_numeric_x_scale`).
+        if matches!(
+            mark.kind,
+            MarkKind::RuleX
+                | MarkKind::RuleY
+                | MarkKind::DotX
+                | MarkKind::DotY
+                | MarkKind::TextX
+                | MarkKind::TextY
+                | MarkKind::AxisX
+                | MarkKind::AxisY
+                | MarkKind::GridX
+                | MarkKind::GridY
+        ) {
+            let pos = match mark.kind {
+                MarkKind::RuleX
+                | MarkKind::DotX
+                | MarkKind::TextX
+                | MarkKind::AxisX
+                | MarkKind::GridX => Channel::X,
+                _ => Channel::Y,
+            };
+            if !mark.options.contains_key(pos.wire_name()) {
+                if let Some(brightfield_spec::ast::MarkData::Inline(items)) = &mark.data {
+                    let scalar = !items.is_empty()
+                        && items.iter().all(|v| match v {
+                            SpecValue::Object(m) => {
+                                m.len() == 1 && matches!(m.get("date"), Some(SpecValue::String(_)))
+                            }
+                            SpecValue::Array(_) => false,
+                            _ => true,
+                        });
+                    if scalar {
+                        cm.insert(pos, RULE_VALUE_COL.to_string());
+                    }
+                }
+            }
+        }
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
         // (`BarLowerer`), so scale inference keeps the query's row order
         // instead of re-sorting a numeric or date band by value.
@@ -1274,6 +2007,14 @@ impl ChannelMap {
     #[must_use]
     pub fn area_stack(&self) -> Option<BarStack> {
         self.area_stack
+    }
+
+    /// The axes of an unbinned `rectX` or `rectY` that stacks in the renderer
+    /// (without explicit value bounds, `z: null`, SQL bin-stack edges, or a
+    /// value-axis `interval`). `None` for any other mark.
+    #[must_use]
+    pub fn rect_stack(&self) -> Option<BarStack> {
+        self.rect_stack
     }
 
     /// Whether this mark draws `channel` as bands of categories, so a number
@@ -1467,6 +2208,13 @@ impl ChannelMap {
                 }
             }
         }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("symbol") {
+            if let Some(SpecValue::String(s)) = resolve_option_value(opt, params) {
+                if Symbol::from_wire(s.trim()).is_none() {
+                    cm.insert(Channel::Symbol, s.clone());
+                }
+            }
+        }
         if is_specialist(mark.kind) {
             cm.specialist = SpecialistOptions::of(mark, params);
             cm.specialist.set_plot_has_scheme(
@@ -1489,6 +2237,18 @@ impl ChannelMap {
             });
         }
         cm.style = MarkStyle::of(mark, params);
+        if let Some(kind) = AxisMarkKind::from_mark_kind(mark.kind) {
+            cm.axis_mark = Some(AxisMarkConfig {
+                kind,
+                options: parse_axis_mark_options(mark, params),
+            });
+        }
+        if let Some(plot) = plot {
+            cm.plot_axis_overrides = read_plot_axis_overrides(plot, params);
+        }
+        cm.row_select = mark_kind_row_selects(mark.kind)
+            .then_some(cm.style.select)
+            .flatten();
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.facets = plot
             .map(|plot| resolve_mark_facets(mark, plot))
@@ -1550,9 +2310,14 @@ impl ChannelMap {
             if matches!(
                 mark.kind,
                 MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
-            ) && resolve_plot_stack_offset(plot) == StackOffset::Normalize
+            ) && (matches!(cm.style.offset, Some(MarkStackOffset::Normalize))
+                || (cm.style.offset.is_none()
+                    && resolve_plot_stack_offset(plot) == StackOffset::Normalize))
             {
                 cm.bind_stacked_value_axis(mark, true);
+                if cm.style.offset.is_none() {
+                    cm.style.offset = Some(MarkStackOffset::Normalize);
+                }
             }
             // The plot's own opacity scale, which `opacity`, `fillOpacity` and
             // `strokeOpacity` share. A domain it writes is held as the range of
@@ -1570,6 +2335,17 @@ impl ChannelMap {
             }
             if let Some(range) = numeric_pair_attr(plot, "rRange", params) {
                 cm.set_r_range(range);
+            }
+            if let Some(domain) = string_list_attr(plot, "symbolDomain", params) {
+                cm.set_symbol_domain(domain);
+            }
+            if let Some(range) = symbol_list_attr(plot, "symbolRange", params) {
+                cm.set_symbol_range(range);
+            }
+            if mark.options.contains_key("symbol") || cm.symbol_domain().is_some() {
+                if let Some(filled) = plot_symbols_filled(plot, params) {
+                    cm.set_symbol_filled(filled);
+                }
             }
             for axis in [PlotAxis::X, PlotAxis::Y] {
                 if written_continuous(plot, axis, params) {
@@ -2108,5 +2884,132 @@ yDomain: [0, 100]
         let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
         assert_eq!(cm.grid_bins(), Some(100));
         assert_eq!(cm.grid_cell_size(), (Some(1.0), Some(1.0)));
+    }
+
+    #[test]
+    fn plot_symbols_filled_resolves_param_bound_stroke_and_fill() {
+        let yaml = r#"
+params:
+  col: species
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+    stroke: $col
+    symbol: species
+"#;
+        let spec = brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let plot = match spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        assert_eq!(super::plot_symbols_filled(plot, &spec.params), Some(false));
+        let mark = match &plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        assert_eq!(cm.symbol_filled(), Some(false));
+
+        // When `fill` is also param-bound, symbols default to filled.
+        let yaml_fill = r#"
+params:
+  col: species
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+    fill: $col
+    symbol: species
+"#;
+        let spec_fill =
+            brightfield_spec::parse::parse_spec(yaml_fill, brightfield_spec::parse::Format::Yaml)
+                .expect("parses")
+                .spec;
+        let plot_fill = match spec_fill.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        assert_eq!(
+            super::plot_symbols_filled(plot_fill, &spec_fill.params),
+            Some(true)
+        );
+
+        // Marks without `symbol` or `symbolDomain` do not populate `symbol_filled`.
+        let plain_yaml = "plot:\n  - { mark: dot, data: { from: t }, x: a, y: b }\n";
+        let plain_spec =
+            brightfield_spec::parse::parse_spec(plain_yaml, brightfield_spec::parse::Format::Yaml)
+                .expect("parses")
+                .spec;
+        let plain_plot = match plain_spec.root.as_ref().unwrap() {
+            brightfield_spec::ast::Component::Plot(p) => p,
+            _ => panic!("expected plot"),
+        };
+        let plain_mark = match &plain_plot.items[0] {
+            brightfield_spec::ast::Component::Mark(m) => m,
+            _ => panic!("expected mark"),
+        };
+        assert_eq!(
+            ChannelMap::from_mark_in_spec(plain_mark, Some(plain_plot), &plain_spec.params)
+                .symbol_filled(),
+            None
+        );
+    }
+
+    #[test]
+    fn errorbar_preserves_computed_label_and_labels_plain_column() {
+        let parse = |yaml: &str| {
+            let spec =
+                brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let brightfield_spec::ast::Component::Plot(plot) = spec.root.as_ref().unwrap() else {
+                panic!("expected plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("expected mark");
+            };
+            ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params)
+        };
+        let plain =
+            parse("plot:\n  - { mark: errorbarX, data: { from: t }, x: height, y: sport }\n");
+        assert_eq!(plain.get(Channel::X), Some(ERRORBAR_AVG_COL));
+        assert_eq!(plain.computed_label(Channel::X), Some("height"));
+
+        let expr = parse(
+            "plot:\n  - { mark: errorbarX, data: { from: t }, x: { sql: height * 100 }, y: sport }\n",
+        );
+        assert_eq!(expr.get(Channel::X), Some(ERRORBAR_AVG_COL));
+        assert_eq!(expr.computed_label(Channel::X), Some("height * 100"));
+    }
+
+    #[test]
+    fn plot_stack_offset_normalize_propagates_to_rect_style_unless_mark_overrides() {
+        let parse = |yaml: &str| {
+            let spec =
+                brightfield_spec::parse::parse_spec(yaml, brightfield_spec::parse::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+            let brightfield_spec::ast::Component::Plot(plot) = spec.root.as_ref().unwrap() else {
+                panic!("expected plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("expected mark");
+            };
+            ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params)
+        };
+        let inherited = parse(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: { bin: v }, y: { count: }, fill: g, order: sum }\nstackOffset: normalize\n",
+        );
+        assert_eq!(inherited.style().offset, Some(MarkStackOffset::Normalize));
+
+        let overridden = parse(
+            "plot:\n  - { mark: rectY, data: { from: t }, x: { bin: v }, y: { count: }, fill: g, order: sum, offset: null }\nstackOffset: normalize\n",
+        );
+        assert_eq!(overridden.style().offset, Some(MarkStackOffset::None));
     }
 }

@@ -1,6 +1,7 @@
 //! Line mark renderer (`line`, `lineY`, and `lineX`).
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::SortSpec;
 use kurbo::Point;
 use vello::Scene;
 
@@ -9,6 +10,7 @@ use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::outline::augment_stroke_ramp;
 use super::series::{split_into_series, LinePainter};
+use super::stack::RowSortKeys;
 use super::{
     column_as_f64, position_keys, resolve_position, HighlightState, MarkRenderer, LINE_STROKE_WIDTH,
 };
@@ -76,16 +78,28 @@ pub(super) fn line_series(
         Some((i, Point::new(x, y)))
     });
     let mut series = split_into_series(batch, channel_map, Channel::Stroke, placed);
+    let style = channel_map.style();
+    let sorter = RowSortKeys::of(batch, channel_map);
+    let preserve_order = matches!(style.sort, Some(SortSpec::None));
     for points in &mut series {
-        // Sort along the position axis (pixel order matches data order
-        // since the scale is monotonic): x for line and lineY, y for lineX.
-        points.sort_by(|(_, a), (_, b)| {
-            match axis {
-                LineAxis::Y => a.x.partial_cmp(&b.x),
-                LineAxis::X => a.y.partial_cmp(&b.y),
+        if !preserve_order {
+            if let Some(sorter) = &sorter {
+                points.sort_by(|(ra, _), (rb, _)| sorter.cmp_rows(*ra, *rb));
+            } else {
+                // Sort along the position axis (pixel order matches data order
+                // since the scale is monotonic): x for line and lineY, y for lineX.
+                points.sort_by(|(_, a), (_, b)| {
+                    match axis {
+                        LineAxis::Y => a.x.partial_cmp(&b.x),
+                        LineAxis::X => a.y.partial_cmp(&b.y),
+                    }
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                });
             }
-            .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        }
+        if style.reverse {
+            points.reverse();
+        }
     }
     Some(series)
 }
@@ -470,5 +484,44 @@ mod tests {
             assert!(!a.is_empty(), "{kind:?} draws on a date axis");
             assert_eq!(a, b, "{kind:?} must not depend on row order");
         }
+    }
+
+    #[test]
+    fn line_honours_sort_and_reverse() {
+        use brightfield_spec::layout::{MarkStyle, SortSpec};
+
+        let batch = grouped_batch(&[("a", 1.0, 30.0), ("a", 2.0, 10.0), ("a", 3.0, 20.0)]);
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        let scales = infer_scales(&batch, &cm, (40.0, 400.0), (300.0, 20.0));
+
+        cm.set_style(MarkStyle {
+            reverse: true,
+            ..MarkStyle::default()
+        });
+        let rev = super::line_series(LineAxis::Y, &batch, &cm, &scales).expect("series");
+        let rev_rows: Vec<usize> = rev[0].iter().map(|(r, _)| *r).collect();
+        assert_eq!(rev_rows, [2, 1, 0]);
+
+        cm.set_style(MarkStyle {
+            sort: Some(SortSpec::Channel {
+                channel: "y".into(),
+                descending: false,
+            }),
+            ..MarkStyle::default()
+        });
+        let by_y = super::line_series(LineAxis::Y, &batch, &cm, &scales).expect("series");
+        let by_y_rows: Vec<usize> = by_y[0].iter().map(|(r, _)| *r).collect();
+        assert_eq!(by_y_rows, [1, 2, 0]);
+
+        cm.set_style(MarkStyle {
+            sort: Some(SortSpec::None),
+            reverse: false,
+            ..MarkStyle::default()
+        });
+        let raw = super::line_series(LineAxis::Y, &batch, &cm, &scales).expect("series");
+        let raw_rows: Vec<usize> = raw[0].iter().map(|(r, _)| *r).collect();
+        assert_eq!(raw_rows, [0, 1, 2]);
     }
 }

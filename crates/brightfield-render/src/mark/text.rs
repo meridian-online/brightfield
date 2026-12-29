@@ -1,19 +1,25 @@
-//! Text label mark renderer (`text`).
+//! Text label mark renderer (`text`, `textX`, `textY`).
 
 use arrow::array::{Array, Float64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::layout::FrameAnchor;
+use brightfield_spec::layout::{FrameAnchor, LineAnchor, NumberOrColumn, TextAnchorWord};
+use kurbo::Stroke;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap, AGGREGATE_LABEL_COL};
 use crate::layout::Insets;
+use crate::paint::Paint;
 use crate::scale::ScaleSet;
-use crate::text::{draw_text, measure_width, TextAnchor};
+use crate::text::{
+    draw_text_styled, layout_lines, measure_width_styled, FontSpec, StyledText, TextAnchor,
+};
 
+use super::outline::{is_filled, outline_stroke, Outline};
+use super::stack::{column_is_temporal, snap_interval};
 use super::{
     apply_highlight, column_as_f64, column_as_string, position_keys, resolve_position, FillColour,
-    HighlightState, MarkOpacity, MarkRenderer,
+    HighlightState, MarkRenderer,
 };
 
 /// Font size for text-mark labels, in logical pixels.
@@ -26,6 +32,10 @@ const RISE: f64 = 0.75;
 /// How far a line of text falls below its baseline, as a share of its size.
 const FALL: f64 = 0.25;
 
+/// Observable Plot's vertical baseline offsets (in ems) for `lineAnchor`.
+const PLOT_TOP_EM: f64 = 0.71;
+const PLOT_MIDDLE_EM: f64 = 0.32;
+
 /// The step a label's room beside its place is rounded up to, in pixels, so a
 /// digit more or less as a brush moves seldom moves the axis.
 const REACH_STEP: f64 = 8.0;
@@ -34,26 +44,153 @@ const REACH_STEP: f64 = 8.0;
 /// is cut at the frame rather than leaving the bars no width.
 const REACH_MOST: f64 = 64.0;
 
-/// One placed text label, shared by [`TextRenderer`] and `drawn::labels` so
-/// rendering and pointer hit-testing agree on every row's position and anchor.
+/// Orientation mode of a text mark renderer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextAxis {
+    /// Both `x` and `y` positional (`text`).
+    #[default]
+    Xy,
+    /// `x` primary; `y` defaults to `frameAnchor` (or `middle`) (`textX`).
+    X,
+    /// `y` primary; `x` defaults to `frameAnchor` (or `middle`) (`textY`).
+    Y,
+}
+
+/// One placed text label, shared by [`TextRenderer`], [`TextAxisRenderer`],
+/// and `drawn::labels` so rendering and pointer hit-testing agree on every
+/// row's position, lines, anchor, font, and rotation.
 pub(super) struct PlacedLabel {
     pub row: usize,
-    pub text: String,
+    pub lines: Vec<String>,
+    pub line_offsets: Vec<f64>,
     pub x: f64,
+    pub pivot_y: f64,
+    #[cfg(test)]
     pub baseline: f64,
     pub anchor: TextAnchor,
+    pub rotate_deg: f64,
+    pub font_size: f32,
+    pub font: FontSpec,
+}
+
+impl PlacedLabel {
+    /// Axis-aligned bounding box of all lines relative to `(x, pivot_y)` before
+    /// rotation.
+    pub(super) fn local_box(&self) -> kurbo::Rect {
+        let size = f64::from(self.font_size);
+        let width = self
+            .lines
+            .iter()
+            .map(|l| measure_width_styled(l, self.font_size, self.font))
+            .fold(0.0_f64, f64::max);
+        let (x0, x1) = match self.anchor {
+            TextAnchor::Start => (0.0, width),
+            TextAnchor::Middle => (-width / 2.0, width / 2.0),
+            TextAnchor::End => (-width, 0.0),
+        };
+        let first_base = self.line_offsets.first().copied().unwrap_or(0.0);
+        let last_base = self.line_offsets.last().copied().unwrap_or(0.0);
+        kurbo::Rect::new(x0, first_base - size, x1, last_base)
+    }
+
+    /// Axis-aligned plot-space bounding box when unrotated.
+    pub(super) fn bounds(&self) -> kurbo::Rect {
+        let r = self.local_box();
+        kurbo::Rect::new(
+            self.x + r.x0,
+            self.pivot_y + r.y0,
+            self.x + r.x1,
+            self.pivot_y + r.y1,
+        )
+    }
+}
+
+/// Resolve each row's label text from inline literal `text: [...]` (repeating a
+/// single-element array across all rows) or from the bound `text` column.
+pub(super) fn labels_of(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) -> Option<Vec<Option<String>>> {
+    if let Some(literals) = channel_map.literal_texts() {
+        let n = batch.num_rows();
+        return Some(if literals.len() == 1 {
+            vec![literals[0].clone(); n]
+        } else {
+            (0..n).map(|i| literals.get(i).cloned().flatten()).collect()
+        });
+    }
+    let text_col = channel_map.get(Channel::Text)?;
+    printed(batch, text_col)
+}
+
+/// Compute per-line baseline offsets relative to the pivot y.
+pub(super) fn line_offsets(
+    line_count: usize,
+    size: f64,
+    line_height_px: f64,
+    explicit: Option<LineAnchor>,
+    legacy_frame_anchor: Option<FrameAnchor>,
+    plot_middle_default: bool,
+) -> Vec<f64> {
+    if line_count == 0 {
+        return Vec::new();
+    }
+    let n = line_count as f64;
+    match explicit {
+        Some(LineAnchor::Top) => (0..line_count)
+            .map(|i| size * PLOT_TOP_EM + i as f64 * line_height_px)
+            .collect(),
+        Some(LineAnchor::Middle) => (0..line_count)
+            .map(|i| size * PLOT_MIDDLE_EM + (i as f64 - (n - 1.0) / 2.0) * line_height_px)
+            .collect(),
+        Some(LineAnchor::Bottom) => (0..line_count)
+            .map(|i| (i as f64 - (n - 1.0)) * line_height_px)
+            .collect(),
+        None if plot_middle_default => (0..line_count)
+            .map(|i| size * PLOT_MIDDLE_EM + (i as f64 - (n - 1.0) / 2.0) * line_height_px)
+            .collect(),
+        None => match legacy_frame_anchor {
+            Some(FrameAnchor::Top | FrameAnchor::TopLeft | FrameAnchor::TopRight) => (0
+                ..line_count)
+                .map(|i| size * RISE + i as f64 * line_height_px)
+                .collect(),
+            Some(FrameAnchor::Bottom | FrameAnchor::BottomLeft | FrameAnchor::BottomRight) => (0
+                ..line_count)
+                .map(|i| -size * FALL + (i as f64 - (n - 1.0)) * line_height_px)
+                .collect(),
+            Some(FrameAnchor::Middle | FrameAnchor::Left | FrameAnchor::Right) => (0..line_count)
+                .map(|i| size * (RISE - FALL) / 2.0 + (i as f64 - (n - 1.0) / 2.0) * line_height_px)
+                .collect(),
+            None => (0..line_count).map(|i| i as f64 * line_height_px).collect(),
+        },
+    }
+}
+
+/// Font face specification read from `MarkStyle`.
+pub(super) fn font_spec(channel_map: &ChannelMap) -> FontSpec {
+    let style = channel_map.style();
+    FontSpec {
+        monospace: style.monospace,
+        weight: style.font_weight.unwrap_or_default(),
+        style: style.font_style.unwrap_or_default(),
+    }
+}
+
+/// Resolve every drawable label in `batch` for a standard `text` mark.
+#[cfg(test)]
+pub(super) fn placed_labels(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<PlacedLabel>> {
+    placed_labels_for(TextAxis::Xy, batch, channel_map, scales)
 }
 
 /// Resolve every drawable label in `batch` to its plot-local pixel position,
-/// baseline y, and horizontal text anchor.
-///
-/// An axis bound to a column or numeric literal reads its position from that
-/// axis's scale; an unbound axis falls back to `frameAnchor` over the plot's
-/// inner frame (from [`ScaleSet::plot_frame`], or the positional scales' ranges
-/// when assembled by hand). When `x` is anchored to the frame, the horizontal
-/// alignment follows Observable Plot's defaults (`left` → start, `right` → end,
-/// otherwise middle).
-pub(super) fn placed_labels(
+/// pivot, wrapped lines, baseline offsets, font, rotation, and horizontal text
+/// anchor.
+pub(super) fn placed_labels_for(
+    axis: TextAxis,
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scales: &ScaleSet,
@@ -63,16 +200,21 @@ pub(super) fn placed_labels(
             scale: &'a crate::scale::Scale,
             nums: Option<Vec<Option<f64>>>,
             keys: Option<Vec<Option<String>>>,
+            is_time: bool,
         },
         Literal(f64),
         Frame(f64),
     }
 
-    let text_col = channel_map.get(Channel::Text)?;
-    let labels = printed(batch, text_col)?;
+    let labels = labels_of(batch, channel_map)?;
+    let style = channel_map.style();
     let dx = channel_map.dx().unwrap_or(0.0);
     let dy = channel_map.dy().unwrap_or(0.0);
     let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+    let size_f64 = f64::from(size);
+    let font = font_spec(channel_map);
+    let line_height_px = style.line_height.unwrap_or(1.0) * size_f64;
+    let interval = style.interval.as_ref();
     let frame_anchor = channel_map.frame_anchor();
     let frame = scales.plot_frame().or_else(|| {
         let xs = scales.get(Channel::X)?;
@@ -85,21 +227,33 @@ pub(super) fn placed_labels(
         ))
     });
 
-    let (x_source, text_anchor) = if let Some(col) = channel_map.get(Channel::X) {
+    let (x_source, default_text_anchor) = if let Some(col) = channel_map.get(Channel::X) {
         let scale = scales.get(Channel::X)?;
         (
             AxisSource::Column {
                 scale,
                 nums: column_as_f64(batch, col),
                 keys: position_keys(batch, col, scale),
+                is_time: column_is_temporal(batch, col),
             },
             TextAnchor::Middle,
         )
     } else if let Some(lit) = channel_map.literal(Channel::X) {
         let scale = scales.get(Channel::X)?;
-        (AxisSource::Literal(scale.map_f64(lit)), TextAnchor::Middle)
+        let snapped = if axis == TextAxis::Y {
+            interval.map_or(Some(lit), |iv| {
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
+            })?
+        } else {
+            lit
+        };
+        (
+            AxisSource::Literal(scale.map_f64(snapped)),
+            TextAnchor::Middle,
+        )
     } else {
-        let (anchor, (left, right, _, _)) = (frame_anchor?, frame?);
+        let anchor = frame_anchor.or((axis == TextAxis::Y).then_some(FrameAnchor::Middle))?;
+        let (left, right, _, _) = frame?;
         match anchor {
             FrameAnchor::Left | FrameAnchor::TopLeft | FrameAnchor::BottomLeft => {
                 (AxisSource::Frame(left), TextAnchor::Start)
@@ -113,31 +267,60 @@ pub(super) fn placed_labels(
             ),
         }
     };
+    let text_anchor = match style.text_anchor {
+        Some(TextAnchorWord::Start) => TextAnchor::Start,
+        Some(TextAnchorWord::Middle) => TextAnchor::Middle,
+        Some(TextAnchorWord::End) => TextAnchor::End,
+        None => default_text_anchor,
+    };
 
+    let mut legacy_frame_anchor = None;
+    let mut plot_middle_default = false;
     let y_source = if let Some(col) = channel_map.get(Channel::Y) {
         let scale = scales.get(Channel::Y)?;
         AxisSource::Column {
             scale,
             nums: column_as_f64(batch, col),
             keys: position_keys(batch, col, scale),
+            is_time: column_is_temporal(batch, col),
         }
     } else if let Some(lit) = channel_map.literal(Channel::Y) {
         let scale = scales.get(Channel::Y)?;
-        AxisSource::Literal(scale.map_f64(lit))
+        let snapped = if axis == TextAxis::X {
+            interval.map_or(Some(lit), |iv| {
+                snap_interval(lit, false, iv).map(|(lo, hi)| f64::midpoint(lo, hi))
+            })?
+        } else {
+            lit
+        };
+        AxisSource::Literal(scale.map_f64(snapped))
     } else {
-        let (anchor, (_, _, top, bottom)) = (frame_anchor?, frame?);
-        let baseline = match anchor {
-            FrameAnchor::Top | FrameAnchor::TopLeft | FrameAnchor::TopRight => {
-                top + f64::from(size) * RISE
+        let anchor = frame_anchor.or((axis == TextAxis::X).then_some(FrameAnchor::Middle))?;
+        let (_, _, top, bottom) = frame?;
+        if style.line_anchor.is_none() {
+            if axis == TextAxis::X && frame_anchor.is_none() {
+                plot_middle_default = true;
+            } else {
+                legacy_frame_anchor = Some(anchor);
             }
-            FrameAnchor::Bottom | FrameAnchor::BottomLeft | FrameAnchor::BottomRight => {
-                bottom - f64::from(size) * FALL
-            }
+        }
+        let raw_y = match anchor {
+            FrameAnchor::Top | FrameAnchor::TopLeft | FrameAnchor::TopRight => top,
+            FrameAnchor::Bottom | FrameAnchor::BottomLeft | FrameAnchor::BottomRight => bottom,
             FrameAnchor::Middle | FrameAnchor::Left | FrameAnchor::Right => {
-                f64::midpoint(top, bottom) + f64::from(size) * (RISE - FALL) / 2.0
+                f64::midpoint(top, bottom)
             }
         };
-        AxisSource::Frame(baseline)
+        AxisSource::Frame(raw_y)
+    };
+
+    let rotate_col = match &style.rotate {
+        Some(NumberOrColumn::Column(col)) => column_as_f64(batch, col),
+        _ => None,
+    };
+    let rotate_const = match &style.rotate {
+        Some(NumberOrColumn::Number(deg)) if deg.is_finite() => *deg,
+        _ => 0.0,
     };
 
     let mut out = Vec::with_capacity(batch.num_rows());
@@ -146,52 +329,91 @@ pub(super) fn placed_labels(
             continue;
         };
         let px = match &x_source {
-            AxisSource::Column { scale, nums, keys } => match resolve_position(
+            AxisSource::Column {
                 scale,
-                nums.as_ref().and_then(|v| v[row]),
-                keys.as_ref().and_then(|v| v[row].as_deref()),
-            ) {
-                Some(p) => p,
-                None => continue,
-            },
+                nums,
+                keys,
+                is_time,
+            } => {
+                let mut xf = nums.as_ref().and_then(|v| v[row]);
+                if axis == TextAxis::Y {
+                    if let (Some(iv), Some(v)) = (interval, xf) {
+                        xf = snap_interval(v, *is_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
+                    }
+                }
+                match resolve_position(scale, xf, keys.as_ref().and_then(|v| v[row].as_deref())) {
+                    Some(p) => p,
+                    None => continue,
+                }
+            }
             AxisSource::Literal(p) | AxisSource::Frame(p) => *p,
         };
         let py = match &y_source {
-            AxisSource::Column { scale, nums, keys } => match resolve_position(
+            AxisSource::Column {
                 scale,
-                nums.as_ref().and_then(|v| v[row]),
-                keys.as_ref().and_then(|v| v[row].as_deref()),
-            ) {
-                Some(p) => p,
-                None => continue,
-            },
+                nums,
+                keys,
+                is_time,
+            } => {
+                let mut yf = nums.as_ref().and_then(|v| v[row]);
+                if axis == TextAxis::X {
+                    if let (Some(iv), Some(v)) = (interval, yf) {
+                        yf = snap_interval(v, *is_time, iv).map(|(lo, hi)| f64::midpoint(lo, hi));
+                    }
+                }
+                match resolve_position(scale, yf, keys.as_ref().and_then(|v| v[row].as_deref())) {
+                    Some(p) => p,
+                    None => continue,
+                }
+            }
             AxisSource::Literal(p) | AxisSource::Frame(p) => *p,
         };
         if !(px.is_finite() && py.is_finite()) {
             continue;
         }
+        let lines = layout_lines(&text, size, font, style.line_width, style.text_overflow);
+        let offsets = line_offsets(
+            lines.len(),
+            size_f64,
+            line_height_px,
+            style.line_anchor,
+            legacy_frame_anchor,
+            plot_middle_default,
+        );
+        let rotate_deg = rotate_col
+            .as_ref()
+            .and_then(|v| v[row])
+            .filter(|d| d.is_finite())
+            .unwrap_or(rotate_const);
+        let pivot_y = py + dy;
+        #[cfg(test)]
+        let baseline = pivot_y + offsets.first().copied().unwrap_or(0.0);
         out.push(PlacedLabel {
             row,
-            text,
+            lines,
+            line_offsets: offsets,
             x: px + dx,
-            baseline: py + dy,
+            pivot_y,
+            #[cfg(test)]
+            baseline,
             anchor: text_anchor,
+            rotate_deg,
+            font_size: size,
+            font,
         });
     }
     Some(out)
 }
 
-/// Renders a `text` mark: a string label placed at each `(x, y)` data position,
-/// or anchored to the plot frame via `frameAnchor` when `x` or `y` is absent.
-/// The label content comes from the `text` channel: a string, date or boolean
-/// column as it is, a number column as `column_as_labels` writes its numbers,
-/// or a summary (`text: {avg: wind}`) where a numeric summary is rounded by
-/// `summary_label`, a date or word summary is printed as `column_as_labels`
-/// writes it, and a timestamp produces no label
-/// (`a_summary_that_is_a_date_or_a_word_is_printed_as_it_is`); `x`/`y`
-/// position it (numeric or categorical, like the dot mark). A row with no label
-/// or an unresolvable position is skipped.
+/// Renders a `text` mark (with both `x` and `y` positional).
 pub struct TextRenderer;
+
+/// Renders an oriented text mark (`text`, `textX`, or `textY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TextAxisRenderer {
+    /// Axis orientation (`Xy`, `X`, or `Y`).
+    pub axis: TextAxis,
+}
 
 impl MarkRenderer for TextRenderer {
     fn render(
@@ -202,26 +424,96 @@ impl MarkRenderer for TextRenderer {
         scales: &ScaleSet,
         highlight: Option<&HighlightState>,
     ) {
-        let Some(placed) = placed_labels(batch, channel_map, scales) else {
+        TextAxisRenderer { axis: TextAxis::Xy }.render(
+            scene,
+            batch,
+            channel_map,
+            scales,
+            highlight,
+        );
+    }
+
+    fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
+        TextAxisRenderer { axis: TextAxis::Xy }.reach(batch, channel_map)
+    }
+}
+
+impl MarkRenderer for TextAxisRenderer {
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        match self.axis {
+            TextAxis::X => {
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::Y, y_range);
+            }
+            TextAxis::Y => {
+                super::stack::widen_interval_axis(scales, batch, channel_map, Channel::X, x_range);
+            }
+            TextAxis::Xy => {}
+        }
+    }
+
+    fn render(
+        &self,
+        scene: &mut Scene,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+        highlight: Option<&HighlightState>,
+    ) {
+        let Some(placed) = placed_labels_for(self.axis, batch, channel_map, scales) else {
             return;
         };
-        let font_size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
-        let opacity = MarkOpacity::of(channel_map, batch);
         let fill_colour = FillColour::of(scales, channel_map, batch);
+        let filled = is_filled(channel_map, scales);
+        let outline = Outline::of(scales, channel_map, batch);
+        let paint = Paint::of(channel_map, batch, outline_stroke());
+        let base_stroke = paint.stroke_style();
+        let blend = paint.blend();
+        let stroke_first = paint.stroke_first();
 
         for item in placed {
-            let colour = opacity.apply(
-                apply_highlight(fill_colour.resolve(item.row), item.row, highlight),
-                item.row,
-            );
-            draw_text(
+            let fill = filled.then(|| {
+                paint.fill_colour(
+                    apply_highlight(fill_colour.resolve(item.row), item.row, highlight),
+                    item.row,
+                )
+            });
+            let row_stroke = outline.as_ref().map(|stroke| {
+                let colour = paint.stroke_colour(
+                    apply_highlight(stroke.colour(item.row), item.row, highlight),
+                    item.row,
+                );
+                let width = paint.width(item.row);
+                (
+                    colour,
+                    Stroke {
+                        width,
+                        ..base_stroke.clone()
+                    },
+                )
+            });
+            draw_text_styled(
                 scene,
-                &item.text,
-                item.x,
-                item.baseline,
-                font_size,
-                colour,
-                item.anchor,
+                &StyledText {
+                    lines: &item.lines,
+                    line_offsets: &item.line_offsets,
+                    x: item.x,
+                    y: item.pivot_y,
+                    size: item.font_size,
+                    anchor: item.anchor,
+                    font: item.font,
+                    rotate_deg: item.rotate_deg,
+                    fill,
+                    stroke: row_stroke.as_ref().map(|(c, s)| (*c, s)),
+                    stroke_first,
+                    blend,
+                },
             );
         }
     }
@@ -234,6 +526,8 @@ impl MarkRenderer for TextRenderer {
         let dx = channel_map.dx().unwrap_or(0.0);
         let dy = channel_map.dy().unwrap_or(0.0);
         let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+        let font = font_spec(channel_map);
+        let style = channel_map.style();
         let mut reach = Insets::default();
         let has_y =
             channel_map.get(Channel::Y).is_some() || channel_map.literal(Channel::Y).is_some();
@@ -247,13 +541,14 @@ impl MarkRenderer for TextRenderer {
             }
         }
         if has_x && dx != 0.0 {
-            let widest = channel_map
-                .get(Channel::Text)
-                .and_then(|column| printed(batch, column))
+            let widest = labels_of(batch, channel_map)
                 .into_iter()
                 .flatten()
                 .flatten()
-                .map(|label| measure_width(&label, size))
+                .flat_map(|label| {
+                    layout_lines(&label, size, font, style.line_width, style.text_overflow)
+                })
+                .map(|line| measure_width_styled(&line, size, font))
                 .fold(0.0, f64::max);
             let beside = ((dx.abs() + widest / 2.0) / REACH_STEP).ceil() * REACH_STEP;
             let beside = beside.min(REACH_MOST);
@@ -753,5 +1048,212 @@ mod tests {
                 < 1e-6,
             "unbound y still comes from frameAnchor: top"
         );
+    }
+
+    #[test]
+    fn literal_text_arrays_wrapping_overflow_and_styling_options_work() {
+        use brightfield_spec::layout::{
+            BlendMode, FontStyle, FontWeight, FrameAnchor, LineAnchor, MarkStyle, NumberOrColumn,
+            TextAnchorWord, TextOverflow,
+        };
+
+        let batch = RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(vec![5.0])) as _),
+            ("y", Arc::new(Float64Array::from(vec![5.0])) as _),
+            (
+                "long",
+                Arc::new(StringArray::from(vec!["alpha beta gamma delta"])) as _,
+            ),
+        ])
+        .unwrap();
+
+        // Inline literal `text: ['2019']`.
+        let mut lit_cm = ChannelMap::new();
+        lit_cm.insert(Channel::X, "x".into());
+        lit_cm.insert(Channel::Y, "y".into());
+        lit_cm.set_literal_texts(vec![Some("2019".into())]);
+        let scales = infer_scales(&batch, &lit_cm, (0.0, 200.0), (100.0, 0.0));
+        let mut lit_scene = Scene::new();
+        TextRenderer.render(&mut lit_scene, &batch, &lit_cm, &scales, None);
+        assert_eq!(count_scene_glyphs(&lit_scene), 4);
+
+        // `frameAnchor: top` with explicit `lineAnchor: bottom, dy: -7` (as in normalize.yaml).
+        let mut norm_cm = ChannelMap::new();
+        norm_cm.insert(Channel::X, "x".into());
+        norm_cm.set_literal_texts(vec![Some("2013-05-13".into())]);
+        norm_cm.set_frame_anchor(FrameAnchor::Top);
+        norm_cm.set_dy(-7.0);
+        norm_cm.set_style(MarkStyle {
+            line_anchor: Some(LineAnchor::Bottom),
+            text_anchor: Some(TextAnchorWord::Start),
+            ..MarkStyle::default()
+        });
+        let mut norm_scales = scales.clone();
+        norm_scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        let placed = super::placed_labels_for(super::TextAxis::X, &batch, &norm_cm, &norm_scales)
+            .expect("placed");
+        assert!((placed[0].baseline - 13.0).abs() < 1e-6);
+        assert_eq!(placed[0].anchor, crate::text::TextAnchor::Start);
+
+        // `lineWidth` wraps and `lineHeight` changes vertical spacing.
+        let mut wrap_cm = ChannelMap::new();
+        wrap_cm.insert(Channel::X, "x".into());
+        wrap_cm.insert(Channel::Y, "y".into());
+        wrap_cm.insert(Channel::Text, "long".into());
+        wrap_cm.set_style(MarkStyle {
+            line_width: Some(5.0),
+            line_height: Some(1.0),
+            ..MarkStyle::default()
+        });
+        let wrapped = super::placed_labels(&batch, &wrap_cm, &scales).expect("wrapped");
+        assert!(
+            wrapped[0].lines.len() >= 2,
+            "should wrap: {:?}",
+            wrapped[0].lines
+        );
+        let gap1 = wrapped[0].line_offsets[1] - wrapped[0].line_offsets[0];
+        wrap_cm.set_style(MarkStyle {
+            line_width: Some(5.0),
+            line_height: Some(2.0),
+            ..MarkStyle::default()
+        });
+        let spaced = super::placed_labels(&batch, &wrap_cm, &scales).expect("spaced");
+        let gap2 = spaced[0].line_offsets[1] - spaced[0].line_offsets[0];
+        assert!((gap2 - gap1 * 2.0).abs() < 1e-6);
+
+        // `textOverflow` modes truncate to `lineWidth`.
+        let font = crate::text::FontSpec::default();
+        for mode in [
+            TextOverflow::ClipStart,
+            TextOverflow::ClipEnd,
+            TextOverflow::EllipsisStart,
+            TextOverflow::EllipsisMiddle,
+            TextOverflow::EllipsisEnd,
+        ] {
+            let lines =
+                crate::text::layout_lines("abcdefghijklmno", 11.0, font, Some(4.0), Some(mode));
+            assert_eq!(lines.len(), 1);
+            assert!(
+                lines[0].len() < "abcdefghijklmno".len(),
+                "{mode:?}: {:?}",
+                lines[0]
+            );
+            if matches!(
+                mode,
+                TextOverflow::EllipsisStart
+                    | TextOverflow::EllipsisMiddle
+                    | TextOverflow::EllipsisEnd
+            ) {
+                assert!(lines[0].contains('…'), "{mode:?}: {:?}", lines[0]);
+            }
+        }
+
+        // `monospace`, `fontWeight`, `fontStyle`, `rotate`, `stroke`, `paintOrder`, `mixBlendMode`.
+        let mut plain_cm = ChannelMap::new();
+        plain_cm.insert(Channel::X, "x".into());
+        plain_cm.insert(Channel::Y, "y".into());
+        plain_cm.insert(Channel::Text, "long".into());
+        let mut styled_cm = plain_cm.clone();
+        styled_cm.insert_colour(Channel::Fill, peniko::Color::from_rgb8(0x46, 0x82, 0xb4));
+        styled_cm.insert_colour(Channel::Stroke, peniko::Color::BLACK);
+        styled_cm.set_style(MarkStyle {
+            monospace: true,
+            font_weight: Some(FontWeight::Bold),
+            font_style: Some(FontStyle::Italic),
+            rotate: Some(NumberOrColumn::Number(25.0)),
+            fill_opacity: Some(NumberOrColumn::Number(0.6)),
+            stroke_width: Some(NumberOrColumn::Number(2.0)),
+            stroke_opacity: Some(NumberOrColumn::Number(0.8)),
+            dashes: Some(vec![3.0, 2.0]),
+            dash_offset: 1.0,
+            blend: Some(BlendMode::Multiply),
+            stroke_first: Some(true),
+            ..MarkStyle::default()
+        });
+        let mut plain_scene = Scene::new();
+        let mut styled_scene = Scene::new();
+        TextRenderer.render(&mut plain_scene, &batch, &plain_cm, &scales, None);
+        TextRenderer.render(&mut styled_scene, &batch, &styled_cm, &scales, None);
+        assert!(
+            !styled_scene.encoding().path_data.is_empty(),
+            "stroked text emits glyph paths"
+        );
+        assert_ne!(
+            plain_scene.encoding().resources.glyph_runs[0].transform,
+            styled_scene.encoding().resources.glyph_runs[0].transform
+        );
+    }
+
+    #[test]
+    fn text_x_interval_widens_axis_domain_and_leaves_xy_untouched() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.5, 3.8])) as arrow::array::ArrayRef,
+            ),
+            ("label", Arc::new(StringArray::from(vec!["a", "b"]))),
+        ])
+        .expect("batch");
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "x".into());
+        cm.insert(Channel::Y, "y".into());
+        cm.insert(Channel::Text, "label".into());
+        cm.set_style(MarkStyle {
+            interval: Some(Interval::Number(2.0)),
+            ..MarkStyle::default()
+        });
+        let mut scales_x = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_x.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::X,
+        }
+        .augment_scales(&mut scales_x, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_x.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_x.get(Channel::Y).unwrap().domain_max(), Some(4.0));
+        let placed = super::placed_labels_for(super::TextAxis::X, &batch, &cm, &scales_x)
+            .expect("textX placed");
+        assert!(placed
+            .iter()
+            .all(|item| (20.0..=80.0).contains(&item.pivot_y)));
+        // y = 1.5 snaps to midpoint 1.0 (1/4 up [0, 4] -> 65 px); y = 3.8 snaps to 3.0 (3/4 up -> 35 px).
+        assert!((placed[0].x - 10.0).abs() < 1e-6);
+        assert!((placed[1].x - 110.0).abs() < 1e-6);
+        assert!((placed[0].pivot_y - 65.0).abs() < 1e-6);
+        assert!((placed[1].pivot_y - 35.0).abs() < 1e-6);
+
+        let mut scales_y = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        scales_y.set_plot_frame((10.0, 110.0, 20.0, 80.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::Y,
+        }
+        .augment_scales(&mut scales_y, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_min(), Some(0.0));
+        assert_eq!(scales_y.get(Channel::X).unwrap().domain_max(), Some(4.0));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_y.get(Channel::Y).unwrap().domain_max(), Some(3.8));
+        let placed_y = super::placed_labels_for(super::TextAxis::Y, &batch, &cm, &scales_y)
+            .expect("textY placed");
+        assert!((placed_y[0].x - 35.0).abs() < 1e-6);
+        assert!((placed_y[1].x - 85.0).abs() < 1e-6);
+        assert!((placed_y[0].pivot_y - 80.0).abs() < 1e-6);
+        assert!((placed_y[1].pivot_y - 20.0).abs() < 1e-6);
+
+        let mut scales_xy = infer_scales(&batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        super::TextAxisRenderer {
+            axis: super::TextAxis::Xy,
+        }
+        .augment_scales(&mut scales_xy, &batch, &cm, (10.0, 110.0), (80.0, 20.0));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::X).unwrap().domain_max(), Some(3.8));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_min(), Some(1.5));
+        assert_eq!(scales_xy.get(Channel::Y).unwrap().domain_max(), Some(3.8));
     }
 }

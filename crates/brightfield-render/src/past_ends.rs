@@ -214,26 +214,25 @@ fn count_axis(entries: &[&ChartData<'_>], scale: &Scale, channel: Channel) -> En
     };
     let mut counts = EndCounts::default();
     for entry in entries {
-        let filter_mask = match entry.channel_map.filter_column() {
-            Some(col) => match crate::mark::row_filter_mask(entry.batch, col) {
-                Some(mask) => Some(mask),
-                None => continue,
-            },
-            None => None,
-        };
+        let filtered_storage =
+            match crate::mark::filter_rows_for_mark(entry.batch, entry.channel_map) {
+                crate::mark::MarkFilterRows::Unfiltered => None,
+                crate::mark::MarkFilterRows::MissingColumn(_) => continue,
+                crate::mark::MarkFilterRows::Filtered { batch, rows } => {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    Some(batch)
+                }
+            };
+        let batch = filtered_storage.as_ref().unwrap_or(entry.batch);
         let Some(column) = entry.channel_map.get(channel) else {
             continue;
         };
-        let Some(values) = column_as_f64(entry.batch, column) else {
+        let Some(values) = column_as_f64(batch, column) else {
             continue;
         };
-        for (i, value) in values.into_iter().enumerate() {
-            if filter_mask.as_ref().is_some_and(|m| !m[i]) {
-                continue;
-            }
-            let Some(value) = value else {
-                continue;
-            };
+        for value in values.into_iter().flatten() {
             if value < lo {
                 counts.low += 1;
             } else if value > hi {
@@ -551,5 +550,53 @@ mod tests {
         let past_missing =
             count_rows_past(&[&missing_entry], &scales, FixedEnds { x: true, y: false });
         assert_eq!(past_missing.x, EndCounts::default());
+    }
+
+    #[test]
+    fn count_rows_past_ignores_rows_dropped_by_row_select() {
+        use std::sync::Arc;
+
+        use arrow::array::{ArrayRef, Float64Array};
+        use arrow::record_batch::RecordBatch;
+
+        use crate::channel::ChannelMap;
+        use crate::mark::DotRenderer;
+
+        let batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![-20.0, 50.0, 150.0])) as ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0]))),
+        ])
+        .expect("batch");
+        let mut map = ChannelMap::new();
+        map.insert(Channel::X, "x".to_string());
+        map.insert(Channel::Y, "y".to_string());
+        map.set_row_select(Some(brightfield_spec::layout::RowSelect::MaxX));
+        let renderer = DotRenderer::default();
+        let entry = ChartData {
+            batch: &batch,
+            channel_map: &map,
+            renderer: &renderer,
+            layout: ChartLayout::new(400.0, 300.0),
+            highlight: None,
+            view_extent: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 300.0,
+            },
+        );
+        // `select: maxX` keeps only x = 150, dropping x = -20.
+        let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
+        assert_eq!(past.x, EndCounts { low: 0, high: 1 });
     }
 }

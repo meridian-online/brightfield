@@ -245,11 +245,24 @@ impl Session {
                     mark.kind,
                     brightfield_spec::vocab::MarkKind::Hexgrid
                         | brightfield_spec::vocab::MarkKind::Frame
+                        | brightfield_spec::vocab::MarkKind::AxisX
+                        | brightfield_spec::vocab::MarkKind::AxisY
+                        | brightfield_spec::vocab::MarkKind::AxisFx
+                        | brightfield_spec::vocab::MarkKind::AxisFy
+                        | brightfield_spec::vocab::MarkKind::GridX
+                        | brightfield_spec::vocab::MarkKind::GridY
+                        | brightfield_spec::vocab::MarkKind::GridFx
+                        | brightfield_spec::vocab::MarkKind::GridFy
                 )
             {
                 return None;
             }
-            match brightfield_spec::analysis::stacked_axis(mark, Some(&self.param_state)) {
+            let plot_offset = brightfield_sql::emit::enclosing_plot_stack_offset(&self.spec, index);
+            match brightfield_spec::analysis::stacked_axis(
+                mark,
+                Some(&self.param_state),
+                plot_offset,
+            ) {
                 Some("x") => x_col = None,
                 Some(_) => y_col = None,
                 None => {}

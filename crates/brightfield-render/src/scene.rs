@@ -20,13 +20,13 @@ use crate::axis::{
     render_y_axis_with_reserves, y_title_right_edge, y_title_top_bound, AxisKind, PlotAxes,
     YAxisOptions,
 };
-use crate::channel::{Channel, ChannelMap};
+use crate::channel::{AxisMarkKind, Channel, ChannelMap, ImplicitAxisState};
 use crate::facet::{missing_split_column, FacetGrid};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
 use crate::legend::render_colour_legend;
-use crate::mark::{HighlightState, MarkRenderer};
+use crate::mark::{render_axis_mark_on_panel, HighlightState, MarkRenderer};
 use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
@@ -141,6 +141,8 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
             // Hold the opacity column's range over every row before dropping
             // filtered-out rows, so scales still cover every row.
             let channel_map = crate::mark::hold_opacity_ranges(entry.channel_map, entry.batch);
+            let remapped = channel_map.with_rows(&rows);
+            let channel_map = remapped.as_ref().unwrap_or(&channel_map);
             let highlight = entry.highlight.map(|held| {
                 let lit: Vec<bool> = rows.iter().map(|&row| (held.predicate)(row)).collect();
                 HighlightState {
@@ -148,7 +150,7 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
                     otherwise: held.otherwise.clone(),
                 }
             });
-            draw(&batch, &channel_map, highlight.as_ref());
+            draw(&batch, channel_map, highlight.as_ref());
         }
     }
 }
@@ -242,6 +244,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.plot_y_start(),
         data.layout.plot_y_end(),
     ));
+    scales.set_tile_width(data.layout.width);
     if let Some(extent) = data.view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
@@ -264,7 +267,10 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
     // before any view-extent override so an explicit pan/zoom still wins.
-    if let Some(ch) = data.renderer.zero_baseline_channel() {
+    if let Some(ch) = data
+        .renderer
+        .zero_baseline_channel_for_map(data.channel_map)
+    {
         if let Some(scale) = scales.get(ch) {
             let zeroed = extend_domain_to_zero(scale);
             scales.insert(ch, zeroed);
@@ -1004,23 +1010,35 @@ fn seed_written_empty_scales(
         let Some(pin) = pin else {
             continue;
         };
-        let Some(entry) = entries.iter().find(|e| e.channel_map.has(channel)) else {
+        let entry = entries.iter().find(|e| e.channel_map.has(channel));
+        let explicit_axis_or_grid = entry.is_none()
+            && entries.iter().any(|e| {
+                e.channel_map.axis_mark().is_some_and(|am| match channel {
+                    Channel::X => matches!(am.kind, AxisMarkKind::AxisX | AxisMarkKind::GridX),
+                    Channel::Y => matches!(am.kind, AxisMarkKind::AxisY | AxisMarkKind::GridY),
+                    _ => false,
+                })
+            });
+        if entry.is_none() && !explicit_axis_or_grid {
             continue;
-        };
+        }
         match pin {
             PinnedDomain::Linear(lo, hi) => {
                 if entries.iter().any(|e| e.channel_map.wants_band(channel)) {
                     continue;
                 }
-                let numeric_column = match entry.channel_map.get(channel) {
-                    Some(col) => axis_field(&entry.batch.schema(), channel, col)
-                        .is_some_and(|f| f.data_type().is_numeric()),
-                    None => entry.channel_map.literal(channel).is_some(),
+                let numeric_column = match entry {
+                    Some(entry) => match entry.channel_map.get(channel) {
+                        Some(col) => axis_field(&entry.batch.schema(), channel, col)
+                            .is_some_and(|f| f.data_type().is_numeric()),
+                        None => entry.channel_map.literal(channel).is_some(),
+                    },
+                    None => true,
                 };
                 if !numeric_column {
                     continue;
                 }
-                let scale_type = entry.channel_map.scale_type_for(channel);
+                let scale_type = entry.unwrap_or(first).channel_map.scale_type_for(channel);
                 if scale_type == brightfield_spec::layout::ScaleType::Log && log_ends_refused(*lo) {
                     continue;
                 }
@@ -1038,16 +1056,19 @@ fn seed_written_empty_scales(
                 );
             }
             PinnedDomain::Time(lo, hi) => {
-                let temporal_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
-                        matches!(
-                            f.data_type(),
-                            arrow::datatypes::DataType::Timestamp(_, _)
-                                | arrow::datatypes::DataType::Date32
-                                | arrow::datatypes::DataType::Date64
-                        )
-                    })
-                });
+                let temporal_column = match entry {
+                    Some(entry) => entry.channel_map.get(channel).is_some_and(|col| {
+                        axis_field(&entry.batch.schema(), channel, col).is_some_and(|f| {
+                            matches!(
+                                f.data_type(),
+                                arrow::datatypes::DataType::Timestamp(_, _)
+                                    | arrow::datatypes::DataType::Date32
+                                    | arrow::datatypes::DataType::Date64
+                            )
+                        })
+                    }),
+                    None => true,
+                };
                 if !temporal_column {
                     continue;
                 }
@@ -1063,20 +1084,23 @@ fn seed_written_empty_scales(
             }
             PinnedDomain::Band(categories) if !categories.is_empty() => {
                 let wants_band = entries.iter().any(|e| e.channel_map.wants_band(channel));
-                let band_column = entry.channel_map.get(channel).is_some_and(|col| {
-                    entry.batch.schema().field_with_name(col).is_ok_and(|f| {
-                        let dt = f.data_type();
-                        matches!(
-                            dt,
-                            arrow::datatypes::DataType::Utf8
-                                | arrow::datatypes::DataType::LargeUtf8
-                                | arrow::datatypes::DataType::Utf8View
-                                | arrow::datatypes::DataType::Boolean
-                        ) || (wants_band
-                            && (matches!(dt, arrow::datatypes::DataType::Date32)
-                                || dt.is_numeric()))
-                    })
-                });
+                let band_column = match entry {
+                    Some(entry) => entry.channel_map.get(channel).is_some_and(|col| {
+                        entry.batch.schema().field_with_name(col).is_ok_and(|f| {
+                            let dt = f.data_type();
+                            matches!(
+                                dt,
+                                arrow::datatypes::DataType::Utf8
+                                    | arrow::datatypes::DataType::LargeUtf8
+                                    | arrow::datatypes::DataType::Utf8View
+                                    | arrow::datatypes::DataType::Boolean
+                            ) || (wants_band
+                                && (matches!(dt, arrow::datatypes::DataType::Date32)
+                                    || dt.is_numeric()))
+                        })
+                    }),
+                    None => true,
+                };
                 if !band_column {
                     continue;
                 }
@@ -1256,7 +1280,8 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
     marks.iter().any(|kind| {
         matches!(
             kind,
-            MarkKind::AreaY
+            MarkKind::Area
+                | MarkKind::AreaY
                 | MarkKind::AreaX
                 | MarkKind::BarY
                 | MarkKind::BarX
@@ -1270,10 +1295,14 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::Arrow
                 | MarkKind::TickX
                 | MarkKind::TickY
+                | MarkKind::ErrorbarX
+                | MarkKind::ErrorbarY
                 | MarkKind::Rect
                 | MarkKind::RectX
                 | MarkKind::RectY
                 | MarkKind::Text
+                | MarkKind::TextX
+                | MarkKind::TextY
                 | MarkKind::DenseLine
                 | MarkKind::RasterTile
         )
@@ -1708,6 +1737,10 @@ pub enum Unrestorable {
     /// extent and positive first quartile — a sample would resize the bubbles
     /// (`sqrt_radius_scale_is_refused_under_sampling`).
     RadialAnchor,
+    /// A symbol scale (`Channel::Symbol`) whose categories were inferred from
+    /// the drawn rows rather than an explicit `symbolDomain` — a sample could
+    /// drop or reorder categories and reassign shapes.
+    SymbolAnchor,
 }
 
 impl Unrestorable {
@@ -1729,6 +1762,10 @@ impl Unrestorable {
             Self::ColourUnmeasured => "a colour scale whose unsampled value set was not measured",
             Self::RadialAnchor => {
                 "a square-root radius scale anchored to the drawn rows, which a sample would resize"
+            }
+            Self::SymbolAnchor => {
+                "a symbol scale whose categories were inferred from the drawn rows, which a \
+                 sample could drop or reorder"
             }
         }
     }
@@ -1802,6 +1839,10 @@ pub fn unrestorable_under_sampling(
                 anchored_to_data: true,
                 ..
             }) => Some((c, Unrestorable::RadialAnchor)),
+            Some(Scale::Symbol {
+                anchored_to_data: true,
+                ..
+            }) => Some((c, Unrestorable::SymbolAnchor)),
             _ => None,
         })
         .collect()
@@ -1833,6 +1874,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         layout.plot_y_start(),
         layout.plot_y_end(),
     ));
+    scales.set_tile_width(layout.width);
     if let Some(extent) = entries[0].view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
@@ -1857,7 +1899,10 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
     // Anchor value axes at zero for any mark that needs it (e.g. bars).
     let mut zero_channels: Vec<Channel> = Vec::new();
     for entry in entries {
-        if let Some(ch) = entry.renderer.zero_baseline_channel() {
+        if let Some(ch) = entry
+            .renderer
+            .zero_baseline_channel_for_map(entry.channel_map)
+        {
             if !zero_channels.contains(&ch) {
                 zero_channels.push(ch);
             }
@@ -1986,6 +2031,48 @@ fn plot_graticule(
     })
 }
 
+/// Which implicit axes and grids a plot draws after applying explicit `axis*`
+/// and `grid*` mark suppression rules.
+#[derive(Clone, Copy, Debug)]
+struct ImplicitChrome {
+    x_axis: bool,
+    y_axis: bool,
+    fx_axis: bool,
+    fy_axis: bool,
+    x_grid: bool,
+    y_grid: bool,
+}
+
+fn implicit_chrome(entries: &[&ChartData<'_>], grid: GridLines) -> ImplicitChrome {
+    let has_mark = |kind: AxisMarkKind| {
+        entries
+            .iter()
+            .any(|e| e.channel_map.axis_mark().is_some_and(|am| am.kind == kind))
+    };
+    let overrides = entries
+        .first()
+        .map(|e| e.channel_map.plot_axis_overrides())
+        .unwrap_or_default();
+    let show_axis = |state: ImplicitAxisState, explicit_kind: AxisMarkKind| {
+        if !has_mark(explicit_kind) {
+            true
+        } else {
+            state == ImplicitAxisState::On
+        }
+    };
+    let show_grid = |explicit: bool, default_on: bool, explicit_kind: AxisMarkKind| {
+        default_on && (explicit || !has_mark(explicit_kind))
+    };
+    ImplicitChrome {
+        x_axis: show_axis(overrides.x, AxisMarkKind::AxisX),
+        y_axis: show_axis(overrides.y, AxisMarkKind::AxisY),
+        fx_axis: show_axis(overrides.fx, AxisMarkKind::AxisFx),
+        fy_axis: show_axis(overrides.fy, AxisMarkKind::AxisFy),
+        x_grid: show_grid(overrides.x_grid_explicit, grid.x, AxisMarkKind::GridX),
+        y_grid: show_grid(overrides.y_grid_explicit, grid.y, AxisMarkKind::GridY),
+    }
+}
+
 /// Frame-drawing options shared across axis layout, gridlines, and multi-mark
 /// scene composition.
 #[derive(Clone, Copy, Debug)]
@@ -2031,44 +2118,51 @@ fn draw_axes(
     layout: &ChartLayout,
     scales: &ScaleSet,
     frame: &FrameOptions<'_>,
+    implicit: ImplicitChrome,
     ink: ChartInk,
 ) -> PlotAxes {
-    let x = scales.get(Channel::X).map(|x_scale| {
-        let x_ticks = compute_ticks_formatted(
-            x_scale,
-            frame.tick_counts.x_target(),
-            frame.tick_formats.x.as_ref(),
-        );
-        let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
-        render_x_axis_with_reserves(
-            scene,
-            layout,
-            &x_ticks,
-            frame.titles.x.as_deref(),
-            reserves,
-            ink,
-        )
-    });
-    let y = scales.get(Channel::Y).map(|y_scale| {
-        let y_ticks = compute_ticks_formatted(
-            y_scale,
-            frame.tick_counts.y_target(),
-            frame.tick_formats.y.as_ref(),
-        );
-        let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-        render_y_axis_with_options(
-            scene,
-            layout,
-            &y_ticks,
-            YAxisOptions {
-                title: frame.titles.y.as_deref(),
-                title_reserves: reserves,
-                title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
-                ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
-            },
-            ink,
-        )
-    });
+    let x = scales
+        .get(Channel::X)
+        .filter(|_| implicit.x_axis)
+        .map(|x_scale| {
+            let x_ticks = compute_ticks_formatted(
+                x_scale,
+                frame.tick_counts.x_target(),
+                frame.tick_formats.x.as_ref(),
+            );
+            let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
+            render_x_axis_with_reserves(
+                scene,
+                layout,
+                &x_ticks,
+                frame.titles.x.as_deref(),
+                reserves,
+                ink,
+            )
+        });
+    let y = scales
+        .get(Channel::Y)
+        .filter(|_| implicit.y_axis)
+        .map(|y_scale| {
+            let y_ticks = compute_ticks_formatted(
+                y_scale,
+                frame.tick_counts.y_target(),
+                frame.tick_formats.y.as_ref(),
+            );
+            let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
+            render_y_axis_with_options(
+                scene,
+                layout,
+                &y_ticks,
+                YAxisOptions {
+                    title: frame.titles.y.as_deref(),
+                    title_reserves: reserves,
+                    title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
+                    ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
+                },
+                ink,
+            )
+        });
     PlotAxes { x, y }
 }
 
@@ -2137,6 +2231,7 @@ pub fn plot_axis_targets_with_rows_past(
         &first.layout,
         scales,
         &frame,
+        implicit_chrome(entries, frame.grid),
         scales.ink(),
     )
 }
@@ -2174,9 +2269,11 @@ fn draw_multi_mark_scene(
             .iter()
             .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
-    // Grid lines (behind marks), on each axis the plot did not switch off.
+    let implicit = implicit_chrome(entries, frame.grid);
+    // Grid lines (behind marks), on each axis the plot did not switch off or
+    // supersede with an explicit grid mark.
     if !suppress_frame {
-        if let Some(x_scale) = scales.get(Channel::X).filter(|_| frame.grid.x) {
+        if let Some(x_scale) = scales.get(Channel::X).filter(|_| implicit.x_grid) {
             let x_ticks = compute_ticks_formatted(
                 x_scale,
                 frame.tick_counts.x_target(),
@@ -2184,7 +2281,7 @@ fn draw_multi_mark_scene(
             );
             render_x_grid(&mut scene, layout, &x_ticks, ink);
         }
-        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| frame.grid.y) {
+        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| implicit.y_grid) {
             let y_ticks = compute_ticks_formatted(
                 y_scale,
                 frame.tick_counts.y_target(),
@@ -2233,12 +2330,47 @@ fn draw_multi_mark_scene(
         if entry.channel_map.mark_projection().is_undrawable() {
             continue;
         }
+        // Facet axis and grid marks have no facet scale on an unsplit plot and
+        // emit no geometry; mark them blank without pushing an empty clip.
+        if entry
+            .channel_map
+            .axis_mark()
+            .is_some_and(|am| am.kind.is_facet())
+        {
+            blank.push(i);
+            continue;
+        }
         set_clip(
             &mut scene,
             entry.channel_map.frame_anchor().is_some() || !entry.renderer.clips_to_plot(),
         );
         let before = scene.encoding().draw_tags.len();
-        render_entry(&mut scene, entry, scales);
+        if let Some(am) = entry
+            .channel_map
+            .axis_mark()
+            .filter(|am| matches!(am.kind, AxisMarkKind::AxisX | AxisMarkKind::AxisY))
+        {
+            let fallback = if frame.strip_chrome {
+                None
+            } else {
+                match am.kind {
+                    AxisMarkKind::AxisX if !implicit.x_axis => frame.titles.x.as_deref(),
+                    AxisMarkKind::AxisY if !implicit.y_axis => frame.titles.y.as_deref(),
+                    _ => None,
+                }
+            };
+            render_axis_mark_on_panel(
+                &mut scene,
+                entry.batch,
+                entry.channel_map,
+                scales,
+                am.kind,
+                true,
+                fallback,
+            );
+        } else {
+            render_entry(&mut scene, entry, scales);
+        }
         if scene.encoding().draw_tags.len() == before {
             blank.push(i);
         }
@@ -2250,7 +2382,7 @@ fn draw_multi_mark_scene(
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
-        draw_axes(&mut scene, layout, scales, frame, ink);
+        draw_axes(&mut scene, layout, scales, frame, implicit, ink);
     }
     if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
@@ -2389,7 +2521,7 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     // place on a band axis (names, or a band a bar/cell put on the axis). Its
     // rows count as placed through the band all the same, which would send the
     // reason below astray.
-    if matches!(kind, MarkKind::AreaX | MarkKind::AreaY) {
+    if matches!(kind, MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY) {
         for channel in [Channel::X, Channel::Y] {
             if cm.has(channel) && matches!(scales.get(channel), Some(Scale::Band { .. })) {
                 let what = cm
@@ -2410,7 +2542,7 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
     // true one instead.
     let joined = match kind {
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY => Some("a line"),
-        MarkKind::AreaX | MarkKind::AreaY => Some("an area"),
+        MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY => Some("an area"),
         _ => None,
     };
     if let Some(shape) = joined {
@@ -5913,6 +6045,186 @@ yDomain: [0, 100]
             "unnavigated Y axis must keep declared 1.0 pitch (±0.5 -> [10, 61]), got ({:?}, {:?})",
             y_scale.domain_min(),
             y_scale.domain_max()
+        );
+    }
+
+    #[test]
+    fn colour_categories_apply_includes_text_x_and_text_y() {
+        assert!(colour_categories_apply(&[MarkKind::TextX]));
+        assert!(colour_categories_apply(&[MarkKind::TextY]));
+    }
+
+    #[test]
+    fn multi_element_literal_texts_remap_across_row_filtering_and_facet_splits() {
+        use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
+        use brightfield_spec::{parse_spec, Format};
+
+        let glyph_ids = |scene: &Scene| -> Vec<u32> {
+            scene
+                .encoding()
+                .resources
+                .glyphs
+                .iter()
+                .map(|g| g.id)
+                .collect()
+        };
+        let render_single = |label: &str, x: f64| {
+            let batch = RecordBatch::try_from_iter([(
+                "__bf_rule_value",
+                Arc::new(Float64Array::from(vec![x])) as ArrayRef,
+            )])
+            .expect("batch");
+            let mut cm = ChannelMap::new();
+            cm.insert(Channel::X, "__bf_rule_value".into());
+            cm.set_literal_texts(vec![Some(label.to_string())]);
+            let renderer = crate::mark::TextAxisRenderer {
+                axis: crate::mark::TextAxis::X,
+            };
+            let mut scales = ScaleSet::new();
+            scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+            scales.insert(
+                Channel::X,
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 40.0,
+                    range_start: 0.0,
+                    range_end: 200.0,
+                },
+            );
+            let mut scene = Scene::new();
+            let entry = ChartData {
+                batch: &batch,
+                channel_map: &cm,
+                renderer: &renderer,
+                layout: ChartLayout::new(200.0, 140.0),
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            };
+            render_entry(&mut scene, &entry, &scales);
+            scene
+        };
+
+        // 1. `{ mark: textX, data: [10, 20, 30], text: ['a', 'b', 'c'], select: last }`
+        // must draw `'c'` (not `'a'`) at x = 30.
+        let select_spec = parse_spec(
+            "plot:\n  - mark: textX\n    data: [10, 20, 30]\n    text: ['a', 'b', 'c']\n    select: last\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let select_marks = brightfield_sql::collect_marks(&select_spec);
+        let select_plots = brightfield_sql::plot_of_each_mark(&select_spec);
+        let select_cm =
+            ChannelMap::from_mark_in_spec(select_marks[0], select_plots[0], &select_spec.params);
+        let select_batch = RecordBatch::try_from_iter([(
+            "__bf_rule_value",
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0])) as ArrayRef,
+        )])
+        .expect("batch");
+        let renderer = crate::mark::TextAxisRenderer {
+            axis: crate::mark::TextAxis::X,
+        };
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 40.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        let mut selected_scene = Scene::new();
+        let entry = ChartData {
+            batch: &select_batch,
+            channel_map: &select_cm,
+            renderer: &renderer,
+            layout: ChartLayout::new(200.0, 140.0),
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        render_entry(&mut selected_scene, &entry, &scales);
+
+        let expected_c = render_single("c", 30.0);
+        let wrong_a = render_single("a", 30.0);
+        assert_eq!(glyph_ids(&selected_scene), glyph_ids(&expected_c));
+        assert_ne!(glyph_ids(&selected_scene), glyph_ids(&wrong_a));
+        let sel_tx = selected_scene.encoding().resources.glyph_runs[0].transform;
+        let exp_tx = expected_c.encoding().resources.glyph_runs[0].transform;
+        assert_eq!(sel_tx, exp_tx, "expected 'c' drawn at x = 30");
+
+        // 2. A split faceted plot with multi-element `text: [...]` must pair each
+        // panel's rows with their original labels rather than indexing from 0 in
+        // every panel.
+        let facet_spec = parse_spec(
+            "data:\n  t: [{ x: 1, f: p }]\nplot:\n  - mark: textX\n    data: { from: t }\n    x: x\n    fx: f\n    text: ['a', 'b', 'c', 'd']\n",
+            Format::Yaml,
+        )
+        .expect("parses")
+        .spec;
+        let facet_marks = brightfield_sql::collect_marks(&facet_spec);
+        let facet_plots = brightfield_sql::plot_of_each_mark(&facet_spec);
+        let facet_cm =
+            ChannelMap::from_mark_in_spec(facet_marks[0], facet_plots[0], &facet_spec.params);
+        let facet_batch = RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 35.0])) as ArrayRef,
+            ),
+            (
+                "f",
+                Arc::new(StringArray::from(vec!["p", "q", "p", "q"])) as ArrayRef,
+            ),
+        ])
+        .expect("batch");
+        let layout = ChartLayout::new(320.0, 200.0);
+        let values = FacetValues::of(
+            [(&facet_batch, facet_cm.facets())],
+            &MeasuredFacets::default(),
+        )
+        .expect("faceted");
+        let grid = FacetGrid::new(values, layout);
+        let panel = grid.panel_layout(0, 0);
+        let facet_entry = ChartData {
+            batch: &facet_batch,
+            channel_map: &facet_cm,
+            renderer: &renderer,
+            layout: panel,
+            view_extent: None,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        };
+        let options = PlotOptions {
+            draw_inline_legend: false,
+            titles: &ResolvedTitles::default(),
+            domains: &UnsampledDomains::default(),
+            pins: &PinnedDomains::default(),
+            tick_counts: TickCounts::default(),
+            tick_formats: &TickFormats::default(),
+            grid: GridLines::default(),
+            axis_ends: AxisEnds::default(),
+            axis_reverse: AxisReverse::default(),
+            colour_override: &ColourOverride::default(),
+            colour_reverse: false,
+            ink: ChartInk::default(),
+            strip_chrome: true,
+            facets: Some(&grid),
+        };
+        let drawn_scene = draw_plot(&[&facet_entry], &options).scene;
+        let expected_ids: Vec<u32> = ["a", "c", "b", "d"]
+            .into_iter()
+            .flat_map(|lbl| glyph_ids(&render_single(lbl, 10.0)))
+            .collect();
+        let actual_ids = glyph_ids(&drawn_scene);
+        assert_eq!(
+            actual_ids, expected_ids,
+            "panel p gets (a, c) and panel q gets (b, d)"
         );
     }
 }

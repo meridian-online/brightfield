@@ -5,27 +5,31 @@
 //! click lands on what is on screen.
 
 use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::Symbol;
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
-use kurbo::{BezPath, Circle, Point, Rect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Circle, Point, Rect, Shape, Stroke, Vec2};
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::pick::{Element, Outline};
 use crate::scale::{Scale, ScaleSet};
-use crate::text::{measure_width, TextAnchor};
 
 use super::area::{area_shapes, AreaAxis};
 use super::arrow_mark::arrow_shapes;
-use super::bar::bar_spans;
+use super::bar::bar_spans_or_interval;
 use super::cell::{cell_rects, CellAxis};
 use super::delaunay::{net_shapes, DelaunayKind};
-use super::dot::{dot_position, DotRadius};
+use super::dot::{dot_position, placed_dots, placed_symbol_path, DotAxis};
+use super::errorbar::{errorbar_segments, ErrorbarAxis};
 use super::image::picture_shapes;
 use super::line::line_series;
 use super::link::{link_paths, LINK_STROKE_WIDTH};
+use super::outline::ring_stroke;
+use super::rule::rule_segments;
 use super::series::LinePainter;
 use super::specialist::RowShape;
-use super::text::{placed_labels, TEXT_MARK_SIZE};
+use super::text::placed_labels_for;
+use super::text::TextAxis;
 use super::tick::{tick_segments, TickAxis, TICK_STROKE_WIDTH};
 use super::vector::{hexagons, vectors, VectorShape};
 use super::waffle::waffle_shapes;
@@ -48,23 +52,29 @@ pub fn elements(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Element> {
-    let (filtered_storage, remap): (Option<RecordBatch>, Option<Vec<usize>>) =
-        match super::filter_rows_for_mark(batch, channel_map) {
-            super::MarkFilterRows::Unfiltered => (None, None),
-            super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
-            super::MarkFilterRows::Filtered { batch, rows } => {
-                if rows.is_empty() {
-                    return Vec::new();
-                }
-                (Some(batch), Some(rows))
+    let (filtered_storage, remapped_cm, remap): (
+        Option<RecordBatch>,
+        Option<ChannelMap>,
+        Option<Vec<usize>>,
+    ) = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => (None, None, None),
+        super::MarkFilterRows::MissingColumn(_) => return Vec::new(),
+        super::MarkFilterRows::Filtered { batch, rows } => {
+            if rows.is_empty() {
+                return Vec::new();
             }
-        };
+            let remapped_cm = channel_map.with_rows(&rows);
+            (Some(batch), remapped_cm, Some(rows))
+        }
+    };
     let batch = filtered_storage.as_ref().unwrap_or(batch);
+    let channel_map = remapped_cm.as_ref().unwrap_or(channel_map);
     let net = |net| net_shapes(net, batch, channel_map, scales);
     let found = match kind {
-        MarkKind::Dot | MarkKind::DotX | MarkKind::DotY | MarkKind::Circle => {
-            dots(batch, channel_map, scales)
-        }
+        MarkKind::Dot => dots(DotAxis::Xy, false, batch, channel_map, scales),
+        MarkKind::DotX => dots(DotAxis::X, false, batch, channel_map, scales),
+        MarkKind::DotY => dots(DotAxis::Y, false, batch, channel_map, scales),
+        MarkKind::Circle => dots(DotAxis::Xy, true, batch, channel_map, scales),
         MarkKind::BarX => bars(BarAxis::X, batch, channel_map, scales),
         MarkKind::BarY => bars(BarAxis::Y, batch, channel_map, scales),
         MarkKind::Rect => rects(RectKind::Xy, batch, channel_map, scales),
@@ -75,15 +85,20 @@ pub fn elements(
         MarkKind::CellY => cells(CellAxis::Y, batch, channel_map, scales),
         MarkKind::Line | MarkKind::LineY => lines(LineAxis::Y, batch, channel_map, scales),
         MarkKind::LineX => lines(LineAxis::X, batch, channel_map, scales),
+        MarkKind::Area => areas(AreaAxis::Both, batch, channel_map, scales),
         MarkKind::AreaY => areas(AreaAxis::Y, batch, channel_map, scales),
         MarkKind::AreaX => areas(AreaAxis::X, batch, channel_map, scales),
         MarkKind::RuleX => rules(RuleAxis::X, batch, channel_map, scales),
         MarkKind::RuleY => rules(RuleAxis::Y, batch, channel_map, scales),
         MarkKind::TickX => ticks(TickAxis::X, batch, channel_map, scales),
         MarkKind::TickY => ticks(TickAxis::Y, batch, channel_map, scales),
+        MarkKind::ErrorbarX => errorbars(ErrorbarAxis::X, batch, channel_map, scales),
+        MarkKind::ErrorbarY => errorbars(ErrorbarAxis::Y, batch, channel_map, scales),
         MarkKind::Link => links(batch, channel_map, scales),
         MarkKind::Arrow => arrows(batch, channel_map, scales),
-        MarkKind::Text => labels(batch, channel_map, scales),
+        MarkKind::Text => labels(TextAxis::Xy, batch, channel_map, scales),
+        MarkKind::TextX => labels(TextAxis::X, batch, channel_map, scales),
+        MarkKind::TextY => labels(TextAxis::Y, batch, channel_map, scales),
         MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
         MarkKind::WaffleX => waffle_shapes(BarAxis::X, batch, channel_map, scales).map(filled),
         MarkKind::WaffleY => waffle_shapes(BarAxis::Y, batch, channel_map, scales).map(filled),
@@ -123,7 +138,11 @@ pub fn elements(
     // A label's box and a country's shape are worked out where `dx` and `dy`
     // have moved them to.
     let moved = Vec2::new(channel_map.style().dx, channel_map.style().dy);
-    if !matches!(kind, MarkKind::Text | MarkKind::Geo) && moved != Vec2::ZERO {
+    if !matches!(
+        kind,
+        MarkKind::Text | MarkKind::TextX | MarkKind::TextY | MarkKind::Geo
+    ) && moved != Vec2::ZERO
+    {
         for element in &mut found {
             element.outline.shift(moved);
         }
@@ -169,43 +188,107 @@ fn lined(shapes: Vec<RowShape>, width: impl Fn(usize) -> f64) -> Vec<Element> {
 /// `frameAnchor` or at a written number is measured to the middle of what is
 /// printed instead, `dx` and `dy` included
 /// (`frame_anchored_text_row_points_use_placed_label_positions`).
+/// [`row_points_for`] for a plain `text` mark (or non-text mark).
 #[must_use]
 pub fn row_points(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Option<Point>> {
-    let filter_mask = match channel_map.filter_column() {
+    row_points_for(MarkKind::Text, batch, channel_map, scales)
+}
+
+/// Where each row of `batch` sits for a mark of `kind`, threading `TextAxis`
+/// so oriented `textX`/`textY` marks default their omitted axis to `middle`
+/// and apply `interval` snapping during nearest-pick.
+#[must_use]
+pub fn row_points_for(
+    kind: MarkKind,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Option<Point>> {
+    let mut filter_mask = match channel_map.filter_column() {
         Some(col) => match super::row_filter_mask(batch, col) {
             Some(mask) => Some(mask),
             None => return vec![None; batch.num_rows()],
         },
         None => None,
     };
-    // Frame-anchored or literal-positioned text marks place each row through
-    // `placed_labels`, so nearest-pick measures to each drawn label's centre
-    // rather than the plot midpoint or `None`.
-    if channel_map.get(Channel::Text).is_some()
+    if let Some(select) = channel_map.row_select() {
+        let candidates: Vec<usize> = match &filter_mask {
+            Some(mask) => mask
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &keep)| keep.then_some(i))
+                .collect(),
+            None => (0..batch.num_rows()).collect(),
+        };
+        let chosen = super::select_row_indices(batch, channel_map, &candidates, select);
+        let mut mask = vec![false; batch.num_rows()];
+        for row in chosen {
+            mask[row] = true;
+        }
+        filter_mask = Some(mask);
+    }
+    let dot_axis = match kind {
+        MarkKind::DotX => Some((DotAxis::X, false)),
+        MarkKind::DotY => Some((DotAxis::Y, false)),
+        MarkKind::Dot => Some((DotAxis::Xy, false)),
+        MarkKind::Circle => Some((DotAxis::Xy, true)),
+        _ => None,
+    };
+    if let Some((axis, circle_only)) = dot_axis {
+        // Oriented (`dotX`/`dotY`), frame-anchored, literal-positioned, or
+        // interval-snapped dots go through `placed_dots`; plain two-axis
+        // `dot`/`circle` marks without `interval` stay on unshifted scale
+        // positions so `dx`/`dy` do not shift nearest-pick distance on scatter plots.
+        let needs_placed = matches!(axis, DotAxis::X | DotAxis::Y)
+            || channel_map.frame_anchor().is_some()
+            || channel_map.literal(Channel::X).is_some()
+            || channel_map.literal(Channel::Y).is_some()
+            || channel_map.style().interval.is_some();
+        if needs_placed {
+            let mut points = vec![None; batch.num_rows()];
+            if let Some(dots) = placed_dots(axis, circle_only, batch, channel_map, scales) {
+                for dot in dots {
+                    if filter_mask.as_ref().is_some_and(|m| !m[dot.row]) {
+                        continue;
+                    }
+                    if dot.x.is_finite() && dot.y.is_finite() {
+                        points[dot.row] = Some(Point::new(dot.x, dot.y));
+                    }
+                }
+            }
+            return points;
+        }
+    }
+    let text_axis = match kind {
+        MarkKind::TextX => TextAxis::X,
+        MarkKind::TextY => TextAxis::Y,
+        _ => TextAxis::Xy,
+    };
+    // Frame-anchored, literal-positioned, or oriented (`textX`/`textY`) text
+    // marks place each row through `placed_labels_for`, so nearest-pick
+    // measures to each drawn label's centre (with `interval` snapping).
+    if (channel_map.get(Channel::Text).is_some() || channel_map.literal_texts().is_some())
         && (channel_map.frame_anchor().is_some()
             || channel_map.literal(Channel::X).is_some()
-            || channel_map.literal(Channel::Y).is_some())
+            || channel_map.literal(Channel::Y).is_some()
+            || matches!(text_axis, TextAxis::X | TextAxis::Y))
     {
         let mut points = vec![None; batch.num_rows()];
-        if let Some(placed) = placed_labels(batch, channel_map, scales) {
-            let size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+        if let Some(placed) = placed_labels_for(text_axis, batch, channel_map, scales) {
             for item in placed {
                 if filter_mask.as_ref().is_some_and(|m| !m[item.row]) {
                     continue;
                 }
-                let width = measure_width(&item.text, size);
-                let cx = match item.anchor {
-                    TextAnchor::Start => item.x + width / 2.0,
-                    TextAnchor::Middle => item.x,
-                    TextAnchor::End => item.x - width / 2.0,
-                };
-                let cy = item.baseline - f64::from(size) / 2.0;
-                if cx.is_finite() && cy.is_finite() {
-                    points[item.row] = Some(Point::new(cx, cy));
+                let local = item.local_box();
+                let center = Affine::translate((item.x, item.pivot_y))
+                    * Affine::rotate(item.rotate_deg.to_radians())
+                    * local.center();
+                if center.x.is_finite() && center.y.is_finite() {
+                    points[item.row] = Some(center);
                 }
             }
         }
@@ -284,48 +367,36 @@ impl Place {
     }
 }
 
-/// A position scale and the column placed on it.
-type Placed<'a> = (&'a Scale, Place);
-
-/// The two position scales and the columns placed on them.
-fn placed<'a>(
+fn dots(
+    axis: DotAxis,
+    circle_only: bool,
     batch: &RecordBatch,
-    channel_map: &ChannelMap,
-    scales: &'a ScaleSet,
-) -> Option<(Placed<'a>, Placed<'a>)> {
-    let axis = |channel: Channel| {
-        let scale = scales.get(channel)?;
-        Some((scale, Place::of(batch, channel_map.get(channel)?, scale)))
-    };
-    Some((axis(Channel::X)?, axis(Channel::Y)?))
-}
-
-fn dots(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
-    let ((xs, x), (ys, y)) = placed(batch, map, scales)?;
-    let radius = DotRadius::of(scales, map, batch);
-    let mut order: Vec<(usize, f64)> = (0..batch.num_rows())
-        .filter_map(|i| Some((i, radius.radius(i)?)))
-        .collect();
-    if radius.is_channel() {
-        order.sort_by(|a, b| b.1.total_cmp(&a.1));
-    }
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let paint = Paint::of(map, batch, ring_stroke());
+    let placed = placed_dots(axis, circle_only, batch, map, scales)?;
     Some(
-        order
+        placed
             .into_iter()
-            .filter_map(|(row, r)| {
-                let at = dot_position(
-                    map.projection(),
-                    xs,
-                    ys,
-                    x.number(row),
-                    x.key(row),
-                    y.number(row),
-                    y.key(row),
-                )?;
-                Some(Element {
-                    row,
-                    outline: Outline::Circle(Circle::new(at, r)),
-                })
+            .map(|dot| {
+                let outline = if dot.symbol == Symbol::Circle {
+                    Outline::Circle(Circle::new((dot.x, dot.y), dot.r))
+                } else {
+                    let path = placed_symbol_path(dot.symbol, dot.r, dot.x, dot.y, dot.rotate_deg);
+                    if dot.symbol.is_lines() {
+                        Outline::Stroke {
+                            path,
+                            width: paint.width(dot.row),
+                        }
+                    } else {
+                        Outline::Filled(path)
+                    }
+                };
+                Element {
+                    row: dot.row,
+                    outline,
+                }
             })
             .collect(),
     )
@@ -344,8 +415,16 @@ fn bars(
     let (band_scale, value_scale) = (scales.get(band)?, scales.get(value)?);
     let half = band_scale.band_width()? / 2.0;
     let keys = position_keys(batch, map.get(band)?, band_scale)?;
-    let values = column_as_f64(batch, map.get(value)?)?;
-    let spans = bar_spans(&keys, &values, map.bar_stack().is_some());
+    let value_col = map.get(value)?;
+    let values = column_as_f64(batch, value_col)?;
+    let spans = bar_spans_or_interval(
+        batch,
+        map,
+        &keys,
+        value_col,
+        &values,
+        map.bar_stack().is_some(),
+    );
     let insets = mark_side_insets(map);
     let radii = rect_radii(map);
     Some(
@@ -440,6 +519,32 @@ fn ticks(
     )
 }
 
+fn errorbars(
+    axis: ErrorbarAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let width = stroke_width(batch, map);
+    Some(
+        errorbar_segments(axis, batch, map, scales)?
+            .into_iter()
+            .map(|seg| {
+                let mut path = BezPath::new();
+                path.move_to(seg.line.p0);
+                path.line_to(seg.line.p1);
+                Element {
+                    row: seg.row,
+                    outline: Outline::Stroke {
+                        path,
+                        width: width(seg.row),
+                    },
+                }
+            })
+            .collect(),
+    )
+}
+
 fn links(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
     let paint = Paint::of(map, batch, Stroke::new(LINK_STROKE_WIDTH));
     Some(
@@ -516,91 +621,58 @@ fn areas(
     )
 }
 
-#[allow(clippy::float_equality_without_abs)]
 fn rules(
     axis: RuleAxis,
     batch: &RecordBatch,
     map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Option<Vec<Element>> {
-    let (position, span) = match axis {
-        RuleAxis::X => (Channel::X, Channel::Y),
-        RuleAxis::Y => (Channel::Y, Channel::X),
-    };
-    let (scale, across) = (scales.get(position)?, scales.get(span)?);
-    let values = match map.literal(position) {
-        Some(value) => vec![Some(value)],
-        None => column_as_f64(batch, map.get(position)?)?,
-    };
-    let (raw0, raw1) = (across.range_start(), across.range_end());
-    let (il, it, ir, ib) = mark_side_insets(map);
-    let (from, to) = match axis {
-        RuleAxis::X if it == 0.0 && ib == 0.0 => (raw0, raw1),
-        RuleAxis::Y if il == 0.0 && ir == 0.0 => (raw0, raw1),
-        RuleAxis::X => {
-            let (lo, hi) = (raw0.min(raw1) + it, raw0.max(raw1) - ib);
-            if (hi - lo) < f64::EPSILON {
-                return Some(Vec::new());
-            }
-            (lo, hi)
-        }
-        RuleAxis::Y => {
-            let (lo, hi) = (raw0.min(raw1) + il, raw0.max(raw1) - ir);
-            if (hi - lo) < f64::EPSILON {
-                return Some(Vec::new());
-            }
-            (lo, hi)
-        }
-    };
     let width = stroke_width(batch, map);
     Some(
-        values
+        rule_segments(axis, batch, map, scales)?
             .into_iter()
-            .enumerate()
-            .filter_map(|(row, value)| {
-                let at = scale.map_f64(value?);
+            .map(|seg| {
                 let mut path = BezPath::new();
-                match axis {
-                    RuleAxis::X => {
-                        path.move_to((at, from));
-                        path.line_to((at, to));
-                    }
-                    RuleAxis::Y => {
-                        path.move_to((from, at));
-                        path.line_to((to, at));
-                    }
-                }
-                Some(Element {
-                    row,
+                path.move_to(seg.line.p0);
+                path.line_to(seg.line.p1);
+                Element {
+                    row: seg.row,
                     outline: Outline::Stroke {
                         path,
-                        width: width(row),
+                        width: width(seg.row),
                     },
-                })
+                }
             })
             .collect(),
     )
 }
 
-/// A label is picked by the box of its line of text, which stands on the
-/// baseline the label is drawn at.
-fn labels(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
-    let placed = placed_labels(batch, map, scales)?;
-    let size = map.font_size().unwrap_or(TEXT_MARK_SIZE);
+/// A label is picked by the box of its text lines, rotated about its anchor
+/// pivot when `rotate` is non-zero.
+fn labels(
+    axis: TextAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let placed = placed_labels_for(axis, batch, map, scales)?;
     Some(
         placed
             .into_iter()
             .map(|item| {
-                let width = measure_width(&item.text, size);
-                let (left, right) = match item.anchor {
-                    TextAnchor::Start => (item.x, item.x + width),
-                    TextAnchor::Middle => (item.x - width / 2.0, item.x + width / 2.0),
-                    TextAnchor::End => (item.x - width, item.x),
-                };
-                boxed(
-                    item.row,
-                    Rect::new(left, item.baseline - f64::from(size), right, item.baseline),
-                )
+                if item.rotate_deg != 0.0 {
+                    let mut path = item.local_box().to_path(0.01);
+                    path.apply_affine(
+                        Affine::translate((item.x, item.pivot_y))
+                            * Affine::rotate(item.rotate_deg.to_radians()),
+                    );
+                    Element {
+                        row: item.row,
+                        outline: Outline::Filled(path),
+                    }
+                } else {
+                    boxed(item.row, item.bounds())
+                }
             })
             .collect(),
     )
@@ -623,9 +695,11 @@ mod tests {
     use peniko::{Color, Fill};
     use vello::Scene;
 
+    use super::super::text::TEXT_MARK_SIZE;
     use super::super::{default_renderers, find_renderer};
     use super::*;
     use crate::scale::infer_scales;
+    use crate::text::measure_width;
 
     const X: (f64, f64) = (40.0, 600.0);
     const Y: (f64, f64) = (450.0, 20.0);
@@ -867,6 +941,32 @@ mod tests {
                 MarkKind::RuleY,
                 vec![("x", full()), ("y", gap())],
                 &xy,
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::ErrorbarX,
+                vec![
+                    (crate::channel::ERRORBAR_AVG_COL, gap()),
+                    (crate::channel::ERRORBAR_SE_COL, ends()),
+                    ("y", names()),
+                ],
+                &[
+                    (Channel::X, crate::channel::ERRORBAR_AVG_COL),
+                    (Channel::Y, "y"),
+                ],
+                &[0, 2, 3],
+            ),
+            (
+                MarkKind::ErrorbarY,
+                vec![
+                    ("x", names()),
+                    (crate::channel::ERRORBAR_AVG_COL, gap()),
+                    (crate::channel::ERRORBAR_SE_COL, ends()),
+                ],
+                &[
+                    (Channel::X, "x"),
+                    (Channel::Y, crate::channel::ERRORBAR_AVG_COL),
+                ],
                 &[0, 2, 3],
             ),
         ];
@@ -1255,5 +1355,138 @@ mod tests {
             "literal x=20 maps to 40 px, not plot midpoint 100 px: got {}",
             p0.x
         );
+    }
+
+    #[test]
+    fn row_points_for_text_x_defaults_y_to_middle_and_snaps_interval() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(15.0), Some(35.0)]), false),
+            ("y", numbers(&[Some(15.0), Some(35.0)]), false),
+            ("label", words(&["A", "B"]), false),
+        ])
+        .expect("batch");
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 120.0,
+                range_end: 20.0,
+            },
+        );
+
+        // Literal `x` on `textX` with no `frameAnchor` defaults `y` to frame middle (70).
+        let mut lit_map = ChannelMap::new();
+        lit_map.insert_literal(Channel::X, 20.0);
+        lit_map.insert(Channel::Text, "label".to_string());
+        let lit_points = row_points_for(MarkKind::TextX, &batch, &lit_map, &scales);
+        let p0 = lit_points[0].expect("textX row 0 placed without explicit frameAnchor");
+        assert!((p0.x - 40.0).abs() < 1e-6, "got {}", p0.x);
+        assert!(
+            p0.y.is_finite() && p0.y > 50.0 && p0.y < 90.0,
+            "got {}",
+            p0.y
+        );
+
+        // `textX` with `y` bound and `interval: 10` leaves `x` alone and snaps
+        // `y` to the interval midpoint (12 -> 15, 38 -> 35).
+        let batch_iv = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("y", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("label", words(&["A", "B"]), false),
+        ])
+        .expect("batch");
+        let mut iv_map = ChannelMap::new();
+        iv_map.insert(Channel::X, "x".to_string());
+        iv_map.insert(Channel::Y, "y".to_string());
+        iv_map.insert(Channel::Text, "label".to_string());
+        iv_map.set_style(MarkStyle {
+            interval: Some(Interval::Number(10.0)),
+            ..MarkStyle::default()
+        });
+        let iv_points = row_points_for(MarkKind::TextX, &batch_iv, &iv_map, &scales);
+        assert!((iv_points[0].expect("p0").x - 24.0).abs() < 1e-6);
+        assert!((iv_points[1].expect("p1").x - 76.0).abs() < 1e-6);
+        let half_em = f64::from(super::super::text::TEXT_MARK_SIZE) / 2.0;
+        let expected_y0 = 120.0 - 15.0 - half_em;
+        let expected_y1 = 120.0 - 35.0 - half_em;
+        assert!((iv_points[0].expect("p0").y - expected_y0).abs() < 1e-6);
+        assert!((iv_points[1].expect("p1").y - expected_y1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn row_points_for_dot_x_uses_placed_dots_while_plain_dot_keeps_unshifted_xy() {
+        use brightfield_spec::layout::{Interval, MarkStyle};
+
+        let batch = RecordBatch::try_from_iter_with_nullable([
+            ("x", numbers(&[Some(12.0), Some(38.0)]), false),
+            ("y", numbers(&[Some(12.0), Some(38.0)]), false),
+        ])
+        .expect("batch");
+        let mut scales = ScaleSet::new();
+        scales.set_plot_frame((0.0, 200.0, 20.0, 120.0));
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 100.0,
+                range_start: 120.0,
+                range_end: 20.0,
+            },
+        );
+
+        // `dotX` without `y` defaults `y` to frame middle (70).
+        let mut dot_x = ChannelMap::new();
+        dot_x.insert(Channel::X, "x".to_string());
+        let plain_x = row_points_for(MarkKind::DotX, &batch, &dot_x, &scales);
+        assert!((plain_x[0].expect("p0").x - 24.0).abs() < 1e-6);
+        assert!((plain_x[0].expect("p0").y - 70.0).abs() < 1e-6);
+
+        // `dotX` with `y` bound and `interval: 10` leaves `x` alone and snaps
+        // `y` to the interval midpoint (12 -> 15 => 105 px, 38 -> 35 => 85 px).
+        let mut dot_x_iv = dot_x;
+        dot_x_iv.insert(Channel::Y, "y".to_string());
+        dot_x_iv.set_style(MarkStyle {
+            interval: Some(Interval::Number(10.0)),
+            ..MarkStyle::default()
+        });
+        let snapped = row_points_for(MarkKind::DotX, &batch, &dot_x_iv, &scales);
+        assert!((snapped[0].expect("p0").x - 24.0).abs() < 1e-6);
+        assert!((snapped[1].expect("p1").x - 76.0).abs() < 1e-6);
+        assert!((snapped[0].expect("p0").y - 105.0).abs() < 1e-6);
+        assert!((snapped[1].expect("p1").y - 85.0).abs() < 1e-6);
+
+        // Ordinary two-axis `dot` without `interval` ignores `dx` in `row_points_for`.
+        let mut scatter = ChannelMap::new();
+        scatter.insert(Channel::X, "x".to_string());
+        scatter.insert(Channel::Y, "y".to_string());
+        scatter.set_style(MarkStyle {
+            dx: 20.0,
+            ..MarkStyle::default()
+        });
+        let scatter_pts = row_points_for(MarkKind::Dot, &batch, &scatter, &scales);
+        assert!((scatter_pts[0].expect("p0").x - 24.0).abs() < 1e-6);
     }
 }

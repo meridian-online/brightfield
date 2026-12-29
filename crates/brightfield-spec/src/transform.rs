@@ -860,6 +860,8 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
     match kind {
         MarkKind::RegressionY
         | MarkKind::RegressionX
+        | MarkKind::ErrorbarX
+        | MarkKind::ErrorbarY
         | MarkKind::Density
         | MarkKind::DensityX
         | MarkKind::DensityY
@@ -868,7 +870,15 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
         | MarkKind::DenseLine
         | MarkKind::RasterTile
         | MarkKind::Hexgrid
-        | MarkKind::Frame => false,
+        | MarkKind::Frame
+        | MarkKind::AxisX
+        | MarkKind::AxisY
+        | MarkKind::AxisFx
+        | MarkKind::AxisFy
+        | MarkKind::GridX
+        | MarkKind::GridY
+        | MarkKind::GridFx
+        | MarkKind::GridFy => false,
         MarkKind::Hexbin | MarkKind::Raster | MarkKind::Geo => channel == "fill",
         _ => true,
     }
@@ -948,8 +958,8 @@ pub fn channel_output(mark: &Mark, channel: &str) -> Option<ChannelOutput> {
 }
 
 /// The options that hold a column when they hold a string, in the order the
-/// grouped rows are sorted by. `symbol` is left out while no renderer draws it:
-/// most hold a shape's name, which is no column to group by.
+/// grouped rows are sorted by. Constant shape words on `symbol` are excluded
+/// by [`names_a_column`].
 pub const FIELD_CHANNELS: &[&str] = &[
     "x",
     "x1",
@@ -962,6 +972,7 @@ pub const FIELD_CHANNELS: &[&str] = &[
     "z",
     "fill",
     "stroke",
+    "symbol",
     "r",
     "size",
     "text",
@@ -983,6 +994,7 @@ pub const FIELD_CHANNELS: &[&str] = &[
 pub fn names_a_column(key: &str, value: &str) -> bool {
     match key {
         "fill" | "stroke" => !is_colour_literal(value),
+        "symbol" => crate::layout::Symbol::from_wire(value.trim()).is_none(),
         "src" => !is_picture_address(value),
         // A size or an opacity written as text is still a number, and `2px` a width.
         _ if key.to_ascii_lowercase().ends_with("opacity")
@@ -1005,8 +1017,10 @@ pub fn names_a_column(key: &str, value: &str) -> bool {
 /// - Direct channels: a non-aggregating computed channel (other than a bin,
 ///   which is grouped as a bin span) is kept; a plain string is kept when
 ///   `key` is in [`FIELD_CHANNELS`] and [`names_a_column`] accepts it, leaving
-///   `symbol` and constant values out; `fx` and `fy` are kept when `facets`
+///   constant values (such as shape words on `symbol`) out; `fx` and `fy` are kept when `facets`
 ///   holds them (empty when `facet: null` or the enclosing plot cannot split).
+/// - `"symbol"`: left out on marks that bin positionally
+///   ([`MarkKind::bins_positionally`]), which do not draw `symbol`.
 /// - `"channels"`: kept when `mark` does not bin positionally
 ///   ([`MarkKind::bins_positionally`]), since a binned `rectX` or `rectY`
 ///   ignores extra channels so they do not split its bars.
@@ -1021,6 +1035,9 @@ pub fn grouped_by_option(mark: &Mark, key: &str, facets: &crate::layout::MarkFac
     };
     if key == "channels" {
         return !mark.kind.bins_positionally() && matches!(value, SpecValue::Object(_));
+    }
+    if key == "symbol" && mark.kind.bins_positionally() {
+        return false;
     }
     if matches!(key, "fx" | "fy") {
         let kept = match key {
@@ -1056,7 +1073,7 @@ pub fn splitting_channels(mark: &Mark) -> Vec<&str> {
         _ => false,
     };
     let mut keys: Vec<&str> = mark.options.keys().map(String::as_str).collect();
-    keys.retain(|key| !PLACING_CHANNELS.contains(key) && splits(key));
+    keys.retain(|key| *key != "symbol" && !PLACING_CHANNELS.contains(key) && splits(key));
     let place = |key: &str| FIELD_CHANNELS.iter().position(|k| *k == key);
     keys.sort_by_key(|key| (*key != "fill", place(key).unwrap_or(usize::MAX)));
     keys

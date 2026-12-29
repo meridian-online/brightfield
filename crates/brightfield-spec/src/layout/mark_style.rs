@@ -7,9 +7,13 @@
 
 use indexmap::IndexMap;
 
-use super::shape_words::{ArrowSweep, Curve, FrameEdge, Marker};
+use super::shape_words::{
+    ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
+    Marker, RowSelect, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
+};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
+use crate::vocab::MarkKind;
 
 /// An option that takes one number for the whole mark or a column of them.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +175,94 @@ pub struct MarkStyle {
     pub head_length: Option<f64>,
     /// `anchor:` on `frame`: one edge of the plot frame rather than all four.
     pub anchor: Option<FrameEdge>,
+    /// `offset:` on stacked marks (`area*`, `bar*`, `rect*`).
+    pub offset: Option<MarkStackOffset>,
+    /// `order:` on stacked marks (`area*`, `bar*`, `rect*`).
+    pub order: Option<StackOrder>,
+    /// `reverse:` on stacked marks (`area*`, `bar*`, `rect*`) and lines.
+    pub reverse: bool,
+    /// `interval:` on bars, rects, rules, oriented dots, and oriented text.
+    pub interval: Option<Interval>,
+    /// `sort:` on `area*` and `line*` marks.
+    pub sort: Option<SortSpec>,
+    /// `symbol:` on `dot`, `dotX`, and `dotY`.
+    pub symbol: Option<SymbolOrColumn>,
+    /// `rotate:` in clockwise degrees (constant or column) on dots and text.
+    pub rotate: Option<NumberOrColumn>,
+    /// `lineAnchor:` on `text`, `textX`, and `textY`.
+    pub line_anchor: Option<LineAnchor>,
+    /// `textAnchor:` on `text`, `textX`, and `textY`.
+    pub text_anchor: Option<TextAnchorWord>,
+    /// `lineHeight:` multiplier on `text`, `textX`, and `textY` (default 1.0).
+    pub line_height: Option<f64>,
+    /// `lineWidth:` maximum line width in ems on `text`, `textX`, and `textY`.
+    pub line_width: Option<f64>,
+    /// `textOverflow:` truncation mode on `text`, `textX`, and `textY`.
+    pub text_overflow: Option<TextOverflow>,
+    /// `monospace:` flag switching text labels to the bundled monospace face.
+    pub monospace: bool,
+    /// `fontWeight:` on `text`, `textX`, and `textY`.
+    pub font_weight: Option<FontWeight>,
+    /// `fontStyle:` on `text`, `textX`, and `textY`.
+    pub font_style: Option<FontStyle>,
+    /// `ci:` confidence level on `errorbarX`, `errorbarY`, `regressionX`, and `regressionY`.
+    pub ci: Option<f64>,
+    /// `precision:` pixel sample step on `regressionX` and `regressionY`.
+    pub precision: Option<f64>,
+    /// `select:` per-group row picker (`first`, `last`, `minX`, `maxX`, `minY`, `maxY`).
+    pub select: Option<RowSelect>,
+}
+
+/// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
+/// `minX`, `maxX`, `minY`, `maxY`).
+#[must_use]
+pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
+    matches!(
+        kind,
+        MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
+            | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
+            | MarkKind::RuleX
+            | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::BarX
+            | MarkKind::BarY
+            | MarkKind::Rect
+            | MarkKind::RectX
+            | MarkKind::RectY
+            | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
+            | MarkKind::Link
+            | MarkKind::Arrow
+            | MarkKind::ErrorbarX
+            | MarkKind::ErrorbarY
+    )
+}
+
+/// The active row-picking `select:` mode on `mark`, resolving a `$param`
+/// through `params` when supplied.
+#[must_use]
+pub fn mark_row_select(
+    mark: &Mark,
+    params: Option<&IndexMap<String, SpecValue>>,
+) -> Option<RowSelect> {
+    if !mark_kind_row_selects(mark.kind) {
+        return None;
+    }
+    let written = match mark.options.get("select")? {
+        ValueOrParamRef::Value(value) => value,
+        ValueOrParamRef::Param(param) => params?.get(&param.0)?,
+    };
+    match written {
+        SpecValue::String(s) => RowSelect::from_wire(s),
+        _ => None,
+    }
 }
 
 /// What `z:` says about which rows make one line or one area.
@@ -240,7 +332,8 @@ impl MarkStyle {
         Self {
             fill_opacity: either("fillOpacity"),
             stroke_opacity: either("strokeOpacity"),
-            stroke_width: either("strokeWidth"),
+            stroke_width: either("strokeWidth")
+                .filter(|read| !matches!(read, NumberOrColumn::Number(n) if *n < 0.0)),
             line_cap: word("strokeLinecap").and_then(|word| line_cap(&word)),
             line_join: word("strokeLinejoin").and_then(|word| line_join(&word)),
             miter_limit: plain("strokeMiterlimit").filter(|limit| *limit >= 1.0),
@@ -273,6 +366,30 @@ impl MarkStyle {
             head_angle: finite("headAngle"),
             head_length: finite("headLength"),
             anchor: word("anchor").and_then(|word| FrameEdge::from_wire(&word)),
+            offset: value("offset").and_then(read_stack_offset),
+            order: value("order").and_then(read_stack_order),
+            reverse: matches!(value("reverse"), Some(SpecValue::Bool(true))),
+            interval: value("interval").and_then(read_interval),
+            sort: value("sort").and_then(read_sort_spec),
+            symbol: computed("symbol")
+                .map(SymbolOrColumn::Column)
+                .or_else(|| value("symbol").and_then(SymbolOrColumn::read))
+                .filter(|read| !summary || read.column().is_none()),
+            rotate: either("rotate"),
+            line_anchor: word("lineAnchor").and_then(|w| LineAnchor::from_wire(&w)),
+            text_anchor: word("textAnchor").and_then(|w| TextAnchorWord::from_wire(&w)),
+            line_height: plain("lineHeight").filter(|h| *h > 0.0),
+            line_width: plain("lineWidth").filter(|w| *w > 0.0),
+            text_overflow: word("textOverflow").and_then(|w| TextOverflow::from_wire(&w)),
+            monospace: matches!(value("monospace"), Some(SpecValue::Bool(true))),
+            font_weight: value("fontWeight").and_then(read_font_weight),
+            font_style: word("fontStyle").and_then(|w| FontStyle::from_wire(&w)),
+            ci: plain("ci").filter(|c| (0.0..1.0).contains(c)),
+            precision: plain("precision").filter(|p| *p > 0.0),
+            select: value("select").and_then(|v| match v {
+                SpecValue::String(s) => RowSelect::from_wire(s),
+                _ => None,
+            }),
         }
     }
 
@@ -317,7 +434,9 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         _ => String::new(),
     };
     Some(match key {
-        "fillOpacity" | "strokeOpacity" | "strokeWidth" => NumberOrColumn::read(value).is_some(),
+        "fillOpacity" | "strokeOpacity" => NumberOrColumn::read(value).is_some(),
+        "strokeWidth" => NumberOrColumn::read(value)
+            .is_some_and(|read| !matches!(read, NumberOrColumn::Number(n) if n < 0.0)),
         "strokeLinecap" => line_cap(&word()).is_some(),
         "strokeLinejoin" => line_join(&word()).is_some(),
         "strokeMiterlimit" => number(value).is_some_and(|limit| limit >= 1.0),
@@ -335,8 +454,119 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         | "headAngle" | "headLength" => finite_number(value).is_some(),
         "bend" => read_bend(value).is_some(),
         "sweep" => read_sweep(value).is_some(),
+        "offset" => read_stack_offset(value).is_some(),
+        "order" => read_stack_order(value).is_some(),
+        "reverse" => matches!(value, SpecValue::Bool(_)),
+        "interval" => read_interval(value).is_some(),
+        "symbol" => SymbolOrColumn::read(value).is_some(),
+        "rotate" => NumberOrColumn::read(value).is_some(),
+        "lineAnchor" => LineAnchor::from_wire(&word()).is_some(),
+        "textAnchor" => TextAnchorWord::from_wire(&word()).is_some(),
+        "lineHeight" => number(value).is_some_and(|h| h > 0.0),
+        "lineWidth" => number(value).is_some_and(|w| w > 0.0),
+        "textOverflow" => TextOverflow::from_wire(&word()).is_some(),
+        "monospace" => matches!(value, SpecValue::Bool(_)),
+        "fontWeight" => read_font_weight(value).is_some(),
+        "fontStyle" => FontStyle::from_wire(&word()).is_some(),
+        "ci" => number(value).is_some_and(|c| (0.0..1.0).contains(&c)),
+        "precision" => number(value).is_some_and(|p| p > 0.0),
+        "select" => matches!(value, SpecValue::String(s) if RowSelect::from_wire(s).is_some()),
         _ => return None,
     })
+}
+
+/// Parse a mark-level `offset:` option (`null`, `"none"`, `"normalize"`,
+/// `"center"`, `"wiggle"`).
+#[must_use]
+pub fn read_stack_offset(value: &SpecValue) -> Option<MarkStackOffset> {
+    match value {
+        SpecValue::Null => Some(MarkStackOffset::None),
+        SpecValue::String(word) => MarkStackOffset::from_wire(word),
+        _ => None,
+    }
+}
+
+/// Parse a mark-level `order:` option (`null`, built-in keyword, or column name).
+#[must_use]
+pub fn read_stack_order(value: &SpecValue) -> Option<StackOrder> {
+    match value {
+        SpecValue::Null => Some(StackOrder::None),
+        SpecValue::String(word) => StackOrder::from_wire(word),
+        _ => None,
+    }
+}
+
+/// Parse a mark-level `interval:` option (positive finite number or time unit string).
+fn read_interval(value: &SpecValue) -> Option<Interval> {
+    match value {
+        SpecValue::Integer(n) if *n > 0 => Some(Interval::Number(*n as f64)),
+        SpecValue::Float(f) if f.is_finite() && *f > 0.0 => Some(Interval::Number(*f)),
+        SpecValue::String(text) => Interval::from_time_wire(text),
+        _ => None,
+    }
+}
+
+/// Parse a `fontWeight:` option from a keyword string or numeric weight.
+fn read_font_weight(value: &SpecValue) -> Option<FontWeight> {
+    match value {
+        SpecValue::Integer(n) => FontWeight::from_number(*n as f64),
+        SpecValue::Float(f) => FontWeight::from_number(*f),
+        SpecValue::String(text) => FontWeight::from_wire(text),
+        _ => None,
+    }
+}
+
+/// Parse a row-ordering `sort:` option on `area*` and `line*` marks.
+#[must_use]
+pub fn read_sort_spec(value: &SpecValue) -> Option<SortSpec> {
+    match value {
+        SpecValue::Null => Some(SortSpec::None),
+        SpecValue::String(text) => {
+            let trimmed = text.trim();
+            let (descending, rest) = trimmed
+                .strip_prefix('-')
+                .map_or((false, trimmed), |r| (true, r.trim()));
+            (!rest.is_empty()).then(|| SortSpec::Column {
+                name: rest.to_string(),
+                descending,
+            })
+        }
+        SpecValue::Object(map) => {
+            let mut channel: Option<String> = None;
+            let mut descending = false;
+            let mut reverse = false;
+            for (k, v) in map {
+                match k.as_str() {
+                    "channel" => {
+                        let SpecValue::String(raw) = v else {
+                            return None;
+                        };
+                        let trimmed = raw.trim();
+                        let (desc, rest) = trimmed
+                            .strip_prefix('-')
+                            .map_or((false, trimmed), |r| (true, r.trim()));
+                        if rest.is_empty() {
+                            return None;
+                        }
+                        descending = desc;
+                        channel = Some(rest.to_string());
+                    }
+                    "reverse" => {
+                        let SpecValue::Bool(b) = v else {
+                            return None;
+                        };
+                        reverse = *b;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(SortSpec::Channel {
+                channel: channel?,
+                descending: descending ^ reverse,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A finite numeric literal (`Integer` or `Float`), rejecting strings.
@@ -507,5 +737,82 @@ mod tests {
     #[test]
     fn a_mark_that_sets_nothing_has_the_default_style() {
         assert_eq!(style(""), MarkStyle::default());
+    }
+
+    #[test]
+    fn stack_order_offset_reverse_interval_and_sort_parse() {
+        let s = style(
+            "  offset: wiggle\n  order: inside-out\n  reverse: true\n  interval: 5\n  sort: { channel: '-x' }\n",
+        );
+        assert_eq!(s.offset, Some(MarkStackOffset::Wiggle));
+        assert_eq!(s.order, Some(StackOrder::InsideOut));
+        assert!(s.reverse);
+        assert_eq!(s.interval, Some(Interval::Number(5.0)));
+        assert_eq!(
+            s.sort,
+            Some(SortSpec::Channel {
+                channel: "x".into(),
+                descending: true
+            })
+        );
+
+        let col_sort =
+            style("  offset: null\n  order: version\n  interval: '3 months'\n  sort: '-y'\n");
+        assert_eq!(col_sort.offset, Some(MarkStackOffset::None));
+        assert_eq!(col_sort.order, Some(StackOrder::Column("version".into())));
+        assert_eq!(
+            col_sort.interval,
+            Some(Interval::Time {
+                unit: crate::layout::TimeIntervalUnit::Month,
+                count: 3
+            })
+        );
+        assert_eq!(
+            col_sort.sort,
+            Some(SortSpec::Column {
+                name: "y".into(),
+                descending: true
+            })
+        );
+
+        assert_eq!(style("  interval: 0\n").interval, None);
+        assert_eq!(style("  interval: -2\n").interval, None);
+        assert_eq!(style("  offset: bogus\n").offset, None);
+        assert_eq!(
+            style("  sort: { channel: '-x', reverse: true }\n").sort,
+            Some(SortSpec::Channel {
+                channel: "x".into(),
+                descending: false
+            })
+        );
+    }
+
+    #[test]
+    fn ci_precision_and_select_parse_and_reject_invalid_values() {
+        let s = style("  ci: 0.8\n  precision: 2.5\n  select: minX\n");
+        assert_eq!(s.ci, Some(0.8));
+        assert_eq!(s.precision, Some(2.5));
+        assert_eq!(s.select, Some(RowSelect::MinX));
+
+        let bad = style("  ci: 1.0\n  precision: 0\n  select: nearestX\n");
+        assert_eq!(bad.ci, None);
+        assert_eq!(bad.precision, None);
+        assert_eq!(bad.select, None);
+
+        assert_eq!(style("  ci: 0\n").ci, Some(0.0));
+        assert_eq!(style("  ci: -0.1\n").ci, None);
+    }
+
+    #[test]
+    fn negative_stroke_width_is_ignored_while_zero_is_kept() {
+        assert_eq!(style("  strokeWidth: -1\n").stroke_width, None);
+        assert_eq!(
+            style("  strokeWidth: 0\n").stroke_width,
+            Some(NumberOrColumn::Number(0.0))
+        );
+        assert_eq!(
+            style("  strokeWidth: 2.5\n").stroke_width,
+            Some(NumberOrColumn::Number(2.5))
+        );
     }
 }

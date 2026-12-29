@@ -135,8 +135,9 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 
 | Module | Holds |
 | --- | --- |
-| `area.rs` | `AreaAxis` and `AreaRenderer` (`areaY` and `areaX`). |
+| `area.rs` | `AreaAxis` and `AreaRenderer` (`area`, `areaY`, and `areaX`). |
 | `arrow_mark.rs` | `ArrowRenderer` (`arrow` curved or straight shafts with chevron heads). |
+| `axis_mark.rs` | `AxisMarkRenderer`, `ExplicitAxisKind`, `render_axis_mark_on_panel`, `render_axis_mark_title_only`, `render_facet_axis_mark`, `render_facet_grid_mark`, and `resolve_axis_anchor` (`axisX`, `axisY`, `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, and `gridFy`). |
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
 | `cell.rs` | `CellAxis` and `CellRenderer` (`cell`, `cellX`, and `cellY` categorical grids). |
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
@@ -144,6 +145,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
 | `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
+| `errorbar.rs` | `ErrorbarAxis`, `ErrorbarRenderer` (`errorbarX` and `errorbarY`), and `normal_quantile`. |
 | `frame.rs` | `FrameRenderer` (`frame` plot border or single-edge line, drawn outside the mark clip). |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
@@ -162,6 +164,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `rule.rs` | `RuleAxis` and `RuleRenderer` (`ruleX` and `ruleY`). |
 | `series.rs` | `split_into_series`, `series_column`, `curve_of`, `LineShape`, and `LinePainter`: which rows make one line or area, and a line whose look changes along it. |
 | `specialist.rs` | `SpecialistOptions`, where a row is placed (`places`) and its ink, shared by the marks above and below. |
+| `stack.rs` | Shared stack ordering, stack offsets, `StackBucketKey`, and interval snapping helpers for `area*`, `bar*`, `rect*`, and `rule*`. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
 | `tick.rs` | `TickAxis` and `TickRenderer` (`tickX` and `tickY` band or frame ticks). |
 | `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |

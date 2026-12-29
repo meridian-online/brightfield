@@ -346,10 +346,7 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
             "plot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, {options} }}\n"
         ))
     };
-    assert!(on("areaY", "y1: c, y2: d").is_superset(&BTreeSet::from([
-        "areaY:y1".to_string(),
-        "areaY:y2".to_string()
-    ])));
+    assert_eq!(on("areaY", "y1: c, y2: d"), BTreeSet::new());
     assert!(on("densityX", "fill: red").contains("densityX:y"));
     assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
     assert!(on("raster", "fill: red").contains("raster:fill"));
