@@ -1478,7 +1478,7 @@ fn is_string_type(duckdb_type: &str) -> bool {
     matches!(base, "VARCHAR" | "TEXT" | "STRING" | "CHAR" | "BPCHAR")
 }
 
-/// Filter predicate keeping only non-empty values of `col_sql` for semantic
+/// Filter predicate keeping non-empty values of `col_sql` for semantic
 /// sampling.
 fn sample_value_filter_expr(col_sql: &str, duckdb_type: &str) -> String {
     if is_string_type(duckdb_type) {

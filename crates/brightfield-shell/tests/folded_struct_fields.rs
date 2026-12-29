@@ -219,7 +219,7 @@ fn folded_struct_fields_flow_through_profiler_filter_shelf_save_and_engine() {
         }
     );
 
-    // Every edit saves cleanly through `write_chart_edit` without losing YAML shape.
+    // These edits save cleanly through `write_chart_edit` without losing YAML shape.
     let mut saved = base_yaml.clone();
     for edit in edits_x.iter().chain(edits_y.iter()) {
         saved = write_chart_edit(&saved, edit)
