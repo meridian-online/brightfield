@@ -2007,18 +2007,18 @@ fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
     }
 }
 
-/// **The ledger strip's names are Run log, Problems, Versions and Editor, in that
+/// **The ledger strip's names are Run log, Problems, Versions, Editor and Tests, in that
 /// order, and Steps is not among them.**
 ///
 /// Read off geometry rather than off a bag of strings: each name is
 /// looked up by the rect the strip recorded for it, at its index, so a rail
-/// that drew the right four words in the wrong order fails. The negative is
-/// the whole strip's galleys, so a fifth name saying *Steps* fails it wherever
+/// that drew the right five words in the wrong order fails. The negative is
+/// the whole strip's galleys, so an extra name saying *Steps* fails it wherever
 /// it drew.
 ///
 /// The strip's words are each pane's own `Subject` title, read through
-/// `pane_title_of`, so this is also the assertion that the four ids
-/// `LEDGER_PANES` declares resolve to the four panes intended — an id no
+/// `pane_title_of`, so this is also the assertion that the five ids
+/// `LEDGER_PANES` declares resolve to the five panes intended - an id no
 /// registry has would draw the id itself.
 #[test]
 fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
@@ -2030,7 +2030,7 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
     win.open_console();
 
-    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor", "Tests"]
         .iter()
         .enumerate()
     {
@@ -2047,9 +2047,9 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
         );
     }
     assert_eq!(
-        win.app.rail_name_rect(LEDGER_RAIL, 4),
+        win.app.rail_name_rect(LEDGER_RAIL, 5),
         None,
-        "the ledger strip drew a fifth name, so its panes are not the four \
+        "the ledger strip drew a sixth name, so its panes are not the five \
          the ledger declares"
     );
 

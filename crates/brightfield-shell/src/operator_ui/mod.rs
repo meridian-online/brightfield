@@ -11,6 +11,8 @@
 pub mod archive_create;
 pub mod archive_extract;
 pub mod convert_charset;
+pub mod datapackage_describe;
+pub mod describe_write;
 pub mod dlt;
 pub mod encrypt_column;
 pub mod evtx_read;
@@ -330,6 +332,8 @@ pub const OPERATORS: &[(&str, Slot)] = &[
     ("reconcile", reconcile::slot),
     ("splink", splink::slot),
     ("image_embed", image_embed::slot),
+    ("describe_write", describe_write::slot),
+    ("datapackage_describe", datapackage_describe::slot),
 ];
 
 thread_local! {
@@ -632,6 +636,8 @@ mod tests {
                 "reconcile",
                 "splink",
                 "image_embed",
+                "describe_write",
+                "datapackage_describe",
             ]
         );
         for (name, _) in OPERATORS {

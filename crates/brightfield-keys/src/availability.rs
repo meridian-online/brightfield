@@ -163,6 +163,8 @@ pub enum Condition {
     RowsFitASheet,
     /// The Protocol holds a bound report whose latest run succeeded and can export as PDF.
     ReportToExport,
+    /// The open Protocol holds a `tests.yaml` file in a trusted folder that can run `arc test`.
+    ProtocolTests,
     /// The grid's `where` field is not held read-only by an already-recorded
     /// condition alongside a pending `order by`.
     WhereEditable,
@@ -334,6 +336,9 @@ impl Need {
             }
             Need::Condition(Condition::ReportToExport) => {
                 "This Protocol has no report file."
+            }
+            Need::Condition(Condition::ProtocolTests) => {
+                "This Protocol has no tests.yaml file."
             }
             Need::Condition(Condition::WhereEditable) => {
                 "Save or clear the sort before changing this filter."
@@ -640,7 +645,8 @@ mod tests {
             Condition::CanvasSplits => Some(Condition::NodeRun),
             Condition::NodeRun => Some(Condition::RowsFitASheet),
             Condition::RowsFitASheet => Some(Condition::ReportToExport),
-            Condition::ReportToExport => Some(Condition::WhereEditable),
+            Condition::ReportToExport => Some(Condition::ProtocolTests),
+            Condition::ProtocolTests => Some(Condition::WhereEditable),
             Condition::WhereEditable => Some(Condition::EditableProtocol),
             Condition::EditableProtocol => Some(Condition::ExploratoryMove),
             Condition::ExploratoryMove => Some(Condition::TwoModelTables),
@@ -694,7 +700,7 @@ mod tests {
             "\u{2013}",
         ];
         let needs = every_need();
-        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 34, "a need is walked once");
+        assert_eq!(needs.len(), 3 + 5 + 13 + 1 + 35, "a need is walked once");
         for need in needs {
             let sentence = need.default_sentence();
             for banned in BANNED {

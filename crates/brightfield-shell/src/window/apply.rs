@@ -16,8 +16,9 @@ use super::{
     CYCLE_SPINE_WIDTH, EXPORT_CHART_PICTURE, EXPORT_REPORT_PDF, INSPECTOR_TOGGLE,
     KEEP_SELECTION_AS_FILTER, NAVIGATOR_TOGGLE, NEW_PROTOCOL, OPEN_CREDENTIALS,
     OPEN_DOWNLOADED_ASSETS, OPEN_PREFERENCES, OPEN_VERB, QUICK_OPEN, QUIT, RELOAD_DATA,
-    RENAME_PROTOCOL, RUN_PROTOCOL, SAVE_PROTOCOL, SAVE_ROWS_CSV, SAVE_ROWS_EXCEL, SAVE_SPEC,
-    SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE, UNTRUST_PROTOCOL,
+    RENAME_PROTOCOL, RUN_PROTOCOL, RUN_PROTOCOL_TESTS, SAVE_PROTOCOL, SAVE_ROWS_CSV,
+    SAVE_ROWS_EXCEL, SAVE_SPEC, SHARE_PROTOCOL, SHOW_STORED_VALUES, TOGGLE_CONSOLE,
+    UNTRUST_PROTOCOL,
 };
 
 /// The banner's title when a step later steps read is asked to be removed.
@@ -329,6 +330,9 @@ impl MeridianApp {
                 // which either document's model can do to itself.
                 Request::Verb(verb) if verb.as_str() == RUN_PROTOCOL => {
                     taken = self.run_protocol(ctx);
+                }
+                Request::Verb(verb) if verb.as_str() == RUN_PROTOCOL_TESTS => {
+                    taken = self.run_protocol_tests(None, ctx);
                 }
                 // The ribbon's verbs are the window's: the ribbon is chrome, which
                 // neither document's model draws.
@@ -1038,6 +1042,29 @@ impl MeridianApp {
                     self.charts
                         .doc
                         .push_exploratory_move(crate::app::ExploratoryMove::ChartTweak { summary });
+                    ctx.request_repaint();
+                    false
+                }
+            }
+            crate::app::ExploratoryMove::ChartWithStep {
+                step_name,
+                summary,
+                parent_table,
+            } => {
+                if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
+                    self.rebind_shelf();
+                    self.toasts
+                        .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
+                    ctx.request_repaint();
+                    true
+                } else {
+                    self.charts.doc.push_exploratory_move(
+                        crate::app::ExploratoryMove::ChartWithStep {
+                            step_name,
+                            summary,
+                            parent_table,
+                        },
+                    );
                     ctx.request_repaint();
                     false
                 }

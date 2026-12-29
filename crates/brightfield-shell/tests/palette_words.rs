@@ -999,6 +999,8 @@ fn registered_operator_slot_interleaves_seamlessly_under_its_stage() {
             "reconcile",
             "splink",
             "image_embed",
+            "describe_write",
+            "datapackage_describe",
         ]
     );
     assert!(operator_ui::by_op_name("parquet_export").is_some());

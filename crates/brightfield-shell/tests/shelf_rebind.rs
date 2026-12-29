@@ -257,10 +257,16 @@ impl Window {
     }
 
     /// Whether `channel`'s cell drew `column` as its column: whole, or cut to
-    /// the cell's room and ended in an ellipsis, as the band draws a name
-    /// longer than the room it has.
+    /// the cell's room and ended in an ellipsis alongside the cell's shared
+    /// column mark, as the band draws a name longer than the room it has.
     fn cell_names(&self, channel: ShelfChannel, column: &str) -> bool {
-        let cell = self.app.shelf_drawn().expect("the band drew").cells[channel.index()];
+        let drawn = self.app.shelf_drawn().expect("the band drew");
+        let cell = drawn.cells[channel.index()];
+        let mark_matches = drawn
+            .column_marks
+            .get(channel.index())
+            .and_then(|m| m.as_ref())
+            .is_some_and(|m| m.column == column);
         self.texts
             .iter()
             .filter(|t| cell.contains_rect(t.visible) && t.visible.is_positive())
@@ -268,7 +274,12 @@ impl Window {
                 t.text == column
                     || (t.elided && {
                         let kept = t.text.trim_end_matches('\u{2026}');
-                        kept.len() > column.len() / 2 && column.starts_with(kept)
+                        let long_enough = if mark_matches {
+                            kept.len() >= 3
+                        } else {
+                            kept.len() > column.len() / 2
+                        };
+                        long_enough && column.starts_with(kept)
                     })
             })
     }
@@ -386,7 +397,7 @@ fn moving_xs_cursor_draws_the_column_on_x_and_esc_draws_the_hero_as_it_was() {
     );
     let cell = win.cell_text(ShelfChannel::X);
     assert!(
-        cell.iter().any(|t| t == INCOME) && cell.iter().any(|t| t == "preview"),
+        win.cell_names(ShelfChannel::X, INCOME) && cell.iter().any(|t| t == "preview"),
         "the x cell drew {cell:?}, not median_income as a preview"
     );
 
@@ -446,7 +457,7 @@ fn enter_on_median_income_keeps_a_dot_plot_of_it_against_latitude() {
     assert_income_against_latitude(&win, "after Enter");
     let cell = win.cell_text(ShelfChannel::X);
     assert!(
-        cell.iter().any(|t| t == INCOME) && !cell.iter().any(|t| t == "preview"),
+        win.cell_names(ShelfChannel::X, INCOME) && !cell.iter().any(|t| t == "preview"),
         "the x cell drew {cell:?}, not median_income as kept"
     );
     let header = win.hero_header_text();

@@ -25,7 +25,7 @@ use indexmap::IndexMap;
 
 use crate::analysis::ComponentPath;
 use crate::ast::{
-    Component, ConcatNode, LegendNode, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef,
+    Component, ConcatNode, LegendNode, Mark, MarkData, PlotNode, Spec, SpecValue, ValueOrParamRef,
 };
 use crate::layout::{
     below_legends, collect_legend_nodes, collect_plot_nodes, resolve_axis_titles, AxisTitle, Rect,
@@ -55,9 +55,11 @@ const INHERITED_CHANNELS: &[&str] = &["x", "y", "x1", "x2", "y1", "y2"];
 /// legend into the plot's list of items and take it out, and
 /// [`ChartEdit::PlaceColourLegend`] moves it between the plot's items, a
 /// `vconcat` under the plot, and out of the file.
-/// [`ChartEdit::TurnSelections`] targets the plot's interactors. [`ChartEdit::AddMark`]
-/// and [`ChartEdit::RemoveMark`] are count-CHANGING; [`ChartEdit::ChangeMarkType`],
-/// [`ChartEdit::SetChannel`], [`ChartEdit::SetPlotAttribute`],
+/// [`ChartEdit::TurnSelections`] targets the plot's interactors, and
+/// [`ChartEdit::SetMarkSource`] rewrites a mark's `data.from` table name.
+/// [`ChartEdit::AddMark`] and [`ChartEdit::RemoveMark`] are count-CHANGING;
+/// [`ChartEdit::ChangeMarkType`], [`ChartEdit::SetChannel`],
+/// [`ChartEdit::SetMarkSource`], [`ChartEdit::SetPlotAttribute`],
 /// [`ChartEdit::RemovePlotAttribute`], [`ChartEdit::SetMarkOption`],
 /// [`ChartEdit::RemoveMarkOption`], [`ChartEdit::AddColourLegend`],
 /// [`ChartEdit::RemoveColourLegend`], [`ChartEdit::PlaceColourLegend`] and
@@ -262,6 +264,17 @@ pub enum ChartEdit {
         /// Where the plot's colour legend goes.
         at: LegendPlacement,
     },
+    /// Point the mark at `mark_ordinal` at another table (`data: { from: <source> }`),
+    /// preserving any `filterBy` and extra data options it already carries.
+    /// Count-stable.
+    SetMarkSource {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+        /// Ordinal of the target mark among the plot's marks.
+        mark_ordinal: usize,
+        /// The table name the mark reads from.
+        source: String,
+    },
     /// Give each interactor of the focused plot that reads one axis the same
     /// kind on the other: `select: toggleX` becomes `toggleY`, and `intervalY`
     /// becomes `intervalX`. One that names its channels, as a `toggle` or a
@@ -321,6 +334,7 @@ impl ChartEdit {
             ChartEdit::ChangeMarkType { plot, .. }
             | ChartEdit::AddMark { plot, .. }
             | ChartEdit::SetChannel { plot, .. }
+            | ChartEdit::SetMarkSource { plot, .. }
             | ChartEdit::RemoveMark { plot, .. }
             | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
@@ -340,6 +354,7 @@ impl ChartEdit {
             ChartEdit::ChangeMarkType { plot, .. }
             | ChartEdit::AddMark { plot, .. }
             | ChartEdit::SetChannel { plot, .. }
+            | ChartEdit::SetMarkSource { plot, .. }
             | ChartEdit::RemoveMark { plot, .. }
             | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
@@ -362,6 +377,7 @@ impl ChartEdit {
             ChartEdit::ChangeMarkType { .. } => "change-mark-type",
             ChartEdit::AddMark { .. } => "add-mark",
             ChartEdit::SetChannel { .. } => "set-channel",
+            ChartEdit::SetMarkSource { .. } => "set-mark-source",
             ChartEdit::RemoveMark { .. } => "remove-mark",
             ChartEdit::InsertMark { .. } => "insert-mark",
             ChartEdit::SetPlotAttribute { .. } => "set-plot-attribute",
@@ -395,6 +411,7 @@ impl ChartEdit {
         match self {
             ChartEdit::ChangeMarkType { mark_ordinal, .. }
             | ChartEdit::SetChannel { mark_ordinal, .. }
+            | ChartEdit::SetMarkSource { mark_ordinal, .. }
             | ChartEdit::RemoveMark { mark_ordinal, .. }
             | ChartEdit::SetMarkOption { mark_ordinal, .. }
             | ChartEdit::RemoveMarkOption { mark_ordinal, .. }
@@ -425,6 +442,7 @@ impl ChartEdit {
             } => {
                 format!("{kind}: {channel} -> {column}")
             }
+            ChartEdit::SetMarkSource { source, .. } => format!("{kind}: -> {source}"),
             ChartEdit::RemoveMark { .. }
             | ChartEdit::AddColourLegend { .. }
             | ChartEdit::RemoveColourLegend { .. }
@@ -647,6 +665,28 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
                 }
             }
         }
+        ChartEdit::SetMarkSource {
+            mark_ordinal,
+            source,
+            ..
+        } => {
+            if let Some(item) = nth_mark_item_index(p, *mark_ordinal) {
+                if let Component::Mark(m) = &mut p.items[item] {
+                    match &mut m.data {
+                        Some(MarkData::From { source: held, .. }) => {
+                            *held = source.clone();
+                        }
+                        _ => {
+                            m.data = Some(MarkData::From {
+                                source: source.clone(),
+                                filter_by: None,
+                                extras: IndexMap::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         ChartEdit::RemoveMark { mark_ordinal, .. } => {
             if let Some(item) = nth_mark_item_index(p, *mark_ordinal) {
                 p.items.remove(item);
@@ -775,6 +815,7 @@ fn check_target<'a>(spec: &'a Spec, edit: &ChartEdit) -> Result<&'a PlotNode, Re
     match edit {
         ChartEdit::ChangeMarkType { mark_ordinal, .. }
         | ChartEdit::SetChannel { mark_ordinal, .. }
+        | ChartEdit::SetMarkSource { mark_ordinal, .. }
         | ChartEdit::SetMarkOption { mark_ordinal, .. }
         | ChartEdit::RemoveMarkOption { mark_ordinal, .. }
         | ChartEdit::RemoveMark { mark_ordinal, .. }

@@ -318,7 +318,7 @@ pub(super) fn retyped(mark: &Mark, kind: MarkKind) -> Mark {
 
 /// The edits that take out of the plot's mark `mark_ordinal` what does not go
 /// with it when it becomes a `kind`.
-pub(super) fn leave_behind(
+pub(crate) fn leave_behind(
     plot: &ComponentPath,
     mark_ordinal: usize,
     mark: &Mark,

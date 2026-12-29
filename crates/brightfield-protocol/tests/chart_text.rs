@@ -81,6 +81,65 @@ fn remove(plot: &str, key: &str) -> ChartEdit {
     }
 }
 
+/// Pointing a mark at another table rewrites `data.from` in place for both
+/// flow and block mappings, keeping `filterBy` and surrounding comments.
+#[test]
+fn setting_a_marks_source_rewrites_from_in_place() {
+    let flow = "\
+params:
+  sel: { select: crossfilter }
+data:
+  sales: SELECT 1 AS day, 2 AS revenue
+  sales_unpivoted: SELECT 1 AS day, 'a' AS series, 2 AS value
+plot:
+  - mark: lineY
+    data: { from: sales, filterBy: $sel } # keep this comment
+    x: day
+    y: revenue
+width: 300
+";
+    let edit = ChartEdit::SetMarkSource {
+        plot: ComponentPath("root".to_string()),
+        mark_ordinal: 0,
+        source: "sales_unpivoted".to_string(),
+    };
+    let rewritten = write_all(flow, std::slice::from_ref(&edit));
+    assert_eq!(
+        changed_lines(flow, &rewritten),
+        [(
+            Some("    data: { from: sales, filterBy: $sel } # keep this comment".to_string()),
+            Some(
+                "    data: { from: sales_unpivoted, filterBy: $sel } # keep this comment"
+                    .to_string()
+            ),
+        )]
+    );
+
+    let block = "\
+params:
+  sel: { select: crossfilter }
+data:
+  sales: SELECT 1 AS day, 2 AS revenue
+  sales_unpivoted: SELECT 1 AS day, 'a' AS series, 2 AS value
+plot:
+  - mark: lineY
+    data:
+      from: sales # original source
+      filterBy: $sel
+    x: day
+    y: revenue
+width: 300
+";
+    let rewritten_block = write_all(block, &[edit]);
+    assert_eq!(
+        changed_lines(block, &rewritten_block),
+        [(
+            Some("      from: sales # original source".to_string()),
+            Some("      from: sales_unpivoted # original source".to_string()),
+        )]
+    );
+}
+
 /// Each selection on one axis goes to the other in its own line, whatever
 /// quotes and comment it has, and turning them again gives the text back.
 #[test]

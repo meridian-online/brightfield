@@ -159,6 +159,20 @@ fn rendered_text(output: &egui::FullOutput) -> String {
     parts.join("\n")
 }
 
+fn scroll_preferences_to_bottom(h: &mut Harness) -> egui::FullOutput {
+    let center = egui::pos2(640.0, 410.0);
+    let _ = h.frame(vec![egui::Event::PointerMoved(center)]);
+    for _ in 0..16 {
+        let _ = h.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -64.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }]);
+    }
+    h.frame(Vec::new())
+}
+
 #[test]
 fn managed_preference_hides_card_and_keeps_preferences_controls_disabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -168,7 +182,8 @@ fn managed_preference_hides_card_and_keeps_preferences_controls_disabled() {
 
     h.app.open_preferences();
     let _ = h.frame(Vec::new());
-    let out = h.frame(Vec::new());
+    let _ = h.frame(Vec::new());
+    let out = scroll_preferences_to_bottom(&mut h);
     let texts = rendered_text(&out);
     assert!(
         texts.contains("Managed by your organisation"),
@@ -183,7 +198,8 @@ fn preferences_sheet_renders_usage_section_and_reflects_state() {
     let mut h = Harness::new(Mode::Light, make_telemetry(dir.path(), false));
     h.app.open_preferences();
     let _ = h.frame(Vec::new());
-    let out = h.frame(Vec::new());
+    let _ = h.frame(Vec::new());
+    let out = scroll_preferences_to_bottom(&mut h);
     let texts = rendered_text(&out);
     assert!(texts.contains("Usage"), "got:\n{texts}");
     assert!(texts.contains("Not sending usage."), "got:\n{texts}");

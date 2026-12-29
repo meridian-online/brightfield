@@ -781,6 +781,16 @@ impl Default for Versions {
 }
 
 impl Versions {
+    /// The Protocol directory of the active versions source, when set and
+    /// non-empty.
+    #[must_use]
+    pub fn source_dir(&self) -> Option<&std::path::Path> {
+        self.source
+            .as_ref()
+            .map(|s| s.dir.as_path())
+            .filter(|d| !d.as_os_str().is_empty())
+    }
+
     /// Give the panel a clock and a home folder of its own, in place of the
     /// machine's: what a suite does so a baseline does not move with the day
     /// or with whose machine it ran on.

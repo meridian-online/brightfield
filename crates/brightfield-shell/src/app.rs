@@ -256,6 +256,41 @@ pub struct PartRequest {
     pub keys: bool,
 }
 
+/// One recorded waiting step's preview Parquet snapshot and column profiles.
+pub(crate) struct RecordedWaitingParquet {
+    pub(crate) step_name: String,
+    pub(crate) parquet: std::path::PathBuf,
+    pub(crate) profiles: Vec<brightfield_engine::ColumnProfile>,
+}
+
+/// Waiting steps handed off to the window after Save records them into the
+/// Protocol manifest.
+pub(crate) struct RecordedWaitingSteps {
+    pub(crate) temp_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+    pub(crate) parquets: Vec<RecordedWaitingParquet>,
+}
+
+/// A Protocol step added by a Change-section outcome, held in memory with its
+/// preview Parquet file in a temp directory outside the Protocol folder until
+/// Save records it through arc or Step back takes it away.
+#[derive(Clone, Debug)]
+pub struct WaitingChartStep {
+    /// The step's name (and the table it produces).
+    pub name: String,
+    /// What arc is asked to record at Save (`arc operation record`).
+    pub request: crate::operation::StepRequest,
+    /// arc's SQL model for the step, kept for Versions and preview execution.
+    pub model: String,
+    /// Short summary shown on the spine's dashed pending row and Step back.
+    pub summary: String,
+    /// The Protocol table the step reads (`--on`).
+    pub parent_table: String,
+    /// Preview Parquet file in a temporary directory outside the Protocol folder.
+    pub preview_parquet: std::path::PathBuf,
+    /// Profiled columns of the previewed output table.
+    pub profiles: Vec<brightfield_engine::ColumnProfile>,
+}
+
 /// One uncommitted exploratory move held in memory that `Step back` peels off
 /// in reverse order without touching the saved Protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +335,17 @@ pub enum ExploratoryMove {
         /// Short summary naming the picked draft.
         summary: String,
     },
+    /// An uncommitted chart outcome that adds a waiting Protocol step together
+    /// with the chart edits that read it: one Step back removes both, and
+    /// nothing is written to the Protocol folder before Save.
+    ChartWithStep {
+        /// The waiting step's name (and the table it produces).
+        step_name: String,
+        /// Short summary shown on the spine's dashed pending row and Step back.
+        summary: String,
+        /// The Protocol table the waiting step reads.
+        parent_table: String,
+    },
 }
 
 impl ExploratoryMove {
@@ -312,7 +358,8 @@ impl ExploratoryMove {
             | Self::KeptStep { summary, .. }
             | Self::ChartTweak { summary }
             | Self::PlotEdit { summary }
-            | Self::DraftPicked { summary } => summary,
+            | Self::DraftPicked { summary }
+            | Self::ChartWithStep { summary, .. } => summary,
         }
     }
 }
@@ -349,6 +396,11 @@ pub(crate) struct ChartStash {
     /// The edits the stashed chart draws and its file does not hold, with
     /// their undo, so the chart put back reads Edited as it draws.
     pending_edits: Vec<ChartEdit>,
+    waiting_steps: Vec<WaitingChartStep>,
+    recorded_step_parents: Vec<(String, String)>,
+    waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+    kept_step_dirs: Vec<std::sync::Arc<tempfile::TempDir>>,
+    kept_step_rows: Vec<(String, std::path::PathBuf)>,
     stepped_back: Option<SteppedBack>,
     shelf_undo: ShelfUndo,
     plot_edit_undo: Vec<PlotEditSnapshot>,
@@ -363,6 +415,11 @@ pub(crate) struct ChartStash {
 }
 
 impl ChartStash {
+    /// Names of waiting Protocol steps held on the stashed chart behind a draft.
+    pub(crate) fn waiting_step_names(&self) -> impl Iterator<Item = &str> {
+        self.waiting_steps.iter().map(|s| s.name.as_str())
+    }
+
     /// Signal any dense-region worker on the stashed dashboard to stop,
     /// without waiting for its threads.
     pub(crate) fn stop_regions(&mut self) {
@@ -801,6 +858,14 @@ pub struct ChartDoc {
     /// `None` for the shipped starts and the in-memory composes of the test
     /// and capture tiers, whose dashboards have no file behind them.
     pub spec_path: Option<std::path::PathBuf>,
+    /// Optional explicit file override opened in the console's Editor tab
+    /// (such as `<dir>/tests.yaml`), taking precedence over `spec_path` and
+    /// read-only `step_sql` until cleared or the document changes.
+    editor_file_override: Option<std::path::PathBuf>,
+    /// The file path currently open in the console's Editor pane (clean or dirty),
+    /// kept across `ChartDoc::open` so document swaps can release a clean
+    /// `tests.yaml` belonging to a previous Protocol even before the Editor tab draws.
+    editor_open_path: Option<std::path::PathBuf>,
     /// The tables an arc Protocol's panel reads from the Protocol's database,
     /// when this document is such a panel opened against a snapshot of them:
     /// the `data:` entries [`with_protocol_tables`](crate::protocol_panels::with_protocol_tables)
@@ -893,6 +958,27 @@ pub struct ChartDoc {
     /// has previewed and not kept is not here: its edits are [`Self::shelf_preview`]'s
     /// until it is kept, and gone when it is backed out of.
     pending_edits: Vec<ChartEdit>,
+    /// Waiting Protocol steps added by chart outcomes on this chart, held in
+    /// chronological order until Save records them or Step back removes them.
+    waiting_steps: Vec<WaitingChartStep>,
+    /// `(step_name, parent_table)` pairs moved out of [`Self::waiting_steps`]
+    /// when Run records them before the chart itself is saved, so an unsaved
+    /// draft reading the recorded step still counts as reading its table.
+    recorded_step_parents: Vec<(String, String)>,
+    /// Temporary folder outside the Protocol folder holding preview Parquet
+    /// files for [`Self::waiting_steps`] and in-flight step previews.
+    waiting_steps_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+    /// Reference-counted temp folder handles kept alive while this chart's
+    /// live session, `drawn_over.rows`, or `kept_step_rows` reads preview
+    /// Parquets from them.
+    pub(crate) kept_step_dirs: Vec<std::sync::Arc<tempfile::TempDir>>,
+    /// `(step_name, parquet_path)` bindings kept on this chart document so
+    /// Versions on a data file's own dashboard (where `drawn_over` is `None`)
+    /// can draw saved versions referencing newly added steps before Run.
+    pub(crate) kept_step_rows: Vec<(String, std::path::PathBuf)>,
+    /// Whether the open Protocol is restricted or untrusted, so Versions
+    /// snapshots run-database tables with DuckDB confinement enabled.
+    pub(crate) protocol_confined: bool,
     /// The ledger's Versions panel: what the store keeps of this chart file and
     /// what is not yet saved to it. See [`crate::versions`].
     versions: crate::versions::Versions,
@@ -1096,6 +1182,8 @@ impl ChartDoc {
             #[cfg(feature = "bench-hooks")]
             bench_focused_tile: None,
             spec_path: None,
+            editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
@@ -1113,6 +1201,12 @@ impl ChartDoc {
             interaction_fault: None,
             shelf_refusal: None,
             pending_edits: Vec::new(),
+            waiting_steps: Vec::new(),
+            recorded_step_parents: Vec::new(),
+            waiting_steps_dir: None,
+            kept_step_dirs: Vec::new(),
+            kept_step_rows: Vec::new(),
+            protocol_confined: false,
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1221,6 +1315,8 @@ impl ChartDoc {
             #[cfg(feature = "bench-hooks")]
             bench_focused_tile: None,
             spec_path: None,
+            editor_file_override: None,
+            editor_open_path: None,
             protocol_tables: Vec::new(),
             layer_profiles: std::collections::BTreeMap::new(),
             drawn_over: None,
@@ -1238,6 +1334,12 @@ impl ChartDoc {
             interaction_fault: None,
             shelf_refusal: None,
             pending_edits: Vec::new(),
+            waiting_steps: Vec::new(),
+            recorded_step_parents: Vec::new(),
+            waiting_steps_dir: None,
+            kept_step_dirs: Vec::new(),
+            kept_step_rows: Vec::new(),
+            protocol_confined: false,
             versions: crate::versions::Versions::default(),
             version_shown: None,
             stepped_back: None,
@@ -1307,12 +1409,20 @@ impl ChartDoc {
         // …and an edit made to the replaced document is not this one's, nor
         // a column previewed on it.
         self.pending_edits.clear();
+        self.waiting_steps.clear();
+        self.recorded_step_parents.clear();
+        self.waiting_steps_dir = None;
+        self.kept_step_dirs.clear();
+        self.kept_step_rows.clear();
+        self.protocol_confined = false;
         self.versions.list_protocol(false);
         self.versions.invalidate();
         self.versions.clear_cursor();
         self.version_shown = None;
         self.stepped_back = None;
-        self.shelf_preview = None;
+        if let Some(preview) = self.shelf_preview.take() {
+            self.discard_preview_parquet(preview.waiting_step.as_ref());
+        }
         self.forget_shelf_load();
         self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
@@ -1323,6 +1433,9 @@ impl ChartDoc {
         self.nav_plot = 0;
         self.authored = None;
         self.spec_path = None;
+        if self.editor_buffer.is_none() {
+            self.editor_file_override = None;
+        }
         self.protocol_tables.clear();
         self.layer_profiles.clear();
         self.drawn_over = None;
@@ -1492,6 +1605,11 @@ impl ChartDoc {
             interval_drags: std::mem::take(&mut self.interval_drags),
             explorer_filter: std::mem::take(&mut self.explorer_filter),
             pending_edits: std::mem::take(&mut self.pending_edits),
+            waiting_steps: std::mem::take(&mut self.waiting_steps),
+            recorded_step_parents: std::mem::take(&mut self.recorded_step_parents),
+            waiting_steps_dir: self.waiting_steps_dir.take(),
+            kept_step_dirs: std::mem::take(&mut self.kept_step_dirs),
+            kept_step_rows: std::mem::take(&mut self.kept_step_rows),
             stepped_back: self.stepped_back.take(),
             shelf_undo: std::mem::take(&mut self.shelf_undo),
             plot_edit_undo: std::mem::take(&mut self.plot_edit_undo),
@@ -1503,7 +1621,9 @@ impl ChartDoc {
                 .filter(|mv| {
                     matches!(
                         mv,
-                        ExploratoryMove::ChartTweak { .. } | ExploratoryMove::PlotEdit { .. }
+                        ExploratoryMove::ChartTweak { .. }
+                            | ExploratoryMove::PlotEdit { .. }
+                            | ExploratoryMove::ChartWithStep { .. }
                     )
                 })
                 .cloned()
@@ -1541,6 +1661,11 @@ impl ChartDoc {
         self.interval_drags = stash.interval_drags;
         self.explorer_filter = stash.explorer_filter;
         self.pending_edits = stash.pending_edits;
+        self.waiting_steps = stash.waiting_steps;
+        self.recorded_step_parents = stash.recorded_step_parents;
+        self.waiting_steps_dir = stash.waiting_steps_dir;
+        self.kept_step_dirs = stash.kept_step_dirs;
+        self.kept_step_rows = stash.kept_step_rows;
         self.stepped_back = stash.stepped_back;
         self.shelf_undo = stash.shelf_undo;
         self.plot_edit_undo = stash.plot_edit_undo;
@@ -1565,6 +1690,7 @@ impl ChartDoc {
         // A column kept while its page loads is the draft's edit, so it lands
         // before the draft's edits are put aside.
         self.settle_shelf_keep();
+        let draft_preview = self.shelf_preview.take();
         let text_saved = self.text_saved_behind_draft();
         self.swap_saved_parts(stash);
         if text_saved {
@@ -1576,6 +1702,7 @@ impl ChartDoc {
             text_saved: text_saved && self.generated_text_saved,
         });
         self.swap_saved_parts(stash);
+        self.shelf_preview = draft_preview;
         // A Save to a new file watched it; the document in view is the draft's.
         self.wire_watch();
         out
@@ -1584,6 +1711,8 @@ impl ChartDoc {
     /// Exchange the parts of a chart a Save reads and writes with `stash`'s.
     fn swap_saved_parts(&mut self, stash: &mut ChartStash) {
         use std::mem::swap;
+        swap(&mut self.live, &mut stash.live);
+        swap(&mut self.composed, &mut stash.composed);
         swap(&mut self.spec_path, &mut stash.spec_path);
         swap(&mut self.unread_chart, &mut stash.unread_chart);
         swap(
@@ -1592,6 +1721,14 @@ impl ChartDoc {
         );
         swap(&mut self.protocol_tables, &mut stash.protocol_tables);
         swap(&mut self.pending_edits, &mut stash.pending_edits);
+        swap(&mut self.waiting_steps, &mut stash.waiting_steps);
+        swap(
+            &mut self.recorded_step_parents,
+            &mut stash.recorded_step_parents,
+        );
+        swap(&mut self.waiting_steps_dir, &mut stash.waiting_steps_dir);
+        swap(&mut self.kept_step_dirs, &mut stash.kept_step_dirs);
+        swap(&mut self.kept_step_rows, &mut stash.kept_step_rows);
         swap(&mut self.stepped_back, &mut stash.stepped_back);
         swap(&mut self.shelf_undo, &mut stash.shelf_undo);
         swap(&mut self.plot_edit_undo, &mut stash.plot_edit_undo);
@@ -1774,9 +1911,226 @@ impl ChartDoc {
     #[must_use]
     pub fn has_unsaved_edit(&self) -> bool {
         !self.pending_edits.is_empty()
+            || !self.active_waiting_steps().is_empty()
             || self.stepped_back.is_some()
             || self.generated_text_saved
             || self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
+    }
+
+    /// All waiting steps currently held by this chart (including any that a
+    /// later chart edit stopped reading, until Save or Step back settles them).
+    #[must_use]
+    pub fn waiting_steps(&self) -> &[WaitingChartStep] {
+        &self.waiting_steps
+    }
+
+    /// The waiting steps currently read by the kept chart (directly by one of
+    /// its marks, or transitively through another active waiting step), in
+    /// chronological order so Save records dependencies before dependents.
+    /// A waiting step that no mark reads is omitted.
+    #[must_use]
+    pub fn active_waiting_steps(&self) -> Vec<&WaitingChartStep> {
+        if self.waiting_steps.is_empty() {
+            return Vec::new();
+        }
+        let Some((live, _)) = self.shelf_kept_page() else {
+            return Vec::new();
+        };
+        let mut needed: std::collections::BTreeSet<String> =
+            brightfield_sql::emit::collect_marks(live.spec())
+                .into_iter()
+                .filter_map(|m| match &m.data {
+                    Some(brightfield_spec::ast::MarkData::From { source, .. }) => {
+                        Some(source.to_lowercase())
+                    }
+                    _ => None,
+                })
+                .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for step in &self.waiting_steps {
+                if needed.contains(&step.name.to_lowercase())
+                    && needed.insert(step.parent_table.to_lowercase())
+                {
+                    changed = true;
+                }
+            }
+        }
+        self.waiting_steps
+            .iter()
+            .filter(|step| needed.contains(&step.name.to_lowercase()))
+            .collect()
+    }
+
+    /// Whether this document holds unrecorded Protocol work: grid views, kept
+    /// steps, step removals (`pending_in_order`), or active waiting chart steps.
+    #[must_use]
+    pub fn has_pending_protocol_work(&self) -> bool {
+        !self.pending_in_order().is_empty() || !self.active_waiting_steps().is_empty()
+    }
+
+    /// Whether the waiting step `name` is currently read by the kept chart.
+    #[must_use]
+    pub fn is_waiting_step_used(&self, name: &str) -> bool {
+        self.active_waiting_steps()
+            .iter()
+            .any(|step| step.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The root Protocol table that `table_name` descends from through waiting
+    /// or freshly recorded chart steps, or `table_name` itself otherwise.
+    #[must_use]
+    pub fn waiting_step_root_table(&self, table_name: &str) -> String {
+        let mut cur = table_name.to_string();
+        let max_hops = self.waiting_steps.len() + self.recorded_step_parents.len();
+        for _ in 0..=max_hops {
+            if let Some(step) = self
+                .waiting_steps
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(&cur))
+            {
+                cur = step.parent_table.clone();
+                continue;
+            }
+            if let Some((_, parent)) = self
+                .recorded_step_parents
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&cur))
+            {
+                cur = parent.clone();
+                continue;
+            }
+            break;
+        }
+        cur
+    }
+
+    /// Whether `source` is a waiting or freshly recorded chart step whose
+    /// ancestor chain leads back to `table_label`.
+    #[must_use]
+    pub fn waiting_step_reads_table(&self, source: &str, table_label: &str) -> bool {
+        let known = self
+            .waiting_steps
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(source))
+            || self
+                .recorded_step_parents
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(source));
+        known
+            && self
+                .waiting_step_root_table(source)
+                .eq_ignore_ascii_case(table_label)
+    }
+
+    /// Delete the temporary Parquet file written for an unkept preview step
+    /// unless a waiting step or `drawn_over` layer still refers to it.
+    pub(super) fn discard_preview_parquet(&self, step: Option<&WaitingChartStep>) {
+        let Some(step) = step else {
+            return;
+        };
+        let path = &step.preview_parquet;
+        let referenced = self
+            .waiting_steps
+            .iter()
+            .any(|s| s.preview_parquet == *path)
+            || self.kept_step_rows.iter().any(|(_, p)| p == path)
+            || self
+                .drawn_over
+                .as_ref()
+                .is_some_and(|d| d.rows.iter().any(|(_, p)| p == path));
+        if !referenced {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Waiting steps formatted as [`brightfield_protocol::PendingStep`] entries
+    /// for Versions history.
+    #[must_use]
+    pub(crate) fn waiting_step_pending(&self) -> Vec<brightfield_protocol::PendingStep> {
+        self.active_waiting_steps()
+            .into_iter()
+            .map(|step| brightfield_protocol::PendingStep {
+                words: format!("Added step \u{b7} {}", step.name),
+                sql: step.model.clone(),
+            })
+            .collect()
+    }
+
+    /// Remove the waiting steps `names` after Save has recorded them into the
+    /// Protocol manifest, returning their preview Parquet paths and temp folder
+    /// handle so the window can keep displaying the freshly saved chart before
+    /// the next Run.
+    pub(crate) fn mark_waiting_steps_recorded(&mut self, names: &[String]) -> RecordedWaitingSteps {
+        let mut kept_parquets = Vec::new();
+        let mut recorded_parents = Vec::new();
+        self.waiting_steps.retain(|step| {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(&step.name)) {
+                recorded_parents.push((step.name.clone(), step.parent_table.clone()));
+                kept_parquets.push(RecordedWaitingParquet {
+                    step_name: step.name.clone(),
+                    parquet: step.preview_parquet.clone(),
+                    profiles: step.profiles.clone(),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        for (name, parent) in recorded_parents {
+            self.recorded_step_parents
+                .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
+            self.recorded_step_parents.push((name, parent));
+        }
+        if !kept_parquets.is_empty() {
+            // Keep an undoable chart move in lockstep with `shelf_undo` until
+            // the chart file itself is saved (for example when Run records the
+            // step without saving the chart, or if writing the chart fails).
+            // `save_chart_at` clears `exploratory_moves` once the chart saves.
+            for mv in &mut self.exploratory_moves {
+                if let ExploratoryMove::ChartWithStep {
+                    step_name, summary, ..
+                } = mv
+                {
+                    if names.iter().any(|n| n.eq_ignore_ascii_case(step_name)) {
+                        let summary = std::mem::take(summary);
+                        *mv = ExploratoryMove::ChartTweak { summary };
+                    }
+                }
+            }
+            self.pending_settled = true;
+        }
+        RecordedWaitingSteps {
+            temp_dir: self.waiting_steps_dir.clone(),
+            parquets: kept_parquets,
+        }
+    }
+
+    /// Lazily create and return a fresh Parquet path inside this document's
+    /// temporary waiting-step folder (outside the Protocol folder).
+    pub(super) fn next_waiting_step_parquet(
+        &mut self,
+        step_name: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        if self.waiting_steps_dir.is_none() {
+            let dir = tempfile::Builder::new()
+                .prefix("brightfield-chart-steps-")
+                .tempdir()
+                .map_err(|e| format!("Could not create temp folder for step preview: {e}"))?;
+            self.waiting_steps_dir = Some(std::sync::Arc::new(dir));
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let slug = brightfield_model::panel_capture::filename_slug(step_name);
+        let dir = self.waiting_steps_dir.as_ref().expect("just created");
+        Ok(dir.path().join(format!("{slug}_{n}.parquet")))
+    }
+
+    /// Record whether the surrounding Protocol is restricted or untrusted so
+    /// Versions reads confine DuckDB external access.
+    pub fn set_protocol_confined(&mut self, confined: bool) {
+        self.protocol_confined = confined;
     }
 
     /// The view the data grid reads through; see the field's note above.

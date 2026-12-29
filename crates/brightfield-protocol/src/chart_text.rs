@@ -86,6 +86,11 @@
 //!   a comment on or above the line stays
 //!   (`a_mark_option_is_set_replaced_and_taken_out_and_the_comments_stay`).
 //!
+//! - A [`ChartEdit::SetMarkSource`], the edit that points a mark at another
+//!   table (`data: { from: <table> }`). `from:` is rewritten in place for both
+//!   flow and block mappings, keeping `filterBy` and surrounding comments
+//!   (`setting_a_marks_source_rewrites_from_in_place`).
+//!
 //! - A [`ChartEdit::TurnSelections`], the edit that goes with bars turned on
 //!   their side. The `select:` value of each interactor that reads one axis is
 //!   rewritten in place, as a retyped mark's is, and so are the channels one
@@ -257,6 +262,7 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         | ChartEdit::SetMarkOption { plot, key, .. }
         | ChartEdit::RemoveMarkOption { plot, key, .. } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
+        ChartEdit::SetMarkSource { plot, .. } => (plot, "from"),
         ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
         ChartEdit::TurnSelections { plot } => (plot, "select"),
         ChartEdit::AddColourLegend { plot }
@@ -380,6 +386,54 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 }]);
             }
             splices.push(vec![set_key(text, mark, channel, spelled)]);
+            splices
+        }
+        ChartEdit::SetMarkSource {
+            mark_ordinal,
+            source,
+            ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut mark = route;
+            mark.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            let mut data_path = mark.clone();
+            data_path.push(PathPart::from("data"));
+            let mut splices = Vec::with_capacity(3);
+            if let Some(serde_yaml::Value::String(from)) = current_value(text, &data_path, "from") {
+                let mut from_path = data_path.clone();
+                from_path.push(PathPart::from("from"));
+                splices.push(vec![SpecEdit::RewriteFragment {
+                    path: from_path,
+                    from,
+                    to: source.clone(),
+                }]);
+            }
+            if let Ok(spelled) = one_line("from", &SpecValue::String(source.clone())) {
+                splices.push(vec![set_key(text, data_path, "from", spelled)]);
+            }
+            if let Some(Component::Mark(edited_mark)) =
+                plot_at_path(&edited, &plot.0).and_then(|p| p.items.get(index))
+            {
+                if let Some(brightfield_spec::ast::MarkData::From {
+                    source: s,
+                    filter_by,
+                    extras,
+                }) = &edited_mark.data
+                {
+                    let mut map = extras.clone();
+                    map.shift_insert(0, "from".to_string(), SpecValue::String(s.clone()));
+                    if let Some(fb) = filter_by {
+                        map.shift_insert(1, "filterBy".to_string(), SpecValue::Param(fb.clone()));
+                    }
+                    if let Ok(spelled) = one_line("data", &SpecValue::Object(map)) {
+                        splices.push(vec![set_key(text, mark, "data", spelled)]);
+                    }
+                }
+            }
             splices
         }
         ChartEdit::AddColourLegend { .. } => {

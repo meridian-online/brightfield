@@ -397,7 +397,7 @@ impl MeridianApp {
         if !self.refused.is_empty() {
             return RunState::Failed;
         }
-        if !self.charts.doc.pending_in_order().is_empty()
+        if self.charts.doc.has_pending_protocol_work()
             || !self.charts.doc.typed_steps().is_empty()
             || self.protocol.doc.model.has_stale_edits()
         {

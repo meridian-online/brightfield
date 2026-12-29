@@ -584,8 +584,10 @@ impl MeridianApp {
         dir: &std::path::Path,
         runner: &crate::run::Runner,
         telemetry: ProtocolOpenTelemetry,
+        step_parquets: &[(String, std::path::PathBuf)],
     ) {
-        let read = Boot::reopen_one_source(dir, runner, self.mode);
+        let read =
+            Boot::reopen_one_source_with_step_parquets(dir, runner, self.mode, step_parquets);
         self.land_one_source(ctx, dir, read, telemetry);
     }
 
@@ -1807,6 +1809,7 @@ impl MeridianApp {
         if then.is_none() {
             self.drop_opening();
         }
+        let step_parquets = self.step_parquets_for(named);
         // An own-files Protocol opens into the model pane over the model its folder holds, or, of
         // one source, on its table's grid and dashboard. Either runs its Protocol through arc
         // first, which reads every source file again.
@@ -1836,7 +1839,7 @@ impl MeridianApp {
                     return false;
                 }
                 if one_source {
-                    self.reopen_one_source(ctx, &dir, &runner, telemetry);
+                    self.reopen_one_source(ctx, &dir, &runner, telemetry, &step_parquets);
                 } else {
                     self.reopen_model_pane(ctx, &dir, runner, telemetry);
                 }
@@ -1846,7 +1849,13 @@ impl MeridianApp {
             let read: Box<dyn FnOnce(&crate::own_files::OpenCancel) -> OpenRead + Send> =
                 if one_source {
                     Box::new(move |cancel| {
-                        let read = Boot::reopen_one_source_cancellable(&dir, &runner, mode, cancel);
+                        let read = Boot::reopen_one_source_cancellable_with_step_parquets(
+                            &dir,
+                            &runner,
+                            mode,
+                            cancel,
+                            &step_parquets,
+                        );
                         OpenRead::OneSource(dir, read)
                     })
                 } else {
@@ -1863,12 +1872,20 @@ impl MeridianApp {
             let asked = path.to_string();
             let read = Box::new(move |cancel: &crate::own_files::OpenCancel| {
                 OpenRead::Saved(
-                    Boot::open_in_mode_cancellable(&asked, flow, None, mode, cancel).map(Box::new),
+                    Boot::open_in_mode_cancellable_with_step_parquets(
+                        &asked,
+                        flow,
+                        None,
+                        mode,
+                        cancel,
+                        &step_parquets,
+                    )
+                    .map(Box::new),
                 )
             });
             return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
-        let opened = Boot::open_in_mode(path, flow, None, mode);
+        let opened = Boot::open_in_mode_with_step_parquets(path, flow, None, mode, &step_parquets);
         self.land_protocol_open(ctx, path, telemetry, opened);
         false
     }

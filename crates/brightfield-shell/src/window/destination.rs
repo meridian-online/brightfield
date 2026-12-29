@@ -140,6 +140,25 @@ impl MeridianApp {
         }
     }
 
+    /// Open the Destination modal over a step that writes `table_slug`, without
+    /// starting an operation behind it: a test hook, for a harness that draws the
+    /// sheet.
+    #[doc(hidden)]
+    pub fn show_destination_sheet(
+        &mut self,
+        options: DestinationOptions,
+        table_slug: &str,
+        directory: bool,
+    ) {
+        let modal = DestinationModal::new(options, table_slug, directory, self.storage_lister());
+        self.overlay = Some(Overlay::Destination(Box::new(DestinationSheet {
+            modal,
+            then: DestinationFor::Draft("to"),
+            asked_for: None,
+            protocol_dir: self.held_protocol_dir(),
+        })));
+    }
+
     fn storage_lister(&self) -> Arc<dyn StorageLister> {
         if let Some(lister) = &self.destination.lister {
             return lister.clone();
