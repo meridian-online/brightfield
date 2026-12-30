@@ -23,9 +23,7 @@ use brightfield_render::scale::{infer_scales_multi, ColourOverride, PinnedDomain
 use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
-use brightfield_spec::layout::{
-    AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats, FACET_OPTION_KEYS,
-};
+use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse, FACET_OPTION_KEYS};
 use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
@@ -361,9 +359,8 @@ fn whole_plot(layers: &[Layer], layout: ChartLayout) -> Scene {
         titles: &ResolvedTitles::default(),
         domains: &UnsampledDomains::default(),
         pins: &PinnedDomains::default(),
-        tick_counts: TickCounts::default(),
-        tick_formats: &TickFormats::default(),
-        grid: GridLines::default(),
+        axes: &AxesSettings::default(),
+        clip: None,
         axis_ends: AxisEnds::default(),
         axis_reverse: AxisReverse::default(),
         colour_override: &ColourOverride::default(),

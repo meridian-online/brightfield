@@ -184,6 +184,19 @@ fn runs(
     out
 }
 
+/// The outline of the globe `scales` draw a map of, in pixels, or `None` for a
+/// plot with no projection or one whose projection has no outline.
+pub(crate) fn sphere_path(scales: &ScaleSet) -> Option<BezPath> {
+    let outline = sphere_outline(scales.projection()?);
+    let (x, y) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    let mut points = outline.iter().map(|(u, v)| (x.map_f64(*u), y.map_f64(*v)));
+    let mut path = BezPath::new();
+    path.move_to(points.next()?);
+    points.for_each(|point| path.line_to(point));
+    path.close_path();
+    Some(path)
+}
+
 /// The outline of the globe under `projection`, a closed ring in its own units,
 /// or nothing for a projection that has none.
 #[must_use]
@@ -324,16 +337,7 @@ impl MarkRenderer for GlobeRenderer {
                 }
             }
         } else {
-            for (i, point) in pixels(&sphere_outline(projection)).into_iter().enumerate() {
-                if i == 0 {
-                    path.move_to(point);
-                } else {
-                    path.line_to(point);
-                }
-            }
-            if !path.elements().is_empty() {
-                path.close_path();
-            }
+            path = sphere_path(scales).unwrap_or_default();
         }
         ink.paint(scene, &path, Affine::IDENTITY, 0);
     }

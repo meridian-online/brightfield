@@ -10,14 +10,14 @@ use brightfield_render::layout::ChartLayout;
 use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer};
 use brightfield_render::scale::{ColourOverride, PinnedDomain, PinnedDomains};
 use brightfield_render::scene::{
-    draw_plot, plot_axis_targets, ChartData, DrawnPlot, PlotOptions, UnsampledDomains,
+    axes_drawn, draw_plot, plot_axis_targets, ChartData, DrawnPlot, PlotOptions, UnsampledDomains,
 };
 use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::{Component, PlotNode};
 use brightfield_spec::layout::{
-    resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, AxisEnds, DomainReading,
-    TickCounts, TickFormats,
+    read_axes_settings, resolve_plot_clip_in, resolve_plot_insets, resolve_plot_margins, AxisEnds,
+    DomainReading,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
@@ -144,7 +144,40 @@ fn render_spec_inner(
         batches.iter().zip(&maps).map(|(b, m)| (b, m.facets())),
         &MeasuredFacets::default(),
     );
+    let registry = default_renderers();
+    let renderers: Vec<&dyn MarkRenderer> = kinds
+        .iter()
+        .map(|k| {
+            find_renderer(&registry, *k).unwrap_or_else(|| panic!("no renderer for {k}"))
+                as &dyn MarkRenderer
+        })
+        .collect();
+    let axes_settings = plot
+        .map(|p| read_axes_settings(p, &parsed.spec.params))
+        .unwrap_or_default();
+    let entries_in = |layout: ChartLayout| -> Vec<ChartData<'_>> {
+        batches
+            .iter()
+            .zip(&maps)
+            .zip(&renderers)
+            .map(|((batch, channel_map), renderer)| ChartData {
+                batch,
+                channel_map,
+                renderer: *renderer,
+                layout,
+                view_extent: None,
+                highlight: None,
+                sample: None,
+                beyond_frame: false,
+            })
+            .collect()
+    };
+    let axes_drawn = axes_drawn(
+        &entries_in(layout).iter().collect::<Vec<_>>(),
+        &axes_settings,
+    );
     let facet_grid = facet_values.map(|values| {
+        let values = values.beside_axes(&axes_settings, axes_drawn);
         let grown = ChartLayout::with_margins_and_insets(
             layout.width,
             layout.height,
@@ -155,34 +188,9 @@ fn render_spec_inner(
     });
     let panel_layout = facet_grid.as_ref().map_or(layout, |g| g.panel_layout(0, 0));
 
-    let registry = default_renderers();
-    let renderers: Vec<&dyn MarkRenderer> = kinds
-        .iter()
-        .map(|k| {
-            find_renderer(&registry, *k).unwrap_or_else(|| panic!("no renderer for {k}"))
-                as &dyn MarkRenderer
-        })
-        .collect();
-    let entries: Vec<ChartData<'_>> = batches
-        .iter()
-        .zip(&maps)
-        .zip(renderers)
-        .map(|((batch, channel_map), renderer)| ChartData {
-            batch,
-            channel_map,
-            renderer,
-            layout: panel_layout,
-            view_extent: None,
-            highlight: None,
-            sample: None,
-            beyond_frame: false,
-        })
-        .collect();
+    let entries = entries_in(panel_layout);
     let refs: Vec<&ChartData<'_>> = entries.iter().collect();
 
-    let grid = plot
-        .map(|p| resolve_grid_lines_in(p, &parsed.spec.params))
-        .unwrap_or_default();
     let axis_reverse = plot
         .map(|p| brightfield_spec::layout::resolve_axis_reverse_in(p, &parsed.spec.params))
         .unwrap_or_default();
@@ -198,9 +206,8 @@ fn render_spec_inner(
         titles: &titles,
         domains: &UnsampledDomains::default(),
         pins: &pins,
-        tick_counts: TickCounts::default(),
-        tick_formats: &TickFormats::default(),
-        grid,
+        axes: &axes_settings,
+        clip: plot.and_then(|p| resolve_plot_clip_in(p, &parsed.spec.params)),
         axis_ends: AxisEnds::default(),
         axis_reverse,
         colour_override: &ColourOverride::default(),
@@ -210,13 +217,7 @@ fn render_spec_inner(
         facets: facet_grid.as_ref(),
     };
     let drawn = draw_plot(&refs, &opts);
-    let axes = plot_axis_targets(
-        &refs,
-        &titles,
-        TickCounts::default(),
-        &TickFormats::default(),
-        &drawn.scales,
-    );
+    let axes = plot_axis_targets(&refs, &titles, &axes_settings, &drawn.scales);
     (drawn, axes, kinds)
 }
 
@@ -322,10 +323,11 @@ fn explicit_axis_x_suppresses_implicit_unless_plot_sets_x_axis() {
         format!("{data}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\nxAxis: null\n");
     let (drawn_null_alone, axes_null_alone, _) = render_spec(&x_axis_null_alone);
     assert!(
-        axes_null_alone.x.is_some(),
-        "without an explicit axisX mark, xAxis: null leaves the implicit x axis unchanged"
+        axes_null_alone.x.is_none(),
+        "xAxis: null takes the plot's own x axis away with no mark to draw one"
     );
-    assert_eq!(
+    assert!(axes_null_alone.y.is_some(), "and leaves its y axis");
+    assert_ne!(
         scene_fingerprint(&drawn_null_alone.scene),
         scene_fingerprint(&drawn_implicit.scene)
     );
@@ -518,7 +520,7 @@ fn ticks_and_tick_spacing_are_bounded_at_max_tick_count() {
     let mark = collect_marks(&parsed.spec)[1];
     let cm = ChannelMap::from_mark_in_spec(mark, plot, &parsed.spec.params);
     assert_eq!(
-        cm.axis_mark().and_then(|am| am.options.ticks_count),
+        cm.axis_mark().and_then(|am| am.options.axis.ticks.clone()),
         None,
         "huge ticks count must be rejected in ChannelMap"
     );
@@ -535,33 +537,31 @@ fn ticks_and_tick_spacing_are_bounded_at_max_tick_count() {
 
 #[test]
 fn axis_y_label_arrow_auto_respects_screen_y_and_reverse() {
-    let make = |extra: &str| {
-        format!(
-            "data:\n  t: [{{ x: 0, y: 0 }}, {{ x: 10, y: 10 }}]\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisY, label: Value, {extra} }}\n"
-        )
+    let drawn = |mark: &str, plot: &str| {
+        let spec = format!(
+            "data:\n  t: [{{ x: 0, y: 0 }}, {{ x: 10, y: 10 }}]\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n  - {{ mark: axisY, label: Value, {mark} }}\n{plot}"
+        );
+        scene_fingerprint(&render_spec(&spec).0.scene)
     };
-    let (auto_normal, _, _) = render_spec(&make("labelArrow: auto"));
-    let (explicit_up, _, _) = render_spec(&make("labelArrow: up"));
-    let (explicit_down, _, _) = render_spec(&make("labelArrow: down"));
+    // A centred title is turned a quarter to the left, so the arrow that points
+    // up the page is the one written pointing right.
+    let reversed = "yReverse: true\n";
+    let auto = drawn("labelArrow: auto", "");
     assert_eq!(
-        scene_fingerprint(&auto_normal.scene),
-        scene_fingerprint(&explicit_up.scene),
-        "normal vertical axis must draw an upward arrow"
+        auto,
+        drawn("labelArrow: right", ""),
+        "values rise up the page"
     );
-    assert_ne!(
-        scene_fingerprint(&auto_normal.scene),
-        scene_fingerprint(&explicit_down.scene)
-    );
-
-    let reversed_auto = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisY, label: Value, labelArrow: auto }\nyReverse: true\n";
-    let reversed_down = "data:\n  t: [{ x: 0, y: 0 }, { x: 10, y: 10 }]\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\n  - { mark: axisY, label: Value, labelArrow: down }\nyReverse: true\n";
-    let (rev_auto, _, _) = render_spec(reversed_auto);
-    let (rev_down, _, _) = render_spec(reversed_down);
+    assert_ne!(auto, drawn("labelArrow: left", ""));
     assert_eq!(
-        scene_fingerprint(&rev_auto.scene),
-        scene_fingerprint(&rev_down.scene),
-        "reversed vertical axis must draw a downward arrow"
+        drawn("labelArrow: auto", reversed),
+        drawn("labelArrow: left", reversed),
+        "values rise down the page"
     );
+    // One in a corner is written across, so its arrow points as it reads.
+    let corner = drawn("labelAnchor: top, labelArrow: auto", "");
+    assert_eq!(corner, drawn("labelAnchor: top, labelArrow: up", ""));
+    assert_ne!(corner, drawn("labelAnchor: top, labelArrow: down", ""));
 }
 
 #[test]
@@ -1280,4 +1280,224 @@ data:
         scene_fingerprint(&d_in_inline.scene),
         "out-of-domain inline data ticks [0, 100] must be dropped on xDomain [40, 60]"
     );
+}
+
+/// Three points under `settings`, in a frame from 60 to 260 across and 50 to 150
+/// down, a chart of 320 by 200.
+fn with_settings(marks: &str, settings: &str) -> String {
+    format!(
+        "data:\n  t: [{{ a: 0, b: 0, k: p }}, {{ a: 10, b: 50, k: q }}, {{ a: 5, b: 20, k: q }}]\n\
+         plot:\n  - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n{marks}\
+         width: 320\nheight: 200\nmarginLeft: 60\nmarginRight: 60\nmarginTop: 50\n\
+         marginBottom: 50\n{settings}"
+    )
+}
+
+/// Each run of text drawn: where, and which glyphs.
+fn texts(scene: &Scene) -> Vec<(String, Vec<u32>)> {
+    let resources = &scene.encoding().resources;
+    let mut texts: Vec<_> = resources
+        .glyph_runs
+        .iter()
+        .map(|run| {
+            let glyphs = &resources.glyphs[run.glyphs.clone()];
+            let at = glyphs.first().map(|g| (g.x, g.y));
+            (
+                format!("{:?} {at:?}", run.transform),
+                glyphs.iter().map(|g| g.id).collect(),
+            )
+        })
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn every_axis_setting_of_a_plot_changes_what_it_draws() {
+    let plain = scene_fingerprint(&render_spec_with_titles(&with_settings("", "")).0.scene);
+    let settings = [
+        "Axis: both",
+        "Axis: null",
+        "Ticks: [0, 7]",
+        "TickSpacing: 90",
+        "TickSize: 12",
+        "TickPadding: 11",
+        "TickRotate: 30",
+        "TickSize: 0",
+        "LabelArrow: true",
+        "LabelOffset: 20",
+    ];
+    for prefix in ["x", "y"] {
+        let own = if prefix == "x" {
+            ["Axis: top", "LabelAnchor: right"]
+        } else {
+            ["Axis: right", "LabelAnchor: top"]
+        };
+        for setting in settings.iter().chain(&own) {
+            let spec = with_settings("", &format!("{prefix}{setting}\n"));
+            let drawn = render_spec_with_titles(&spec).0;
+            assert_ne!(scene_fingerprint(&drawn.scene), plain, "{prefix}{setting}");
+        }
+        // The line comes back to an axis without tick marks only when asked for.
+        let bare = with_settings("", &format!("{prefix}TickSize: 0\n"));
+        let lined = with_settings("", &format!("{prefix}TickSize: 0\n{prefix}Line: true\n"));
+        assert_ne!(
+            scene_fingerprint(&render_spec(&bare).0.scene),
+            scene_fingerprint(&render_spec(&lined).0.scene),
+            "{prefix}Line"
+        );
+    }
+}
+
+#[test]
+fn an_axis_stands_on_the_side_the_plot_puts_it() {
+    let targets = |settings: &str| render_spec_with_titles(&with_settings("", settings)).1;
+    let usual = targets("");
+    let (x, y) = (usual.x.expect("an x axis"), usual.y.expect("a y axis"));
+    assert!(x.line.contains(kurbo::Point::new(160.0, 150.0)));
+    assert!(y.line.contains(kurbo::Point::new(60.0, 100.0)));
+
+    let moved = targets("xAxis: top\nyAxis: right\n");
+    let (x, y) = (moved.x.expect("an x axis"), moved.y.expect("a y axis"));
+    assert!(x.line.contains(kurbo::Point::new(160.0, 50.0)));
+    assert!(y.line.contains(kurbo::Point::new(260.0, 100.0)));
+    let (x_labels, x_title) = (x.labels.expect("labels"), x.title.expect("a title"));
+    // A title's box is as tall as its type size, a little over its capitals.
+    assert!(
+        x_labels.y1 <= 50.0 && x_title.y1 <= x_labels.y0 && x_title.y0 >= -1.0,
+        "{x_labels:?} {x_title:?}"
+    );
+    let (y_labels, y_title) = (y.labels.expect("labels"), y.title.expect("a title"));
+    assert!(y_labels.x0 >= 260.0 && y_title.x0 >= y_labels.x1 && y_title.x1 <= 320.0);
+
+    // `axis` moves the axis that can stand there and leaves the other.
+    let top = targets("axis: top\n");
+    assert_eq!(top.x, moved.x);
+    assert_eq!(top.y, usual.y);
+    let none = targets("axis: null\n");
+    assert!(none.x.is_none() && none.y.is_none());
+
+    // On both sides the title is drawn once, at the usual one.
+    let runs = |settings: &str| {
+        let drawn = render_spec_with_titles(&with_settings("", settings)).0;
+        drawn.scene.encoding().resources.glyph_runs.len()
+    };
+    let (one, both) = (runs(""), runs("xAxis: both\n"));
+    let labels = runs("") - runs("xAxis: null\n") - 1;
+    assert_eq!(both - one, labels, "the labels again and no second title");
+    assert_eq!(targets("xAxis: both\n").x, usual.x);
+}
+
+/// The plot's own axis and an `axisX` or `axisY` mark given the same settings
+/// put the same words in the same places.
+#[test]
+fn a_plots_own_axis_and_a_mark_read_a_setting_alike() {
+    for (kind, prefix, side) in [("axisX", "x", "top"), ("axisY", "y", "right")] {
+        let settings = [
+            ("TickSize", "9"),
+            ("TickPadding", "7"),
+            ("TickRotate", "40"),
+            ("Ticks", "[0, 4, 10]"),
+            ("TickFormat", "\".1f\""),
+            ("LabelAnchor", side),
+            ("LabelArrow", "true"),
+            ("LabelOffset", "33"),
+        ];
+        let side_word = if prefix == "x" { "right" } else { "bottom" };
+        let own: String = settings
+            .iter()
+            .map(|(key, value)| match *key {
+                "LabelAnchor" => format!("{prefix}{key}: {side_word}\n"),
+                _ => format!("{prefix}{key}: {value}\n"),
+            })
+            .collect::<String>()
+            + &format!("{prefix}Axis: {side}\n{prefix}Label: Speed\n");
+        let mark: String = settings
+            .iter()
+            .map(|(key, value)| {
+                let key = key[..1].to_ascii_lowercase() + &key[1..];
+                match key.as_str() {
+                    "labelAnchor" => format!(", {key}: {side_word}"),
+                    _ => format!(", {key}: {value}"),
+                }
+            })
+            .collect();
+        let mark = format!("  - {{ mark: {kind}, anchor: {side}, label: Speed{mark} }}\n");
+        let own = render_spec_with_titles(&with_settings("", &own)).0;
+        let marked = render_spec_with_titles(&with_settings(&mark, "")).0;
+        assert_eq!(texts(&own.scene), texts(&marked.scene), "{kind}");
+    }
+}
+
+#[test]
+fn a_split_plots_axes_and_names_change_sides_together() {
+    let split = "  - { mark: dot, data: { from: t }, x: a, y: b, fx: k, fy: k }\n";
+    let targets = |settings: &str| {
+        let (drawn, _, _) = render_spec_with_titles(&with_settings(split, settings));
+        drawn.split_axes.expect("a split plot reports its axes")
+    };
+    let usual = targets("");
+    assert!(usual.x.expect("x").line.y0 > 140.0);
+    assert!(usual.y.expect("y").line.x1 < 70.0);
+    let moved = targets("xAxis: top\nyAxis: right\n");
+    let (x, y) = (moved.x.expect("x"), moved.y.expect("y"));
+    assert!(x.line.y1 < 60.0 && x.title.expect("one title").y1 < x.line.y0);
+    assert!(y.line.x0 > 250.0 && y.title.expect("one title").x0 > y.line.x1);
+
+    // The names take the side the axis left.
+    let batch = arrow::record_batch::RecordBatch::try_from_iter([(
+        "k",
+        std::sync::Arc::new(arrow::array::StringArray::from(vec!["p", "q"]))
+            as arrow::array::ArrayRef,
+    )])
+    .expect("a batch");
+    let facets = brightfield_spec::layout::MarkFacets {
+        fx: Some("k".to_string()),
+        fy: Some("k".to_string()),
+    };
+    let margins = |settings: &str| {
+        let parsed = parse_spec(&with_settings("", settings), Format::Yaml).expect("parses");
+        let axes = read_axes_settings(
+            first_plot(&parsed.spec).expect("a plot"),
+            &parsed.spec.params,
+        );
+        let zero = brightfield_render::layout::Margins {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        };
+        FacetValues::of([(&batch, &facets)], &MeasuredFacets::default())
+            .expect("a split")
+            .beside_axes(&axes, (true, true))
+            .grow_margins(zero, 320.0)
+    };
+    let usual = margins("");
+    assert!(usual.top > 0.0 && usual.right > 0.0 && usual.bottom == 0.0 && usual.left == 0.0);
+    let moved = margins("xAxis: top\nyAxis: right\n");
+    assert!(moved.top == 0.0 && moved.right == 0.0 && moved.bottom > 0.0 && moved.left > 0.0);
+    let both = margins("xAxis: both\nyAxis: both\n");
+    assert!(both.top > usual.top && both.right > usual.right);
+}
+
+#[test]
+fn a_plots_clip_says_what_its_marks_are_held_inside() {
+    let ink = |marks: &str, settings: &str| {
+        scene_fingerprint(&render_spec(&with_settings(marks, settings)).0.scene)
+    };
+    // A dot is held inside the frame already, and let out of it by `false`.
+    assert_eq!(ink("", ""), ink("", "clip: frame\n"));
+    assert_ne!(ink("", ""), ink("", "clip: false\n"));
+    // Text placed from the frame may stand in the margin unless the plot says no.
+    let note = "  - { mark: text, data: [{ s: note }], text: s, frameAnchor: top, dy: -20 }\n";
+    assert_ne!(ink(note, ""), ink(note, "clip: true\n"));
+    // A globe's outline is a clip only where the plot draws a globe.
+    assert_eq!(ink("", ""), ink("", "clip: sphere\n"));
+    let globe = |clip: &str| {
+        let spec = format!(
+            "plot:\n  - {{ mark: graticule }}\nprojectionType: orthographic\nwidth: 200\nheight: 200\n{clip}"
+        );
+        scene_fingerprint(&render_spec(&spec).0.scene)
+    };
+    assert_ne!(globe("clip: sphere\n"), globe("clip: frame\n"));
 }

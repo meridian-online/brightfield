@@ -1,12 +1,14 @@
-//! Notes for the scale settings a plot writes and its axes do not act on.
+//! Notes for the scale, axis and frame settings a plot writes and nothing in it
+//! acts on.
 
-use brightfield_render::axis::axis_scale_word;
+use brightfield_render::axis::{axis_scale_word, tick_count_applies};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
-use brightfield_render::scene::axis_keys_apply;
+use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::layout::{
-    literal_attribute, read_scale_settings, scale_setting_needs, ScaleReading, ScaleType,
+    literal_attribute, plot_setting_needs, read_axes_settings, read_scale_settings,
+    resolve_plot_clip_in, scale_setting_needs, AxisSide, PlotClip, ScaleReading, ScaleType,
 };
 use brightfield_spec::{ParseWarning, Spec};
 
@@ -108,6 +110,92 @@ pub(super) fn inert_scale_settings(
                 });
             }
         }
+    }
+    out
+}
+
+/// The warnings for a plot's axis and frame settings that nothing in it acts on:
+/// every setting of an axis on a map, which has none, a tick spacing on an axis
+/// that does not follow a count of ticks, an `aspectRatio` beside a written
+/// height or over scales it cannot compare, and `clip: sphere` with no globe.
+pub(super) fn inert_frame_settings(
+    plot: Option<&str>,
+    node: &PlotNode,
+    spec: &Spec,
+    scales: &ScaleSet,
+) -> Vec<ParseWarning> {
+    let axes = read_axes_settings(node, &spec.params);
+    let projected = !axis_keys_apply(scales);
+    let on_a_map = |attribute: String| ParseWarning::AxisAttributeUnderProjection {
+        attribute,
+        plot: plot.map(str::to_string),
+    };
+    let shown = |side: Option<AxisSide>| side.is_some_and(|side| side != AxisSide::Hidden);
+    let mut out = Vec::new();
+    for (prefix, axis, channel) in [("x", &axes.x, Channel::X), ("y", &axes.y, Channel::Y)] {
+        let own = |ending: &str| node.attributes.contains_key(&format!("{prefix}{ending}"));
+        if projected {
+            for (ending, written) in [
+                ("Axis", shown(axis.side) && own("Axis")),
+                ("TickSpacing", axis.tick_spacing.is_some()),
+                ("TickSize", axis.tick_size.is_some()),
+                ("TickPadding", axis.tick_padding.is_some()),
+                ("TickRotate", axis.tick_rotate.is_some()),
+                ("Line", axis.line == Some(true)),
+                ("LabelAnchor", axis.label_anchor.is_some()),
+                ("LabelArrow", axis.label_arrow.is_some()),
+                ("LabelOffset", axis.label_offset.is_some()),
+            ] {
+                if written {
+                    out.push(on_a_map(format!("{prefix}{ending}")));
+                }
+            }
+        } else if let Some(word) = scales
+            .get(channel)
+            .filter(|scale| axis.tick_spacing.is_some() && !tick_count_applies(scale))
+            .and_then(axis_scale_word)
+        {
+            out.push(ParseWarning::AxisAttributeOnWrongAxis {
+                attribute: format!("{prefix}TickSpacing"),
+                plot: plot.map(str::to_string),
+                axis: word.to_string(),
+            });
+        }
+    }
+    let whole = literal_attribute(node, &spec.params, "axis");
+    let asked = whole.is_some_and(|value| {
+        !matches!(value, SpecValue::Null | SpecValue::Bool(false))
+            && plot_setting_needs("axis", value).is_none()
+    });
+    if projected && asked {
+        out.push(on_a_map("axis".to_string()));
+    }
+
+    let unused = |attribute: &str, because: String| ParseWarning::FrameSettingUnused {
+        attribute: attribute.to_string(),
+        plot: plot.map(str::to_string),
+        because,
+    };
+    let ratio = literal_attribute(node, &spec.params, "aspectRatio").is_some_and(|value| {
+        !matches!(value, SpecValue::Null | SpecValue::Bool(false))
+            && plot_setting_needs("aspectRatio", value).is_none()
+    });
+    if ratio {
+        if projected {
+            out.push(unused("aspectRatio", "on a map".to_string()));
+        } else if node.attributes.contains_key("height") {
+            let because = "on a chart that sets its height".to_string();
+            out.push(unused("aspectRatio", because));
+        } else if height_over_width(scales, 1.0).is_none() {
+            let because = "with the scales this chart draws".to_string();
+            out.push(unused("aspectRatio", because));
+        }
+    }
+    if resolve_plot_clip_in(node, &spec.params) == Some(PlotClip::Sphere)
+        && !sphere_clip_applies(scales)
+    {
+        let because = "as `sphere` on a chart that draws no globe".to_string();
+        out.push(unused("clip", because));
     }
     out
 }

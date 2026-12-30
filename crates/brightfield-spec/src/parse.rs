@@ -755,8 +755,8 @@ plot:
     #[test]
     fn a_single_charts_own_unread_key_is_not_a_plot_defaults_key() {
         let out = parse_spec(
-            "plotDefaults:\n  yTickRotate: 45\nplot:\n  - mark: dot\n    x: a\n    y: b\n\
-             xTickRotate: 45\n",
+            "plotDefaults:\n  fyTickRotate: 45\nplot:\n  - mark: dot\n    x: a\n    y: b\n\
+             fxTickRotate: 45\n",
             Format::Yaml,
         )
         .expect("parses");
@@ -773,11 +773,11 @@ plot:
         assert_eq!(unread.len(), 2, "{unread:?}");
         let (_, own, own_said) = unread
             .iter()
-            .find(|(attribute, ..)| *attribute == "xTickRotate")
+            .find(|(attribute, ..)| *attribute == "fxTickRotate")
             .expect("the chart's own key");
         let (_, shared, shared_said) = unread
             .iter()
-            .find(|(attribute, ..)| *attribute == "yTickRotate")
+            .find(|(attribute, ..)| *attribute == "fyTickRotate")
             .expect("the plotDefaults key");
         assert_eq!(**own, ChartRef::ThisChart);
         assert_eq!(**shared, ChartRef::PlotDefaults);
@@ -785,7 +785,7 @@ plot:
         assert!(!own_said.contains("every chart"), "{own_said}");
         assert_eq!(
             shared_said,
-            "The axis setting `yTickRotate` under `plotDefaults:` is not supported yet, so \
+            "The axis setting `fyTickRotate` under `plotDefaults:` is not supported yet, so \
              Brightfield drew every chart in this file without it."
         );
         assert!(!own_said.contains("plotDefaults"), "{own_said}");
@@ -799,7 +799,7 @@ plot:
         let out = parse_spec(
             concat!(
                 "plotDefaults:\n",
-                "  yTickRotate: 45\n",
+                "  fyTickRotate: 45\n",
                 "vconcat:\n",
                 "  - plot:\n",
                 "      - mark: dot\n",
@@ -810,7 +810,7 @@ plot:
                 "      - mark: dot\n",
                 "        x: a\n",
                 "        y: b\n",
-                "    xTickRotate: 45\n",
+                "    fxTickRotate: 45\n",
             ),
             Format::Yaml,
         )
@@ -828,8 +828,8 @@ plot:
         assert_eq!(
             unread,
             vec![
-                ("yTickRotate", &ChartRef::PlotDefaults),
-                ("xTickRotate", &ChartRef::Named("Chart 2".to_string())),
+                ("fyTickRotate", &ChartRef::PlotDefaults),
+                ("fxTickRotate", &ChartRef::Named("Chart 2".to_string())),
             ]
         );
         let said: Vec<String> = out.warnings.iter().map(ToString::to_string).collect();

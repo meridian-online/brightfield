@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use arrow::array::{Array, UInt32Array};
 use arrow::compute::take_record_batch;
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::layout::{MarkFacets, TickCounts};
+use brightfield_spec::layout::{
+    AxesSettings, FrameEdge, MarkFacets, TickCounts, DEFAULT_MARGIN_LEFT, DEFAULT_TICK_PADDING,
+    DEFAULT_TICK_SIZE,
+};
 use kurbo::{Rect, Vec2};
 
 use crate::layout::{ChartLayout, Margins};
@@ -152,10 +155,25 @@ pub struct MeasuredFacets {
 }
 
 /// The values a plot is split by: `fx` across, `fy` down.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FacetValues {
     fx: Option<FacetSide>,
     fy: Option<FacetSide>,
+    places: NamePlaces,
+}
+
+/// Which side of the panels their names stand: above and at the right, unless
+/// the plot's own axis is there alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct NamePlaces {
+    /// The `fx` names stand under the panels.
+    pub below: bool,
+    /// The `fy` names stand at the panels' left.
+    pub at_left: bool,
+    /// The pixels an axis above the panels takes between them and their names.
+    pub over: f64,
+    /// The pixels an axis at their right takes.
+    pub beside: f64,
 }
 
 impl FacetValues {
@@ -197,9 +215,37 @@ impl FacetValues {
         (out.fx.is_some() || out.fy.is_some()).then_some(out)
     }
 
+    /// These values with their names on the side the plot's axes leave them.
+    /// Observable Plot puts them opposite an axis that is above the panels or at
+    /// their right, and beyond one that is on both sides. `drawn` says whether
+    /// anything draws the x axis, and the y ([`crate::scene::axes_drawn`]).
+    #[must_use]
+    pub fn beside_axes(mut self, axes: &AxesSettings, drawn: (bool, bool)) -> Self {
+        let x = axes.x.edges(FrameEdge::Bottom);
+        let y = axes.y.edges(FrameEdge::Left);
+        let both = |edges: &[FrameEdge]| edges.len() == 2;
+        self.places = NamePlaces {
+            below: !drawn.0 || x == [FrameEdge::Top],
+            at_left: !drawn.1 || y == [FrameEdge::Right],
+            over: if both(&x) {
+                let labels = DEFAULT_TICK_SIZE + DEFAULT_TICK_PADDING + f64::from(LABEL_SIZE);
+                labels + axes.x.reach()
+            } else {
+                0.0
+            },
+            beside: if both(&y) {
+                DEFAULT_MARGIN_LEFT + axes.y.reach()
+            } else {
+                0.0
+            },
+        };
+        self
+    }
+
     /// `margins` with room for the panels' names: a row above the panels for
-    /// `fx` and a column at their right for `fy`. A wider margin the file
-    /// declared is kept.
+    /// `fx` and a column at their right for `fy`, or on the other side where an
+    /// axis has theirs ([`Self::beside_axes`]). A wider margin the file declared
+    /// is kept.
     #[must_use]
     pub fn grow_margins(&self, margins: Margins, width: f64) -> Margins {
         let names = self.fy.as_ref().map_or(0.0, |side| {
@@ -209,20 +255,30 @@ impl FacetValues {
                 .min(width * NAME_COLUMN_SHARE)
                 + NAME_GAP
                 + 2.0
+                + self.places.beside
         });
+        let row = |here: bool| if here { NAME_ROW } else { 0.0 };
+        let (left, right) = if self.places.at_left {
+            (names, 0.0)
+        } else {
+            (0.0, names)
+        };
         Margins {
             top: margins.top.max(self.names_height()),
-            right: margins.right.max(names),
-            ..margins
+            right: margins.right.max(right),
+            bottom: margins
+                .bottom
+                .max(row(self.fx.is_some() && self.places.below)),
+            left: margins.left.max(left),
         }
     }
 
     /// The height the `fx` names take above the panels; 0 for a plot split only
-    /// down the page.
+    /// down the page, and for one whose names stand below.
     #[must_use]
     pub fn names_height(&self) -> f64 {
-        if self.fx.is_some() {
-            NAME_ROW
+        if self.fx.is_some() && !self.places.below {
+            NAME_ROW + self.places.over
         } else {
             0.0
         }
@@ -268,6 +324,11 @@ impl FacetGrid {
     #[must_use]
     pub fn outer(&self) -> &ChartLayout {
         &self.outer
+    }
+
+    /// Which side of the panels their names stand.
+    pub(crate) fn name_places(&self) -> NamePlaces {
+        self.values.places
     }
 
     /// How many panels are drawn, across and down.

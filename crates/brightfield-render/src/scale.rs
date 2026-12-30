@@ -1313,7 +1313,7 @@ pub struct ScaleSet {
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
     plot_runs: Option<((f64, f64), (f64, f64))>,
-    tile_width: Option<f64>,
+    tile: Option<(f64, f64)>,
     navigated: bool,
     navigated_axes: (bool, bool),
     view_extent_axes: (bool, bool),
@@ -1428,7 +1428,7 @@ impl ScaleSet {
             shape_frame: None,
             plot_frame: None,
             plot_runs: None,
-            tile_width: None,
+            tile: None,
             navigated: false,
             navigated_axes: (false, false),
             view_extent_axes: (false, false),
@@ -1530,12 +1530,19 @@ impl ScaleSet {
     /// margin is wide.
     #[must_use]
     pub fn tile_width(&self) -> Option<f64> {
-        self.tile_width
+        self.tile.map(|(width, _)| width)
     }
 
-    /// Record the full logical tile width ([`Self::tile_width`]).
-    pub fn set_tile_width(&mut self, width: f64) {
-        self.tile_width = Some(width);
+    /// The whole tile's width and height, in the pixels of
+    /// [`Self::plot_frame`]: what an axis title stands inside.
+    #[must_use]
+    pub fn tile(&self) -> Option<(f64, f64)> {
+        self.tile
+    }
+
+    /// Record the tile's width and height ([`Self::tile`]).
+    pub fn set_tile(&mut self, width: f64, height: f64) {
+        self.tile = Some((width, height));
     }
 
     /// Record the plot's projection and the geographic extent its projected

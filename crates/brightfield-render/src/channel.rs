@@ -11,11 +11,11 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    data_domains_in, declared_plot_size, grid_switch, mark_kind_row_selects, plot_scale_key,
-    read_scale_settings, read_tick_format, resolve_fixed_domains, resolve_mark_facets,
-    resolve_plot_scales_in, resolve_plot_stack_offset, AxisFormat, FixedDomains, FrameAnchor,
-    LabelAnchor, LabelArrow, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis,
-    PlotScales, RowSelect, ScaleType, StackOffset, Symbol, TickFormatReading,
+    data_domains_in, declared_plot_size, mark_kind_row_selects, plot_scale_key,
+    read_axis_mark_settings, read_scale_settings, resolve_fixed_domains, resolve_mark_facets,
+    resolve_plot_scales_in, resolve_plot_stack_offset, AxisSettings, FixedDomains, FrameAnchor,
+    MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales, RowSelect,
+    ScaleType, StackOffset, Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -235,6 +235,17 @@ pub enum AxisMarkKind {
 }
 
 impl AxisMarkKind {
+    /// The letters Mosaic starts this axis's plot settings with.
+    #[must_use]
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::AxisX | Self::GridX => "x",
+            Self::AxisY | Self::GridY => "y",
+            Self::AxisFx | Self::GridFx => "fx",
+            Self::AxisFy | Self::GridFy => "fy",
+        }
+    }
+
     /// Convert a [`MarkKind`] into its [`AxisMarkKind`], if it is one of the 8.
     #[must_use]
     pub const fn from_mark_kind(kind: MarkKind) -> Option<Self> {
@@ -279,41 +290,11 @@ impl AxisMarkKind {
     }
 }
 
-/// One explicit tick value passed in `ticks: [...]` on an axis or grid mark.
-#[derive(Debug, Clone, PartialEq)]
-pub enum TickValue {
-    /// Numeric value mapped through a continuous scale.
-    Number(f64),
-    /// Category string mapped through a band scale.
-    Text(String),
-}
-
 /// Options specific to explicit `axis*` and `grid*` marks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AxisMarkOptions {
-    /// Target tick count when `ticks:` is a number.
-    pub ticks_count: Option<usize>,
-    /// Explicit tick values when `ticks:` is an array.
-    pub ticks_values: Option<Vec<TickValue>>,
-    /// Desired approximate pixel spacing between adjacent ticks (`tickSpacing:`).
-    pub tick_spacing: Option<f64>,
-    /// Tick mark length in pixels (`tickSize:`). `0.0` hides tick marks.
-    pub tick_size: Option<f64>,
-    /// Gap between tick mark and label in pixels (`tickPadding:`).
-    pub tick_padding: Option<f64>,
-    /// Clockwise rotation of tick labels in degrees (`tickRotate:`).
-    pub tick_rotate: Option<f64>,
-    /// Tick label formatter (`tickFormat:`).
-    pub tick_format: Option<AxisFormat>,
-    /// Explicit axis label: `None` = unspecified, `Some(None)` = `null`,
-    /// `Some(Some(s))` = label string.
-    pub label: Option<Option<String>>,
-    /// Placement of the axis label (`labelAnchor:`).
-    pub label_anchor: Option<LabelAnchor>,
-    /// Directional arrow appended to the axis label (`labelArrow:`).
-    pub label_arrow: Option<LabelArrow>,
-    /// Outward offset of the axis label in pixels (`labelOffset:`).
-    pub label_offset: Option<f64>,
+    /// Its ticks, their labels and its title, read as a plot's own axis reads them.
+    pub axis: AxisSettings,
     /// Shorthand colour for both fill and stroke (`color:`).
     pub color: Option<Color>,
     /// Whether `color:` named `var(--plot-background)`.
@@ -364,7 +345,7 @@ pub struct AxisMarkConfig {
 }
 
 /// Whether the plot explicitly enabled, disabled, or left unset its implicit axis
-/// for a positional or facet scale (`xAxis`, `yAxis`, `fxAxis`, `fyAxis`, `axis`).
+/// for a facet scale (`fxAxis`, `fyAxis`, `axis`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImplicitAxisState {
     /// Neither the axis-specific key nor `axis` was explicitly set.
@@ -376,32 +357,27 @@ pub enum ImplicitAxisState {
     On,
 }
 
-/// Plot-level axis/grid overrides read from a `PlotNode` so explicit `axis*`
-/// and `grid*` marks follow the implicit axis suppression rule.
+/// What a plot says of its facet axes, so an `axisFx` or `axisFy` mark stands in
+/// for the plot's own unless the plot asks for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlotAxisOverrides {
-    /// State of `xAxis` (falling back to `axis`).
-    pub x: ImplicitAxisState,
-    /// State of `yAxis` (falling back to `axis`).
-    pub y: ImplicitAxisState,
     /// State of `fxAxis` (falling back to `axis`).
     pub fx: ImplicitAxisState,
     /// State of `fyAxis` (falling back to `axis`).
     pub fy: ImplicitAxisState,
-    /// Whether `xGrid` or `grid` was explicitly set to a boolean.
-    pub x_grid_explicit: bool,
-    /// Whether `yGrid` or `grid` was explicitly set to a boolean.
-    pub y_grid_explicit: bool,
 }
 
 /// Parse an axis/grid mark's options, resolving `$param` references via `params`.
-fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) -> AxisMarkOptions {
+fn parse_axis_mark_options(
+    kind: AxisMarkKind,
+    mark: &Mark,
+    params: &IndexMap<String, ParamNode>,
+) -> AxisMarkOptions {
     let val = |key: &str| {
         mark.options
             .get(key)
             .and_then(|o| resolve_option_value(o, params))
     };
-    let finite = |key: &str| val(key).and_then(spec_number);
     let numeric_str = |v: &SpecValue| match v {
         SpecValue::Integer(n) => Some(*n as f64),
         SpecValue::Float(f) if f.is_finite() => Some(*f),
@@ -415,50 +391,6 @@ fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) ->
             .filter(|n| n.is_finite()),
         _ => None,
     };
-
-    let max_ticks = brightfield_spec::layout::MAX_TICK_COUNT;
-    let (ticks_count, ticks_values) = match val("ticks") {
-        Some(SpecValue::Integer(n)) if (0..=max_ticks as i64).contains(n) => {
-            (Some(*n as usize), None)
-        }
-        Some(SpecValue::Float(f)) if f.is_finite() && (0.0..=max_ticks as f64).contains(f) => {
-            (Some(f.round() as usize), None)
-        }
-        Some(SpecValue::Array(items)) => {
-            let parsed: Vec<TickValue> = items
-                .iter()
-                .filter_map(|item| match item {
-                    SpecValue::Integer(n) => Some(TickValue::Number(*n as f64)),
-                    SpecValue::Float(f) if f.is_finite() => Some(TickValue::Number(*f)),
-                    SpecValue::String(s) => Some(TickValue::Text(s.clone())),
-                    _ => None,
-                })
-                .collect();
-            (None, Some(parsed))
-        }
-        _ => (None, None),
-    };
-
-    let tick_format = val("tickFormat").and_then(|v| match read_tick_format(v) {
-        TickFormatReading::Format(fmt) => Some(fmt),
-        _ => None,
-    });
-
-    let label = match val("label") {
-        Some(SpecValue::Null) => Some(None),
-        Some(SpecValue::String(s)) => Some(Some(s.clone())),
-        _ => None,
-    };
-    let label_anchor = val("labelAnchor").and_then(|v| match v {
-        SpecValue::String(s) => LabelAnchor::from_wire(s),
-        _ => None,
-    });
-    let label_arrow = val("labelArrow").and_then(|v| match v {
-        SpecValue::Bool(true) => Some(LabelArrow::Auto),
-        SpecValue::Bool(false) | SpecValue::Null => Some(LabelArrow::None),
-        SpecValue::String(s) => LabelArrow::from_wire(s),
-        _ => None,
-    });
 
     let (color, color_plot_background) = match val("color") {
         Some(SpecValue::String(s)) if is_colour_literal(s) => {
@@ -484,17 +416,7 @@ fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) ->
     };
 
     AxisMarkOptions {
-        ticks_count,
-        ticks_values,
-        tick_spacing: finite("tickSpacing").filter(|s| *s > 0.0),
-        tick_size: finite("tickSize"),
-        tick_padding: finite("tickPadding"),
-        tick_rotate: finite("tickRotate"),
-        tick_format,
-        label,
-        label_anchor,
-        label_arrow,
-        label_offset: finite("labelOffset"),
+        axis: read_axis_mark_settings(kind.prefix(), val),
         color,
         color_plot_background,
         text_stroke,
@@ -507,8 +429,7 @@ fn parse_axis_mark_options(mark: &Mark, params: &IndexMap<String, ParamNode>) ->
     }
 }
 
-/// Read plot-level `xAxis`/`yAxis`/`fxAxis`/`fyAxis`/`axis` and `xGrid`/`yGrid`/`grid`
-/// overrides from a [`PlotNode`].
+/// Read plot-level `fxAxis`/`fyAxis`/`axis` overrides from a [`PlotNode`].
 fn read_plot_axis_overrides(
     plot: &PlotNode,
     params: &IndexMap<String, ParamNode>,
@@ -538,17 +459,9 @@ fn read_plot_axis_overrides(
             _ => ImplicitAxisState::Unset,
         }
     };
-    let grid_explicit = |own: &str| {
-        resolved(own).and_then(grid_switch).is_some()
-            || resolved("grid").and_then(grid_switch).is_some()
-    };
     PlotAxisOverrides {
-        x: axis_state("xAxis", &["top", "bottom"]),
-        y: axis_state("yAxis", &["left", "right"]),
         fx: axis_state("fxAxis", &["top", "bottom"]),
         fy: axis_state("fyAxis", &["left", "right"]),
-        x_grid_explicit: grid_explicit("xGrid"),
-        y_grid_explicit: grid_explicit("yGrid"),
     }
 }
 
@@ -1813,7 +1726,7 @@ impl ChannelMap {
         if let Some(kind) = AxisMarkKind::from_mark_kind(mark.kind) {
             cm.axis_mark = Some(AxisMarkConfig {
                 kind,
-                options: parse_axis_mark_options(mark, &IndexMap::new()),
+                options: parse_axis_mark_options(kind, mark, &IndexMap::new()),
             });
         }
         cm.row_select = mark_kind_row_selects(mark.kind)
@@ -2250,7 +2163,7 @@ impl ChannelMap {
         if let Some(kind) = AxisMarkKind::from_mark_kind(mark.kind) {
             cm.axis_mark = Some(AxisMarkConfig {
                 kind,
-                options: parse_axis_mark_options(mark, params),
+                options: parse_axis_mark_options(kind, mark, params),
             });
         }
         if let Some(plot) = plot {

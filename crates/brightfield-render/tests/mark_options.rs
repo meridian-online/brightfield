@@ -1532,7 +1532,7 @@ fn binned_histogram_filled_by_its_binned_column_draws_bars() {
     use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
     use brightfield_render::title::ResolvedTitles;
     use brightfield_spec::analysis::analyse_spec;
-    use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+    use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
 
     for channel in ["fill: rating", "z: rating"] {
         let yaml = format!(
@@ -1588,9 +1588,8 @@ plot:
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
             pins: &PinnedDomains::default(),
-            tick_counts: TickCounts::default(),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &AxesSettings::default(),
+            clip: None,
             axis_ends: AxisEnds::default(),
             axis_reverse: AxisReverse::default(),
             colour_override: &ColourOverride::default(),

@@ -235,13 +235,13 @@ pub enum ParseWarning {
     /// A plot-level tick-count attribute (`xTicks`, `yTicks`) carried a value
     /// that is not a literal whole number from 1 to
     /// [`crate::layout::MAX_TICK_COUNT`] — zero, a negative or fractional
-    /// number, a count past the bound, or a non-numeric value. Mosaic also
-    /// takes an interval or a list of tick values at these keys; a build that
-    /// does not read those names them here too. The axis degrades to its
+    /// number, a count past the bound, or a value that is no number and no list
+    /// of tick values. Mosaic also takes an interval at these keys, which this
+    /// build does not read and names here too. The axis degrades to its
     /// default count, and this names the key so an author sees the typo rather
     /// than silently losing the count (axis tick-count round).
     ///
-    /// [`crate::layout::tick_count_target`] is the sole judge of what is valid,
+    /// [`crate::layout::read_axis_ticks`] is the sole judge of what is valid,
     /// so a form a later build reads narrows this warning in the same edit.
     InvalidTickCount {
         /// The offending attribute key.
@@ -291,10 +291,10 @@ pub enum ParseWarning {
         attribute: String,
     },
 
-    /// A plot-level scale setting (`xRange`, `yClamp`, `xBase`, `padding` and
-    /// the rest [`crate::layout::positional_scale_setting`] names) carried a
-    /// value it does not take, so the scale is drawn as it is without the key.
-    /// [`crate::layout::scale_setting_needs`] is the sole judge.
+    /// A plot-level setting of a scale (`xRange`, `yClamp`, `padding`), an axis
+    /// (`xTickSize`, `yAxis`, `axis`) or the frame (`aspectRatio`, `clip`,
+    /// `margins`) carried a value it does not take, so the plot is drawn as it is
+    /// without the key. [`crate::layout::plot_setting_needs`] is the sole judge.
     InvalidScaleSetting {
         /// The offending attribute key.
         attribute: String,
@@ -326,15 +326,14 @@ pub enum ParseWarning {
     },
 
     /// A plot, or `plotDefaults:`, set an axis attribute Mosaic's schema
-    /// declares and this build does not read: `xTickRotate`, `yAxis`,
-    /// `xLabelAnchor`, or one of the bare names that carry no `x` or `y` of their
-    /// own (`axis`, `align`, `padding`, `facetGrid`, `facetLabel`, and `xyDomain`
-    /// set to Mosaic's `Fixed`, which this build does not read; two numbers it does).
+    /// declares and this build does not read: `fxDomain`, `fyTickRotate`, or one
+    /// of the bare names that carry no `x` or `y` of their own (`facetGrid`,
+    /// `facetLabel`).
     /// The plot draws as it does without the key. This names the key and the
     /// plot that carries it, so an author can tell a gap in Brightfield from a
     /// typing mistake and trust the rest of the chart.
     ///
-    /// [`crate::axis_vocabulary::unread_axis_entries`] is the sole judge, so
+    /// [`crate::axis_vocabulary::unread_axis_attributes`] is the sole judge, so
     /// a resolver that learns a name narrows this warning in the same edit.
     UnreadAxisAttribute {
         /// The attribute key, as written.
@@ -817,6 +816,20 @@ pub enum ParseWarning {
         /// How many the split asks for.
         total: usize,
     },
+
+    /// A setting of a plot's whole frame (`aspectRatio` or `clip`) that nothing
+    /// in this plot can act on.
+    ///
+    /// Raised by composition, which is where the plot's scales are known.
+    FrameSettingUnused {
+        /// The attribute key.
+        attribute: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
+        /// What stands in its way, after "has no effect".
+        because: String,
+    },
 }
 
 /// The axis a plot attribute belongs to, as a reader sees it: `xTicks` is the
@@ -847,8 +860,37 @@ fn label_words(attribute: &str) -> (String, &'static str) {
     }
 }
 
-/// What a scale setting sets, as the start of a sentence.
+/// What an axis setting sets, after the axis's own name.
+fn axis_setting_words(setting: &str) -> &'static str {
+    match setting {
+        "Axis" => "position",
+        "TickSpacing" => "tick spacing",
+        "TickSize" => "tick length",
+        "TickPadding" => "tick label gap",
+        "TickRotate" => "tick label rotation",
+        "Line" => "line setting",
+        "LabelAnchor" => "title position",
+        "LabelArrow" => "title arrow",
+        _ => "title offset",
+    }
+}
+
+/// What a scale, axis or frame setting sets, as the start of a sentence.
 fn scale_setting_words(attribute: &str) -> String {
+    if let Some(setting) = crate::layout::positional_axis_setting(attribute) {
+        return format!(
+            "The {} {}",
+            axis_name(attribute),
+            axis_setting_words(setting)
+        );
+    }
+    match attribute {
+        "axis" => return "The chart's axis position".to_string(),
+        "aspectRatio" => return "The chart's aspect ratio".to_string(),
+        "clip" => return "The chart's clip setting".to_string(),
+        "margins" => return "The chart's margins".to_string(),
+        _ => {}
+    }
     let words = match crate::layout::positional_scale_setting(attribute) {
         Some("Range") => "range",
         Some("Clamp") => "clamp setting",
@@ -1042,8 +1084,8 @@ impl fmt::Display for ParseWarning {
             }
             Self::InvalidTickCount { attribute } => write!(
                 f,
-                "The {} tick count (`{attribute}`) needs a whole number from 1 to {}, so \
-                 Brightfield used the default tick count.",
+                "The {} tick count (`{attribute}`) needs a whole number from 1 to {} or a list \
+                 of values, so Brightfield used the default tick count.",
                 axis_name(attribute),
                 crate::layout::MAX_TICK_COUNT
             ),
@@ -1257,6 +1299,15 @@ impl fmt::Display for ParseWarning {
                 "Filtering from a chart split into small charts (`{interactor}`) is not \
                  available yet."
             ),
+            Self::FrameSettingUnused {
+                attribute,
+                plot,
+                because,
+            } => write!(
+                f,
+                "{}The `{attribute}` setting has no effect {because}, so Brightfield ignored it.",
+                chart_prefix(plot.as_deref())
+            ),
             Self::SmallChartsLeftOut { drawn, total } => write!(
                 f,
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
@@ -1432,7 +1483,7 @@ mod tests {
             W::InvalidRegionsSwitch { value: s("on") },
             W::RegionsOnPlotDefaults { value: s("off") },
             W::UnreadAxisAttribute {
-                attribute: s("xTickRotate"),
+                attribute: s("fxTickRotate"),
                 plot: ChartRef::Named(s("Chart 2")),
             },
             W::UnreadPlotSetting {
@@ -1511,6 +1562,11 @@ mod tests {
                 total: 40,
                 untrusted: false,
             },
+            W::FrameSettingUnused {
+                attribute: s("aspectRatio"),
+                plot: chart(),
+                because: s("on a chart that sets its height"),
+            },
             W::SmallChartsLeftOut {
                 drawn: 12,
                 total: 40,
@@ -1553,7 +1609,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 53, "one of each variant");
+        assert_eq!(all.len(), 54, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,
@@ -1649,8 +1705,8 @@ mod tests {
         assert_eq!(
             said("xTicks"),
             format!(
-                "The horizontal axis tick count (`xTicks`) needs a whole number from 1 to {}, so \
-                 Brightfield used the default tick count.",
+                "The horizontal axis tick count (`xTicks`) needs a whole number from 1 to {} or \
+                 a list of values, so Brightfield used the default tick count.",
                 crate::layout::MAX_TICK_COUNT
             )
         );

@@ -87,7 +87,8 @@ Observable Plot's own domain, which sets the axis's ends from the first
 render whatever the rows span.
 
 
-**Brightfield behaviour.** `Fixed` is read from a plot's own `xDomain` and `yDomain` — which now
+**Brightfield behaviour.** `Fixed` is read from a plot's own `xDomain` and `yDomain`, and from
+`xyDomain` for an axis that writes no domain of its own — which now
 includes whatever `plotDefaults` set and the plot itself left unset,
 merged in at parse time before this reading runs — and the capture
 moment is Mosaic's: the pin is taken from the scales the plot's FIRST
@@ -116,14 +117,12 @@ or symlog axis leave the ends as written, and the banner says so.
 A row past an end the file wrote is counted at that end, for a dot
 (DEV-0015).
 
-Three positions are still NOT read, and a spec using one gets a domain
-inferred from the rows it is currently drawing: `Fixed` at the
-`xyDomain` both-axes shorthand, the facet axes `fxDomain` /
-`fyDomain`, and any spelling of `Fixed` other than the exact string.
-The warning banner names `xyDomain: Fixed` and `fxDomain` /
-`fyDomain` as keys this build does not read (DEV-0014 for `xyDomain`);
-a spelling of `Fixed` that is not the exact string is named as not
-being two numbers.
+Two positions are still NOT read, and a spec using one gets a domain
+inferred from the rows it is currently drawing: the facet axes
+`fxDomain` / `fyDomain`, and any spelling of `Fixed` other than the
+exact string. The warning banner names `fxDomain` / `fyDomain` as keys
+this build does not read; a spelling of `Fixed` that is not the exact
+string is named as not being two numbers.
 
 One brightfield-local rule sits on top: pan and zoom are offered on
 any plot with a continuous positional scale, and an axis the reader
@@ -427,28 +426,21 @@ had nothing to act on.
 
 **Conformance layers suppressed:** 3
 
-## DEV-0014 — plot attributes: `axis`, `facetGrid`, `facetLabel` and `xyDomain` set to `Fixed`, named rather than read
+## DEV-0014 — plot attributes: `facetGrid` and `facetLabel`, named rather than read
 
-**Mosaic behaviour.** Mosaic hands these plot attributes to Observable Plot. `axis` places the
-implicit axis on a side of the frame or on both sides, and `null`
-suppresses it.
-`xyDomain` sets the x and y scale domains, and `Fixed` there fixes both
-after the first render. `facetGrid` and `facetLabel` set the default
-gridlines and label of the facet axes.
+**Mosaic behaviour.** Mosaic hands these plot attributes to Observable Plot. `facetGrid` and
+`facetLabel` set the default gridlines and label of the facet axes.
 
 
 **Brightfield behaviour.** The plot is drawn as the same file draws it without the key, and the
 warning banner names the key as one this build does not read, with the
-key first and then the plot, whatever it is set to, except `xyDomain`
-set to two numbers, which is read (DEV-0005): of the three values
-`xyDomain` takes it is `Fixed` that is named. A key set under
+key first and then the plot, whatever it is set to. A key set under
 `plotDefaults` is named once, there, and not at each plot that inherits
-it. `xDomain: Fixed` and `yDomain: Fixed` are read (DEV-0005), and
-`xyDomain: Fixed` is not.
+it.
 
 
 **Rationale.** The schema rule that decides which plot attributes are axis attributes
-counted a name by an `x` or `y` before a capital letter, so these four were
+counted a name by an `x` or `y` before a capital letter, so these two were
 neither read nor named: a chart that set one differed from its file and
 the explorer was told nothing. They are named until a chart needs one
 read, which is a change of its own.

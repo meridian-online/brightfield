@@ -24,7 +24,7 @@ An aggregating mark groups by its split columns too, so each panel has totals of
 ## The drawing
 
 - **Scales are inferred once, over the first panel's rectangle and every row.** Each layer is drawn in the first panel's pixels, and every other panel is that drawing moved by a translation. The scales are shared by construction, and no mark knows it is in a panel.
-- **Axes stand at the left column and under the lowest row**, with one title each. The values are named above the columns and at the right of the rows, and the column's own name is not drawn.
+- **Axes stand at the left column and under the lowest row**, with one title each, or on the side `xAxis` and `yAxis` name. The values are named above the columns and at the right of the rows, or on the other side where the axis has moved to that one, and the column's own name is not drawn.
 - **Every panel has a hairline outline**, so a combination no row holds reads as empty rather than missing. Rows with no value have a panel named "(no value)", last.
 - **Panels that would be too small to read are left out**, and a note says how many of how many fit.
 

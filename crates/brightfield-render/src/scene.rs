@@ -1,6 +1,9 @@
 //! Scene builder — orchestrates data -> scales -> marks + axes + legend
 //! into a single vello::Scene.
 
+mod aspect;
+mod axes;
+mod clip;
 mod facet;
 mod tuned;
 
@@ -8,7 +11,7 @@ use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
-    AxisEnd, AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats,
+    AxesSettings, AxisEnd, AxisEnds, AxisReverse, PlotClip, TickCounts,
 };
 use brightfield_spec::vocab::MarkKind;
 use kurbo::{Affine, BezPath, Circle, Rect, RoundedRect, Stroke};
@@ -16,19 +19,17 @@ use peniko::Fill;
 use vello::Scene;
 
 use crate::axis::{
-    axis_kind, compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title,
-    render_x_axis, render_x_axis_with_reserves, render_y_axis_with_options,
-    render_y_axis_with_reserves, y_title_right_edge, y_title_top_bound, AxisKind, PlotAxes,
-    YAxisOptions,
+    axis_kind, compute_ticks, nice_linear_domain, render_plot_title, render_x_axis,
+    render_y_axis_with_reserves, AxisKind, PlotAxes,
 };
-use crate::channel::{AxisMarkKind, Channel, ChannelMap, ImplicitAxisState};
+use crate::channel::{AxisMarkKind, Channel, ChannelMap};
 use crate::facet::{missing_split_column, FacetGrid};
 use crate::grid::{render_x_grid, render_y_grid};
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
 use crate::legend::render_colour_legend;
-use crate::mark::{render_axis_mark_on_panel, HighlightState, MarkRenderer};
-use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
+use crate::mark::{render_axis_mark_on_panel, HighlightState, MarkRenderer, MarkTitle};
+use crate::past_ends::{count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
     apply_colour_override, apply_colour_pin, apply_pinned_domains, as_scale_type, infer_scales_in,
@@ -36,7 +37,13 @@ use crate::scale::{
     PinnedDomain, PinnedDomains, Scale, ScaleSet, ViewExtent,
 };
 use crate::title::ResolvedTitles;
+use axes::{draw_axes, implicit_chrome, whole_frame, FrameOptions};
+use clip::{Clips, HeldIn};
 use tuned::apply_axis_tuning;
+
+pub use aspect::{height_over_width, shaped_to_aspect};
+pub use axes::{axes_drawn, plot_axis_targets, plot_axis_targets_with_rows_past};
+pub use clip::sphere_clip_applies;
 
 /// Fill the full chart area with the mode's chart surface
 /// ([`ChartInk::background`]). Must be the first geometry added to the scene so
@@ -233,7 +240,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         data.layout.plot_y_start(),
         data.layout.plot_y_end(),
     ));
-    scales.set_tile_width(data.layout.width);
+    scales.set_tile(data.layout.width, data.layout.height);
     if let Some(extent) = data.view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
@@ -790,12 +797,11 @@ pub struct PlotOptions<'a> {
     pub domains: &'a UnsampledDomains,
     /// Fixed positional and colour domains held across filter gestures.
     pub pins: &'a PinnedDomains,
-    /// Target tick counts for x and y axes.
-    pub tick_counts: TickCounts,
-    /// Tick label formats for x and y axes.
-    pub tick_formats: &'a TickFormats,
-    /// Gridline switches for x and y axes.
-    pub grid: GridLines,
+    /// What the plot asks of its x and y axes: the side each stands on, its
+    /// ticks and their labels, its title and its gridlines.
+    pub axes: &'a AxesSettings,
+    /// What the plot's marks are held inside; `None` where it does not say.
+    pub clip: Option<PlotClip>,
     /// Axis zero and round-end requests.
     pub axis_ends: AxisEnds,
     /// Axis direction reversal flags.
@@ -829,16 +835,15 @@ pub fn build_multi_mark_scene_with_domains(
     ink: ChartInk,
 ) -> (Scene, ScaleSet) {
     let pins = PinnedDomains::default();
-    let tick_formats = TickFormats::default();
+    let axes = AxesSettings::default();
     let colour_override = ColourOverride::default();
     let opts = PlotOptions {
         draw_inline_legend,
         titles,
         domains,
         pins: &pins,
-        tick_counts: TickCounts::default(),
-        tick_formats: &tick_formats,
-        grid: GridLines::default(),
+        axes: &axes,
+        clip: None,
         axis_ends: AxisEnds::default(),
         axis_reverse: AxisReverse::default(),
         colour_override: &colour_override,
@@ -851,10 +856,9 @@ pub fn build_multi_mark_scene_with_domains(
 }
 
 /// [`build_multi_mark_scene_with_domains`] with the positional domains this
-/// plot's spec asked to hold still — see [`PinnedDomains`] — the target
-/// tick count and tick format each positional axis asked for — see
-/// [`TickCounts`] and [`TickFormats`] — whether each axis draws its
-/// gridlines — see [`GridLines`] — whether each axis is carried to zero or to
+/// plot's spec asked to hold still — see [`PinnedDomains`] — what each
+/// positional axis asked for, its ticks, labels, side and gridlines — see
+/// [`AxesSettings`] — whether each axis is carried to zero or to
 /// round ends — see [`AxisEnds`] — and whether each axis runs from high to low
 /// — see [`AxisReverse`].
 ///
@@ -865,9 +869,8 @@ pub fn build_multi_mark_scene_with_domains(
 /// has navigated is dropped from the pin here rather than overwritten, so a
 /// pinned plot pans and zooms like an unpinned one. A filter is the dashboard
 /// moving; a pan is the reader moving, and only the first is what `Fixed`
-/// declines. `tick_counts`, `tick_formats` and `grid` carry no domain and land
-/// at the draw step below, alongside the pinned or unpinned scales they draw
-/// against.
+/// declines. `axes` carries no domain and lands at the draw step below,
+/// alongside the pinned or unpinned scales it draws against.
 ///
 /// `axis_ends` lands after the pin, in Observable Plot's order: zero first, then
 /// round ends, on the domain the scale holds whether it inferred that domain or
@@ -891,10 +894,9 @@ pub fn build_multi_mark_scene_with_domains(
 /// An empty `pins` reproduces [`build_multi_mark_scene_with_domains`] scale for
 /// scale — [`apply_pinned_domains`] writes nothing without a pin to write.
 ///
-/// A default `tick_counts` draws the count each call site drew before this
-/// parameter existed — see [`brightfield_spec::layout::DEFAULT_TICK_COUNT`] —
-/// a default `tick_formats` draws the text they drew, and a default `grid`
-/// draws the gridlines on both axes, as they drew.
+/// A default `axes` draws each axis as it was drawn before a plot could ask for
+/// anything of it, at [`brightfield_spec::layout::DEFAULT_TICK_COUNT`] ticks and
+/// with gridlines on both.
 pub fn build_multi_mark_scene_pinned(
     entries: &[&ChartData<'_>],
     opts: &PlotOptions<'_>,
@@ -1165,9 +1167,8 @@ pub fn draw_plot_with_counting(
         }
     };
     let axis_ends = ends_left_to_written_pins(opts.axis_ends, &active_pins, &scales);
-    let tick_counts = opts
-        .facets
-        .map_or(opts.tick_counts, |grid| grid.tick_counts(opts.tick_counts));
+    let asked = opts.axes.tick_counts();
+    let tick_counts = opts.facets.map_or(asked, |grid| grid.tick_counts(asked));
     apply_axis_ends(&mut scales, axis_ends, tick_counts, entries[0]);
     apply_axis_reverse(&mut scales, opts.axis_reverse);
     // After `apply_unsampled_domains`, which puts a sampled plot's categories
@@ -1184,9 +1185,9 @@ pub fn draw_plot_with_counting(
     let frame = FrameOptions {
         draw_inline_legend: opts.draw_inline_legend,
         titles: opts.titles,
+        axes: opts.axes,
         tick_counts,
-        tick_formats: opts.tick_formats,
-        grid: opts.grid,
+        clip: opts.clip,
         rows_past,
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
         strip_chrome: opts.strip_chrome,
@@ -1875,7 +1876,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         layout.plot_y_start(),
         layout.plot_y_end(),
     ));
-    scales.set_tile_width(layout.width);
+    scales.set_tile(layout.width, layout.height);
     if let Some(extent) = entries[0].view_extent {
         scales.set_view_extent_axes(extent.x.is_some(), extent.y.is_some());
     }
@@ -2037,224 +2038,16 @@ fn plot_graticule(
     })
 }
 
-/// Which implicit axes and grids a plot draws after applying explicit `axis*`
-/// and `grid*` mark suppression rules.
-#[derive(Clone, Copy, Debug)]
-struct ImplicitChrome {
-    x_axis: bool,
-    y_axis: bool,
-    fx_axis: bool,
-    fy_axis: bool,
-    x_grid: bool,
-    y_grid: bool,
-}
-
-fn implicit_chrome(entries: &[&ChartData<'_>], grid: GridLines) -> ImplicitChrome {
-    let has_mark = |kind: AxisMarkKind| {
-        entries
-            .iter()
-            .any(|e| e.channel_map.axis_mark().is_some_and(|am| am.kind == kind))
-    };
-    let overrides = entries
-        .first()
-        .map(|e| e.channel_map.plot_axis_overrides())
-        .unwrap_or_default();
-    let show_axis = |state: ImplicitAxisState, explicit_kind: AxisMarkKind| {
-        if !has_mark(explicit_kind) {
-            true
-        } else {
-            state == ImplicitAxisState::On
-        }
-    };
-    let show_grid = |explicit: bool, default_on: bool, explicit_kind: AxisMarkKind| {
-        default_on && (explicit || !has_mark(explicit_kind))
-    };
-    ImplicitChrome {
-        x_axis: show_axis(overrides.x, AxisMarkKind::AxisX),
-        y_axis: show_axis(overrides.y, AxisMarkKind::AxisY),
-        fx_axis: show_axis(overrides.fx, AxisMarkKind::AxisFx),
-        fy_axis: show_axis(overrides.fy, AxisMarkKind::AxisFy),
-        x_grid: show_grid(overrides.x_grid_explicit, grid.x, AxisMarkKind::GridX),
-        y_grid: show_grid(overrides.y_grid_explicit, grid.y, AxisMarkKind::GridY),
-    }
-}
-
-/// Frame-drawing options shared across axis layout, gridlines, and multi-mark
-/// scene composition.
-#[derive(Clone, Copy, Debug)]
-struct FrameOptions<'a> {
-    draw_inline_legend: bool,
-    titles: &'a ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: &'a TickFormats,
-    grid: GridLines,
-    rows_past: PastEnds,
-    has_sample_notice: bool,
-    strip_chrome: bool,
-}
-
-/// The top and bottom a y title is held between: below the plot's heading,
-/// and above the sampling notice and any x title drawn under it.
-fn y_title_bounds(
-    layout: &ChartLayout,
-    frame: &FrameOptions<'_>,
-    x_title: Option<Rect>,
-) -> (f64, f64) {
-    let top = frame
-        .titles
-        .plot
-        .as_deref()
-        .map_or(0.0, |title| y_title_top_bound(title, layout.width));
-    let mut bottom = if frame.has_sample_notice {
-        (layout.height - crate::sample_notice::NOTICE_BAND).max(0.0)
-    } else {
-        layout.height
-    };
-    if let Some(x_title) = x_title.filter(|t| t.x0 <= y_title_right_edge() + 4.0) {
-        bottom = bottom.min((x_title.y0 - 4.0).max(0.0));
-    }
-    (top, bottom)
-}
-
-/// Draw a plot's two positional axes into `scene` and say where their parts
-/// are: the one routine the drawn scene and [`plot_axis_targets`] both run, so
-/// what a pointer is told is an axis's title, labels and line is what was drawn.
-fn draw_axes(
-    scene: &mut Scene,
-    layout: &ChartLayout,
-    scales: &ScaleSet,
-    frame: &FrameOptions<'_>,
-    implicit: ImplicitChrome,
-    ink: ChartInk,
-) -> PlotAxes {
-    let x = scales
-        .get(Channel::X)
-        .filter(|_| implicit.x_axis)
-        .map(|x_scale| {
-            let x_ticks = compute_ticks_formatted(
-                x_scale,
-                frame.tick_counts.x_target(),
-                frame.tick_formats.x.as_ref(),
-            );
-            let reserves = axis_count_reserves(x_scale, frame.rows_past.x, true);
-            render_x_axis_with_reserves(
-                scene,
-                layout,
-                &x_ticks,
-                frame.titles.x.as_deref(),
-                reserves,
-                ink,
-            )
-        });
-    let y = scales
-        .get(Channel::Y)
-        .filter(|_| implicit.y_axis)
-        .map(|y_scale| {
-            let y_ticks = compute_ticks_formatted(
-                y_scale,
-                frame.tick_counts.y_target(),
-                frame.tick_formats.y.as_ref(),
-            );
-            let reserves = axis_count_reserves(y_scale, frame.rows_past.y, false);
-            render_y_axis_with_options(
-                scene,
-                layout,
-                &y_ticks,
-                YAxisOptions {
-                    title: frame.titles.y.as_deref(),
-                    title_reserves: reserves,
-                    title_bounds: y_title_bounds(layout, frame, x.as_ref().and_then(|a| a.title)),
-                    ellipsize_labels: axis_kind(y_scale) == Some(AxisKind::Category),
-                },
-                ink,
-            )
-        });
-    PlotAxes { x, y }
-}
-
-/// **Where each part of a plot's axes is**, for the shell to aim a pointer at.
-///
-/// The extents are those of the axes [`build_multi_mark_scene_pinned`] draws
-/// from the same `entries`, `titles`, `tick_counts`, `tick_formats` and `scales`:
-/// this runs the routine that draws them into a scene it throws away, so a
-/// label the draw thins, nudges, rotates or drops is reported as drawn. A plot
-/// that draws no frame (a geo mark) draws no axis and reports none, and so does
-/// a plot with no scale on a channel.
-///
-/// The rects are in the plot's own scene, the tile's top-left corner at the
-/// origin.
-#[must_use]
-pub fn plot_axis_targets(
-    entries: &[&ChartData<'_>],
-    titles: &ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: &TickFormats,
-    scales: &ScaleSet,
-) -> PlotAxes {
-    plot_axis_targets_with_rows_past(
-        entries,
-        titles,
-        tick_counts,
-        tick_formats,
-        scales,
-        PastEnds::default(),
-    )
-}
-
-/// [`plot_axis_targets`] with the plot's out-of-range row counts, so an axis
-/// title truncated or shifted to share its row with counts reports the rect it
-/// was actually drawn in.
-#[must_use]
-pub fn plot_axis_targets_with_rows_past(
-    entries: &[&ChartData<'_>],
-    titles: &ResolvedTitles,
-    tick_counts: TickCounts,
-    tick_formats: &TickFormats,
-    scales: &ScaleSet,
-    rows_past: PastEnds,
-) -> PlotAxes {
-    let Some(first) = entries.first() else {
-        return PlotAxes::default();
-    };
-    if entries
-        .iter()
-        .any(|e| e.renderer.suppresses_frame(e.channel_map))
-    {
-        return PlotAxes::default();
-    }
-    let frame = FrameOptions {
-        draw_inline_legend: false,
-        titles,
-        tick_counts,
-        tick_formats,
-        grid: GridLines::default(),
-        rows_past,
-        has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
-        strip_chrome: false,
-    };
-    draw_axes(
-        &mut Scene::new(),
-        &first.layout,
-        scales,
-        &frame,
-        implicit_chrome(entries, frame.grid),
-        scales.ink(),
-    )
-}
-
 /// Draw a multi-mark plot's background, grid, marks, axes, and inline legend
 /// against an ALREADY-RESOLVED `scales`. The shared drawing half of
 /// [`build_multi_mark_scene`] (which infers `scales` first) and
 /// [`build_multi_mark_scene_anchored`] (which folds a fresh inference against a
 /// launch set), so both render byte-identical geometry from the same scale set.
-/// `frame.tick_counts` is the plot's `xTicks`/`yTicks` target for both the grid
-/// and the axis below — one resolved value, so the two cannot disagree about
-/// how many ticks this plot draws. `frame.tick_formats` is the plot's
-/// `xTickFormat`/`yTickFormat`, which sets the axis's tick text and, through
-/// the width of that text, which ticks the axis has room to label. `frame.grid`
-/// is the plot's `grid`/`xGrid`/`yGrid`: it decides whether an axis draws the
-/// gridlines behind the marks, and leaves the axis line, its tick marks and its
-/// labels where they were. Callers guarantee `entries` is non-empty.
+/// `frame.ticks` gives an axis's ticks for its grid and the axis below, so the
+/// two cannot disagree about which ticks this plot draws. `frame.axes` says
+/// whether an axis draws the gridlines behind the marks, which leaves the axis
+/// line, its tick marks and its labels where they were. Callers guarantee
+/// `entries` is non-empty.
 fn draw_multi_mark_scene(
     entries: &[&ChartData<'_>],
     frame: &FrameOptions<'_>,
@@ -2275,25 +2068,15 @@ fn draw_multi_mark_scene(
             .iter()
             .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
-    let implicit = implicit_chrome(entries, frame.grid);
+    let implicit = implicit_chrome(entries, frame.axes);
     // Grid lines (behind marks), on each axis the plot did not switch off or
     // supersede with an explicit grid mark.
     if !suppress_frame {
-        if let Some(x_scale) = scales.get(Channel::X).filter(|_| implicit.x_grid) {
-            let x_ticks = compute_ticks_formatted(
-                x_scale,
-                frame.tick_counts.x_target(),
-                frame.tick_formats.x.as_ref(),
-            );
-            render_x_grid(&mut scene, layout, &x_ticks, ink);
+        if implicit.x_grid {
+            render_x_grid(&mut scene, layout, &frame.ticks(scales, Channel::X), ink);
         }
-        if let Some(y_scale) = scales.get(Channel::Y).filter(|_| implicit.y_grid) {
-            let y_ticks = compute_ticks_formatted(
-                y_scale,
-                frame.tick_counts.y_target(),
-                frame.tick_formats.y.as_ref(),
-            );
-            render_y_grid(&mut scene, layout, &y_ticks, ink);
+        if implicit.y_grid {
+            render_y_grid(&mut scene, layout, &frame.ticks(scales, Channel::Y), ink);
         }
     }
 
@@ -2307,25 +2090,9 @@ fn draw_multi_mark_scene(
     // area clip; frame-anchored annotations (e.g. `frameAnchor: right, dx: 25`)
     // switch to the outer chart rect so outward offsets into declared margins
     // stay visible. An undrawable layer pushes no clip and emits no geometry.
-    let plot_clip = plot_area_rect(layout);
-    let chart_clip = Rect::new(0.0, 0.0, layout.width, layout.height);
-    let mut active_clip: Option<bool> = None;
-    let mut set_clip = |scene: &mut Scene, use_chart_clip: bool| {
-        if active_clip != Some(use_chart_clip) {
-            if active_clip.is_some() {
-                scene.pop_layer();
-            }
-            let rect = if use_chart_clip {
-                &chart_clip
-            } else {
-                &plot_clip
-            };
-            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, rect);
-            active_clip = Some(use_chart_clip);
-        }
-    };
+    let mut clips = Clips::new(layout, scales, frame.clip);
     if let Some((graticule, true)) = &graticule {
-        set_clip(&mut scene, false);
+        clips.hold(&mut scene, HeldIn::Frame);
         graticule.stroke(&mut scene, ink.grid);
     }
     let mut blank = Vec::new();
@@ -2346,10 +2113,7 @@ fn draw_multi_mark_scene(
             blank.push(i);
             continue;
         }
-        set_clip(
-            &mut scene,
-            entry.channel_map.frame_anchor().is_some() || !entry.renderer.clips_to_plot(),
-        );
+        clips.hold(&mut scene, clips.of(entry));
         let before = scene.encoding().draw_tags.len();
         if let Some(am) = entry
             .channel_map
@@ -2371,8 +2135,7 @@ fn draw_multi_mark_scene(
                 entry.channel_map,
                 scales,
                 am.kind,
-                true,
-                fallback,
+                MarkTitle::Whole { fallback },
             );
         } else {
             render_entry(&mut scene, entry, scales);
@@ -2381,14 +2144,14 @@ fn draw_multi_mark_scene(
             blank.push(i);
         }
     }
-    if active_clip.is_some() {
-        scene.pop_layer();
-    }
+    clips.end(&mut scene);
 
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
-        draw_axes(&mut scene, layout, scales, frame, implicit, ink);
+        draw_axes(&mut scene, layout, scales, frame, implicit, &|edge| {
+            whole_frame(layout, scales, frame, edge)
+        });
     }
     if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();
@@ -2649,13 +2412,13 @@ pub fn build_multi_mark_scene_anchored(
     }
     let fresh = infer_multi_mark_scales(entries, launch.ink());
     let anchored = crate::scale::anchor_scales(launch, fresh);
-    let tick_formats = TickFormats::default();
+    let axes = AxesSettings::default();
     let frame = FrameOptions {
         draw_inline_legend,
         titles,
+        axes: &axes,
         tick_counts: TickCounts::default(),
-        tick_formats: &tick_formats,
-        grid: GridLines::default(),
+        clip: None,
         rows_past: PastEnds::default(),
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
         strip_chrome: false,
@@ -2915,6 +2678,21 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::layout::ChartLayout;
     use crate::mark::{BarAxis, BarRenderer, DotRenderer, GeoRenderer, LineRenderer};
+    use brightfield_spec::layout::{AxisSettings, AxisTicks, GridLines};
+
+    /// The settings of a plot that asks for `counts` ticks and the gridlines of
+    /// `grid`, and nothing else.
+    fn asking(counts: TickCounts, grid: GridLines) -> AxesSettings {
+        let axis = |count: Option<usize>, grid| AxisSettings {
+            ticks: count.map(AxisTicks::Count),
+            grid: Some(grid),
+            ..AxisSettings::default()
+        };
+        AxesSettings {
+            x: axis(counts.x, grid.x),
+            y: axis(counts.y, grid.y),
+        }
+    }
 
     /// A line that placed one point is short of a series; one that placed
     /// none had no values it could place, and says that instead.
@@ -3346,13 +3124,7 @@ mod tests {
             plot: None,
         };
         let (scene, scales) = build_multi_mark_scene(&[&data], false, &titles);
-        let axes = plot_axis_targets(
-            &[&data],
-            &titles,
-            TickCounts::default(),
-            &TickFormats::default(),
-            &scales,
-        );
+        let axes = plot_axis_targets(&[&data], &titles, &AxesSettings::default(), &scales);
 
         let (x, y) = (
             axes.x.expect("x drew an axis"),
@@ -3411,22 +3183,10 @@ mod tests {
         };
         let titles = ResolvedTitles::default();
         let (_, scales) = build_multi_mark_scene(&[&geo_data], false, &titles);
-        let axes = plot_axis_targets(
-            &[&geo_data],
-            &titles,
-            TickCounts::default(),
-            &TickFormats::default(),
-            &scales,
-        );
+        let axes = plot_axis_targets(&[&geo_data], &titles, &AxesSettings::default(), &scales);
         assert_eq!(axes, PlotAxes::default(), "a geo plot draws no axis");
         assert_eq!(
-            plot_axis_targets(
-                &[],
-                &titles,
-                TickCounts::default(),
-                &TickFormats::default(),
-                &ScaleSet::new(),
-            ),
+            plot_axis_targets(&[], &titles, &AxesSettings::default(), &ScaleSet::new(),),
             PlotAxes::default(),
             "no entries, no axis"
         );
@@ -4089,9 +3849,8 @@ mod tests {
                     titles: &ResolvedTitles::default(),
                     domains: &UnsampledDomains::default(),
                     pins: &PinnedDomains::default(),
-                    tick_counts,
-                    tick_formats: &TickFormats::default(),
-                    grid: GridLines::default(),
+                    axes: &asking(tick_counts, GridLines::default()),
+                    clip: None,
                     axis_ends: AxisEnds::default(),
                     axis_reverse: AxisReverse::default(),
                     colour_override: &ColourOverride::default(),
@@ -4210,9 +3969,8 @@ mod tests {
                     titles: &ResolvedTitles::default(),
                     domains: &UnsampledDomains::default(),
                     pins: &PinnedDomains::default(),
-                    tick_counts: counts,
-                    tick_formats: &TickFormats::default(),
-                    grid,
+                    axes: &asking(counts, grid),
+                    clip: None,
                     axis_ends: AxisEnds::default(),
                     axis_reverse: AxisReverse::default(),
                     colour_override: &ColourOverride::default(),
@@ -4556,9 +4314,8 @@ mod tests {
                 titles: &ResolvedTitles::default(),
                 domains: &UnsampledDomains::default(),
                 pins: &pins,
-                tick_counts: TickCounts::default(),
-                tick_formats: &TickFormats::default(),
-                grid: GridLines::default(),
+                axes: &AxesSettings::default(),
+                clip: None,
                 axis_ends: AxisEnds::default(),
                 axis_reverse: AxisReverse::default(),
                 colour_override: &ColourOverride::default(),
@@ -5112,9 +4869,8 @@ mod tests {
                 titles: &ResolvedTitles::default(),
                 domains: &UnsampledDomains::default(),
                 pins,
-                tick_counts: TickCounts::default(),
-                tick_formats: &TickFormats::default(),
-                grid: GridLines { x: true, y: true },
+                axes: &AxesSettings::default(),
+                clip: None,
                 axis_ends: AxisEnds::default(),
                 axis_reverse: reverse,
                 colour_override: &ColourOverride::default(),
@@ -5187,8 +4943,7 @@ mod tests {
         let axes = plot_axis_targets(
             &entries,
             &ResolvedTitles::default(),
-            TickCounts::default(),
-            &TickFormats::default(),
+            &AxesSettings::default(),
             &scales,
         );
         assert!(axes.x.is_some() && axes.y.is_some(), "both axes are drawn");
@@ -6216,9 +5971,8 @@ yDomain: [0, 100]
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
             pins: &PinnedDomains::default(),
-            tick_counts: TickCounts::default(),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &AxesSettings::default(),
+            clip: None,
             axis_ends: AxisEnds::default(),
             axis_reverse: AxisReverse::default(),
             colour_override: &ColourOverride::default(),

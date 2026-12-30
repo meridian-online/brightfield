@@ -169,8 +169,8 @@ impl Walker {
                     // An axis attribute no resolver reads is named here, once,
                     // for the same reason: each plot that inherits it would
                     // otherwise drop it in silence.
-                    for attribute in crate::axis_vocabulary::unread_axis_entries(
-                        defaults.iter().map(|(key, value)| (key.as_str(), value)),
+                    for attribute in crate::axis_vocabulary::unread_axis_attributes(
+                        defaults.iter().map(|(key, _)| key.as_str()),
                         crate::axis_vocabulary::SCHEMA_AXIS_ATTRIBUTES,
                     ) {
                         self.warnings.push(ParseWarning::UnreadAxisAttribute {
@@ -724,8 +724,8 @@ impl Walker {
         // The axis attributes this plot sets itself and no resolver reads,
         // taken before `plotDefaults:` fills in the rest: an inherited key was
         // named once, under `plotDefaults:`, and is not named again here.
-        let unread: Vec<String> = crate::axis_vocabulary::unread_axis_entries(
-            attributes.iter().map(|(key, value)| (key.as_str(), value)),
+        let unread: Vec<String> = crate::axis_vocabulary::unread_axis_attributes(
+            attributes.keys().map(String::as_str),
             crate::axis_vocabulary::SCHEMA_AXIS_ATTRIBUTES,
         )
         .into_iter()
@@ -1310,15 +1310,13 @@ impl Walker {
     }
 
     /// Raise [`ParseWarning::InvalidScaleSetting`] when `value` is no value the
-    /// scale setting `key` takes. A lifted `$param` is judged by what it holds,
+    /// scale, axis or frame setting `key` takes. A lifted `$param` is judged by what it holds,
     /// in [`crate::layout::param_held_axis_warnings`].
     fn warn_scale_setting(&mut self, key: &str, value: &SpecValue) {
         if matches!(value, SpecValue::Param(_)) {
             return;
         }
-        let needs = crate::layout::positional_scale_setting(key)
-            .and_then(|setting| crate::layout::scale_setting_needs(setting, value));
-        if let Some(needs) = needs {
+        if let Some(needs) = crate::layout::plot_setting_needs(key, value) {
             self.warnings.push(ParseWarning::InvalidScaleSetting {
                 attribute: key.to_string(),
                 value: written_value_text(value),
@@ -1795,12 +1793,12 @@ const PLOT_AXIS_END_KEYS: [&str; 4] = ["xZero", "xNice", "yZero", "yNice"];
 const PLOT_AXIS_REVERSE_KEYS: [&str; 2] = ["xReverse", "yReverse"];
 
 /// Whether a `xTicks` / `yTicks` value is one [`ParseWarning::InvalidTickCount`]
-/// should stay silent about: a valid target, as
-/// [`crate::layout::tick_count_target`] judges it, or a lifted `$param`, a
+/// should stay silent about: a count or a list of values, as
+/// [`crate::layout::read_axis_ticks`] judges it, or a lifted `$param`, a
 /// recorded deferral rather than a typo. Anything else is the malformed case
 /// the warning names.
 fn is_tick_count_or_deferred(value: &SpecValue) -> bool {
-    matches!(value, SpecValue::Param(_)) || crate::layout::tick_count_target(value).is_some()
+    matches!(value, SpecValue::Param(_)) || crate::layout::read_axis_ticks(value).is_some()
 }
 
 /// Whether a `grid` / `xGrid` / `yGrid` value is one
@@ -2055,6 +2053,23 @@ mod tests {
                     .iter()
                     .any(|w| matches!(w, ParseWarning::InvalidTickCount { .. })),
                 "`{ok}` must not warn; got {:?}",
+                o.warnings
+            );
+        }
+
+        // A list names the ticks themselves; one holding anything but numbers
+        // and words does not.
+        for (list, warns) in [("xTicks: [0, 50, a]", false), ("xTicks: [[1], 2]", true)] {
+            let src = format!(
+                "data:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n{list}\n"
+            );
+            let o = parse_spec(&src, Format::Yaml).expect("parses");
+            assert_eq!(
+                o.warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InvalidTickCount { .. })),
+                warns,
+                "`{list}`: {:?}",
                 o.warnings
             );
         }

@@ -86,5 +86,5 @@
 - layer: 3
   at: plot 10, color scale
   mosaic: linear 0 to 0.180274
-  brightfield: linear 0 to 0.115631
+  brightfield: linear 0 to 0.317944
   cause: cell-size

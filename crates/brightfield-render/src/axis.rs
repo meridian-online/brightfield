@@ -1908,7 +1908,7 @@ pub(crate) fn render_y_title(
 /// the plot's centre whenever it clears both bounds, shifts inside the clear
 /// span when one end crowds it, truncates with an ellipsis when the full string
 /// exceeds the clear span, or returns `None` when not even an ellipsis fits.
-fn fit_axis_title(
+pub(crate) fn fit_axis_title(
     title: &str,
     plot_start: f64,
     plot_end: f64,

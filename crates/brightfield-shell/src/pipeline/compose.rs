@@ -30,7 +30,7 @@ use brightfield_render::scale::{
     ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::scene::{
-    axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
+    axes_drawn, axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
     colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
     layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
     unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
@@ -46,13 +46,13 @@ use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, data_domains_in, grid_switch, literal_attribute,
     param_held_axis_warnings, param_held_colour_warnings, placed_concat_titles_with,
-    placed_plots_with, read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in,
-    resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    placed_plots_with, read_axes_settings, read_domains_in, resolve_axis_ends_in,
+    resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
-    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
-    resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
-    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
-    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_plot_insets,
+    resolve_plot_stack_offset, AxesSettings, AxisEnds, AxisFormat, AxisReverse, AxisSide,
+    AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect, StackOffset, TickCounts,
+    TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
@@ -61,9 +61,10 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
+use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
-use super::scale_notes::inert_scale_settings;
+use super::scale_notes::{inert_frame_settings, inert_scale_settings};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -1042,6 +1043,20 @@ pub(super) fn compose_from_results(
                     .unwrap_or_default()
             };
             drop(title_maps);
+            // The side each axis stands on, its ticks and label, the margins the
+            // file declares and the frame's shape and clip.
+            let shape = FrameShape::of(
+                plot_nodes
+                    .iter()
+                    .find(|(p, _)| *p == plot.path)
+                    .map(|(_, node)| *node),
+                spec,
+                &chart_data,
+            );
+            {
+                let layers: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                titles = shape.titles(titles, &layers);
+            }
 
             // Axis insets so edge marks render whole inside the frame clip.
             let explicit_insets = plot_nodes
@@ -1056,15 +1071,6 @@ pub(super) fn compose_from_results(
             let insets =
                 resolve_insets_for_marks(explicit_insets, &inset_entries, DEFAULT_SCALE_INSET);
             drop(inset_entries);
-
-            // The margins the spec declared, laid over the defaults: what the
-            // author wrote is the floor and what the plot's own furniture needs
-            // grows it, never the other way round.
-            let declared_margins = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_plot_margins(node))
-                .unwrap_or_default();
 
             // Three bands, reserved the same way: one for the axis titles, one for
             // the sampling notice, and the title row an untitled axis's count of
@@ -1121,11 +1127,16 @@ pub(super) fn compose_from_results(
             let split = FacetValues::of(
                 chart_data.iter().map(|d| (d.batch, d.channel_map.facets())),
                 &measured_facets,
-            );
+            )
+            .map(|values| {
+                let layers: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                values.beside_axes(&shape.axes, axes_drawn(&layers, &shape.axes))
+            });
             // What the top margin may not be squeezed below: the heading, and
-            // under it the row of `fx` names.
+            // under it the row of `fx` names and an x axis the plot puts on top.
             let names_height = split.as_ref().map_or(0.0, FacetValues::names_height);
-            let title_top_floor = names_height
+            let above = names_height + shape.axis_above(titles.x.is_some());
+            let title_top_floor = above
                 + titles.plot.as_deref().map_or(0.0, |title| {
                     brightfield_render::axis::heading_text_height(title, rect.width)
                 });
@@ -1134,7 +1145,7 @@ pub(super) fn compose_from_results(
             let band_top_floor = if titles.plot.is_some() {
                 title_top_floor + 2.0
             } else {
-                names_height.max(6.0)
+                above.max(6.0)
             };
             // A category axis sets a name level with its top row, so its labels
             // need clearance above the frame that a number axis's do not.
@@ -1149,7 +1160,8 @@ pub(super) fn compose_from_results(
             // stands at a fixed distance below the frame and would be cut. It
             // goes too where a category axis can name every row only without it.
             let bottom_floor_with = |x_title: bool| {
-                brightfield_render::axis::x_axis_bottom_floor(x_title, plot_sample.is_some())
+                let below = x_title && shape.axes.x.side != Some(AxisSide::At(FrameEdge::Top));
+                brightfield_render::axis::x_axis_bottom_floor(below, plot_sample.is_some())
             };
             let every_row_named_with = |x_title: bool| {
                 rect.height - fit_top_floor - bottom_floor_with(x_title)
@@ -1175,11 +1187,11 @@ pub(super) fn compose_from_results(
             } else {
                 sample_band_margins(
                     {
-                        let declared = Margins::default().with_declared(declared_margins);
+                        let declared = shape.margins();
                         let named = split
                             .as_ref()
                             .map_or(declared, |values| values.grow_margins(declared, rect.width));
-                        grow_margins_at(named, &titles, rect.width)
+                        grow_margins_at(named, &titles, &shape.axes, rect.width)
                     },
                     plot_sample.is_some(),
                 )
@@ -1201,10 +1213,11 @@ pub(super) fn compose_from_results(
             // pre-pass and infer scales once inside `draw_plot_with_counting`;
             // untitled plots whose count is zero reuse the inferred scales
             // directly because `base_layout` does not move.
+            let beside_counts = titles.beside_counts(&shape.axes);
             let untitled_fixed = !is_mini
                 && counts_rows.contains(&true)
-                && ((titles.x.is_none() && plot_pins.x_written.is_some())
-                    || (titles.y.is_none() && plot_pins.y_written.is_some()));
+                && ((beside_counts.x.is_none() && plot_pins.x_written.is_some())
+                    || (beside_counts.y.is_none() && plot_pins.y_written.is_some()));
             let (margins, pre_pinned) = if untitled_fixed {
                 let (scales, past) = {
                     let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
@@ -1217,10 +1230,10 @@ pub(super) fn compose_from_results(
                     )
                 };
                 let grown_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
-                    titles.x.is_some() || !past.x.is_empty(),
+                    beside_counts.x.is_some() || !past.x.is_empty(),
                     plot_sample.is_some(),
                 );
-                let grown = rows_past_band_margins(base_margins, &titles, past)
+                let grown = rows_past_band_margins(base_margins, &beside_counts, past)
                     .fit_in(rect.width, rect.height, fit_top_floor, grown_bottom_floor)
                     .fit_band_y(
                         rect.height,
@@ -1248,11 +1261,37 @@ pub(super) fn compose_from_results(
             // A split plot infers its scales over its first panel, so every
             // layer carries that panel's layout and the grid the whole plot's.
             // Scales the pre-pass inferred over the whole plot are not reused.
-            let panels = split.map(|values| FacetGrid::new(values, layout));
-            let pre_pinned = pre_pinned.filter(|_| panels.is_none());
+            let mut layout = layout;
+            let mut panels = split.clone().map(|values| FacetGrid::new(values, layout));
+            let mut pre_pinned = pre_pinned.filter(|_| panels.is_none());
             if let Some(grid) = &panels {
                 for d in &mut chart_data {
                     d.layout = grid.panel_layout(0, 0);
+                }
+            }
+            // An aspect ratio is read against the scales, so the frame takes its
+            // shape once they are known and they are read again over it.
+            if shape.has_aspect() && !is_mini {
+                let (scales, _) = {
+                    let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                    resolve_pinned_scales_and_rows_past(
+                        &refs,
+                        &counts_rows,
+                        &plot_domains,
+                        &plot_pins,
+                        ink,
+                    )
+                };
+                if let Some(shaped) = shape.shaped(&layout, panels.as_ref(), &scales) {
+                    layout = shaped;
+                    panels = split.map(|values| FacetGrid::new(values, layout));
+                    pre_pinned = None;
+                    let first = panels
+                        .as_ref()
+                        .map_or(layout, |grid| grid.panel_layout(0, 0));
+                    for d in &mut chart_data {
+                        d.layout = first;
+                    }
                 }
             }
             // The frame is settled, so a layer its selection emptied gives up
@@ -1289,37 +1328,13 @@ pub(super) fn compose_from_results(
                 band => band,
             };
 
-            // What this plot's spec asked each positional axis's ticks to target
-            // — `xTicks`/`yTicks`. A plot that asks for neither reads back its
-            // default via `TickCounts::x_target`/`y_target` inside the draw call
-            // below, same as before this resolver existed. The six axis keys below
-            // are read from the spec this composition draws, so a param that holds
-            // one is read as it stands now.
-            let tick_counts = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_tick_counts_in(node, &spec.params))
-                .unwrap_or_default();
-
-            // What this plot's spec asked each positional axis's tick TEXT to
-            // follow — `xTickFormat`/`yTickFormat`, when it wrote a number or a date
-            // format.
-            // A plot that asks for neither draws the text its axes drew before a
-            // format could be asked for.
-            let tick_formats = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_tick_formats_in(node, &spec.params))
-                .unwrap_or_default();
-
-            // Which positional axes this plot's spec asked to draw gridlines —
-            // `grid`, `xGrid`, `yGrid`. A plot that asks for none draws them on
-            // both axes, as before these keys were read.
-            let grid = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_grid_lines_in(node, &spec.params))
-                .unwrap_or_default();
+            // What the axes drawn below settle for their ticks, for the checks and
+            // the readouts that word a value as its axis does.
+            let tick_counts = TickCounts {
+                x: shape.axes.x.tick_target(layout.plot_width()),
+                y: shape.axes.y.tick_target(layout.plot_height()),
+            };
+            let tick_formats = shape.axes.tick_formats();
 
             // Where this plot's spec asked each positional axis to start and end —
             // `xZero`, `xNice`, `yZero`, `yNice`. A plot that asks for none carries
@@ -1395,9 +1410,8 @@ pub(super) fn compose_from_results(
                     titles: &titles,
                     domains: &plot_domains,
                     pins: &plot_pins,
-                    tick_counts,
-                    tick_formats: &tick_formats,
-                    grid,
+                    axes: &shape.axes,
+                    clip: shape.clip,
                     axis_ends,
                     axis_reverse,
                     colour_override: &colour_override,
@@ -1431,14 +1445,7 @@ pub(super) fn compose_from_results(
             } else if let Some(axes) = split_axes {
                 axes
             } else {
-                plot_axis_targets_with_rows_past(
-                    &refs,
-                    &titles,
-                    tick_counts,
-                    &tick_formats,
-                    &scales,
-                    rows_past,
-                )
+                plot_axis_targets_with_rows_past(&refs, &titles, &shape.axes, &scales, rows_past)
             };
             if !is_mini {
                 render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
@@ -1494,8 +1501,7 @@ pub(super) fn compose_from_results(
                     spec,
                     &PlotAxisSettings {
                         ends: axis_ends,
-                        counts: tick_counts,
-                        formats: &tick_formats,
+                        axes: &read_axes_settings(node, &spec.params),
                         reverse: axis_reverse,
                         written: &written_ends,
                     },
@@ -1508,6 +1514,7 @@ pub(super) fn compose_from_results(
                     &scales,
                     draws_bands,
                 ));
+                found.extend(inert_frame_settings(chart.as_deref(), node, spec, &scales));
                 for warning in found {
                     if !composed_warnings.contains(&warning) {
                         composed_warnings.push(warning);
@@ -1728,12 +1735,12 @@ pub(super) fn compose_from_results(
             let y_tick_label_boxes: Vec<(String, kurbo::Rect)> = scales
                 .get(Channel::Y)
                 .filter(|_| axes.y.is_some() && !scales.is_split())
+                .filter(|_| {
+                    let y = &shape.axes.y;
+                    y.edges(FrameEdge::Left).first() == Some(&FrameEdge::Left) && !y.moves_ticks()
+                })
                 .map(|y_scale| {
-                    let y_ticks = brightfield_render::axis::compute_ticks_formatted(
-                        y_scale,
-                        tick_counts.y_target(),
-                        tick_formats.y.as_ref(),
-                    );
+                    let y_ticks = brightfield_render::mark::axis_ticks(y_scale, &shape.axes.y);
                     brightfield_render::axis::plan_y_axis_labels(
                         &layout,
                         &y_ticks,
@@ -2086,8 +2093,7 @@ fn plot_axis(channel: Channel) -> PlotAxis {
 /// Resolved per-plot axis instructions checked against drawn scales.
 struct PlotAxisSettings<'a> {
     ends: AxisEnds,
-    counts: TickCounts,
-    formats: &'a TickFormats,
+    axes: &'a AxesSettings,
     reverse: AxisReverse,
     written: &'a DomainReadings,
 }
@@ -2117,14 +2123,20 @@ fn inert_axis_instructions(
     settings: &PlotAxisSettings<'_>,
     scales: &ScaleSet,
 ) -> Vec<ParseWarning> {
+    let projected = !axis_keys_apply(scales);
     let PlotAxisSettings {
         ends,
-        counts,
-        formats,
+        axes,
         reverse,
         written,
     } = *settings;
-    let projected = !axis_keys_apply(scales);
+    // A list of ticks is drawn on any axis and is named only under a projection,
+    // where there is none.
+    let ticks_asked = |ticks: &Option<AxisTicks>| match ticks {
+        Some(AxisTicks::Count(_)) => true,
+        Some(AxisTicks::Values(_)) => projected,
+        None => false,
+    };
     // `grid` and `xGrid` are no instruction unless they ask for gridlines.
     let grid_asked =
         |key: &str| literal_attribute(node, &spec.params, key).and_then(grid_switch) == Some(true);
@@ -2137,8 +2149,8 @@ fn inert_axis_instructions(
             Channel::X,
             ("xZero", ends.x.zero),
             ("xNice", ends.x.nice),
-            ("xTicks", counts.x.is_some()),
-            ("xTickFormat", formats.x.is_some()),
+            ("xTicks", ticks_asked(&axes.x.ticks)),
+            ("xTickFormat", axes.x.tick_format.is_some()),
             ("xGrid", grid_asked("xGrid")),
             ("xReverse", reverse.x),
         ),
@@ -2146,8 +2158,8 @@ fn inert_axis_instructions(
             Channel::Y,
             ("yZero", ends.y.zero),
             ("yNice", ends.y.nice),
-            ("yTicks", counts.y.is_some()),
-            ("yTickFormat", formats.y.is_some()),
+            ("yTicks", ticks_asked(&axes.y.ticks)),
+            ("yTickFormat", axes.y.tick_format.is_some()),
             ("yGrid", grid_asked("yGrid")),
             ("yReverse", reverse.y),
         ),

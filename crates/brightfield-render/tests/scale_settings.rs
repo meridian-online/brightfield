@@ -11,17 +11,19 @@ use brightfield_render::axis::compute_ticks_formatted;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
-use brightfield_render::layout::ChartLayout;
+use brightfield_render::layout::{ChartLayout, Insets};
 use brightfield_render::mark::{default_renderers, elements, find_renderer, row_points_for};
 use brightfield_render::pick::Outline;
 use brightfield_render::scale::{ColourOverride, PinnedDomains, Scale, ScaleSet};
-use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
+use brightfield_render::scene::{
+    draw_plot, shaped_to_aspect, ChartData, PlotOptions, UnsampledDomains,
+};
 use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::Component;
 use brightfield_spec::layout::{
-    collect_plot_nodes, data_domains_in, read_domains_in, resolve_axis_ends_in,
-    resolve_axis_reverse_in, resolve_tick_counts_in, GridLines, TickFormats,
+    collect_plot_nodes, data_domains_in, read_axes_settings, read_domains_in, resolve_axis_ends_in,
+    resolve_axis_reverse_in,
 };
 use brightfield_spec::{parse_spec, Format};
 use kurbo::{Point, Rect, Shape};
@@ -105,9 +107,8 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
                 &read_domains_in(plot, &spec.params),
                 &data_domains_in(plot, &spec.params),
             ),
-            tick_counts: resolve_tick_counts_in(plot, &spec.params),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &read_axes_settings(plot, &spec.params),
+            clip: None,
             axis_ends: resolve_axis_ends_in(plot, &spec.params),
             axis_reverse: resolve_axis_reverse_in(plot, &spec.params),
             colour_override: &ColourOverride::default(),
@@ -520,4 +521,69 @@ fn zero_and_nice_reach_a_power_axis() {
     );
     let x = drawn.scales.get(Channel::X).expect("x");
     assert_eq!(x.number_domain(), Some((0.0, 10.0)));
+}
+
+#[test]
+fn an_aspect_ratio_gives_a_plot_the_height_plot_gives_it() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/plot_reference/aspects.json"
+    );
+    let text = std::fs::read_to_string(path).expect("the reference is there");
+    let cases: serde_json::Map<String, Value> =
+        serde_json::from_str(&text).expect("the reference is an object");
+    assert_eq!(cases.len(), 9);
+    for (name, case) in &cases {
+        let written = case["written"].as_object().expect("the settings");
+        let settings: String = written
+            .iter()
+            .filter(|(key, _)| *key != "inset")
+            // Plot's word for the kind of a scale is `type`, and Mosaic's `scale`.
+            .map(|(key, value)| format!("{}: {value}\n", key.replace("Type", "Scale")))
+            .collect();
+        // Brightfield turns an axis by `xReverse` and reads its ends low first.
+        let settings = settings.replace("xDomain: [10,0]", "xDomain: [0,10]\nxReverse: true");
+        let named = written["xDomain"][0].is_string();
+        let items = if named {
+            "- { mark: cell, data: { from: t }, x: k, y: k }"
+        } else {
+            DOTS
+        };
+        // Plot works a height out over the side margins of a chart with no axis,
+        // half a pixel each, so its 300 pixels are 299 between them, with 50
+        // above and below. The tile here is taller than any case needs.
+        let mut layout = ChartLayout::new(299.0, 900.0);
+        layout.width += layout.margins.left + layout.margins.right;
+        let inset = written.get("inset").map_or(0.0, number);
+        layout.insets = Insets {
+            left: inset,
+            right: inset,
+            top: inset,
+            bottom: inset,
+        };
+        let scales = draw_at(items, &settings, (layout.width, layout.height)).scales;
+        let ratio = written["aspectRatio"].as_f64().unwrap_or(1.0);
+        let shaped = shaped_to_aspect(&layout, &layout, &scales, ratio).expect(name);
+        let plots = number(&case["height"]) - 50.0;
+        assert!(
+            (shaped.plot_height() - plots).abs() < 1e-6,
+            "{name}: {} and Plot's {plots}",
+            shaped.plot_height()
+        );
+        assert!((shaped.plot_width() - 299.0).abs() < 1e-9, "{name}");
+    }
+}
+
+#[test]
+fn a_plot_too_short_for_its_aspect_ratio_is_made_narrower() {
+    let settings = "xDomain: [0, 10]\nyDomain: [0, 10]\naspectRatio: 2\n";
+    let layout = ChartLayout::new(600.0, 200.0);
+    let scales = draw_at(DOTS, settings, (600.0, 200.0)).scales;
+    let shaped = shaped_to_aspect(&layout, &layout, &scales, 2.0).expect("two number scales");
+    assert!((shaped.height - 200.0).abs() < 1e-9);
+    // Ten units each way, a unit of x twice as long as one of y.
+    assert!((shaped.plot_width() - 2.0 * shaped.plot_height()).abs() < 1e-6);
+    // A symlog scale has no length to compare.
+    let symlog = draw_at(DOTS, "xScale: symlog\naspectRatio: 1\n", (600.0, 200.0)).scales;
+    assert!(shaped_to_aspect(&layout, &layout, &symlog, 1.0).is_none());
 }

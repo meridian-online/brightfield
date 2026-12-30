@@ -385,12 +385,12 @@ fn y_domain_fixes_y_and_xy_domain_fixes_both_axes() {
 // What draws as it did
 // ---------------------------------------------------------------------------
 
-/// **`xDomain: Fixed` draws as it does today, a plot with no domain key draws as
-/// it does today, and `xyDomain: Fixed` is still the key this build does not
-/// read.** The committed baselines are the snapshot targets; this holds the same
+/// **A first composition under `xDomain: Fixed`, or under `xyDomain: Fixed` for
+/// both axes, draws what a plot with no domain key draws, and the page says
+/// nothing of either.** The committed baselines are the snapshot targets; this holds the same
 /// at the level of the scene.
 #[test]
-fn fixed_and_no_key_draw_as_they_did_and_xy_domain_fixed_is_still_named() {
+fn fixed_draws_as_no_key_does_and_the_shorthand_is_read() {
     let unset = dots("");
     let fixed = dots("xDomain: Fixed\nyDomain: Fixed");
     assert_eq!(x_domain(&fixed), (4.0, 150.0));
@@ -404,14 +404,12 @@ fn fixed_and_no_key_draw_as_they_did_and_xy_domain_fixed_is_still_named() {
     assert!(said(&unset).is_empty(), "{:?}", said(&unset));
 
     let xy = dots("xyDomain: Fixed");
-    assert_eq!(points(&xy), points(&unset), "xyDomain: Fixed is read");
-    let lines = said(&xy);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains("`xyDomain`") && lines[0].starts_with("probe: "),
-        "the page names the key this build does not read; got {:?}",
-        lines[0]
+    assert_eq!(
+        points(&xy),
+        points(&unset),
+        "the shorthand changes what is painted"
     );
+    assert!(said(&xy).is_empty(), "{:?}", said(&xy));
 }
 
 /// **A pair of ends is read again after a brush, and a filter that narrows the

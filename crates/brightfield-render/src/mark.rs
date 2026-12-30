@@ -59,11 +59,12 @@ mod waffle;
 pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub use arrow_mark::ArrowRenderer;
+pub use axis_mark::{axis_ticks, AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use axis_mark::{
-    render_axis_mark_on_panel, render_axis_mark_title_only, render_facet_axis_mark,
-    render_facet_grid_mark, resolve_axis_anchor,
+    plot_axis_ticks, render_axis_geometry, render_axis_mark_on_panel, render_axis_mark_title_only,
+    render_facet_axis_mark, render_facet_grid_mark, resolve_axis_anchor, titled_with_arrow,
+    AxisDrawing, AxisLook, AxisOwner, AxisPlace, MarkTitle,
 };
-pub use axis_mark::{AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;
@@ -80,6 +81,7 @@ pub use geo::{
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
 };
 pub(crate) use globe::fit_globe;
+pub(crate) use globe::sphere_path;
 pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;

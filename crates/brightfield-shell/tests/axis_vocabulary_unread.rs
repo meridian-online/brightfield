@@ -93,10 +93,11 @@ fn points(composed: &Composed) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// **`xTickRotate: 45` draws, and the banner names `xTickRotate` and the plot
-/// that carries it, by its `name:`.**
+/// **`xTickRotate: 45` turns the tick labels and the banner says nothing, and
+/// `fxTickRotate: 45` draws the chart as it was and is named with the plot that
+/// carries it, by its `name:`.**
 #[test]
-fn a_tick_rotation_draws_and_the_banner_names_it_and_its_plot() {
+fn a_tick_rotation_is_drawn_on_x_and_named_on_a_facet_axis() {
     let unset = compose("");
     assert!(
         said(&unset).is_empty(),
@@ -105,7 +106,15 @@ fn a_tick_rotation_draws_and_the_banner_names_it_and_its_plot() {
     );
     assert!(!points(&unset).is_empty(), "the template paints");
 
-    let rotated = compose("xTickRotate: 45");
+    let turned = compose("xTickRotate: 45");
+    let runs = |composed: &Composed| -> Vec<String> {
+        let runs = &composed.scene.encoding().resources.glyph_runs;
+        runs.iter().map(|r| format!("{:?}", r.transform)).collect()
+    };
+    assert_ne!(runs(&turned), runs(&unset), "the labels turn");
+    assert!(said(&turned).is_empty(), "{:?}", said(&turned));
+
+    let rotated = compose("fxTickRotate: 45");
     assert_eq!(
         points(&rotated),
         points(&unset),
@@ -115,7 +124,7 @@ fn a_tick_rotation_draws_and_the_banner_names_it_and_its_plot() {
     assert_eq!(lines.len(), 1, "one line for one unread key; got {lines:?}");
     assert_eq!(
         lines[0],
-        "rotated: The axis setting `xTickRotate` is not supported yet, so Brightfield drew this \
+        "rotated: The axis setting `fxTickRotate` is not supported yet, so Brightfield drew this \
          chart without it."
     );
 }
@@ -144,10 +153,7 @@ fn a_facet_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
         );
     }
     let lines = said(&compose("yAxis: null"));
-    assert!(
-        lines.len() == 1 && lines[0].contains("`yAxis`"),
-        "an `x` or `y` name set to `null` is named today; got {lines:?}"
-    );
+    assert!(lines.is_empty(), "`yAxis: null` is read; got {lines:?}");
     let lines = said(&compose("fxFlavour: 1\nfxyDomain: Fixed"));
     assert!(
         lines.is_empty(),
@@ -156,20 +162,19 @@ fn a_facet_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
 }
 
 /// **A bare axis attribute draws, and the banner names it and its plot: the
-/// schema declares `axis`, `facetGrid`, `facetLabel` and `xyDomain`, a rule counting a name by an `x` or `y` and a capital letter left
-/// them out, and the layout resolvers read the four as they read an unset plot
-/// (`the_read_list_is_what_the_layout_resolvers_read`).** `xyDomain: Fixed` is
-/// what the vendored specs write.
+/// schema declares `facetGrid` and `facetLabel`, a rule counting a name by an
+/// `x` or `y` and a capital letter leaves them out, and the layout resolvers
+/// read both as they read an unset plot
+/// (`the_read_list_is_what_the_layout_resolvers_read`).** `axis` and
+/// `xyDomain: Fixed`, bare names too, are read and say nothing.
 #[test]
 fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
     let unset = compose("");
-    for attrs in [
-        "axis: both",
-        "axis: null",
-        "facetGrid: true",
-        "facetLabel: Region",
-        "xyDomain: Fixed",
-    ] {
+    for attrs in ["axis: both", "axis: null", "xyDomain: Fixed"] {
+        let lines = said(&compose(attrs));
+        assert!(lines.is_empty(), "`{attrs}` is read; got {lines:?}");
+    }
+    for attrs in ["facetGrid: true", "facetLabel: Region"] {
         let key = attrs.split(':').next().expect("a key");
         let asked = compose(attrs);
         assert_eq!(
@@ -198,8 +203,8 @@ fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
 #[test]
 fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
     for (top, bottom, carrier, other) in [
-        ("    xTickRotate: 45", "", "Chart 1: ", "Chart 2"),
-        ("", "    xTickRotate: 45", "Chart 2: ", "Chart 1"),
+        ("    fxTickRotate: 45", "", "Chart 1: ", "Chart 2"),
+        ("", "    fxTickRotate: 45", "Chart 2: ", "Chart 1"),
     ] {
         let lines = said(&stacked("", top, bottom));
         assert!(
@@ -213,11 +218,11 @@ fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
 /// plot that inherits it; a plot that sets it too is named for its own.**
 #[test]
 fn a_plot_defaults_key_is_named_once_where_it_is_written() {
-    let lines = said(&stacked("  yAxis: right", "", ""));
+    let lines = said(&stacked("  fyAxis: right", "", ""));
     assert!(
         lines.len() == 1
             && lines[0].contains("under `plotDefaults:`")
-            && lines[0].contains("`yAxis`"),
+            && lines[0].contains("`fyAxis`"),
         "one line, naming `plotDefaults:` and the key; got {lines:?}"
     );
     assert!(
@@ -225,7 +230,7 @@ fn a_plot_defaults_key_is_named_once_where_it_is_written() {
         "no plot is named for an inherited key: {lines:?}"
     );
 
-    let lines = said(&stacked("  yAxis: right", "", "    yAxis: left"));
+    let lines = said(&stacked("  fyAxis: right", "", "    fyAxis: left"));
     assert_eq!(
         lines.len(),
         2,

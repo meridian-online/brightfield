@@ -10,7 +10,8 @@
 
 use brightfield_spec::ast::PlotNode;
 use brightfield_spec::layout::{
-    resolve_axis_titles, resolve_plot_stack_offset, AxisTitle, StackOffset,
+    resolve_axis_titles, resolve_plot_stack_offset, title_bands, AxesSettings, AxisTitle,
+    StackOffset,
 };
 
 use crate::channel::{Channel, ChannelMap};
@@ -36,6 +37,19 @@ impl ResolvedTitles {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.x.is_none() && self.y.is_none() && self.plot.is_none()
+    }
+
+    /// These titles with each axis's kept only where it stands in the row or
+    /// column a count of the rows past an end is drawn in: below the plot for x,
+    /// up its left side for y.
+    #[must_use]
+    pub fn beside_counts(&self, axes: &AxesSettings) -> Self {
+        let bands = title_bands(axes, (self.x.is_some(), self.y.is_some()));
+        Self {
+            x: self.x.clone().filter(|_| bands.bottom > 0.0),
+            y: self.y.clone().filter(|_| bands.left > 0.0),
+            plot: self.plot.clone(),
+        }
     }
 }
 
@@ -162,8 +176,13 @@ const _: () = assert!(PLOT_TITLE_BAND == HEADING_SIZE as f64 + 14.0);
 /// second line there ([`crate::axis::heading_lines`]) grows the top by that
 /// line's height too.
 #[must_use]
-pub fn grow_margins_at(base: Margins, titles: &ResolvedTitles, width: f64) -> Margins {
-    let mut grown = grow_margins(base, titles);
+pub fn grow_margins_at(
+    base: Margins,
+    titles: &ResolvedTitles,
+    axes: &AxesSettings,
+    width: f64,
+) -> Margins {
+    let mut grown = grow_margins(base, titles, axes);
     if let Some(title) = titles.plot.as_deref() {
         let lines = crate::axis::heading_lines(title, crate::axis::plot_title_width(width))
             .lines
@@ -174,23 +193,25 @@ pub fn grow_margins_at(base: Margins, titles: &ResolvedTitles, width: f64) -> Ma
 }
 
 /// Grow the base margins to reserve a fixed band for each present title: a
-/// [`TITLE_BAND`] left for a y-title and bottom for an x-title, and a
-/// [`PLOT_TITLE_BAND`] top for a plot title.
-/// Absent titles leave that side at its base (Observable-default) value; the
-/// right margin never grows. Both layout models feed this the same base +
+/// [`TITLE_BAND`] on the side an axis title stands ([`title_bands`]), left for y
+/// and below for x where the plot moves neither, and a [`PLOT_TITLE_BAND`] top
+/// for a plot title.
+/// Absent titles leave that side at its base (Observable-default) value. Both layout models feed this the same base +
 /// titles, so their grown margins agree per-side.
 #[must_use]
-pub fn grow_margins(base: Margins, titles: &ResolvedTitles) -> Margins {
+pub fn grow_margins(base: Margins, titles: &ResolvedTitles, axes: &AxesSettings) -> Margins {
+    let bands = title_bands(axes, (titles.x.is_some(), titles.y.is_some()));
     Margins {
-        left: base.left + if titles.y.is_some() { TITLE_BAND } else { 0.0 },
-        bottom: base.bottom + if titles.x.is_some() { TITLE_BAND } else { 0.0 },
+        left: base.left + bands.left,
+        bottom: base.bottom + bands.bottom,
         top: base.top
+            + bands.top
             + if titles.plot.is_some() {
                 PLOT_TITLE_BAND
             } else {
                 0.0
             },
-        right: base.right,
+        right: base.right + bands.right,
     }
 }
 
@@ -354,18 +375,19 @@ mod tests {
             y: Some("y".into()),
             plot: Some("p".into()),
         };
-        let g = grow_margins(base, &all);
+        let unmoved = AxesSettings::default();
+        let g = grow_margins(base, &all, &unmoved);
         assert!((g.left - (base.left + TITLE_BAND)).abs() < f64::EPSILON);
         assert!((g.bottom - (base.bottom + TITLE_BAND)).abs() < f64::EPSILON);
         assert!((g.top - (base.top + PLOT_TITLE_BAND)).abs() < f64::EPSILON);
         assert!(
             (g.right - base.right).abs() < f64::EPSILON,
-            "right never grows"
+            "no title stands at the right"
         );
 
         // No titles → margins unchanged (an untitled plot is byte-identical).
         let none = ResolvedTitles::default();
-        let g0 = grow_margins(base, &none);
+        let g0 = grow_margins(base, &none, &unmoved);
         assert!((g0.left - base.left).abs() < f64::EPSILON);
         assert!((g0.bottom - base.bottom).abs() < f64::EPSILON);
         assert!((g0.top - base.top).abs() < f64::EPSILON);

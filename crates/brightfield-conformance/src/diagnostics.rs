@@ -129,6 +129,7 @@ impl AdvisoryKind {
             | ParseWarning::AxisEndsOnFixedAxis { .. }
             | ParseWarning::AxisEndsThroughZeroOnLog { .. }
             | ParseWarning::AxisAttributeUnderProjection { .. }
+            | ParseWarning::FrameSettingUnused { .. }
             | ParseWarning::UnreadColourKey { .. }
             | ParseWarning::UndrawnScale { .. }
             | ParseWarning::UnknownProjection { .. }
@@ -528,6 +529,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::TickFormatOnWrongAxis { attribute, .. }
         | ParseWarning::AxisAttributeOnWrongAxis { attribute, .. }
         | ParseWarning::AxisAttributeUnderProjection { attribute, .. }
+        | ParseWarning::FrameSettingUnused { attribute, .. }
         | ParseWarning::UnreadColourKey { attribute, .. }
         | ParseWarning::UndrawnScale { attribute, .. }
         | ParseWarning::UnreadAxisEnds { attribute, .. }
@@ -604,6 +606,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::TickFormatOnWrongAxis { .. }
         | ParseWarning::AxisAttributeOnWrongAxis { .. }
         | ParseWarning::AxisAttributeUnderProjection { .. }
+        | ParseWarning::FrameSettingUnused { .. }
         | ParseWarning::UnreadColourKey { .. }
         | ParseWarning::UndrawnScale { .. }
         | ParseWarning::ColoursRepeat { .. }

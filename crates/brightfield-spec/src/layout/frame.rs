@@ -1,10 +1,16 @@
 //! Plot frame geometry, insets, margins, frame-fault checks, and plot, axis,
 //! and colour titles.
 
-use crate::ast::{Component, PlotNode, SpecValue, ValueOrParamRef};
-use crate::error::{FrameFault, FrameSide};
+use indexmap::IndexMap;
 
-use super::{plot_height, plot_width};
+use crate::ast::{Component, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
+use crate::error::{FrameFault, FrameSide};
+use crate::vocab::MarkKind;
+
+use super::{
+    literal_attribute, margins_beside, plot_height, plot_width, read_axes_settings, title_bands,
+    AxisSide,
+};
 
 /// The plot frame anchor a `text` mark uses to position itself when `x` or `y`
 /// is absent (Mosaic / Observable Plot `frameAnchor` option).
@@ -124,6 +130,8 @@ pub struct SideMargins {
 /// Resolve a plot's four per-side margins from its own attributes with
 /// Observable Plot most-specific-wins precedence, per side:
 /// `left = marginLeft ?? margin` (and symmetrically `right`, `top`, `bottom`).
+/// `margins: { left: 5 }` writes `marginLeft: 5`, as in Mosaic, and where a file
+/// writes both the later stands.
 ///
 /// Literal numbers are read, as [`resolve_plot_insets`] reads them: a `$param`
 /// reference or a non-numeric value is absent for that key and falls through
@@ -134,23 +142,51 @@ pub struct SideMargins {
 /// (it is applied to no plot).
 #[must_use]
 pub fn resolve_plot_margins(plot: &PlotNode) -> SideMargins {
-    let num = |key: &str| -> Option<f64> {
-        plot.attributes
-            .get(key)
-            .and_then(|v| match v {
-                SpecValue::Integer(n) => Some(*n as f64),
-                SpecValue::Float(f) => Some(*f),
-                _ => None,
-            })
-            .filter(|v| v.is_finite())
-            .map(|v| v.max(0.0))
+    resolve_plot_margins_in(plot, &IndexMap::new())
+}
+
+/// [`resolve_plot_margins`] with a `$param` read through the number it holds.
+#[must_use]
+pub fn resolve_plot_margins_in(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+) -> SideMargins {
+    let pixels = |value: &SpecValue| -> Option<f64> {
+        let value = match value {
+            SpecValue::Param(param) => match params.get(&param.0)? {
+                ParamNode::Value(held) => held,
+                _ => return None,
+            },
+            value => value,
+        };
+        match value {
+            SpecValue::Integer(n) => Some(*n as f64),
+            SpecValue::Float(f) => Some(*f),
+            _ => None,
+        }
+        .filter(|v| v.is_finite())
+        .map(|v| v.max(0.0))
     };
-    let global = num("margin");
+    let written = |key: &str| plot.attributes.get(key).and_then(pixels);
+    let together = match literal_attribute(plot, params, "margins") {
+        Some(SpecValue::Object(sides)) => Some(sides),
+        _ => None,
+    };
+    let place = |key: &str| plot.attributes.get_index_of(key);
+    let global = written("margin");
+    let side = |own: &str, name: &str| {
+        let shared = together.and_then(|sides| sides.get(name)).and_then(pixels);
+        let own_stands = place(own) > place("margins");
+        match (written(own), shared) {
+            (Some(own), Some(shared)) => Some(if own_stands { own } else { shared }),
+            (own, shared) => own.or(shared).or(global),
+        }
+    };
     SideMargins {
-        left: num("marginLeft").or(global),
-        right: num("marginRight").or(global),
-        top: num("marginTop").or(global),
-        bottom: num("marginBottom").or(global),
+        left: side("marginLeft", "left"),
+        right: side("marginRight", "right"),
+        top: side("marginTop", "top"),
+        bottom: side("marginBottom", "bottom"),
     }
 }
 
@@ -190,7 +226,7 @@ pub const PLOT_TITLE_BAND: f64 = 30.0;
 ///
 /// The margins are the ones the layout builds: each side the plot declares
 /// ([`resolve_plot_margins`]) laid over Observable Plot's default, then grown
-/// by [`TITLE_BAND`] on each side a title sits. A title is counted when the
+/// by [`TITLE_BAND`] on each side a title sits ([`title_bands`]). A title is counted when the
 /// plot names it (`xLabel: Temperature`, `title:`), not when it suppresses it
 /// (`xLabel: null`), and — for a derived axis title, whose text the render
 /// crate reads off the lowered channel map — when some mark in the plot binds
@@ -230,7 +266,17 @@ pub fn plot_frame_fault(plot: &PlotNode) -> Option<FrameFault> {
 
     let declared = resolve_plot_margins(plot);
     let titles = resolve_axis_titles(plot);
-    let band = |present: bool| if present { TITLE_BAND } else { 0.0 };
+    let axes = read_axes_settings(plot, &IndexMap::new());
+    let base = margins_beside(&axes);
+    let bands = title_bands(
+        &axes,
+        (
+            axis_is_drawn(plot, axes.x.side, MarkKind::AxisX)
+                && draws_axis_title(plot, &titles.x, "x"),
+            axis_is_drawn(plot, axes.y.side, MarkKind::AxisY)
+                && draws_axis_title(plot, &titles.y, "y"),
+        ),
+    );
     let side = |key, declared: Option<f64>, default, title_band| FrameSide {
         key,
         base: declared.unwrap_or(default),
@@ -238,29 +284,20 @@ pub fn plot_frame_fault(plot: &PlotNode) -> Option<FrameFault> {
         title_band,
     };
 
-    let left = side(
-        "marginLeft",
-        declared.left,
-        DEFAULT_MARGIN_LEFT,
-        band(draws_axis_title(plot, &titles.y, "y")),
-    );
-    let right = side("marginRight", declared.right, DEFAULT_MARGIN_RIGHT, 0.0);
+    let left = side("marginLeft", declared.left, base.left, bands.left);
+    let right = side("marginRight", declared.right, base.right, bands.right);
     let top = side(
         "marginTop",
         declared.top,
-        DEFAULT_MARGIN_TOP,
-        if titles.plot.is_some() {
-            PLOT_TITLE_BAND
-        } else {
-            0.0
-        },
+        base.top,
+        bands.top
+            + if titles.plot.is_some() {
+                PLOT_TITLE_BAND
+            } else {
+                0.0
+            },
     );
-    let bottom = side(
-        "marginBottom",
-        declared.bottom,
-        DEFAULT_MARGIN_BOTTOM,
-        band(draws_axis_title(plot, &titles.x, "x")),
-    );
+    let bottom = side("marginBottom", declared.bottom, base.bottom, bands.bottom);
 
     for (dimension, size, near, far) in [
         ("width", width, left, right),
@@ -276,6 +313,16 @@ pub fn plot_frame_fault(plot: &PlotNode) -> Option<FrameFault> {
         }
     }
     None
+}
+
+/// Whether anything draws an axis its title can stand beside: the plot itself,
+/// unless it hides its axis, or a mark of `kind`.
+fn axis_is_drawn(plot: &PlotNode, side: Option<AxisSide>, kind: MarkKind) -> bool {
+    side != Some(AxisSide::Hidden)
+        || plot
+            .items
+            .iter()
+            .any(|item| matches!(item, Component::Mark(mark) if mark.kind == kind))
 }
 
 /// Whether the layout reserves a title band for one positional axis — see
@@ -404,7 +451,7 @@ pub struct AxisTitles {
 ///   value → [`AxisTitle::Derive`]. A truly non-string value (number/boolean)
 ///   also earns a [`crate::parse::ParseWarning::NonStringLabel`] at PARSE time
 ///   (in `walk_plot`, exactly like `NonNumericInset`) — never here.
-fn resolve_axis_label(plot: &PlotNode, key: &str) -> AxisTitle {
+pub(super) fn resolve_axis_label(plot: &PlotNode, key: &str) -> AxisTitle {
     match plot.attributes.get(key) {
         Some(SpecValue::String(s)) if !s.is_empty() => AxisTitle::Override(s.clone()),
         Some(SpecValue::String(_)) | Some(SpecValue::Null) => AxisTitle::Suppress,

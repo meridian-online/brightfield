@@ -1225,7 +1225,7 @@ mod tests {
         use arrow::array::{Float64Array, StringArray};
         use arrow::datatypes::{DataType, Field, Schema};
         use brightfield_spec::ast::Component;
-        use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+        use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
         use brightfield_spec::parse::{parse_spec, Format};
         use brightfield_sql::collect_marks;
         use std::sync::Arc;
@@ -1303,9 +1303,8 @@ mod tests {
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
             pins: &PinnedDomains::default(),
-            tick_counts: TickCounts::default(),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &AxesSettings::default(),
+            clip: None,
             axis_ends: AxisEnds::default(),
             axis_reverse: AxisReverse::default(),
             colour_override: &ColourOverride::default(),

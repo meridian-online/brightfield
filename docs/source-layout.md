@@ -137,7 +137,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | --- | --- |
 | `area.rs` | `AreaAxis` and `AreaRenderer` (`area`, `areaY`, and `areaX`). |
 | `arrow_mark.rs` | `ArrowRenderer` (`arrow` curved or straight shafts with chevron heads). |
-| `axis_mark.rs` | `AxisMarkRenderer`, `ExplicitAxisKind`, `render_axis_mark_on_panel`, `render_axis_mark_title_only`, `render_facet_axis_mark`, `render_facet_grid_mark`, and `resolve_axis_anchor` (`axisX`, `axisY`, `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, and `gridFy`). |
+| `axis_mark.rs` | `AxisMarkRenderer`, `ExplicitAxisKind`, `render_axis_mark_on_panel`, `render_axis_mark_title_only`, `render_facet_axis_mark`, `render_facet_grid_mark`, and `resolve_axis_anchor` (`axisX`, `axisY`, `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, and `gridFy`). Its child modules under `axis_mark/` hold where an axis's parts stand (`placed.rs`), its ticks (`ticks.rs`) and the routine that draws a mark's axis and a plot's own (`geometry.rs`). |
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
 | `cell.rs` | `CellAxis` and `CellRenderer` (`cell`, `cellX`, and `cellY` categorical grids). |
 | `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
@@ -180,7 +180,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
 | `tuning.rs` | `Tuning`, `BandSpacing`, `BandWords` and `AxisTuning`: a plot's range, clamp, rounding, percent, base, constant, exponent and band spacing, and how a `Scale` takes them. |
 
-In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/tuned.rs` puts a plot's x and y scale settings on the scales its marks inferred, and `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
+In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/tuned.rs` puts a plot's x and y scale settings on the scales its marks inferred, `scene/axes.rs` says which axes a plot draws itself, draws them and says where their parts are, `scene/aspect.rs` gives a plot the shape `aspectRatio` asks for, `scene/clip.rs` says what each layer is held inside, and `scene/facet.rs` draws a plot split into small multiples, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `FacetGrid`).
 
 `crates/brightfield-render/src/opacity.rs` holds `OpacityScale`, `OpacityForm` and `OPACITY_STEPS`: the one opacity scale a plot's marks and its opacity legend are drawn through. `crates/brightfield-render/src/symbol.rs` holds `symbol_path`, the outline of each shape a symbol legend draws (`docs/legends.md`).
 
@@ -219,6 +219,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | --- | --- |
 | `axis.rs` | `FixedDomains`, `resolve_fixed_domains`, `DomainReading`, `DomainReadings`, `read_domains_in`, `resolve_domains`, `TickCounts`, `tick_count_target`, `resolve_tick_counts*`, `AxisFormat`, `TickFormats`, `TickFormatReading`, `read_tick_format`, `resolve_tick_formats*`, `GridLines`, `grid_switch`, `resolve_grid_lines*`, `AxisEnd`, `AxisEnds`, `axis_end_switch`, `resolve_axis_ends*`, `AxisReverse`, `axis_reverse_switch`, `resolve_axis_reverse*`, and `param_held_axis_warnings`. |
 | `colour.rs` | `DRAWN_COLOUR_SCHEMES`, `ColourSchemeReading`, `read_colour_scheme`, `resolve_colour_scheme_name`, `DRAWN_COLOUR_SCALES`, `ColourScaleReading`, `read_colour_scale`, `resolve_colour_scale_*`, `ColourStepsReading`, `read_colour_steps`, `resolve_colour_steps`, `colour_pivot`, `resolve_colour_pivot`, `colour_reverse_switch`, `resolve_colour_reverse`, `ColourDomain`, `colour_domain`, `resolve_colour_domain`, `colour_range`, `resolve_colour_range`, and `param_held_colour_warnings`. |
+| `axis_settings.rs` | `AxisSettings`, `AxesSettings`, `read_axis_settings`, `read_axes_settings`, `read_axis_mark_settings`, `axis_setting_needs`, `plot_setting_needs`, `margins_beside`, `title_bands`, `resolve_aspect_ratio_in`, `PlotClip`, and `resolve_plot_clip_in`: what a file asks of one axis, read by the axis's prefix for a plot and for an axis mark, and the settings of the whole frame. |
 | `facet.rs` | `FACET_OPTION_KEYS`, `MarkFacets`, `mark_kind_splits`, `plot_can_split`, `plot_is_split`, and `resolve_mark_facets`: which columns a mark is split into small multiples by. |
 | `filter.rs` | `MARK_FILTER_KEY`, `MARK_FILTER_COLUMN`, `MarkFilter`, `mark_kind_filters`, `mark_is_aggregating`, and `resolve_mark_filter`: a mark's own `filter:` column or SQL expression option. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
@@ -296,10 +297,11 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | Module | Holds |
 | --- | --- |
 | `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
+| `frame_shape.rs` | `FrameShape`: the titles, margins and shape a plot's own axis and frame settings give it. |
 | `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
 | `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
 | `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
-| `scale_notes.rs` | `inert_scale_settings`: the notes for scale settings the axis they meet does not act on. |
+| `scale_notes.rs` | `inert_scale_settings` and `inert_frame_settings`: the notes for scale, axis and frame settings nothing in the plot acts on. |
 
 In `crates/brightfield-shell/src/pipeline.rs`, private `OneShot` groups what a page composed once is loaded and drawn with for `compose_with`.
 

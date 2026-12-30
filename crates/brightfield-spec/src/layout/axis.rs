@@ -9,7 +9,7 @@ use crate::date_format::DateFormat;
 use crate::number_format::NumberFormat;
 use crate::parse::{written_value_text, ParseWarning};
 
-use super::{literal_attribute, positional_scale_setting, scale_setting_needs, PlotAxis};
+use super::{literal_attribute, plot_setting_needs, read_axis_ticks, PlotAxis};
 
 /// Which of a plot's positional axes are pinned by a `Domain: Fixed`
 /// attribute — the request that an axis hold its frame of reference while the
@@ -20,9 +20,9 @@ use super::{literal_attribute, positional_scale_setting, scale_setting_needs, Pl
 /// opinion about what a scale then does with it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FixedDomains {
-    /// `xDomain: Fixed` is declared on this plot.
+    /// `xDomain: Fixed`, or `xyDomain: Fixed`, is declared on this plot.
     pub x: bool,
-    /// `yDomain: Fixed` is declared on this plot.
+    /// `yDomain: Fixed`, or `xyDomain: Fixed`, is declared on this plot.
     pub y: bool,
     /// `colorDomain: Fixed` is declared on this plot: the colour scale holds
     /// the domain of its first draw while filters move the rows.
@@ -54,15 +54,23 @@ const FIXED: &str = "Fixed";
 /// endpoints are a different instruction with a different effect, not a weaker
 /// version of this one, and [`read_domains_in`] reads them.
 ///
-/// `xyDomain: Fixed`, `fxDomain` and `fyDomain` are NOT read: see
-/// `deviations.yaml` DEV-0005.
+/// `xyDomain: Fixed` stands for each axis that writes no domain of its own, as
+/// its two numbers do in [`read_domains_in`]. `fxDomain` and `fyDomain` are NOT
+/// read: see `deviations.yaml` DEV-0005.
 #[must_use]
 pub fn resolve_fixed_domains(plot: &PlotNode) -> FixedDomains {
     let pinned =
         |key: &str| matches!(plot.attributes.get(key), Some(SpecValue::String(s)) if s == FIXED);
+    let axis = |own: &str| {
+        pinned(if plot.attributes.contains_key(own) {
+            own
+        } else {
+            "xyDomain"
+        })
+    };
     FixedDomains {
-        x: pinned("xDomain"),
-        y: pinned("yDomain"),
+        x: axis("xDomain"),
+        y: axis("yDomain"),
         colour: pinned("colorDomain"),
     }
 }
@@ -222,8 +230,7 @@ fn domain_value_text(value: &SpecValue) -> String {
 /// beside `xyDomain: [0, 1]` fixes y to the data's own domain and x to 0 to 1.
 /// A `$param` the file does not declare, or one that holds a selection, holds no
 /// value, so the key reads as absent and `xyDomain` stands for that axis.
-/// `xyDomain: Fixed` reads as absent: `deviations.yaml` DEV-0005 records it as
-/// not read.
+/// `xyDomain: Fixed` names no ends, so it reads as absent here.
 #[must_use]
 pub fn read_domains_in(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> DomainReadings {
     let read = |own: &'static str| -> DomainReading {
@@ -596,7 +603,7 @@ pub fn param_held_axis_warnings(
         }
         let attribute = key.clone();
         let warning = match key.as_str() {
-            "xTicks" | "yTicks" => tick_count_target(held)
+            "xTicks" | "yTicks" => read_axis_ticks(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidTickCount { attribute }),
             "xTickFormat" | "yTickFormat" => match read_tick_format(held) {
@@ -622,13 +629,11 @@ pub fn param_held_axis_warnings(
             "xReverse" | "yReverse" => axis_reverse_switch(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
-            key => positional_scale_setting(key)
-                .and_then(|setting| scale_setting_needs(setting, held))
-                .map(|needs| ParseWarning::InvalidScaleSetting {
-                    attribute,
-                    value: written_value_text(held),
-                    needs: needs.to_string(),
-                }),
+            key => plot_setting_needs(key, held).map(|needs| ParseWarning::InvalidScaleSetting {
+                attribute,
+                value: written_value_text(held),
+                needs: needs.to_string(),
+            }),
         };
         out.extend(warning);
     }
@@ -880,16 +885,28 @@ mod tests {
         }
     }
 
-    /// The both-axes shorthand and the facet axes are recorded as unread
-    /// (DEV-0005), so the resolver must not answer for them.
+    /// `xyDomain: Fixed` pins each axis that writes no domain of its own, a
+    /// facet's domain pins neither, and an axis that writes its own keeps it.
     #[test]
-    fn the_shorthand_and_facet_keys_are_not_read() {
-        for key in ["xyDomain", "fxDomain", "fyDomain"] {
-            let p = plot_with(&[(key, SpecValue::String("Fixed".to_string()))]);
-            assert!(
-                resolve_fixed_domains(&p).is_empty(),
-                "{key} is not read here; DEV-0005 is what says so"
-            );
+    fn the_shorthand_pins_the_axes_that_write_no_domain_of_their_own() {
+        let fixed = || SpecValue::String("Fixed".to_string());
+        let pinned = |attrs: &[(&str, SpecValue)]| {
+            let fixed = resolve_fixed_domains(&plot_with(attrs));
+            (fixed.x, fixed.y)
+        };
+        assert_eq!(pinned(&[("xyDomain", fixed())]), (true, true));
+        assert_eq!(
+            pinned(&[
+                ("xyDomain", fixed()),
+                (
+                    "xDomain",
+                    SpecValue::Array(vec![SpecValue::Integer(0), SpecValue::Integer(9)])
+                )
+            ]),
+            (false, true)
+        );
+        for key in ["fxDomain", "fyDomain"] {
+            assert_eq!(pinned(&[(key, fixed())]), (false, false), "{key}");
         }
     }
 

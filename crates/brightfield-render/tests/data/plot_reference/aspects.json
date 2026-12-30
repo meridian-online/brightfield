@@ -1,0 +1,137 @@
+{
+ "{\"xDomain\":[0,10],\"yDomain\":[0,5],\"aspectRatio\":1}": {
+  "written": {
+   "xDomain": [
+    0,
+    10
+   ],
+   "yDomain": [
+    0,
+    5
+   ],
+   "aspectRatio": 1
+  },
+  "height": 199.5
+ },
+ "{\"xDomain\":[0,10],\"yDomain\":[0,5],\"aspectRatio\":2}": {
+  "written": {
+   "xDomain": [
+    0,
+    10
+   ],
+   "yDomain": [
+    0,
+    5
+   ],
+   "aspectRatio": 2
+  },
+  "height": 124.75
+ },
+ "{\"xDomain\":[0,10],\"yDomain\":[0,5],\"aspectRatio\":0.5}": {
+  "written": {
+   "xDomain": [
+    0,
+    10
+   ],
+   "yDomain": [
+    0,
+    5
+   ],
+   "aspectRatio": 0.5
+  },
+  "height": 349
+ },
+ "{\"xDomain\":[0,10],\"yDomain\":[0,5],\"aspectRatio\":true}": {
+  "written": {
+   "xDomain": [
+    0,
+    10
+   ],
+   "yDomain": [
+    0,
+    5
+   ],
+   "aspectRatio": true
+  },
+  "height": 199.5
+ },
+ "{\"xDomain\":[0,10],\"yDomain\":[0,5],\"aspectRatio\":1,\"inset\":10}": {
+  "written": {
+   "xDomain": [
+    0,
+    10
+   ],
+   "yDomain": [
+    0,
+    5
+   ],
+   "aspectRatio": 1,
+   "inset": 10
+  },
+  "height": 209.5
+ },
+ "{\"xDomain\":[10,0],\"yDomain\":[-5,5],\"aspectRatio\":1}": {
+  "written": {
+   "xDomain": [
+    10,
+    0
+   ],
+   "yDomain": [
+    -5,
+    5
+   ],
+   "aspectRatio": 1
+  },
+  "height": 349
+ },
+ "{\"xDomain\":[1,100],\"xType\":\"log\",\"yDomain\":[1,10],\"yType\":\"log\",\"aspectRatio\":1}": {
+  "written": {
+   "xDomain": [
+    1,
+    100
+   ],
+   "xType": "log",
+   "yDomain": [
+    1,
+    10
+   ],
+   "yType": "log",
+   "aspectRatio": 1
+  },
+  "height": 199.5
+ },
+ "{\"xDomain\":[0,9],\"xType\":\"sqrt\",\"yDomain\":[0,4],\"yType\":\"sqrt\",\"aspectRatio\":1}": {
+  "written": {
+   "xDomain": [
+    0,
+    9
+   ],
+   "xType": "sqrt",
+   "yDomain": [
+    0,
+    4
+   ],
+   "yType": "sqrt",
+   "aspectRatio": 1
+  },
+  "height": 249.33333333333331
+ },
+ "{\"xDomain\":[\"a\",\"b\",\"c\",\"d\"],\"xType\":\"band\",\"yDomain\":[\"p\",\"q\"],\"yType\":\"band\",\"aspectRatio\":1}": {
+  "written": {
+   "xDomain": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "xType": "band",
+   "yDomain": [
+    "p",
+    "q"
+   ],
+   "yType": "band",
+   "aspectRatio": 1
+  },
+  "height": 199.5
+ }
+}

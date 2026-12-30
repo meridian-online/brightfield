@@ -29,6 +29,7 @@
 //! proceed fails loudly by name rather than silently drawing the first chunk.
 
 mod compose;
+mod frame_shape;
 mod handles;
 mod live;
 mod reshape;

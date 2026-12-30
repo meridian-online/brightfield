@@ -647,3 +647,93 @@ fn a_generated_dashboard_raises_no_inert_instruction() {
     assert!(lines.is_empty(), "{lines:?}");
     assert!(!points(&opened.composed).is_empty(), "the dashboard paints");
 }
+
+/// **Every setting that places an axis is named once on a map, which draws none,
+/// and the map draws without it.**
+#[test]
+fn a_projected_plots_axis_placement_is_named_and_the_map_draws_without_it() {
+    let map = compose("lon", "lat", PROJECTED);
+    for key in [
+        "xAxis: top",
+        "axis: both",
+        "yTickSize: 9",
+        "xTickPadding: 9",
+        "xTickRotate: 30",
+        "yTickSpacing: 40",
+        "xLine: true",
+        "yLabelAnchor: top",
+        "xLabelArrow: right",
+        "xLabelOffset: 20",
+        "xTicks: [-118, -112]",
+    ] {
+        let asked = compose("lon", "lat", &format!("{PROJECTED}{key}\n"));
+        let lines = inert(&asked);
+        let name = key.split(':').next().expect("a key");
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(
+            lines[0].contains(&format!("`{name}`")) && lines[0].contains("map"),
+            "{lines:?}"
+        );
+        assert_eq!(points(&asked), points(&map), "`{key}`");
+    }
+    let hidden = compose(
+        "lon",
+        "lat",
+        &format!("{PROJECTED}xAxis: null\naxis: null\n"),
+    );
+    assert!(inert(&hidden).is_empty(), "a map draws no axis already");
+}
+
+/// **A tick spacing is named on an axis of names and drawn on a number axis.**
+#[test]
+fn a_tick_spacing_is_named_where_the_ticks_follow_no_count() {
+    assert_named("name", "n", "", "xTickSpacing: 40", "category");
+    assert_silent("n", "n", "", "xTickSpacing: 200");
+}
+
+/// **An `aspectRatio` shapes a plot that writes no height, whole or split into
+/// small charts, and is named where the plot writes one or its scales have no
+/// lengths to compare.**
+#[test]
+fn an_aspect_ratio_shapes_the_frame_or_is_named() {
+    // `n` runs from 1 to 11 and `lat` from 30 to 40.
+    let free = |x: &str, attrs: &str| {
+        let spec = TEMPLATE
+            .replace("x: X", &format!("x: {x}"))
+            .replace("y: Y", "y: lat")
+            .replace("height: 300\n", "")
+            .replace("ATTRS", attrs);
+        compose_str(&spec)
+    };
+    let units = |composed: &Composed| {
+        use brightfield_render::channel::Channel;
+        let scales = &composed.plots[0].scales;
+        let unit = |channel| {
+            let scale = scales.get(channel).expect("a scale");
+            (scale.map_f64(35.0) - scale.map_f64(34.0)).abs()
+        };
+        unit(Channel::X) / unit(Channel::Y)
+    };
+    let plain = free("n", "");
+    for ratio in [0.5, 1.0, 3.0] {
+        let shaped = free("n", &format!("aspectRatio: {ratio}\n"));
+        assert!((units(&shaped) - ratio).abs() < 1e-6, "{}", units(&shaped));
+        assert!(inert(&shaped).is_empty(), "{:?}", inert(&shaped));
+        let (was, is) = (&plain.plots[0].layout, &shaped.plots[0].layout);
+        assert!(is.width <= was.width && is.height <= was.height);
+    }
+    let split = TEMPLATE
+        .replace("x: X", "x: n")
+        .replace("y: Y", "y: lat\n    fx: { sql: \"n % 2\" }")
+        .replace("height: 300\n", "")
+        .replace("ATTRS", "aspectRatio: 2\n");
+    assert!((units(&compose_str(&split)) - 2.0).abs() < 1e-6);
+
+    let tall = compose("n", "lat", "aspectRatio: 1\n");
+    assert_eq!(points(&tall), points(&compose("n", "lat", "")));
+    assert!(inert(&tall)[0].contains("a chart that sets its height"));
+    let symlog = free("n", "xScale: symlog\naspectRatio: 1\n");
+    assert!(inert(&symlog)[0].contains("the scales this chart draws"));
+    let sphere = compose("n", "lat", "clip: sphere\n");
+    assert!(inert(&sphere)[0].contains("`clip`"), "{:?}", inert(&sphere));
+}

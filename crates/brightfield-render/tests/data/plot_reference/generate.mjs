@@ -184,6 +184,87 @@ files.scales = Object.fromEntries(
   CASES.map(([axis, kind, written]) => [`${kind} ${JSON.stringify(written)}`, scaled(written, axis, kind)])
 );
 
+// Where an axis stands and what it draws, by the names Mosaic gives its
+// settings: the ends of its line and tick marks, and each text with the point
+// it hangs from, the side of it that is there and its turn. Every case writes
+// its tick size, which Brightfield starts from one pixel shorter.
+const LINE_ANCHORS = {'0.71em': 'top', '0.32em': 'middle'};
+const moved = (transform) => {
+  const [, x, y] = /translate\(([^,]+),([^)]+)\)/.exec(transform ?? '') ?? [0, 0, 0];
+  return [Number(x), Number(y)];
+};
+const placed = ({group, attrs, text}) => {
+  const [a, b] = [moved(group.transform), moved(attrs.transform)];
+  return {
+    text, x: a[0] + b[0], y: a[1] + b[1],
+    rotate: Number(/rotate\(([^)]+)\)/.exec(attrs.transform)?.[1] ?? 0),
+    anchor: group['text-anchor'] ?? 'middle', line: LINE_ANCHORS[attrs.y] ?? 'bottom'
+  };
+};
+const stood = (written) => {
+  const options = {x: {domain: [0, 10], axis: null}, y: {domain: [0, 10], axis: null}};
+  for (const [key, value] of Object.entries(written)) {
+    const name = key.slice(1);
+    options[key[0]][name[0].toLowerCase() + name.slice(1)] = value;
+  }
+  const drawn = elements(Plot.plot({...FRAME, ...options}));
+  const of = (label) => drawn.filter((e) => e.group['aria-label']?.endsWith(label));
+  return {
+    written,
+    line: drawn.filter((e) => e.tag === 'line').map(({attrs: a}) => [a.x1, a.y1, a.x2, a.y2].map(Number)),
+    ticks: of('axis tick').map(({attrs}) => {
+      const [x, y] = moved(attrs.transform);
+      const [dx, dy] = /L(.+)$/.exec(attrs.d)[1].split(',').map(Number);
+      return [x, y, x + dx, y + dy];
+    }),
+    labels: of('axis tick label').map(placed),
+    title: of('axis label').map(placed)[0]
+  };
+};
+const X = {xAxis: 'bottom', xTicks: 2, xTickSize: 6, xLabel: 'Speed'};
+const Y = {yAxis: 'left', yTicks: 2, yTickSize: 6, yLabel: 'Height'};
+files.axes = Object.fromEntries([
+  {...X}, {...X, xLine: true}, {...X, xAxis: 'top', xLine: true}, {...X, xAxis: 'both'}, {...X, xTickSize: 0},
+  {...X, xTickSize: 14}, {...X, xTickSize: -6}, {...X, xTickPadding: 10}, {...X, xTickRotate: 45},
+  {...X, xTickRotate: -45}, {...X, xTickRotate: 5}, {...X, xAxis: 'top', xTickRotate: 30},
+  {...X, xAxis: 'top', xTickRotate: -90}, {...X, xTickRotate: 60, xTickPadding: 2},
+  {...X, xLabelAnchor: 'left'}, {...X, xLabelAnchor: 'center', xLabelOffset: 24},
+  {...X, xAxis: 'top', xLabelAnchor: 'left', xLabelOffset: 12}, {...X, xLabelArrow: 'none'},
+  {...X, xLabelArrow: 'up'}, {...X, xLabelArrow: 'left'}, {...X, xReverse: true},
+  {...X, xLabel: 'Speed \u2192'}, {...X, xLabelAnchor: 'left', xLabelArrow: 'down'},
+  {...Y}, {...Y, yLine: true}, {...Y, yAxis: 'right', yLine: true}, {...Y, yAxis: 'both'}, {...Y, yTickSize: 0},
+  {...Y, yTickSize: 12, yTickPadding: 1}, {...Y, yTickRotate: 45}, {...Y, yTickRotate: 90},
+  {...Y, yAxis: 'right', yTickRotate: -90}, {...Y, yLabelAnchor: 'center'},
+  {...Y, yAxis: 'right', yLabelAnchor: 'center'}, {...Y, yLabelAnchor: 'bottom', yLabelOffset: 20},
+  {...Y, yAxis: 'right', yLabelAnchor: 'top', yLabelOffset: 8}, {...Y, yLabelAnchor: 'center', yReverse: true},
+  {...Y, yReverse: true}, {...Y, yAxis: 'right', yLabelAnchor: 'bottom'},
+  {...Y, yLabelArrow: false}, {...Y, yLabelArrow: 'right'}
+].map((written) => {
+  // Mosaic's names are the plot's; Plot itself takes a reversal and an anchor
+  // under the same names, and starts a label at the end this case writes.
+  const anchored = {[written.xAxis ? 'xLabelAnchor' : 'yLabelAnchor']: written.xAxis ? 'right' : 'top', ...written};
+  return [JSON.stringify(anchored), stood(anchored)];
+}));
+
+// How tall Plot makes a chart that writes a ratio and no height.
+const shaped = (written) => {
+  const {width = 300, aspectRatio, inset = 0, ...axes} = written;
+  const options = {x: {axis: null}, y: {axis: null}};
+  for (const [key, value] of Object.entries(axes)) options[key[0]][key.slice(1).toLowerCase()] = value;
+  const plot = Plot.plot({
+    document, width, aspectRatio, inset, marginLeft: 40, marginRight: 20, marginTop: 20, marginBottom: 30, ...options
+  });
+  return {written, height: Number(plot.getAttribute('height'))};
+};
+const SPAN = {xDomain: [0, 10], yDomain: [0, 5]};
+files.aspects = Object.fromEntries([
+  {...SPAN, aspectRatio: 1}, {...SPAN, aspectRatio: 2}, {...SPAN, aspectRatio: 0.5}, {...SPAN, aspectRatio: true},
+  {...SPAN, aspectRatio: 1, inset: 10}, {xDomain: [10, 0], yDomain: [-5, 5], aspectRatio: 1},
+  {xDomain: [1, 100], xType: 'log', yDomain: [1, 10], yType: 'log', aspectRatio: 1},
+  {xDomain: [0, 9], xType: 'sqrt', yDomain: [0, 4], yType: 'sqrt', aspectRatio: 1},
+  {xDomain: ['a', 'b', 'c', 'd'], xType: 'band', yDomain: ['p', 'q'], yType: 'band', aspectRatio: 1}
+].map((written) => [JSON.stringify(written), shaped(written)]));
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

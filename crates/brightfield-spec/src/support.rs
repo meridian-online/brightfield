@@ -70,11 +70,13 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
 ];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
-/// size, name and margins, its colour scale, its opacity scale's ends, range
+/// size, shape, name, margins and clip, its colour scale, its opacity scale's ends, range
 /// and form, its symbol scale's names and shapes, its radius ends, its length
 /// scale and its projection. The axis attributes read are
 /// [`READ_AXIS_ATTRIBUTES`].
 pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
+    "aspectRatio",
+    "clip",
     "colorDomain",
     "colorLabel",
     "colorN",
@@ -91,6 +93,7 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "marginLeft",
     "marginRight",
     "marginTop",
+    "margins",
     "name",
     "opacityDomain",
     "opacityRange",
@@ -164,7 +167,7 @@ pub fn mark_option_support(mark: &str, key: &str) -> Support {
 
 /// Whether Mosaic's schema declares `name` on a plot and it is left to this
 /// module to judge: an attribute that is not an axis's, which
-/// [`crate::axis_vocabulary::unread_axis_entries`] names, and is not drawn.
+/// [`crate::axis_vocabulary::unread_axis_attributes`] names, and is not drawn.
 #[must_use]
 pub fn is_unread_plot_setting(name: &str) -> bool {
     !is_axis_attribute_name(name)
