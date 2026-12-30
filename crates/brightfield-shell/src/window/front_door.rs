@@ -577,8 +577,8 @@ impl MeridianApp {
     /// What the front door drew at the foot of the tile for the start `id`,
     /// in the last frame this window drew.
     ///
-    /// Only a start that opens over the network has a foot: [`REMOTE_MARK`] at
-    /// rest, and the fetch readout while it opens. They are the glyphs the
+    /// A start that opens over the network has a foot
+    /// (`a_tile_that_opens_over_the_network_says_so`): [`REMOTE_MARK`] at rest, and the fetch readout while it opens. They are the glyphs the
     /// painter was handed, so a readout that was computed and not drawn is not
     /// reported here as though it had been.
     ///

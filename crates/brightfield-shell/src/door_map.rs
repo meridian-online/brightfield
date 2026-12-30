@@ -121,7 +121,7 @@ impl DoorMap {
     }
 
     /// The map's texture and the part of it to draw for a box of `size` points,
-    /// starting a composition when none answers this box and theme. `None`
+    /// starting a composition when the one it has is for another box or theme. `None`
     /// while the first is on its way, after one has failed, and in a window
     /// with no canvas host.
     pub(crate) fn texture(

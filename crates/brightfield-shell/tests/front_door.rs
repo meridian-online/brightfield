@@ -1968,7 +1968,7 @@ fn a_first_run_shows_every_start_and_says_what_protocols_will_hold() {
     }
 }
 
-/// Every `RunState` a row can say.
+/// The run states a row can say, held whole by `every_run_state_is_in_the_rows_states`.
 const ROW_STATES: [RunState; 6] = [
     RunState::NeverRun,
     RunState::Fresh,
