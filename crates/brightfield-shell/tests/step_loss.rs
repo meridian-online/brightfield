@@ -406,6 +406,85 @@ fn a_step_whose_input_changes_later_is_given_no_count() {
     assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
 }
 
+/// The table a condition looks values up in is one the step reads, too.
+#[test]
+fn a_filter_whose_lookup_changes_later_is_given_no_count() {
+    let lookup = "CREATE OR REPLACE TABLE active AS SELECT 'north' AS region;\n";
+    let kept = "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders \
+                WHERE region IN (SELECT region FROM active);\n";
+    let steps = [
+        STEPS[0],
+        ("active", lookup),
+        ("kept", kept),
+        ("opened", "INSERT INTO active SELECT 'south';\n"),
+        (
+            "more",
+            "INSERT INTO kept SELECT * FROM orders WHERE id = 4;\n",
+        ),
+        STEPS[2],
+    ];
+    for (name, steps) in [("lookup", &steps[..4]), ("lookup_both", &steps[..])] {
+        let dir = protocol_of(name, steps);
+        trust::Store::current().trust(&dir).expect("trusted");
+        let mut win = open(&dir);
+        if steps.len() > 4 {
+            until(&mut win, "the counts after the filter's", |w| {
+                output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+            });
+        }
+        pick(&mut win, "kept");
+        until(&mut win, "the filter's own rows", |w| {
+            matches!(output(w, "kept").as_deref(), Some("3 rows" | "4 rows"))
+        });
+        assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
+    }
+}
+
+/// A step that writes over the table it reads, and one whose table a later
+/// step makes again from nothing, leave no rows to count from.
+#[test]
+fn a_step_whose_input_is_written_over_is_given_no_count() {
+    let over = "CREATE OR REPLACE TABLE orders AS SELECT * FROM orders WHERE amount <> '40';\n";
+    let again = "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id, '10' AS amount;\n";
+    let itself: &[_] = &[STEPS[0], ("trimmed", over)];
+    let later: &[_] = &[STEPS[0], STEPS[1], ("again", again)];
+    for (name, steps, label, rows) in [
+        ("over_itself", itself, "orders", "4 rows"),
+        ("made_again", later, "kept", "4 rows"),
+    ] {
+        let dir = protocol_of(name, steps);
+        trust::Store::current().trust(&dir).expect("trusted");
+        let mut win = open(&dir);
+        pick(&mut win, label);
+        // Long enough for the kinds of the steps to have been read.
+        for _ in 0..60 {
+            win.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(output(&win, label).as_deref(), Some(rows), "{name}");
+        assert!(!says(&win, SHOW_ROWS_LEFT_OUT), "{name}");
+    }
+}
+
+/// A step file put back as it ran is not out of date, with no table held.
+#[test]
+fn a_step_put_back_as_it_ran_has_its_count_again() {
+    let (dir, mut win) = trusted("put_back");
+    let model = dir.join("models/kept.sql");
+    let ran = std::fs::read_to_string(&model).expect("the step");
+    let counted = |w: &Window| output(w, "kept").as_deref() == Some("4 rows, 2 left out");
+    until(&mut win, "the filter's count", counted);
+    std::fs::write(&model, ran.replace("'40'", "'30'")).expect("the edit writes");
+    win.open_path(&dir.join("arcform.yaml"));
+    win.expand_spine();
+    until(&mut win, "the step out of date", |w| !counted(w));
+    std::fs::write(&model, ran).expect("the step is put back");
+    win.open_path(&dir.join("arcform.yaml"));
+    win.expand_spine();
+    until(&mut win, "the filter's count again", counted);
+    assert!(win.app.protocol_model().source().is_none());
+}
+
 /// A filter's condition may use a run parameter. The rows it left out are
 /// those of the value the run was given, and not of one typed since.
 #[test]
@@ -766,6 +845,12 @@ fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
     assert!(!matches!(canvas, CanvasHolds::Graph), "{canvas:?}");
     // So does adding a second file, which gives the Protocol its model file.
     drop(win);
+    // A join to the country table gives it one before that, without the type.
+    let types = brightfield_shell::discovery::StandIn;
+    let model = brightfield_shell::discovery::sample_pass(&types, &protocol).expect("a model");
+    let text = brightfield_ossie::write(&model);
+    assert!(!text.contains("finance.currency.amount"));
+    brightfield_shell::discovery::write_model_file(&dir, &text).expect("the model writes");
     let people = dir.with_file_name("people.csv");
     std::fs::write(&people, "id,name\n1,Ana\n2,Bo\n").expect("the file writes");
     brightfield_shell::own_files::add_sources_with(

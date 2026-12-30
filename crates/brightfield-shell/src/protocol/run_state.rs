@@ -663,11 +663,16 @@ impl ProtocolModel {
     }
 
     /// The values the last recorded run used, by each parameter's name in
-    /// capitals, as a step's SQL reads them.
+    /// capitals, as a step's SQL reads them. One the record does not hold is
+    /// left out, so SQL that needs it is refused and not read with a stand-in
+    /// (`a_value_the_record_does_not_hold_is_not_given`).
     pub(crate) fn last_run_params(&self) -> std::collections::BTreeMap<String, String> {
         let params = self.run().map(|run| run.params.as_slice());
         let params = params.unwrap_or_default().iter();
         params
+            .filter(|(_, value)| {
+                value != "null" && !brightfield_protocol::checks::is_redacted(value)
+            })
             .map(|(name, value)| (name.to_uppercase(), param_text(value)))
             .collect()
     }
@@ -879,6 +884,27 @@ mod tests {
     use super::super::load::load_contract_str;
     use super::super::ProtocolModel;
     use super::{run_state_recorded, step_status_word, EditOverlay};
+
+    #[test]
+    fn a_value_the_record_does_not_hold_is_not_given() {
+        let mut inputs = load_contract_str(chain_json().as_bytes()).expect("the contract loads");
+        let run = inputs.run.as_mut().expect("a run");
+        run.params = [
+            ("region", "\"north\""),
+            ("top", "5"),
+            ("api_token", "\"***REDACTED***\""),
+            ("from_env", "\"[redacted]\""),
+            ("unset", "null"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .to_vec();
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let given: Vec<(String, String)> = model.last_run_params().into_iter().collect();
+        assert_eq!(
+            given,
+            [("REGION", "north"), ("TOP", "5")].map(|(n, v)| (n.to_string(), v.to_string()))
+        );
+    }
 
     // -- Run-state: the data-honesty channel --------------------------------
 

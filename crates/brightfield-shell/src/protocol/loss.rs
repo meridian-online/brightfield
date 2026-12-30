@@ -90,10 +90,21 @@ impl ProtocolModel {
         let Some(at) = seams.get(step).map(|seam| seam.index) else {
             return false;
         };
-        self.graph_full.edges.iter().any(|edge| {
-            let via = edge.via.as_deref().and_then(|via| seams.get(via));
-            edge.to == *table && via.is_some_and(|later| later.index > at)
-        })
+        let is_later = |via: Option<&str>| {
+            let via = via.and_then(|via| seams.get(via));
+            via.is_some_and(|later| later.index > at)
+        };
+        // A step that makes the table again from no other has no edge to it.
+        let made_by = self.graph_full.nodes.get(table);
+        is_later(made_by.and_then(|node| node.step.as_deref()))
+            || (self.graph_full.edges.iter())
+                .any(|edge| edge.to == *table && is_later(edge.via.as_deref()))
+    }
+
+    /// Whether the run's `table` no longer holds the rows `step` read from it:
+    /// a later step changes it, or `step` writes over it.
+    fn replaced_since(&self, step: &str, table: &AssetId) -> bool {
+        self.table_made_by(step) == Some(table) || self.changed_after(step, table)
     }
 
     /// Whether a later step changes the table `step` makes.
@@ -102,11 +113,11 @@ impl ProtocolModel {
         made.is_some_and(|made| self.changed_after(step, made))
     }
 
-    /// Whether a later step changes a table `step` reads, so no query over the
-    /// run's tables can say what `step` lost.
-    pub(crate) fn input_changed_later(&self, step: &str) -> bool {
+    /// Whether a table `step` reads no longer holds the rows it read, so no
+    /// query over the run's tables can say what `step` lost.
+    pub(crate) fn input_is_gone(&self, step: &str) -> bool {
         let mut edges = self.graph_full.edges.iter();
-        edges.any(|edge| edge.via.as_deref() == Some(step) && self.changed_after(step, &edge.from))
+        edges.any(|edge| edge.via.as_deref() == Some(step) && self.replaced_since(step, &edge.from))
     }
 
     /// What a query over the run's tables counted `step` as having lost, as
@@ -122,12 +133,12 @@ impl ProtocolModel {
         }
     }
 
-    /// The tables `step` reads, with the rows the run counted in each. One a
-    /// later step changes is left out, as the count is not of what `step` read.
+    /// The tables `step` reads, with the rows the run counted in each. One
+    /// written over since is left out, as the count is not of what `step` read.
     fn rows_read_by(&self, step: &str) -> Vec<(String, u64)> {
         let mut read: Vec<(String, u64)> = Vec::new();
         for edge in &self.graph_full.edges {
-            if edge.via.as_deref() != Some(step) || self.changed_after(step, &edge.from) {
+            if edge.via.as_deref() != Some(step) || self.replaced_since(step, &edge.from) {
                 continue;
             }
             let Some(node) = self.graph_full.nodes.get(&edge.from) else {
@@ -181,7 +192,7 @@ impl ProtocolModel {
             match kind {
                 Some(StepKind::Filter { table, .. }) => {
                     rows_in.retain(|(label, _)| label.eq_ignore_ascii_case(table));
-                    if rows_in.is_empty() {
+                    if self.input_is_gone(step) {
                         Loss::None
                     } else if self.output_changed_later(step) {
                         self.counted_loss(step, Loss::RowsLeftOut)
@@ -194,7 +205,7 @@ impl ProtocolModel {
                         }
                     }
                 }
-                Some(StepKind::Layout(_)) if self.input_changed_later(step) => Loss::None,
+                Some(StepKind::Layout(_)) if self.input_is_gone(step) => Loss::None,
                 Some(StepKind::Layout(_)) => self.counted_loss(step, Loss::ValuesNotConverted),
                 _ => Loss::None,
             }

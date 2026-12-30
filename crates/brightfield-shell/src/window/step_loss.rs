@@ -426,7 +426,7 @@ impl MeridianApp {
             .map(|(step, sql)| SqlStep {
                 name: step.into(),
                 sql: sql.into(),
-                stands: model.step_counts_stand(step) && !model.input_changed_later(step),
+                stands: model.step_counts_stand(step) && !model.input_is_gone(step),
                 output_changed_later: model.output_changed_later(step),
             })
             .collect();
