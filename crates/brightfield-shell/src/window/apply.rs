@@ -1034,6 +1034,9 @@ impl MeridianApp {
             crate::app::ExploratoryMove::ChartTweak { summary } => {
                 if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
                     self.rebind_shelf();
+                    if self.stepped_back_to_the_start() {
+                        return self.step_back(ctx);
+                    }
                     self.toasts
                         .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
                     ctx.request_repaint();
@@ -1053,6 +1056,9 @@ impl MeridianApp {
             } => {
                 if let Some(words) = self.charts.doc.undo_shelf_edit_from_step_back() {
                     self.rebind_shelf();
+                    if self.stepped_back_to_the_start() {
+                        return self.step_back(ctx);
+                    }
                     self.toasts
                         .push(Toast::new(Severity::Info, format!("Stepped back: {words}")));
                     ctx.request_repaint();

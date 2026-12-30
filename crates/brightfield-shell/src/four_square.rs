@@ -6,12 +6,16 @@
 //! a 2×2 across the chart pane under the shelf, each picture composed from
 //! its spec at the cell's size.
 //!
+//! They are the first four of one list. [`crate::start_charts`] makes the
+//! rest, which a box of plain words searches and `More charts` scrolls.
+//!
 //! Every spec a cell holds reads the node by its table name. The chart kinds
 //! and the dashboard write the fixed source name `SOURCE`, which is the name
 //! of a file opened on its own, so [`crate::chart_kinds::rebind_source`] points
 //! each spec at the table instead.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -19,6 +23,8 @@ use std::time::Instant;
 use brightfield_engine::ColumnProfile;
 use brightfield_keys::BindingContext;
 use brightfield_render::canvas_host::{Color, PixelSize};
+use brightfield_spec::edit::ChartEdit;
+use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::registry::ChartKindId;
 use brightfield_workbench::subject::Icon;
 use brightfield_workbench::{chrome, ItemId, PaneKey, Subject};
@@ -31,15 +37,47 @@ use crate::design::Mode;
 use crate::panel_tiles::{viewport, RESIZE_SETTLE, TILE_GAP};
 use crate::protocol::ui_font;
 
-/// One cell of the four-square.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One entry of the list a new chart starts from.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     /// A chart of one kind over the node's columns.
     Chart {
         kind: ChartKindId,
-        /// The kind's description.
+        /// The kind's description, or what this one shows in plain words.
         title: String,
+        /// The columns it draws, in the order its kind takes them.
+        columns: Vec<String>,
         spec: String,
+    },
+    /// A chart that reads a step picking it adds.
+    Step {
+        /// The kind of chart it is, which names the draft.
+        kind: ChartKindId,
+        /// What it shows, in plain words.
+        title: String,
+        /// Other words it is searched by.
+        words: String,
+        /// The chart the step starts from.
+        spec: String,
+        /// The outcome of that chart ([`crate::outcomes`]) that adds the step.
+        outcome: String,
+        /// The step, as the outcome adds it.
+        step: Box<crate::outcomes::PendingOperation>,
+        /// The edits that make the chart read the step.
+        edits: Vec<ChartEdit>,
+        /// Why no step can be added here, when none can.
+        greyed: Option<String>,
+    },
+    /// One of Mosaic's marks.
+    Mark {
+        mark: MarkKind,
+        /// Its plain name.
+        name: String,
+        /// Other words it is searched by.
+        words: String,
+        /// The chart it starts from and the columns that draws, or why it
+        /// cannot be drawn.
+        on: Result<(String, Vec<String>), String>,
     },
     /// The dashboard generated over the node.
     Dashboard {
@@ -133,6 +171,7 @@ pub fn suggestions(
                         Ok(spec) => cells.push(Cell::Chart {
                             kind: kind.id,
                             title: kind.description.to_string(),
+                            columns: vec![lon.clone(), lat.clone()],
                             spec,
                         }),
                         Err(why) => misses.push(format!("{}: {why}", kind.description)),
@@ -161,6 +200,12 @@ pub fn suggestions(
                     Ok(spec) => cells.push(Cell::Chart {
                         kind: kind.id,
                         title: kind.description.to_string(),
+                        columns: kind
+                            .slots
+                            .iter()
+                            .filter_map(|slot| binding.name(slot.role))
+                            .map(str::to_string)
+                            .collect(),
                         spec,
                     }),
                     Err(why) => misses.push(format!("{}: {why}", kind.description)),
@@ -223,18 +268,23 @@ impl Cell {
     #[must_use]
     pub fn says(&self) -> &str {
         match self {
-            Self::Chart { title, .. } => title,
+            Self::Chart { title, .. } | Self::Step { title, .. } => title,
+            Self::Mark { name, .. } => name,
             Self::Choropleth { offer } => &offer.description,
             Self::Dashboard { .. } => DASHBOARD_TITLE,
             Self::Reason { line } => line,
         }
     }
 
-    /// The spec the cell loads when picked, when it carries one.
+    /// The spec the cell loads when picked, when it carries one: for one that
+    /// adds a step, and for a mark, the chart it starts from.
     #[must_use]
     pub fn spec(&self) -> Option<&str> {
         match self {
-            Self::Chart { spec, .. } | Self::Dashboard { spec, .. } => Some(spec),
+            Self::Chart { spec, .. } | Self::Dashboard { spec, .. } | Self::Step { spec, .. } => {
+                Some(spec)
+            }
+            Self::Mark { on, .. } => on.as_ref().ok().map(|(spec, _)| spec.as_str()),
             Self::Reason { .. } | Self::Choropleth { .. } => None,
         }
     }
@@ -245,7 +295,8 @@ impl Cell {
         match self {
             Self::Chart { spec, .. } => Some(spec),
             Self::Dashboard { preview, .. } => Some(preview),
-            Self::Reason { .. } | Self::Choropleth { .. } => None,
+            Self::Step { spec, greyed, .. } => greyed.is_none().then_some(spec),
+            Self::Reason { .. } | Self::Choropleth { .. } | Self::Mark { .. } => None,
         }
     }
 
@@ -267,6 +318,28 @@ impl Cell {
                     offer.column
                 )
             })),
+            Self::Step { greyed, .. } => greyed.clone(),
+            _ => None,
+        }
+    }
+
+    /// Why the cell cannot be picked, when it cannot.
+    #[must_use]
+    pub fn refused(&self) -> Option<&str> {
+        match self {
+            Self::Choropleth { offer } => offer.greyed.as_deref(),
+            Self::Step { greyed, .. } => greyed.as_deref(),
+            Self::Mark { on, .. } => on.as_ref().err().map(String::as_str),
+            Self::Reason { line } => Some(line),
+            Self::Chart { .. } | Self::Dashboard { .. } => None,
+        }
+    }
+
+    /// The step picking the cell adds, as the Change section says it.
+    #[must_use]
+    pub fn step_note(&self) -> Option<&str> {
+        match self {
+            Self::Step { step, .. } => Some(&step.note),
             _ => None,
         }
     }
@@ -275,7 +348,8 @@ impl Cell {
     /// [`REASON_HEADER`].
     fn header(&self) -> String {
         match self {
-            Self::Chart { kind, .. } => kind.to_string(),
+            Self::Chart { kind, .. } | Self::Step { kind, .. } => kind.to_string(),
+            Self::Mark { mark, .. } => mark.wire_name().to_string(),
             Self::Choropleth { .. } => chart_kinds::CHOROPLETH.to_string(),
             Self::Dashboard { .. } => "dashboard".to_string(),
             Self::Reason { .. } => REASON_HEADER.to_string(),
@@ -289,6 +363,8 @@ pub(crate) type Picture = Result<crate::pipeline::Composed, String>;
 /// A cell's picture as the canvas host last rastered it.
 #[derive(Clone, Copy)]
 struct Raster {
+    /// The entry the picture is of.
+    entry: usize,
     dev: PixelSize,
     dark: bool,
     generation: u64,
@@ -634,29 +710,99 @@ fn cell_viewport(cell: &Cell, body: egui::Vec2) -> brightfield_spec::layout::Rec
     viewport(body * scale)
 }
 
-/// **The four-square as the window holds it**: the four cells over one node,
-/// the cell the arrow keys are on, and each cell's picture, composed off the
-/// UI thread at the size the cells were last drawn at and in that mode.
+/// One entry of the list a new chart starts from.
+struct Entry {
+    cell: Cell,
+    /// What the words box finds it by.
+    words: String,
+    picture: Option<Picture>,
+    /// Counts the pictures landed, so a raster of an older one is drawn again.
+    picture_generation: u64,
+    /// The size and mode ([`FourSquare::epoch`]) its picture was last tried at.
+    tried_at: u64,
+    /// Where the last frame drew it, clipped to what was in view.
+    drawn: egui::Rect,
+}
+
+impl Entry {
+    fn new(cell: Cell) -> Self {
+        Self {
+            words: crate::start_charts::words_of(&cell),
+            cell,
+            picture: None,
+            picture_generation: 0,
+            tried_at: 0,
+            drawn: egui::Rect::NOTHING,
+        }
+    }
+}
+
+/// What the rest of the list is made from, kept until it is first asked for.
+pub struct MoreFrom {
+    /// The node's profiled columns.
+    pub columns: Vec<ColumnProfile>,
+    /// The Protocol's folder, when it has one.
+    pub protocol: Option<PathBuf>,
+    /// Step and table names already taken.
+    pub taken: BTreeSet<String>,
+    /// The tables a step can read.
+    pub tables: BTreeSet<String>,
+    /// Why no step can be added here, when none can.
+    pub step_refusal: Option<String>,
+}
+
+/// **The list a new chart starts from, as the window holds it**: the
+/// four-square, the charts and marks after it, the words typed over them, the
+/// entry the arrow keys are on, and each entry's picture, composed off the UI
+/// thread as it comes into view, at the size the cells were last drawn at and
+/// in that mode.
 pub struct FourSquare {
     node: String,
-    cells: [Cell; 4],
-    /// Each cell's full spec with the node's rows given it: what a pick loads.
-    sources: [Option<String>; 4],
-    /// Each cell's preview spec with the node's rows given it: what the worker
-    /// composes for display.
-    preview_sources: [Option<String>; 4],
+    table: String,
+    file: PathBuf,
+    entries: Vec<Entry>,
+    /// What the rest of the list is made from, until it is made: a table of
+    /// many columns has a couple of hundred charts, and most new charts start
+    /// from the first four.
+    more_from: Option<MoreFrom>,
+    /// Whether the whole list shows, in place of its first four.
+    open: bool,
+    query: String,
     cursor: usize,
+    /// Whether the list is to scroll to the cursor.
+    bring_cursor: bool,
+    /// Whether the words box is to take the keys.
+    take_words: bool,
     entered: bool,
     focused: bool,
-    pictures: [Option<Picture>; 4],
-    picture_generations: [u64; 4],
     composed_at: Option<(egui::Vec2, Mode)>,
     pending: Option<(egui::Vec2, Instant)>,
+    /// Counts the sizes and modes pictures were wanted at.
+    epoch: u64,
     generation: u64,
     in_flight: Option<InFlight>,
-    rasters: [Option<Raster>; 4],
-    drawn: [egui::Rect; 4],
+    /// The entries the pictures in flight are of.
+    asked: Vec<usize>,
+    rasters: [Option<Raster>; SLOTS],
+    words_drawn: Option<egui::Rect>,
+    more_drawn: Option<egui::Rect>,
 }
+
+/// How many of the list show before more are asked for.
+const AT_REST: usize = 4;
+
+/// How many pictures are held as textures at a time: more than are in view.
+const SLOTS: usize = 12;
+
+/// The least height of a cell once the list scrolls.
+const LEAST_CELL: f32 = 140.0;
+
+/// How far inside an entry its focus ring stands, so the list's edge does not
+/// cut it.
+const RING: f32 = 2.0;
+
+/// The height of a mark's row.
+const MARK_ROW: f32 = 24.0;
 
 /// Bind `spec`'s `table` rows to `file`, and bind `countries` to the bundled
 /// backdrop Parquet when `spec` carries a countries backdrop layer.
@@ -675,37 +821,39 @@ fn bind_cell_rows(spec: &str, table: &str, file: &Path) -> Option<String> {
     Some(bound)
 }
 
+/// The words box's id, which holds the keys while it has them.
+#[must_use]
+pub fn words_id() -> egui::Id {
+    egui::Id::new("start-chart-words")
+}
+
 impl FourSquare {
-    /// The four-square over `node`, whose table the cells read as `table`
-    /// from the rows in `file`.
+    /// The list over `node`, whose table the cells read as `table` from the
+    /// rows in `file`: `first`, and what `more` makes when it is asked for.
     #[must_use]
-    pub fn new(node: &str, cells: [Cell; 4], table: &str, file: &Path) -> Self {
-        let sources = std::array::from_fn(|i| {
-            cells[i]
-                .spec()
-                .and_then(|spec| bind_cell_rows(spec, table, file))
-        });
-        let preview_sources = std::array::from_fn(|i| {
-            cells[i]
-                .preview_spec()
-                .and_then(|spec| bind_cell_rows(spec, table, file))
-        });
+    pub fn new(node: &str, first: [Cell; 4], table: &str, file: &Path, more: MoreFrom) -> Self {
         Self {
             node: node.to_string(),
-            cells,
-            sources,
-            preview_sources,
+            table: table.to_string(),
+            file: file.to_path_buf(),
+            entries: first.into_iter().map(Entry::new).collect(),
+            more_from: Some(more),
+            open: false,
+            query: String::new(),
             cursor: 0,
+            bring_cursor: false,
+            take_words: false,
             entered: false,
             focused: false,
-            pictures: Default::default(),
-            picture_generations: [0; 4],
             composed_at: None,
             pending: None,
+            epoch: 0,
             generation: 0,
             in_flight: None,
-            rasters: [None; 4],
-            drawn: [egui::Rect::NOTHING; 4],
+            asked: Vec::new(),
+            rasters: [None; SLOTS],
+            words_drawn: None,
+            more_drawn: None,
         }
     }
 
@@ -715,28 +863,48 @@ impl FourSquare {
         &self.node
     }
 
-    /// The cells.
+    /// The cell at `index` of the list.
     #[must_use]
-    pub const fn cells(&self) -> &[Cell; 4] {
-        &self.cells
+    pub fn cell(&self, index: usize) -> Option<&Cell> {
+        self.entries.get(index).map(|entry| &entry.cell)
     }
 
-    /// Each cell's spec with the node's rows given it: what a pick loads.
-    #[must_use]
-    pub fn source(&self, cell: usize) -> Option<&str> {
-        self.sources.get(cell)?.as_deref()
+    /// The cells the list holds so far: the first four, and the rest once they
+    /// were asked for.
+    pub fn cells(&self) -> impl Iterator<Item = &Cell> {
+        self.entries.iter().map(|entry| &entry.cell)
     }
 
-    /// The cell the arrow keys are on.
+    /// The spec of the cell at `index` with the node's rows given it: what a
+    /// pick loads.
+    #[must_use]
+    pub fn source(&self, index: usize) -> Option<String> {
+        bind_cell_rows(self.cell(index)?.spec()?, &self.table, &self.file)
+    }
+
+    /// The entry the arrow keys are on.
     #[must_use]
     pub const fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// Where each cell was drawn on the last frame.
+    /// Where the entry at `index` was drawn on the last frame, as much of it as
+    /// was in view.
     #[must_use]
-    pub const fn drawn(&self) -> &[egui::Rect; 4] {
-        &self.drawn
+    pub fn drawn(&self, index: usize) -> Option<egui::Rect> {
+        self.entries.get(index).map(|entry| entry.drawn)
+    }
+
+    /// Where the words box was drawn.
+    #[must_use]
+    pub const fn words_drawn(&self) -> Option<egui::Rect> {
+        self.words_drawn
+    }
+
+    /// Where the button that shows the whole list was drawn.
+    #[must_use]
+    pub const fn more_drawn(&self) -> Option<egui::Rect> {
+        self.more_drawn
     }
 
     /// Say whether the chart pane has the keys, so the cursor is ringed.
@@ -744,24 +912,185 @@ impl FourSquare {
         self.focused = focused;
     }
 
+    /// Whether the cursor is ringed: while Enter picks what it is on, from the
+    /// list or from the words box.
+    fn rings(&self, ctx: &egui::Context) -> bool {
+        self.focused || ctx.memory(|m| m.has_focus(words_id()))
+    }
+
+    /// Whether the whole list shows, or what the words find in it.
+    #[must_use]
+    pub fn scrolls(&self) -> bool {
+        self.open || !crate::start_charts::wanted(&self.query).is_empty()
+    }
+
+    /// Make the rest of the list, where it is not made.
+    fn make_more(&mut self) {
+        let Some(from) = self.more_from.take() else {
+            return;
+        };
+        let first: Vec<Cell> = self.cells().cloned().collect();
+        let more = crate::start_charts::more_charts(
+            &crate::start_charts::Table {
+                columns: &from.columns,
+                name: &self.table,
+                protocol: from.protocol.as_deref(),
+                taken: &from.taken,
+                tables: &from.tables,
+                step_refusal: from.step_refusal.as_deref(),
+            },
+            &first,
+        );
+        self.entries.extend(more.into_iter().map(Entry::new));
+    }
+
+    /// Show the whole list, or its first four again.
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+        if open {
+            self.make_more();
+        } else {
+            self.query.clear();
+            self.keep_cursor_shown();
+        }
+    }
+
+    /// **The entries that show, in the order they are listed**: the first four;
+    /// the whole list; or what the words find, those that answer more of the
+    /// words first. A mark is found by all of the words, since a mark's name is
+    /// what is typed for one, and stands after the charts.
+    #[must_use]
+    pub fn shown(&self) -> Vec<usize> {
+        let wanted = crate::start_charts::wanted(&self.query);
+        if wanted.is_empty() {
+            let count = if self.open {
+                self.entries.len()
+            } else {
+                AT_REST
+            };
+            return (0..count).collect();
+        }
+        let mut hits: Vec<(usize, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (i, crate::start_charts::found(&wanted, &entry.words)))
+            .filter(|(i, hits)| {
+                let least = if self.is_mark(*i) { wanted.len() } else { 1 };
+                *hits >= least
+            })
+            .collect();
+        hits.sort_by_key(|(i, hits)| (self.is_mark(*i), std::cmp::Reverse(*hits)));
+        hits.into_iter().map(|(i, _)| i).collect()
+    }
+
+    fn is_mark(&self, index: usize) -> bool {
+        matches!(self.cell(index), Some(Cell::Mark { .. }))
+    }
+
+    /// Put the cursor on the first entry that shows, where its own does not.
+    fn keep_cursor_shown(&mut self) {
+        let shown = self.shown();
+        if !shown.contains(&self.cursor) {
+            self.cursor = shown.first().copied().unwrap_or(0);
+        }
+    }
+
+    /// Give the words box the keys.
+    pub fn take_words(&mut self) {
+        self.take_words = true;
+    }
+
     /// **Take a key the chart pane was given**: an arrow moves the cursor to
-    /// the cell beside it in the 2×2, and Enter picks the cell it is on, which
-    /// the next [`draw`] answers. Answers whether the key was one of these.
+    /// the cell beside it, up from the top row goes to the words box and down
+    /// from the four-square's last row shows the rest of the list. Enter picks
+    /// the entry the cursor is on, which the next [`draw`] answers, and Esc
+    /// goes back to the four-square. Answers whether the key was one of these.
     pub fn key(&mut self, key: egui::Key) -> bool {
-        let (row, column) = (self.cursor / 2, self.cursor % 2);
-        let (row, column) = match key {
-            egui::Key::ArrowLeft => (row, 0),
-            egui::Key::ArrowRight => (row, 1),
-            egui::Key::ArrowUp => (0, column),
-            egui::Key::ArrowDown => (1, column),
+        match key {
             egui::Key::Enter => {
-                self.entered = true;
+                self.entered = !self.shown().is_empty();
                 return true;
             }
+            egui::Key::Escape => {
+                let scrolls = self.scrolls();
+                if scrolls {
+                    self.set_open(false);
+                }
+                return scrolls;
+            }
+            egui::Key::ArrowLeft
+            | egui::Key::ArrowRight
+            | egui::Key::ArrowUp
+            | egui::Key::ArrowDown => {}
             _ => return false,
+        }
+        let shown = self.shown();
+        let at = shown.iter().position(|i| *i == self.cursor).unwrap_or(0);
+        let last_row = |len: usize| len.saturating_sub(1) / 2;
+        if key == egui::Key::ArrowDown && !self.scrolls() && at / 2 == last_row(shown.len()) {
+            self.set_open(true);
+        }
+        let shown = self.shown();
+        let cells = shown.iter().filter(|i| !self.is_mark(**i)).count();
+        // Cells stand two to a row and marks one, under them.
+        let next = match key {
+            egui::Key::ArrowLeft if at < cells => at - at % 2,
+            egui::Key::ArrowRight if at < cells && at % 2 == 0 && at + 1 < cells => at + 1,
+            egui::Key::ArrowUp if at > cells => at - 1,
+            egui::Key::ArrowUp if at == cells && cells > 0 => cells - 1,
+            egui::Key::ArrowUp if at >= 2 && at < cells => at - 2,
+            egui::Key::ArrowUp => {
+                self.take_words = true;
+                return true;
+            }
+            egui::Key::ArrowDown if at < cells => {
+                if at + 2 < cells {
+                    at + 2
+                } else if at / 2 < last_row(cells) {
+                    cells - 1
+                } else {
+                    cells
+                }
+            }
+            egui::Key::ArrowDown => at + 1,
+            _ => at,
         };
-        self.cursor = row * 2 + column;
+        if let Some(index) = shown.get(next) {
+            self.cursor = *index;
+            self.bring_cursor = true;
+        }
         true
+    }
+
+    /// **Take the keys the words box holds**, ahead of the box and the window:
+    /// Enter picks the entry the cursor is on, down and Tab go to the list, and
+    /// Esc clears the words, or leaves the box when there are none. Letters and
+    /// the keys that move through them are the box's.
+    pub fn words_keys(&mut self, ctx: &egui::Context) {
+        if !ctx.memory(|m| m.has_focus(words_id())) {
+            return;
+        }
+        let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let (down, tab) = (pressed(egui::Key::ArrowDown), pressed(egui::Key::Tab));
+        let (enter, escape) = (pressed(egui::Key::Enter), pressed(egui::Key::Escape));
+        // Up has nowhere to go.
+        pressed(egui::Key::ArrowUp);
+        // egui moves the focus on these before any widget runs.
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        if enter {
+            self.entered = !self.shown().is_empty();
+        }
+        if escape && !self.query.is_empty() {
+            self.query.clear();
+            self.keep_cursor_shown();
+        } else if enter || escape || down || tab {
+            ctx.memory_mut(|m| m.surrender_focus(words_id()));
+            self.bring_cursor = true;
+        }
+        if enter || escape || down || tab {
+            ctx.request_repaint();
+        }
     }
 
     /// The canvas slots the cells' pictures are rastered into, for the sweep
@@ -771,7 +1100,7 @@ impl FourSquare {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.is_some())
-            .map(|(i, _)| cell_key(i))
+            .map(|(i, _)| slot_key(i))
     }
 
     /// Whether the worker is currently composing one or more cell previews.
@@ -783,16 +1112,17 @@ impl FourSquare {
     /// How many cells have a composed picture ready (a test hook).
     #[must_use]
     pub fn ready_pictures(&self) -> usize {
-        self.pictures
+        self.entries
             .iter()
-            .filter(|picture| matches!(picture, Some(Ok(_))))
+            .filter(|entry| matches!(entry.picture, Some(Ok(_))))
             .count()
     }
 
-    /// The composed picture for `cell`, if one has landed (a test hook).
+    /// The composed picture for the entry at `index`, if one has landed (a test
+    /// hook).
     #[must_use]
-    pub fn picture(&self, cell: usize) -> Option<&crate::pipeline::Composed> {
-        self.pictures.get(cell)?.as_ref()?.as_ref().ok()
+    pub fn picture(&self, index: usize) -> Option<&crate::pipeline::Composed> {
+        self.entries.get(index)?.picture.as_ref()?.as_ref().ok()
     }
 
     /// Drain any cell pictures the background worker has finished since the
@@ -806,9 +1136,13 @@ impl FourSquare {
         loop {
             match in_flight.rx.try_recv() {
                 Ok(msg) => {
-                    if msg.generation == in_flight.generation && msg.index < 4 {
-                        self.pictures[msg.index] = Some(msg.picture);
-                        self.picture_generations[msg.index] += 1;
+                    if msg.generation != in_flight.generation {
+                        continue;
+                    }
+                    if let Some(entry) = self.entries.get_mut(msg.index) {
+                        entry.picture = Some(msg.picture);
+                        entry.picture_generation += 1;
+                        entry.tried_at = self.epoch;
                         in_flight.remaining = in_flight.remaining.saturating_sub(1);
                         landed = true;
                     }
@@ -822,16 +1156,21 @@ impl FourSquare {
         }
         if disconnected || in_flight.remaining == 0 {
             self.in_flight = None;
+            // One the worker gave up on is not asked for again at this size.
+            for index in std::mem::take(&mut self.asked) {
+                self.entries[index].tried_at = self.epoch;
+            }
         }
         landed
     }
 
-    /// Compose each cell's picture into `body` in `mode` on the background
-    /// worker when that is not what they were last requested at: at once for
-    /// a change of mode or the first frame's size, and once a new size has
-    /// held for a moment, as the panel tiles are.
+    /// Compose the picture of each cell in `view` into `body` in `mode` on the
+    /// background worker, where it has none at that size and mode: at once for
+    /// a cell come into view, a change of mode or the first frame's size, and
+    /// once a new size has held for a moment, as the panel tiles are.
     fn compose_for(
         &mut self,
+        view: &[usize],
         body: egui::Vec2,
         mode: Mode,
         ctx: &egui::Context,
@@ -840,85 +1179,140 @@ impl FourSquare {
         if body.x < 1.0 || body.y < 1.0 {
             return;
         }
-        let Some((at, was)) = self.composed_at else {
-            self.recompose(body, mode, ctx, worker);
-            return;
-        };
-        if (at - body).abs().max_elem() <= 1.0 && was == mode {
+        let same = self
+            .composed_at
+            .is_some_and(|(at, was)| (at - body).abs().max_elem() <= 1.0 && was == mode);
+        if same {
             self.pending = None;
-            return;
-        }
-        if was != mode {
-            self.recompose(body, mode, ctx, worker);
-            return;
-        }
-        match self.pending {
-            Some((size, since)) if (size - body).abs().max_elem() <= 1.0 => {
-                if since.elapsed() >= RESIZE_SETTLE {
-                    self.recompose(body, mode, ctx, worker);
-                } else {
-                    ctx.request_repaint_after(RESIZE_SETTLE);
-                }
-            }
-            _ => {
-                self.pending = Some((body, Instant::now()));
+        } else {
+            let resized = self.composed_at.is_some_and(|(_, was)| was == mode);
+            let settled = self.pending.is_some_and(|(size, since)| {
+                (size - body).abs().max_elem() <= 1.0 && since.elapsed() >= RESIZE_SETTLE
+            });
+            if resized && !settled {
+                let held = self
+                    .pending
+                    .filter(|(size, _)| (*size - body).abs().max_elem() <= 1.0);
+                self.pending = held.or(Some((body, Instant::now())));
                 ctx.request_repaint_after(RESIZE_SETTLE);
+                return;
             }
+            self.epoch += 1;
+            self.composed_at = Some((body, mode));
+            self.pending = None;
+            self.in_flight = None;
+            self.asked.clear();
         }
+        self.ask_for(view, body, mode, ctx, worker);
     }
 
-    fn recompose(
+    /// Ask for the pictures of `view` that were not tried at this size and mode,
+    /// in place of those asked for before, unless they are all on their way.
+    fn ask_for(
         &mut self,
+        view: &[usize],
         body: egui::Vec2,
         mode: Mode,
         ctx: &egui::Context,
         worker: &FourSquareWorker,
     ) {
-        self.in_flight = None;
-        self.generation += 1;
-        let generation = self.generation;
-        self.composed_at = Some((body, mode));
-        self.pending = None;
-
-        let jobs: Vec<CellJob> = self
-            .preview_sources
+        let missing: Vec<usize> = view
             .iter()
-            .enumerate()
-            .filter_map(|(index, source)| {
-                let source = source.as_ref()?.clone();
-                let vp = cell_viewport(&self.cells[index], body);
-                Some(CellJob {
-                    index,
-                    source: PictureOf::Text(source),
-                    viewport: vp,
-                })
-            })
+            .copied()
+            .filter(|i| self.entries[*i].tried_at != self.epoch)
             .collect();
+        if missing.iter().all(|i| self.asked.contains(i)) {
+            return;
+        }
+        self.in_flight = None;
+        self.asked.clear();
+        self.generation += 1;
+        let mut jobs = Vec::new();
+        for index in missing {
+            let source = self.picture_of(index);
+            let entry = &mut self.entries[index];
+            match source {
+                Some(source) => {
+                    self.asked.push(index);
+                    jobs.push(CellJob {
+                        index,
+                        source,
+                        viewport: cell_viewport(&entry.cell, body),
+                    });
+                }
+                // It has no picture to draw.
+                None => entry.tried_at = self.epoch,
+            }
+        }
         if jobs.is_empty() {
             return;
         }
-        match worker.compose(generation, jobs, mode, ctx) {
+        match worker.compose(self.generation, jobs, mode, ctx) {
             Ok(in_flight) => self.in_flight = Some(in_flight),
             Err(err) => {
-                for (index, source) in self.preview_sources.iter().enumerate() {
-                    if source.is_some() {
-                        self.pictures[index] =
-                            Some(Err(format!("could not start preview worker: {err}")));
-                        self.picture_generations[index] += 1;
-                    }
+                for index in std::mem::take(&mut self.asked) {
+                    let entry = &mut self.entries[index];
+                    entry.picture = Some(Err(format!("could not start preview worker: {err}")));
+                    entry.picture_generation += 1;
+                    entry.tried_at = self.epoch;
                 }
             }
         }
     }
+
+    /// What the worker composes for the entry at `index`: its preview's text,
+    /// or, for one that needs a step, the chart it starts from and the step,
+    /// whose rows the worker works out in a folder of its own.
+    fn picture_of(&self, index: usize) -> Option<PictureOf> {
+        let cell = self.cell(index)?;
+        let text = bind_cell_rows(cell.preview_spec()?, &self.table, &self.file)?;
+        let Cell::Step { step, edits, .. } = cell else {
+            return Some(PictureOf::Text(text));
+        };
+        Some(PictureOf::Spec {
+            spec: Box::new(crate::start_charts::parsed(&text)?),
+            dir: None,
+            placements: None,
+            pictures: None,
+            waiting_step: Some(Box::new(StepThumbnail {
+                step: (**step).clone(),
+                edits: edits.clone(),
+                source_alias: None,
+            })),
+        })
+    }
+
+    /// The slot to raster the entry at `index` into: its own, or one that holds
+    /// nothing in `view`. `None` when every slot does.
+    fn slot_for(&self, index: usize, view: &[usize]) -> Option<usize> {
+        let held = |of: &Option<Raster>| of.as_ref().map(|r| r.entry);
+        self.rasters
+            .iter()
+            .position(|r| held(r) == Some(index))
+            .or_else(|| self.rasters.iter().position(Option::is_none))
+            .or_else(|| {
+                self.rasters
+                    .iter()
+                    .position(|r| held(r).is_some_and(|entry| !view.contains(&entry)))
+            })
+    }
 }
 
-/// The raster slot key of the cell at `index`.
-fn cell_key(index: usize) -> PaneKey {
-    const KEYS: [&str; 4] = [
+/// The canvas slot of the raster at `index`.
+fn slot_key(index: usize) -> PaneKey {
+    const KEYS: [&str; SLOTS] = [
         "four-square-0",
         "four-square-1",
         "four-square-2",
         "four-square-3",
+        "four-square-4",
+        "four-square-5",
+        "four-square-6",
+        "four-square-7",
+        "four-square-8",
+        "four-square-9",
+        "four-square-10",
+        "four-square-11",
     ];
     PaneKey::new(ItemId::new(KEYS[index]))
 }
@@ -929,52 +1323,222 @@ fn cell_key(index: usize) -> PaneKey {
 pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
     let w = ((area.width() - TILE_GAP) / 2.0).max(0.0);
     let h = ((area.height() - TILE_GAP) / 2.0).max(0.0);
-    std::array::from_fn(|i| {
-        let (row, column) = (i / 2, i % 2);
-        egui::Rect::from_min_size(
-            area.min + egui::vec2(column as f32 * (w + TILE_GAP), row as f32 * (h + TILE_GAP)),
-            egui::vec2(w, h),
-        )
-    })
+    std::array::from_fn(|i| cell_at(area.min, egui::vec2(w, h), i))
 }
 
-/// **Draw the four-square across `area`**, and answer the cell picked: by a
-/// click on it, or by Enter on the cell the arrow keys moved to
-/// ([`FourSquare::key`]).
+/// The rect of the cell `position` cells into a list two wide from `origin`.
+fn cell_at(origin: egui::Pos2, size: egui::Vec2, position: usize) -> egui::Rect {
+    let (row, column) = (position / 2, position % 2);
+    let step = size + egui::Vec2::splat(TILE_GAP);
+    egui::Rect::from_min_size(
+        origin + egui::vec2(column as f32 * step.x, row as f32 * step.y),
+        size,
+    )
+}
+
+/// What the words box says while it is empty.
+pub const WORDS_HINT: &str = "What do you want to see?";
+/// The button that shows the whole list.
+pub const MORE_CHARTS: &str = "More charts";
+/// The button that goes back to the four-square.
+pub const FEWER_CHARTS: &str = "Fewer charts";
+/// What stands over the marks at the end of the list.
+pub const MARKS_HEADING: &str = "Every mark";
+
+/// **Draw the list a new chart starts from across `area`**, and answer the
+/// entry picked: by a click on it, or by Enter on the one the arrow keys moved
+/// to ([`FourSquare::key`]).
 ///
-/// Each cell is a pane frame headed with its kind, its description at the
-/// head of its body and its picture under that, composed at the body's size
-/// and rastered through `host` into a slot of its own. A window with no
-/// device behind it draws the frames and the words, and leaves the pictures
-/// out. A cell no kind could fill says why in place of a picture.
+/// The words box and the button that shows the whole list stand over the
+/// four-square, or over the list, which scrolls in cells of the same size with
+/// the marks under them, a row each. A window with no device behind it draws
+/// the frames and the words, and leaves the pictures out.
 pub fn draw(
     ui: &mut egui::Ui,
     area: egui::Rect,
     cells: &mut FourSquare,
     worker: &FourSquareWorker,
-    host: Option<&mut EguiCanvasHost>,
+    mut host: Option<&mut EguiCanvasHost>,
     mode: Mode,
 ) -> Option<usize> {
     cells.poll();
-    let rects = cell_rects(area);
-    cells.drawn = rects;
+    let below = draw_words(ui, area, cells);
+    let shown = cells.shown();
+    for entry in &mut cells.entries {
+        entry.drawn = egui::Rect::NOTHING;
+    }
+    let mut picked = std::mem::take(&mut cells.entered).then_some(cells.cursor);
+    let bring = std::mem::take(&mut cells.bring_cursor);
+    let size = cell_rects(below)[0].size();
+    if !cells.scrolls() {
+        let placed: Vec<(usize, egui::Rect)> = shown
+            .iter()
+            .enumerate()
+            .map(|(position, index)| (*index, cell_at(below.min, size, position)))
+            .collect();
+        let clicked = draw_cells(ui, &placed, cells, worker, host, mode);
+        return clicked.or(picked);
+    }
+    let size = egui::vec2(size.x, size.y.max(LEAST_CELL));
+    let (marks, charts): (Vec<usize>, Vec<usize>) =
+        shown.iter().copied().partition(|i| cells.is_mark(*i));
+    let charts_height = charts.len().div_ceil(2) as f32 * (size.y + TILE_GAP);
+    let marks_height = if marks.is_empty() {
+        0.0
+    } else {
+        (marks.len() + 1) as f32 * MARK_ROW
+    };
+    let mut list = ui.new_child(egui::UiBuilder::new().max_rect(below));
+    egui::ScrollArea::vertical()
+        .id_salt(("start-charts", cells.query.as_str()))
+        .auto_shrink(false)
+        .max_height(below.height())
+        .min_scrolled_height(0.0)
+        .show(&mut list, |ui| {
+            let (content, _) = ui.allocate_exact_size(
+                egui::vec2(below.width(), charts_height + marks_height),
+                egui::Sense::hover(),
+            );
+            let clip = ui.clip_rect();
+            let marks_top = content.min + egui::vec2(0.0, charts_height);
+            let place = |position: usize| {
+                if position < charts.len() {
+                    return cell_at(content.min, size, position);
+                }
+                let row = position - charts.len() + 1;
+                egui::Rect::from_min_size(
+                    marks_top + egui::vec2(0.0, row as f32 * MARK_ROW),
+                    egui::vec2(content.width(), MARK_ROW),
+                )
+            };
+            let in_order: Vec<usize> = charts.iter().chain(&marks).copied().collect();
+            if bring {
+                if let Some(at) = in_order.iter().position(|i| *i == cells.cursor) {
+                    ui.scroll_to_rect(place(at), None);
+                }
+            }
+            let in_view: Vec<(usize, egui::Rect)> = in_order
+                .iter()
+                .enumerate()
+                .map(|(position, index)| (*index, place(position)))
+                .filter(|(_, rect)| rect.intersects(clip))
+                .collect();
+            let (rows, pictured): (Vec<_>, Vec<_>) =
+                in_view.into_iter().partition(|(i, _)| cells.is_mark(*i));
+            let clicked = draw_cells(ui, &pictured, cells, worker, host.take(), mode);
+            picked = clicked.or(picked);
+            if !marks.is_empty() {
+                let sem = semantic(mode.is_dark());
+                let heading =
+                    egui::Rect::from_min_size(marks_top, egui::vec2(content.width(), MARK_ROW));
+                ui.painter().text(
+                    heading.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    MARKS_HEADING,
+                    ui_font(),
+                    chrome::colour(sem.text.secondary),
+                );
+            }
+            for (index, rect) in rows {
+                if draw_mark(ui, rect, index, cells, mode) {
+                    picked = Some(index);
+                }
+            }
+            if shown.is_empty() {
+                let sem = semantic(mode.is_dark());
+                ui.painter().text(
+                    content.min,
+                    egui::Align2::LEFT_TOP,
+                    "Nothing matches. Try another word, or put a column on the shelf above.",
+                    ui_font(),
+                    chrome::colour(sem.text.muted),
+                );
+            }
+        });
+    picked
+}
+
+/// Draw the words box and the button beside it along the top of `area`, and
+/// answer what is left under them.
+fn draw_words(ui: &mut egui::Ui, area: egui::Rect, cells: &mut FourSquare) -> egui::Rect {
+    let height = ui.spacing().interact_size.y + spacing::SPACE_2;
+    let strip = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), height));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    row.shrink_clip_rect(strip.intersect(ui.clip_rect()));
+    let says = if cells.open {
+        FEWER_CHARTS
+    } else {
+        MORE_CHARTS
+    };
+    let more = row.button(egui::RichText::new(says).font(ui_font()));
+    cells.more_drawn = Some(more.rect);
+    if more.clicked() {
+        cells.set_open(!cells.open);
+    }
+    let words = row.add(
+        egui::TextEdit::singleline(&mut cells.query)
+            .id(words_id())
+            .desired_width(f32::INFINITY)
+            .font(ui_font())
+            .hint_text(WORDS_HINT),
+    );
+    crate::change_pane::hold_keys(&words);
+    cells.words_drawn = Some(words.rect);
+    if std::mem::take(&mut cells.take_words) {
+        words.request_focus();
+    }
+    if words.changed() {
+        cells.make_more();
+        // What is typed is answered by the first it finds.
+        cells.cursor = cells.shown().first().copied().unwrap_or(0);
+    }
+    egui::Rect::from_min_max(
+        egui::pos2(area.min.x, (strip.max.y + TILE_GAP).min(area.max.y)),
+        area.max,
+    )
+}
+
+/// Draw the cells `placed` names, and answer the one clicked.
+///
+/// Each is a pane frame headed with its kind, its description at the head of
+/// its body and its picture under that, composed at the body's size and
+/// rastered through `host` into a slot of its own. A cell no kind could fill
+/// says why in place of a picture.
+fn draw_cells(
+    ui: &mut egui::Ui,
+    placed: &[(usize, egui::Rect)],
+    cells: &mut FourSquare,
+    worker: &FourSquareWorker,
+    mut host: Option<&mut EguiCanvasHost>,
+    mode: Mode,
+) -> Option<usize> {
     let caption = caption_height(ui);
     let picture_body = |rect: egui::Rect| {
         let mut body = crate::panel_tiles::body_of(rect);
         body.min.y += caption;
         body
     };
-    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx(), worker);
+    let view: Vec<usize> = placed.iter().map(|(index, _)| *index).collect();
+    if let Some((_, first)) = placed.first() {
+        cells.compose_for(&view, picture_body(*first).size(), mode, ui.ctx(), worker);
+    }
     if cells.is_composing() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
     }
     let ppp = ui.ctx().pixels_per_point();
     let sem = semantic(mode.is_dark());
-    let mut host = host;
-    let mut picked = std::mem::take(&mut cells.entered).then_some(cells.cursor);
-    for (index, rect) in rects.iter().copied().enumerate() {
-        let cell = &cells.cells[index];
+    let ringed = cells.rings(ui.ctx());
+    let mut picked = None;
+    for (index, rect) in placed.iter().copied() {
+        let slot = cells.slot_for(index, &view);
+        let entry = &mut cells.entries[index];
+        let cell = &entry.cell;
+        entry.drawn = rect.intersect(ui.clip_rect());
         let subject = Subject::new(cell.header(), Icon("chart-bar"), BindingContext::Workspace);
         let mut frame = ui.new_child(
             egui::UiBuilder::new()
@@ -984,10 +1548,13 @@ pub fn draw(
         frame.shrink_clip_rect(rect.intersect(ui.clip_rect()));
         let body_ui = chrome::pane_frame(&mut frame, &subject, true, mode);
         let body = body_ui.max_rect();
-        let ink = match cell {
-            Cell::Reason { .. } => sem.text.secondary,
-            _ => sem.text.primary,
+        let refused = cell.refused().is_some();
+        let ink = if refused {
+            sem.text.secondary
+        } else {
+            sem.text.primary
         };
+        let step = cell.step_note();
         let mut job = egui::text::LayoutJob::single_section(
             cell.says().to_string(),
             egui::TextFormat::simple(ui_font(), chrome::colour(ink)),
@@ -995,14 +1562,27 @@ pub fn draw(
         job.wrap.max_width = body.width();
         job.wrap.max_rows = match cell {
             Cell::Reason { .. } => usize::MAX,
+            // The step it adds has the second line.
+            _ if step.is_some() => 1,
             _ => CAPTION_ROWS,
         };
         let galley = body_ui.painter().layout_job(job);
+        let under = body.min + egui::vec2(0.0, galley.size().y);
         body_ui
             .painter()
             .galley(body.min, galley, chrome::colour(ink));
+        if let Some(note) = step {
+            body_ui.painter().text(
+                under,
+                egui::Align2::LEFT_TOP,
+                note,
+                ui_font(),
+                chrome::colour(sem.text.muted),
+            );
+        }
         let page_box = picture_body(rect);
-        if let Some(Some(Ok(composed))) = cells.pictures.get(index) {
+        let note = cell.note();
+        if let (None, Some(Ok(composed))) = (&note, &entry.picture) {
             let composed_size = egui::vec2(composed.width as f32, composed.height as f32);
             let fit = if composed_size.x > page_box.width() || composed_size.y > page_box.height() {
                 (page_box.width().max(1.0) / composed_size.x.max(1.0))
@@ -1013,47 +1593,49 @@ pub fn draw(
             };
             let size = composed_size * fit;
             let page = egui::Rect::from_min_size(page_box.min, size);
-            if let Some(host) = host.as_deref_mut() {
+            if let (Some(host), Some(slot)) = (host.as_deref_mut(), slot) {
                 let dev = PixelSize {
                     width: (size.x * ppp).round().max(1.0) as u32,
                     height: (size.y * ppp).round().max(1.0) as u32,
                 };
-                let generation = cells.picture_generations[index];
-                let stale = cells.rasters[index].is_none_or(|r| {
-                    r.dev != dev || r.dark != mode.is_dark() || r.generation != generation
+                let generation = entry.picture_generation;
+                let fresh = cells.rasters[slot].filter(|r| {
+                    r.entry == index
+                        && r.dev == dev
+                        && r.dark == mode.is_dark()
+                        && r.generation == generation
                 });
-                if stale {
+                let raster = fresh.unwrap_or_else(|| {
                     let base = Color::from_token(sem.surfaces.raised);
                     let mut scaled = vello::Scene::new();
                     scaled.append(
                         &composed.scene,
                         Some(kurbo::Affine::scale(f64::from(fit * ppp))),
                     );
-                    let texture = host.present_keyed(cell_key(index), &scaled, dev, base);
-                    cells.rasters[index] = Some(Raster {
+                    Raster {
+                        entry: index,
                         dev,
                         dark: mode.is_dark(),
                         generation,
-                        texture,
-                    });
-                }
-                if let Some(raster) = cells.rasters[index] {
-                    body_ui.painter().image(
-                        raster.texture,
-                        page,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                }
+                        texture: host.present_keyed(slot_key(slot), &scaled, dev, base),
+                    }
+                });
+                cells.rasters[slot] = Some(raster);
+                body_ui.painter().image(
+                    raster.texture,
+                    page,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
             }
             if (fit - 1.0).abs() <= f32::EPSILON {
                 crate::legend::draw_right(&body_ui, page.min, composed);
                 crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
                 crate::legend::draw_page_legends(&body_ui, page.min, composed);
             }
-        } else if let Some(why) = cell.note().or_else(|| match cells.pictures.get(index) {
-            Some(Some(Err(why))) => Some(why.clone()),
-            _ if cells.preview_sources[index].is_some() && cells.is_composing() => {
+        } else if let Some(why) = note.or_else(|| match &entry.picture {
+            Some(Err(why)) => Some(why.clone()),
+            _ if cell.preview_spec().is_some() && cells.in_flight.is_some() => {
                 Some("Drawing…".to_string())
             }
             _ => None,
@@ -1068,22 +1650,94 @@ pub fn draw(
                 .painter()
                 .galley(page_box.min, galley, chrome::colour(sem.text.secondary));
         }
-        if cells.focused && index == cells.cursor {
-            meridian_egui::widgets::focus_ring(&body_ui, rect, meridian_design::radius::CONTROL);
+        if ringed && index == cells.cursor {
+            // On the list's own painter: the body's stops short of the edges.
+            meridian_egui::widgets::focus_ring(
+                ui,
+                rect.shrink(RING),
+                meridian_design::radius::CONTROL,
+            );
         }
-        let response = ui
-            .interact(
-                rect.intersect(ui.clip_rect()),
-                ui.id().with(("four-square", index)),
-                egui::Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
+        if pressed(ui, rect, index, cell.says(), !refused) {
             cells.cursor = index;
             picked = Some(index);
         }
     }
     picked
+}
+
+/// Draw the row of the mark at `index`: its name, Mosaic's own, and why it
+/// cannot be drawn or the columns it starts with. Answers whether it was
+/// clicked.
+fn draw_mark(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    index: usize,
+    cells: &mut FourSquare,
+    mode: Mode,
+) -> bool {
+    let ringed = index == cells.cursor && cells.rings(ui.ctx());
+    let entry = &mut cells.entries[index];
+    entry.drawn = rect.intersect(ui.clip_rect());
+    let Cell::Mark { mark, name, on, .. } = &entry.cell else {
+        return false;
+    };
+    let sem = semantic(mode.is_dark());
+    let ink = if on.is_ok() {
+        sem.text.primary
+    } else {
+        sem.text.muted
+    };
+    let mut says = name.clone();
+    if says != mark.wire_name() {
+        says = format!("{says} ({})", mark.wire_name());
+    }
+    let why = match on {
+        Ok((_, columns)) => format!("with {}", columns.join(" and ")),
+        Err(why) => why.clone(),
+    };
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping::truncate_at_width(rect.width() - spacing::SPACE_4),
+        ..Default::default()
+    };
+    job.append(
+        &says,
+        0.0,
+        egui::TextFormat::simple(ui_font(), chrome::colour(ink)),
+    );
+    job.append(
+        &why,
+        spacing::SPACE_4,
+        egui::TextFormat::simple(ui_font(), chrome::colour(sem.text.muted)),
+    );
+    let galley = ui.painter().layout_job(job);
+    let at = rect.left_center() + egui::vec2(spacing::SPACE_2, -galley.size().y / 2.0);
+    ui.painter().galley(at, galley, chrome::colour(ink));
+    if ringed {
+        meridian_egui::widgets::focus_ring(ui, rect.shrink(RING), meridian_design::radius::CONTROL);
+    }
+    let clicked = pressed(ui, rect, index, &says, on.is_ok());
+    if clicked {
+        cells.cursor = index;
+    }
+    clicked
+}
+
+/// Whether the entry at `index`, drawn at `rect` and saying `says`, was
+/// clicked. One that is `live` shows the hand over it.
+fn pressed(ui: &egui::Ui, rect: egui::Rect, index: usize, says: &str, live: bool) -> bool {
+    let response = ui.interact(
+        rect.intersect(ui.clip_rect()),
+        egui::Id::new(("four-square", index)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, live, says));
+    let response = if live {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.clicked()
 }
 
 /// How many lines of its description a chart cell shows above its picture.
@@ -1159,7 +1813,7 @@ mod tests {
     fn spec_of(cell: &Cell) -> Option<&str> {
         match cell {
             Cell::Chart { spec, .. } | Cell::Dashboard { spec, .. } => Some(spec),
-            Cell::Reason { .. } | Cell::Choropleth { .. } => None,
+            _ => None,
         }
     }
 
@@ -1321,9 +1975,16 @@ mod tests {
             suggestions(&columns, "events", &csv, None),
             "events",
             &csv,
+            MoreFrom {
+                columns,
+                protocol: None,
+                taken: BTreeSet::new(),
+                tables: BTreeSet::new(),
+                step_refusal: None,
+            },
         );
         let source = square.source(3).expect("the dashboard cell has a source");
-        let mut live = crate::pipeline::LiveDashboard::load_str(source, None)
+        let mut live = crate::pipeline::LiveDashboard::load_str(&source, None)
             .unwrap_or_else(|e| panic!("the dashboard does not load: {e}\n{source}"));
         live.present()
             .unwrap_or_else(|e| panic!("the dashboard does not draw: {e}\n{source}"));

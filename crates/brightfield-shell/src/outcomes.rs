@@ -1840,7 +1840,7 @@ fn looks(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
 }
 
 /// How a mark is asked for, in plain words, with what else it may be called.
-fn mark_words(kind: MarkKind) -> (String, &'static str) {
+pub(crate) fn mark_words(kind: MarkKind) -> (String, &'static str) {
     let (name, words) = match kind {
         MarkKind::Dot => ("dots", "scatter scatterplot points bubble"),
         MarkKind::Line | MarkKind::LineY => ("a line", "trend time series"),

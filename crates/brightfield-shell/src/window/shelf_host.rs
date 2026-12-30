@@ -697,6 +697,13 @@ impl MeridianApp {
         if self.charts.doc.undo_shelf_edit().is_none() {
             return false;
         }
+        // The change a draft started with is gone, so a later move over the
+        // chart it started from is one of its own.
+        if self.stepped_back_to_the_start() {
+            if let Some(draft) = self.charts.draft.as_mut() {
+                draft.started_changed = false;
+            }
+        }
         self.rebind_shelf();
         true
     }
