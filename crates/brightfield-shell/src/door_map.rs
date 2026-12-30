@@ -389,7 +389,8 @@ mod tests {
     }
 
     /// The map composes from the files this build carries, for the box it was
-    /// asked for, in both themes, and every layer of it drew.
+    /// asked for, in both themes. What it draws is held by the front door's
+    /// pictures (`front_door_light_surface`, `front_door_dark_surface`).
     #[test]
     fn the_map_composes_from_the_bundled_earthquakes() {
         for mode in [Mode::Light, Mode::Dark] {
