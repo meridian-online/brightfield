@@ -4,6 +4,7 @@
 //! words box, `More charts` and the marks they go through.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use brightfield_shell::four_square::{words_id, Cell, FourSquare, FEWER_CHARTS, MORE_CHARTS};
@@ -43,7 +44,9 @@ fn products_csv() -> String {
 
 /// `csv` saved as a Protocol, with an empty chart open over its table.
 fn new_chart_over(stem: &str, csv: &str) -> (Window, PathBuf) {
-    let dir = scenes::scratch().join(format!("start-{stem}-{}", std::process::id()));
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    let dir = scenes::scratch().join(format!("start-{stem}-{}-{nth}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");
     let file = dir.join(format!("{stem}.csv"));
@@ -245,6 +248,45 @@ fn a_very_wide_category_starts_from_its_top_five() {
         assert!(drawn.contains(name), "{name} is not drawn: {drawn}");
     }
     assert!(!drawn.contains("item 5"), "a sixth value is drawn: {drawn}");
+}
+
+/// A Run or a Save straight after a pick records the step, though the chart's
+/// page is still loading on the worker.
+#[test]
+fn a_step_still_loading_is_recorded() {
+    let (mut win, _) = new_chart_over("products", &products_csv());
+    win.app.set_loading_shelf_pages_on_a_worker(true);
+    let step = {
+        win.key(egui::Key::ArrowDown);
+        win.key(egui::Key::ArrowDown);
+        entry(&win, |c| matches!(c, Cell::Step { .. }))
+    };
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, step));
+    assert!(
+        win.app.chart_doc().waiting_steps().is_empty(),
+        "it landed at once, so this holds nothing"
+    );
+    let recorded = win.app.record_pending().expect("it records");
+    assert_eq!(recorded, ["products_unpivoted"]);
+}
+
+/// The four-square's own reasons come after the charts words find.
+#[test]
+fn a_place_no_chart_fills_is_not_what_enter_picks() {
+    let mut csv = String::from("region\n");
+    for i in 0..40 {
+        csv.push_str(["north\n", "south\n", "east\n"][i % 3]);
+    }
+    let (mut win, _) = new_chart_over("places", &csv);
+    assert!(listed(&win)
+        .cells()
+        .any(|c| matches!(c, Cell::Reason { .. })));
+    win.key(egui::Key::ArrowUp);
+    win.type_text("count");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.start_list().is_none(), "nothing was picked");
 }
 
 /// The chart and the step it needed are one move, over a chart nobody asked to

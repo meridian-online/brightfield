@@ -1000,7 +1000,11 @@ impl FourSquare {
                 Some((i, entry.sought.answers(&wanted, least)?))
             })
             .collect();
-        hits.sort_by_key(|(i, answer)| (self.is_mark(*i), std::cmp::Reverse(*answer)));
+        // A place in the four-square that no chart could fill answers last.
+        let unfilled = |i: usize| matches!(self.cell(i), Some(Cell::Reason { .. }));
+        hits.sort_by_key(|(i, answer)| {
+            (self.is_mark(*i), unfilled(*i), std::cmp::Reverse(*answer))
+        });
         hits.into_iter().map(|(i, _)| i).collect()
     }
 

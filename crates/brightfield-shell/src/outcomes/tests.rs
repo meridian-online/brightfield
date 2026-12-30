@@ -945,11 +945,9 @@ height: 300
     );
 }
 
-/// A category called Other that is one of the five keeps its own count, and
-/// the rest are counted under another name.
-#[test]
-fn top_five_other_keeps_a_real_other_apart_from_the_rest() {
-    let names = ["Other", "a", "b", "c", "d", "e", "f"];
+/// The rows under each name once `names`, each counted once less than the one
+/// before it from ten, are folded into their top five.
+fn folded_counts(names: &[&str]) -> std::collections::BTreeMap<String, u64> {
     let mut rows = String::from("cat\n");
     for (i, name) in names.iter().enumerate() {
         rows.push_str(&format!("{name}\n").repeat(10 - i));
@@ -999,16 +997,35 @@ fn top_five_other_keeps_a_real_other_apart_from_the_rest() {
         &out,
     )
     .expect("preview");
-    let counts: std::collections::BTreeMap<String, u64> = profiles
+    profiles
         .iter()
         .find(|p| p.name == "cat_top_5")
         .expect("cat_top_5 profile")
         .top_values
         .iter()
         .map(|v| (v.value.clone(), v.count))
-        .collect();
+        .collect()
+}
+
+/// A category called Other that is one of the five keeps its own count, and
+/// the rest are counted under a name none of the five has.
+#[test]
+fn top_five_other_keeps_a_real_other_apart_from_the_rest() {
+    let counts = folded_counts(&["Other", "a", "b", "c", "d", "e", "f"]);
     assert_eq!(counts.get("Other"), Some(&10), "{counts:?}");
     assert_eq!(counts.get("Other (the rest)"), Some(&(5 + 4)), "{counts:?}");
+
+    let counts = folded_counts(&["Other", "Other (the rest)", "b", "c", "d", "e", "f"]);
+    assert_eq!(counts.get("Other"), Some(&10), "{counts:?}");
+    assert_eq!(counts.get("Other (the rest)"), Some(&9), "{counts:?}");
+    assert_eq!(
+        counts.get("Other (the rest 2)"),
+        Some(&(5 + 4)),
+        "{counts:?}"
+    );
+
+    let counts = folded_counts(&["a", "b", "c", "d", "e", "f"]);
+    assert_eq!(counts.get("Other"), Some(&5), "{counts:?}");
 }
 
 /// Unpivoting clears a generated `yLabel` naming the old y column while

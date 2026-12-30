@@ -32,7 +32,7 @@ use brightfield_workbench::registry::{ChartKindId, Field, FieldType};
 use crate::chart_kinds::{self, rebind_source_for_columns};
 use crate::data_file::SOURCE;
 use crate::four_square::Cell;
-use crate::outcomes::{mark_words, outcomes, Change, Facts, Part};
+use crate::outcomes::{mark_words, starting_outcomes, Change, Facts};
 use crate::shelf::{ChannelSettings, ShelfChannels};
 use crate::shelf_edit::offer_marks;
 
@@ -197,7 +197,14 @@ pub fn more_charts(table: &Table<'_>, first: &[Cell]) -> Vec<Cell> {
     let likely = [
         nth_plain(&measures, 0),
         nth_plain(&measures, 1),
-        nth_plain(&dates, 0),
+        // A timestamp has no band for the charts above, and a place on an axis.
+        columns
+            .iter()
+            .filter(|c| chart_kinds::is_placed_in_time(&c.type_name))
+            .filter(|c| c.non_null > 0 && c.distinct > 1 && !c.is_struct_field())
+            .filter(|c| chart_kinds::nameable(&c.name))
+            .find(|c| !crate::protocol_panels::is_lineage_column(&c.name))
+            .map(|c| c.name.clone()),
         nth_plain(&categories, 0),
     ];
     let likely = likely.each_ref().map(Option::as_deref);
@@ -291,7 +298,7 @@ fn lines_for_each_column(table: &Table<'_>, columns: &[ColumnProfile]) -> Option
         chart_kinds::nameable(&c.name) && !crate::protocol_panels::is_lineage_column(&c.name)
     };
     let dated = |c: &&ColumnProfile| {
-        chart_kinds::is_temporal_type(&c.type_name)
+        chart_kinds::is_placed_in_time(&c.type_name)
             || (c.name.eq_ignore_ascii_case("year") && chart_kinds::is_integer_type(&c.type_name))
     };
     let x = columns
@@ -328,10 +335,10 @@ fn lines_for_each_column(table: &Table<'_>, columns: &[ColumnProfile]) -> Option
 /// a chart of them readable, that repeat. The five commonest of values that
 /// are mostly unique, such as names, are five rows out of the table.
 fn folds_well(column: &ColumnProfile) -> bool {
-    let ty = column.type_name.trim().to_uppercase();
-    // A list of text is written VARCHAR[], and has no place on an axis.
-    let text = (ty.starts_with("VARCHAR") || ty.starts_with("ENUM")) && !ty.ends_with(']');
-    text && !column.is_struct_field()
+    let ty = &column.type_name;
+    matches!(chart_kinds::type_base(ty).as_str(), "VARCHAR" | "ENUM")
+        && !chart_kinds::is_nested_type(ty)
+        && !column.is_struct_field()
         && chart_kinds::nameable(&column.name)
         && !crate::protocol_panels::is_lineage_column(&column.name)
         && column.distinct > MANY_CATEGORIES
@@ -404,7 +411,7 @@ fn step_cell(
         taken_steps: table.taken,
         protocol_tables: Some(table.tables),
     };
-    let found = outcomes(&facts, Part::Marks)
+    let found = starting_outcomes(&facts)
         .into_iter()
         .find(|o| o.id == outcome)?;
     let Some(Change::WithStep { step, edits }) = found.change() else {
@@ -648,26 +655,26 @@ fn kind_words(kind: ChartKindId) -> &'static str {
         chart_kinds::POINT_MAP => "map where place location points geography",
         chart_kinds::CHOROPLETH => "map country countries where place world geography",
         chart_kinds::COUNTS_OVER_TIME => {
-            "count number many trend time change day date timeline bars when"
+            "count number many rows trend time change day date timeline bars when"
         }
         chart_kinds::LINE_OVER_TIME => "line trend time change growth series compare when",
         chart_kinds::COUNT_GRID => {
-            "count number many heatmap matrix table cross breakdown split compare categories"
+            "count number many rows heatmap matrix table cross breakdown split compare categories"
         }
         AVERAGE_BARS => "average mean typical bar compare rank group highest lowest category",
         TOTAL_BARS => "total sum much add amount bar compare rank group biggest category",
         crate::ranked_bars::KIND_ID => {
-            "count number many frequency bar compare rank group most common biggest category"
+            "count number many rows frequency bar compare rank group most common biggest category"
         }
         _ => "",
     }
 }
 
 /// Words that say nothing about which chart is wanted.
-const PASSED_OVER: [&str; 31] = [
+const PASSED_OVER: [&str; 32] = [
     "a", "an", "and", "are", "as", "at", "by", "chart", "did", "do", "does", "each", "every",
-    "for", "from", "graph", "how", "i", "in", "is", "me", "of", "on", "per", "show", "the", "to",
-    "want", "was", "what", "with",
+    "for", "from", "graph", "how", "i", "in", "is", "me", "of", "on", "over", "per", "show", "the",
+    "to", "want", "was", "what", "with",
 ];
 
 /// The words of `query` that say which chart is wanted.

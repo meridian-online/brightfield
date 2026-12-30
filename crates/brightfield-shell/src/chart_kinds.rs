@@ -1375,6 +1375,7 @@ pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
             .filter(|c| nameable(&c.name))
             .filter(|c| !crate::protocol_panels::is_lineage_column(&c.name))
             .filter(|c| c.non_null > 0 && c.distinct > 1)
+            .filter(|c| !is_nested_type(&c.type_name))
     };
 
     let mut fields: Vec<Field> = usable()
@@ -1476,6 +1477,27 @@ pub(crate) fn is_integer_type(duckdb_type: &str) -> bool {
 /// build refuses.
 fn is_date_type(duckdb_type: &str) -> bool {
     type_base(duckdb_type) == "DATE"
+}
+
+/// Whether a DuckDB column type holds several values in one, or a shape: a
+/// list, a map, a union, a struct too wide to take apart, a geometry. None has
+/// a place on an axis.
+pub(crate) fn is_nested_type(duckdb_type: &str) -> bool {
+    duckdb_type.trim_end().ends_with(']')
+        || matches!(
+            type_base(duckdb_type).as_str(),
+            "MAP" | "UNION" | "STRUCT" | "GEOMETRY"
+        )
+}
+
+/// Whether a line, a dot or an area can stand at a column's moments: a date,
+/// or a timestamp in microseconds. `brightfield-render` places no time of day
+/// and none of the other precisions.
+pub(crate) fn is_placed_in_time(duckdb_type: &str) -> bool {
+    matches!(
+        type_base(duckdb_type).as_str(),
+        "DATE" | "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ"
+    )
 }
 
 /// Whether a DuckDB column type holds a **moment or a period in time**, date

@@ -126,6 +126,7 @@ fn each_mark_offered_draws() {
         ("orders", "sold,region,amount,quantity", 0),
         ("one", "amount", 1),
         ("words", "region", 2),
+        ("moments", "at,amount", 3),
     ] {
         let mut text = format!("{header}\n");
         for i in 0..40 {
@@ -138,6 +139,7 @@ fn each_mark_offered_draws() {
                     i % 9
                 ),
                 1 => format!("{}.5\n", i * 7 % 50),
+                3 => format!("2026-01-01 10:{i:02}:00,{}.5\n", i * 7 % 50),
                 _ => format!("{region}\n"),
             });
         }
@@ -151,6 +153,10 @@ fn each_mark_offered_draws() {
                 column("quantity", "BIGINT", 9),
             ],
             1 => vec![column("amount", "DOUBLE", 40)],
+            3 => vec![
+                column("at", "TIMESTAMP", 40),
+                column("amount", "DOUBLE", 40),
+            ],
             _ => vec![column("region", "VARCHAR", 4)],
         };
         let mut drawn = Vec::new();
@@ -176,6 +182,10 @@ fn each_mark_offered_draws() {
         if row == 1 {
             assert!(drawn.contains(&MarkKind::DensityX), "{drawn:?}");
             assert!(drawn.contains(&MarkKind::DensityY), "{drawn:?}");
+        }
+        if row == 3 {
+            assert!(drawn.contains(&MarkKind::LineY), "{drawn:?}");
+            assert!(drawn.contains(&MarkKind::Dot), "{drawn:?}");
         }
         assert!(!drawn.is_empty(), "{stem} offers no mark");
     }
@@ -350,6 +360,71 @@ fn a_very_wide_category_offers_the_top_five_and_a_unique_one_does_not() {
         first_for(&cells, "top five product"),
         Cell::Step { outcome, .. } if outcome == "top-five-other"
     ));
+}
+
+/// The words a plain count is asked for by find it, and not the step that
+/// folds it, where the four-square holds the count under its own title.
+#[test]
+fn a_plain_count_leads_over_one_category() {
+    let mut product = column("product", "VARCHAR", 9);
+    product.non_null = 90;
+    let cells = list(&[product], None);
+    assert!(cells.iter().any(|c| matches!(c, Cell::Step { .. })));
+    for query in ["how many rows for each product", "count product"] {
+        let first = first_for(&cells, query);
+        assert!(
+            matches!(first, Cell::Chart { kind, .. } if *kind == crate::ranked_bars::KIND_ID),
+            "{query:?} found {first:?}"
+        );
+    }
+    assert!(matches!(
+        first_for(&cells, "top five product"),
+        Cell::Step { .. }
+    ));
+}
+
+/// A column of lists stands on no axis, however few lists it holds.
+#[test]
+fn a_column_of_lists_is_in_no_chart() {
+    let cells = list(
+        &[
+            column("tags", "VARCHAR[]", 4),
+            column("sizes", "INTEGER[3]", 4),
+            column("amount", "DOUBLE", 90),
+            column("region", "VARCHAR", 4),
+        ],
+        None,
+    );
+    for cell in &cells {
+        let named = columns_of(cell);
+        assert!(
+            !named.iter().any(|n| n == "tags" || n == "sizes"),
+            "{cell:?}"
+        );
+    }
+}
+
+/// A time of day has no place on a line's axis, and a date after it has.
+#[test]
+fn one_line_for_each_column_stands_on_a_date_and_not_a_time_of_day() {
+    let time = column("at", "TIME", 100);
+    let values = [column("tea", "BIGINT", 60), column("coffee", "BIGINT", 60)];
+    let steps = |columns: &[ColumnProfile]| -> Vec<String> {
+        list(columns, None)
+            .into_iter()
+            .filter_map(|c| match c {
+                Cell::Step { spec, .. } => Some(spec),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut columns = vec![time];
+    columns.extend(values);
+    assert!(steps(&columns).is_empty());
+    columns.push(column("day", "TIMESTAMP", 100));
+    let with_day = steps(&columns);
+    assert_eq!(with_day.len(), 1);
+    assert!(with_day[0].contains("day"), "{}", with_day[0]);
 }
 
 /// The list ends with every mark once, those that can be drawn first, and the
