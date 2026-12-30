@@ -33,6 +33,7 @@ use crate::mini_map_card::{
     draw_mini_map_card, hero_card_title, hero_open_label, preview_size_for_card, MiniMapCardAction,
     MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
+use crate::shelf::Binding;
 use crate::typed_sql::{TypedProfile, TypedSource};
 
 use super::overlay::Overlay;
@@ -302,6 +303,9 @@ fn expand_arc_profiles(profiles: &Arc<[ColumnProfile]>) -> Arc<[ColumnProfile]> 
     }
 }
 
+/// How many column cards stand open beside a chart.
+pub(super) const LINKED_CARDS: usize = 3;
+
 /// What the window keeps of the right rail's tabs and its column explorer.
 #[derive(Default)]
 pub(super) struct ExplorerRail {
@@ -314,6 +318,9 @@ pub(super) struct ExplorerRail {
     pub(super) state: ColumnExplorerState,
     /// The table the explorer last described.
     table: Option<ExplorerTable>,
+    /// The cards the window opened beside the chart on the canvas and the
+    /// reader has left open: what leaving the chart closes again.
+    linked: Vec<String>,
     /// How the figures stand against the condition the grid's rows are read
     /// under: while they could not be profiled, the tab lists the whole
     /// table's columns under [`WHOLE_TABLE_NOTICE`].
@@ -385,10 +392,34 @@ impl ExplorerRail {
     pub(super) fn describe(&mut self, table: ExplorerTable) {
         if self.table.as_ref() != Some(&table) {
             self.state.table_changed();
+            self.linked.clear();
             self.rebins.forget();
             self.shown = None;
             self.table = Some(table);
         }
+    }
+
+    /// **Open the cards linked to the chart on the canvas**, `wanted` being
+    /// their columns in order, or none where no chart is.
+    ///
+    /// Only a change acts: a card whose column stopped being wanted closes, a
+    /// column newly wanted opens, and between changes the reader's own opening
+    /// and closing stands. A card the reader had open already is theirs, and
+    /// leaving the chart leaves it.
+    pub(super) fn link(&mut self, wanted: Vec<String>) {
+        if self.state.leading == wanted {
+            return;
+        }
+        for gone in self.linked.extract_if(.., |name| !wanted.contains(name)) {
+            self.state.open.remove(&gone);
+        }
+        for name in &wanted {
+            if !self.state.leading.contains(name) && self.state.open.insert(name.clone()) {
+                self.linked.push(name.clone());
+            }
+        }
+        self.state.leading = wanted;
+        self.state.scroll = 0.0;
     }
 
     /// A document arrived, or the open one was read again: forget what the
@@ -396,6 +427,7 @@ impl ExplorerRail {
     /// the tab afresh.
     pub(super) fn document_changed(&mut self, keep_tab: bool) {
         self.state.table_changed();
+        self.linked.clear();
         self.rebins.forget();
         self.table = None;
         self.typed_answer = None;
@@ -428,7 +460,8 @@ pub(super) struct FeedInputs<'a> {
 
 impl MeridianApp {
     /// What the rail's tab is chosen against now: the canvas, whether it
-    /// shows a table's grid (alone or in a split), and the spine's selection.
+    /// shows a table's grid (alone, in a split or beneath its chart) or the
+    /// suggestions for a new chart of one, and the spine's selection.
     ///
     /// The rows a chart file opened on its own shows beside it in a split are
     /// not a table's grid here: nothing profiled them, so the Columns tab
@@ -438,12 +471,51 @@ impl MeridianApp {
             && !self.model.as_deref().is_some_and(super::ModelDoc::shown)
             && (self.canvas_holds.view() == Some(NodeView::Grid)
                 || self.model_behind_grid()
-                || self.split_partner().is_some());
+                || self.chart_has_its_rows()
+                || self.four_square_shown().is_some());
         TabSeen {
             canvas: self.canvas_holds.clone(),
             grid,
             selected: self.protocol.doc.model.selected().cloned(),
         }
+    }
+
+    /// **The columns whose cards stand open beside the chart on the canvas**:
+    /// the first [`LINKED_CARDS`] number or date columns of its table, in the
+    /// table's order, that the chart puts on neither x nor y. A column of one
+    /// value has nothing to picture and one that numbers the rows draws a flat
+    /// block, so neither takes a place. Empty where the canvas holds no chart
+    /// with its rows beneath.
+    ///
+    /// `None` while the shelf previews a column the cursor is passing over:
+    /// the cards wait for the one that is kept.
+    pub(super) fn linked_columns(&self, held: &[ColumnProfile]) -> Option<Vec<String>> {
+        if !self.rows_beneath() {
+            return Some(Vec::new());
+        }
+        if self.charts.doc.shelf_preview().is_some() {
+            return None;
+        }
+        let placed = super::shelf_host::hero_shelf_channels(&self.charts.doc);
+        let on_axis = |name: &str| {
+            placed.as_ref().is_some_and(|channels| {
+                [&channels.x, &channels.y].into_iter().any(|on| match on {
+                    Binding::Column(column) => column == name,
+                    Binding::Summary { column, .. } => column.as_deref() == Some(name),
+                    Binding::Expression | Binding::Unset => false,
+                })
+            })
+        };
+        Some(
+            ColumnProfile::expand_struct_fields(held)
+                .iter()
+                .filter(|p| p.moments.is_some() || p.temporal.is_some())
+                .filter(|p| p.distinct > 1 && !crate::dashboard::numbers_the_rows(p))
+                .filter(|p| !on_axis(&p.name))
+                .take(LINKED_CARDS)
+                .map(|p| p.name.clone())
+                .collect(),
+        )
     }
 
     /// The tab the right rail shows.
@@ -843,10 +915,12 @@ impl MeridianApp {
     /// Act on what the reader asked of the explorer: selecting a column row,
     /// choosing a value or a range to filter by, keeping or clearing the
     /// filter, collapsing or expanding the pinned mini-map card, or expanding
-    /// the mini-map into Split (or Chart) view.
+    /// the mini-map into the Chart view.
     pub(super) fn take_explorer_action(&mut self, ctx: &egui::Context, action: ExplorerAction) {
         match action {
             ExplorerAction::SelectColumn(column) => {
+                // The reader opened or closed this card: it is theirs now.
+                self.explorer.linked.retain(|name| *name != column);
                 if self.protocol.doc.model.holds_column(&column) {
                     self.protocol.doc.model.pick_column(&column);
                 } else {
@@ -886,15 +960,7 @@ impl MeridianApp {
             }
             ExplorerAction::ExpandMiniMap => {
                 let dispatch = self.dispatch_context();
-                if self.canvas_splits() {
-                    if self.split_canvas(ctx) {
-                        self.teach_for_verb(
-                            ctx,
-                            brightfield_keys::activity::SPLIT_CANVAS,
-                            dispatch,
-                        );
-                    }
-                } else if self.perform_activity(ctx, brightfield_keys::activity::SHOW_CHART) {
+                if self.perform_activity(ctx, brightfield_keys::activity::SHOW_CHART) {
                     self.teach_for_verb(ctx, brightfield_keys::activity::SHOW_CHART, dispatch);
                 }
             }
@@ -907,7 +973,6 @@ impl MeridianApp {
 pub(super) struct MiniMapDraw<'a> {
     pub(super) doc: &'a mut ChartDoc,
     pub(super) state: MiniMapCardState,
-    pub(super) expand_opens_split: bool,
 }
 
 /// What the Columns tab drew.
@@ -951,7 +1016,6 @@ pub(super) fn draw_mini_map_sheet(
     let MiniMapDraw {
         doc,
         state: card_state,
-        expand_opens_split,
     } = mini;
     let texture = if !card_state.collapsed {
         if let Some(size) = preview_size_for_card(sheet_rect.width(), sheet_rect.height()) {
@@ -970,7 +1034,6 @@ pub(super) fn draw_mini_map_sheet(
         title: &title,
         open_label,
         texture,
-        expand_opens_split,
         mode,
     };
     let (drawn_card, card_act) = draw_mini_map_card(ui, sheet_rect, &input, &card_state);

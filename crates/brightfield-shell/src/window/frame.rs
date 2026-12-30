@@ -26,7 +26,7 @@ use super::canvas_panes::{
     canvas_head, drag_canvas_split, draw_canvas_chart_pane, draw_canvas_pane_group,
     draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas, draw_protocol_pane,
     empty_canvas_words, with_canvas_banner, CanvasGroup, CanvasHeader, PaneChromeContext,
-    PaneContext, StandaloneSplit,
+    PaneContext, RowsPlace, StandaloneSplit,
 };
 use super::grid_pane::{
     draw_sample_band, draw_unheld_pane, hero_placements_for, HeaderButtons, HeaderButtonsDrawn,
@@ -1590,9 +1590,15 @@ impl MeridianApp {
             let rail_tab = self.explorer.tab;
             // The rows a condition keeps are profiled for the grid's header
             // band and the Columns tab, so only while one of them is drawn,
-            // by the tab this frame shows.
+            // by the tab this frame shows. The canvas may have no grid where
+            // the tab follows one: the suggestions list no rows, nor does a
+            // chart on a window too short for them, which only the last frame
+            // knows.
+            let canvas_has_rows = grid_drawn
+                && self.four_square_shown().is_none()
+                && (!self.rows_beneath() || self.charts.doc.grid_drawn().is_some());
             let figures_drawn =
-                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+                canvas_has_rows || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
             self.charts.doc.protocol_confined =
@@ -1968,10 +1974,11 @@ impl MeridianApp {
             // grid view, beside the hero while a Protocol chart or panel is
             // split, or beside a live standalone chart once Split is opened.
             let standalone_split = self.standalone_split_open();
+            let rows_beneath = self.rows_beneath();
             let canvas_draws_grid = !graph_on_canvas
                 && unheld.is_none()
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
-                    || (self.split_open
+                    || ((self.split_open || rows_beneath)
                         && projections[projection].item == CHART
                         && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
             let had_grid = self.charts.doc.grid_drawn().is_some();
@@ -2053,6 +2060,14 @@ impl MeridianApp {
                 },
             );
             self.explorer.describe(explorer_table.clone());
+            // After `describe`, which forgets the last table's cards. The held
+            // table is the one the chart reads; a statement's rows on the grid
+            // are not it.
+            if matches!(explorer_table, explorer_rail::ExplorerTable::Held(_)) {
+                if let Some(linked) = self.linked_columns(&held_table) {
+                    self.explorer.link(linked);
+                }
+            }
             // Decide before drawing `INSPECTOR_RAIL` whether the canvas will
             // already draw `HERO_PLOT` (Split or Chart view) so the mini-map
             // card auto-hides whenever the full hero is visible and `HERO_PLOT`
@@ -2067,12 +2082,10 @@ impl MeridianApp {
                     matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
                 })
                 && canvas_holds.view() != Some(NodeView::Grid);
-            let expand_opens_split = self.canvas_splits();
-            let can_expand_mini_map = expand_opens_split
-                || matches!(
-                    self.availability_of(brightfield_keys::activity::SHOW_CHART),
-                    Some(brightfield_keys::Availability::Available)
-                );
+            let can_expand_mini_map = matches!(
+                self.availability_of(brightfield_keys::activity::SHOW_CHART),
+                Some(brightfield_keys::Availability::Available)
+            );
             let show_mini_map = !canvas_shows_hero
                 && self.tiles.is_none()
                 && !self.model_behind_grid()
@@ -2411,7 +2424,6 @@ impl MeridianApp {
                             explorer_rail::MiniMapDraw {
                                 doc: &mut charts.doc,
                                 state: mini_map_state,
-                                expand_opens_split,
                             },
                             mode,
                         );
@@ -2855,7 +2867,11 @@ impl MeridianApp {
                                             requests: &mut requests,
                                             affordances,
                                         },
-                                        grid_here,
+                                        match (grid_here, rows_beneath) {
+                                            (false, _) => RowsPlace::Nowhere,
+                                            (true, true) => RowsPlace::Beneath,
+                                            (true, false) => RowsPlace::Beside,
+                                        },
                                     );
                                     buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
@@ -2915,7 +2931,7 @@ impl MeridianApp {
                                     // With the grid off the canvas there is no edge
                                     // to drag, and the split keeps its value for the
                                     // grid's return.
-                                    if grid_here {
+                                    if grid_here && !rows_beneath {
                                         canvas_split = drag_canvas_split(ui, body, split);
                                     }
                                 } else if standalone_split && item == CHART {
@@ -3518,7 +3534,9 @@ impl MeridianApp {
             self.set_active_tab();
         }
         self.trust_folder_menu_ui(&ctx, door);
-        self.notifications.show(&ctx);
+        if let Some(click) = self.notifications.show(&ctx).activated {
+            self.answer_unsaved_notice(&ctx, &click);
+        }
         self.toasts.show(&ctx);
 
         self.keyboard_held = ctx.memory(|m| m.focused().is_some());

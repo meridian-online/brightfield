@@ -165,11 +165,8 @@ impl MeridianApp {
                         Severity::Warning,
                         "Could not keep unsaved edits in Versions",
                     )
-                    .body(format!(
-                        "{} {} or Step back before {action}.",
-                        crate::app::ended_as_a_sentence(&why),
-                        self.save_words()
-                    )),
+                    .body(super::closing::unsaved_not_kept_words(&why, action))
+                    .actions(super::closing::unsaved_actions()),
                 );
                 return false;
             }

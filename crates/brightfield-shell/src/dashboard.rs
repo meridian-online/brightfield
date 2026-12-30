@@ -1245,7 +1245,7 @@ pub(crate) fn opens_on_log(column: &ColumnProfile) -> bool {
 ///
 /// An id with gaps, such as one that survived deleted rows, is not caught:
 /// nothing in a profile tells it from a measure that happens never to repeat.
-fn numbers_the_rows(column: &ColumnProfile) -> bool {
+pub(crate) fn numbers_the_rows(column: &ColumnProfile) -> bool {
     if !chart_kinds::is_integer_type(&column.type_name) {
         return false;
     }

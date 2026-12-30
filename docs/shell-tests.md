@@ -305,7 +305,7 @@ Things the audit saw and left alone:
 | `chrome_dark` | `snapshot.rs::chrome_dark_snapshot` | keep | The same sheet in dark. |
 | `chrome_light` | `snapshot.rs::chrome_light_snapshot` | keep | The design bridge's sheet: fonts, widget ink, swatches, slider, checkbox, button. |
 | `four_square_dark` | `snapshot.rs::four_square_dark_snapshot` | keep | The same in dark. |
-| `four_square_light` | `snapshot.rs::four_square_light_snapshot` | keep | A draft chart's four suggestion tiles (drawn chart thumbnails) under the shelf, beside the grid in the split. |
+| `four_square_light` | `snapshot.rs::four_square_light_snapshot` | keep | A new chart's suggestions (drawn chart thumbnails) at the full width of the canvas under the shelf, the Columns tab at the right. |
 | `step_pane_sql_split_dark` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | The same `StepPane` SQL split in dark, showing the active clause wash, expression tint, CTE chips, live preview grid with `PREVIEW_STATISTICS`, and unfolded Step inspector. |
 | `step_pane_sql_split_light` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | Whole window at 1440x900 with `rollup` open in `StepPane`: editable SQL editor with `regional` CTE selected, active clause wash and expression highlight, CTE chips (`regional`, `totals`, `final SELECT`), live output grid with `PREVIEW_STATISTICS`, and unfolded Step section. |
 | `step_values_dark` | `snapshot.rs::step_values_dark_snapshot` | keep | The same in dark. |

@@ -548,19 +548,17 @@ pub struct MeridianApp {
     /// **Whether a chart's page is split in two**: the chart in one pane and
     /// the rows it reads in the pane beside it.
     ///
-    /// Defaults to `false` (full-width) for standalone charts, bundled gallery
-    /// starts, open panel tiles, authored dashboards (`dashboards/*.yaml`), and
-    /// saved charts (`charts/*.yaml`), and to `true` for raw single-file drops
-    /// and standard Protocols so switching to the generated auto-chart pairs it
-    /// with rows. `split-canvas` toggles it (`split_again_closes_the_pane_without_focus`).
-    /// The pair is drawn where [`MeridianApp::split_partner`] finds the other
-    /// half, or beside an open panel tile or live standalone chart.
+    /// `false` when a document opens, whatever it is: a chart takes the
+    /// canvas's width with a few of its rows beneath
+    /// ([`MeridianApp::rows_beneath`]). `split-canvas` toggles it
+    /// (`split_again_closes_the_pane_without_focus`). The pair is drawn where
+    /// [`MeridianApp::split_partner`] finds the other half, or beside an open
+    /// panel tile or live standalone chart.
     split_open: bool,
     /// Explicit split toggle chosen by the user via Split (`⌘\`) in the current
     /// document (`Some(true)` opened, `Some(false)` closed, `None` untouched).
-    /// Reset wherever `split_open` resets to [`Self::default_split_open`], so
-    /// switching between a saved chart and a generated dashboard uses each
-    /// surface's default unless the user explicitly toggled Split.
+    /// Reset when another document opens, so a chart opens full-width unless
+    /// the user asked for Split in this one.
     split_user_choice: Option<bool>,
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
@@ -1874,7 +1872,7 @@ impl MeridianApp {
             inspector_open: std::collections::BTreeMap::new(),
             inspector_drawn: Vec::new(),
             canvas_panes: CanvasPanes::default(),
-            split_open: true,
+            split_open: false,
             split_user_choice: None,
             ledger_closed_by_user: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
@@ -2252,10 +2250,6 @@ impl MeridianApp {
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
-        // Standalone charts, bundled gallery starts, authored dashboards, and
-        // saved charts open full-width; raw single-file drops and standard
-        // Protocols keep split ready.
-        app.split_open = app.default_split_open();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
@@ -2707,10 +2701,8 @@ impl MeridianApp {
         self.sync_table_sessions_type_source();
         self.sync_step_pane_on_documents_changed();
         self.reconcile_canvas_holds();
-        // Each new document opens on its own page: standalone charts, bundled
-        // gallery starts, authored dashboards, and saved charts start full-width
-        // until Split is asked for; other Protocols start with split ready. An
-        // in-place reload keeps the reader's split state.
+        // Each new document opens on its own page, full-width until Split is
+        // asked for. An in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
             self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
@@ -2722,7 +2714,7 @@ impl MeridianApp {
             }
         }
         if !matches!(rails, RailUpdate::Preserve) {
-            self.split_open = self.default_split_open();
+            self.split_open = false;
             self.split_user_choice = None;
             self.split_focus = crate::node_activity::NodeActivity::Chart;
         }
@@ -4150,8 +4142,8 @@ pub(crate) use canvas_panes::canvas_condition_frame;
 #[cfg(test)]
 pub(crate) use canvas_panes::map_pane_title;
 pub use canvas_panes::{
-    canvas_pane_rects, CanvasPane, CanvasPaneRects, CanvasPanes, CANVAS_PANE_GAP,
-    EVEN_CANVAS_SPLIT, NO_PROTOCOL_TO_KEEP_BESIDE, SPLIT_NEEDS,
+    canvas_pane_rects, rows_beneath_rects, CanvasPane, CanvasPaneRects, CanvasPanes,
+    CANVAS_PANE_GAP, EVEN_CANVAS_SPLIT, NO_PROTOCOL_TO_KEEP_BESIDE, SPLIT_NEEDS,
 };
 pub use chart_choice::WHICH_CHART_NEW;
 pub use closing::{

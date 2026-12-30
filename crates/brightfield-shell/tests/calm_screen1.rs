@@ -1474,7 +1474,9 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     assert!(chart_win.app.canvas_panes().pane("grid").is_none());
     assert_eq!(chart_win.app.spine_width(), SpineWidth::List);
     assert!(chart_win.app.ribbon().collapsed);
-    assert!(chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    // One chart stands over its rows, beside its columns' own charts.
+    assert!(chart_win.app.rows_beneath());
+    assert!(!chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
     assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
 
     chart_win.app.open_queue().ask_verb("split-canvas");
@@ -1589,8 +1591,8 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     );
 
     // Case 4: In a raw single-file Protocol that also has a saved chart (`charts/by_price.yaml`),
-    // opening the saved chart opens full-width, and returning to the generated dashboard restores
-    // the default split beside its rows.
+    // opening the saved chart opens full-width, and so does returning to the generated dashboard,
+    // over its rows.
     let mut raw_win = scenes::data_file();
     let raw_dir = raw_win
         .app
@@ -1648,8 +1650,8 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     raw_win.click(generated_row.rect.center());
     raw_win.settle();
     assert!(
-        raw_win.app.split_partner().is_some(),
-        "returning from a saved chart to the generated dashboard should restore the default split"
+        !raw_win.app.split_is_open() && raw_win.app.rows_beneath(),
+        "the generated dashboard should open full-width over its rows"
     );
 }
 

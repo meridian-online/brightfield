@@ -568,6 +568,67 @@ fn off_the_pair<'a>(
     (!on_pair).then(|| (named(&mapping.y), named(&mapping.x)))
 }
 
+/// The width a pane header gives its activity switcher and its two margins.
+const SWITCHER_ROOM: f32 = 140.0;
+
+/// The most rows the chart's screen lists beneath the picture.
+const MOST_ROWS_BENEATH: f32 = 6.0;
+
+/// The fewest rows worth listing beneath the picture.
+const FEWEST_ROWS_BENEATH: f32 = 2.0;
+
+/// The share of the canvas the picture and its header keep, at the least,
+/// over the rows beneath.
+const PICTURE_SHARE: f32 = 0.6;
+
+/// The least height the picture and its header keep over the rows beneath: on
+/// a short window the shelf takes a large part of it, and a share alone would
+/// leave the picture smaller than its rows.
+const PICTURE_FLOOR: f32 = 380.0;
+
+/// **The chart's sheet and the sheet of its rows beneath**, inside `body`.
+///
+/// The rows take what [`MOST_ROWS_BENEATH`] of them cost with their column
+/// band and their foot, and fewer where that would leave the picture under
+/// [`PICTURE_SHARE`] of the height or [`PICTURE_FLOOR`]. Where not even [`FEWEST_ROWS_BENEATH`]
+/// fit, the chart has the whole of `body` and there is no second rect.
+#[must_use]
+pub fn rows_beneath_rects(body: egui::Rect) -> (egui::Rect, Option<egui::Rect>) {
+    let band = crate::column_header::column_header_frame(
+        crate::column_header::GridDensity::Compact,
+        Mode::Light,
+    )
+    .extent();
+    let fixed =
+        2.0f32.mul_add(chrome::pane_content_inset(), band) + crate::grid_foot::FOOT_BAND_HEIGHT;
+    let row = crate::data_grid::row_height();
+    let picture = (PICTURE_SHARE * body.height()).max(PICTURE_FLOOR);
+    let room = body.height() - picture - CANVAS_PANE_GAP;
+    let rows = ((room - fixed) / row).floor().min(MOST_ROWS_BENEATH);
+    if rows < FEWEST_ROWS_BENEATH {
+        return (body, None);
+    }
+    let top = (body.bottom() - rows.mul_add(row, fixed)).round();
+    (
+        egui::Rect::from_min_max(body.min, egui::pos2(body.right(), top - CANVAS_PANE_GAP)),
+        Some(egui::Rect::from_min_max(
+            egui::pos2(body.left(), top),
+            body.max,
+        )),
+    )
+}
+
+/// Where the canvas draws the rows of the table its chart reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowsPlace {
+    /// Nowhere: the chart has the canvas.
+    Nowhere,
+    /// In a pane of their own beside the chart, the canvas being split.
+    Beside,
+    /// Beneath the picture, as part of the chart's screen.
+    Beneath,
+}
+
 /// Draw the hero pane's chart or draft four-square inside `map_body`.
 fn draw_hero_pane_body(
     ui: &mut egui::Ui,
@@ -706,8 +767,9 @@ pub(super) fn draw_canvas_pane_group(
     group: CanvasGroup<'_, '_>,
     charts: &mut ChartView,
     context: PaneContext<'_>,
-    grid_here: bool,
+    rows: RowsPlace,
 ) -> (CanvasPanes, super::grid_pane::HeaderButtonsDrawn) {
+    let grid_here = rows == RowsPlace::Beside;
     let CanvasGroup {
         body,
         table,
@@ -724,17 +786,19 @@ pub(super) fn draw_canvas_pane_group(
         requests,
         affordances,
     } = context;
-    // With the split closed the hero pane is the whole canvas — the grid
-    // view's one pane, in reverse.
-    let rects = if grid_here {
-        canvas_pane_rects(body, split)
-    } else {
-        CanvasPaneRects {
-            hero: body,
-            grid: egui::Rect::NOTHING,
+    // With the split closed the chart has the canvas's width, over its rows
+    // where they are listed beneath it.
+    let (map_rect, grid_rect, beneath) = match rows {
+        RowsPlace::Beside => {
+            let rects = canvas_pane_rects(body, split);
+            (rects.hero, rects.grid, None)
         }
+        RowsPlace::Beneath => {
+            let (hero, beneath) = rows_beneath_rects(body);
+            (hero, egui::Rect::NOTHING, beneath)
+        }
+        RowsPlace::Nowhere => (body, egui::Rect::NOTHING, None),
     };
-    let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
     let mut map_subject = Subject::new(
         hero_pane_title(&charts.doc, hero.as_ref(), charts.draft.as_ref()),
@@ -746,7 +810,25 @@ pub(super) fn draw_canvas_pane_group(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
+    let mut sb_reserve = super::grid_pane::header_buttons_width(ui, buttons);
+    if !grid_here {
+        // New chart keeps its place on a narrow window: a long title steps
+        // down a size for it, and only a pane too narrow for the smaller title
+        // too gives the title the room.
+        let new_chart = super::grid_pane::new_chart_width(ui, buttons);
+        let title = ui
+            .painter()
+            .layout_no_wrap(
+                map_subject.title.clone(),
+                ui_font(),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        if title + sb_reserve + new_chart + SWITCHER_ROOM <= map_rect.width() {
+            sb_reserve += new_chart;
+        }
+    }
     if sb_reserve > 0.0 {
         let reserve_pts = sb_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
         if grid_here {
@@ -763,20 +845,20 @@ pub(super) fn draw_canvas_pane_group(
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     let hero_leading_end = hero_head.leading_end();
     let hero_switcher = hero_head.switcher;
+    let hero_size_note = hero_head.size_note.is_some() && hero_head.state_note.is_none();
     head.keep(hero_head, requests);
     let map_header = pane_header_of(map_rect, hero_body);
     let mut buttons_drawn = super::grid_pane::HeaderButtonsDrawn::default();
+    let mut map_room = map_header;
     if !grid_here {
-        let map_room =
-            super::grid_pane::grid_trailing_room(map_header, hero_leading_end, hero_switcher);
-        buttons_drawn = super::grid_pane::draw_header_buttons(
+        map_room = grid_trailing_room(map_header, hero_leading_end, hero_switcher);
+        (map_room, buttons_drawn) = super::grid_pane::draw_header_buttons(
             ui,
             map_room,
             buttons,
             (mode, super::grid_pane::HeaderReserves::NONE),
             requests,
-        )
-        .1;
+        );
     }
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
     let map_pane = CanvasPane {
@@ -800,10 +882,39 @@ pub(super) fn draw_canvas_pane_group(
             },
             item,
         );
+        let mut panes = vec![map_pane];
+        let mut rows_note = None;
+        if let Some(rect) = beneath {
+            let rows_body = rows_beneath_body(ui, rect, mode);
+            draw_chart_body(
+                ui,
+                rows_body,
+                rows_body,
+                charts,
+                PaneContext {
+                    ws,
+                    mode,
+                    focused,
+                    requests,
+                    affordances,
+                },
+                DATA,
+            );
+            // How many of the columns the rows beneath show, beside the row
+            // count in the one header the screen has.
+            rows_note = grid_rows_note(ui, charts, map_room, hero_size_note, mode);
+            panes.push(CanvasPane {
+                name: "rows",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect,
+                header: egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 0.0)),
+                body: rows_body,
+            });
+        }
         return (
             CanvasPanes {
-                panes: vec![map_pane],
-                rows_note: None,
+                panes,
+                rows_note,
                 page: charts.doc.raster_rect,
                 headers: Vec::new(),
             },
@@ -880,6 +991,13 @@ pub(super) fn draw_canvas_pane_group(
         },
         buttons_drawn,
     )
+}
+
+/// The sheet the rows beneath a chart stand on, and the box they are drawn
+/// in: a sheet with no header band, since the chart's header above names both.
+fn rows_beneath_body(ui: &egui::Ui, rect: egui::Rect, mode: Mode) -> egui::Rect {
+    chrome::sheet(ui.painter(), rect, mode);
+    rect.shrink(chrome::pane_content_inset())
 }
 
 /// Inputs for drawing a live standalone chart split beside its rows.
@@ -1495,7 +1613,16 @@ impl MeridianApp {
             CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. }
                 if !self.model_behind_grid() =>
             {
-                model.size_note(node, held_rows)
+                // A chart with its rows beneath says how many it reads.
+                match holds {
+                    CanvasHolds::Dashboard { table, .. } if self.rows_beneath() => {
+                        model.size_note(table, held_rows)
+                    }
+                    _ => model.size_note(node, held_rows),
+                }
+            }
+            CanvasHolds::Draft { table } if self.rows_beneath() => {
+                model.size_note(table, held_rows)
             }
             _ => None,
         };
@@ -1848,6 +1975,28 @@ impl MeridianApp {
         self.split_partner_of(&self.canvas_holds)
     }
 
+    /// **Whether the chart on the canvas has a few of its rows beneath it**:
+    /// the canvas holds one chart of the held table, drawn as one picture, and
+    /// the split is closed.
+    ///
+    /// The rows are part of the chart's screen and not a pane of their own:
+    /// they carry no header, the chart keeps the focus, and Grid still opens
+    /// the whole table. A page of several charts has the canvas to itself, as
+    /// does the suggestion four-square, whose four pictures need the room.
+    #[must_use]
+    pub fn rows_beneath(&self) -> bool {
+        !self.split_open
+            && self.four_square_shown().is_none()
+            && self.charts.doc.draws_one_picture()
+            && self.split_partner_of(&self.canvas_holds).is_some()
+    }
+
+    /// Whether the canvas draws a chart and the rows it reads together, beside
+    /// it in a split or beneath it.
+    pub(super) fn chart_has_its_rows(&self) -> bool {
+        self.split_partner().is_some() || self.rows_beneath()
+    }
+
     /// The rows a split would pair with `holds` were the split open: what
     /// [`Self::split_partner`] answers for the canvas, asked of what the
     /// canvas would hold.
@@ -2026,13 +2175,13 @@ impl MeridianApp {
             // The chart's pane has focus: the rows beside it close, and the
             // chart's page stays alone until it is split again. The grid's has
             // it: the chart closes, and the grid is the table's, alone.
-            match self.split_focus {
-                NodeActivity::Grid => self.canvas_holds = grid,
-                _ => {
-                    self.split_open = false;
-                    self.split_user_choice = Some(false);
-                }
+            // Either way the split is closed, and Chart opens full-width until
+            // it is asked for again.
+            if self.split_focus == NodeActivity::Grid {
+                self.canvas_holds = grid;
             }
+            self.split_open = false;
+            self.split_user_choice = Some(false);
             ctx.request_repaint();
             return true;
         }

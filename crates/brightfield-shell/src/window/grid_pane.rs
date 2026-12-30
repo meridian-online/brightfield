@@ -440,14 +440,23 @@ fn pill_width(ui: &egui::Ui, pill: &HeaderPill) -> f32 {
 
 /// Width the pane header holds back from its title for its buttons (each
 /// with its trailing gap), or `0.0` when it holds none. Only Step back is
-/// counted: New chart is always one key away, so the title keeps its room and
-/// New chart takes what is left, or is not drawn.
+/// counted: New chart is always one key away, so a grid's title keeps its room
+/// and New chart takes what is left, or is not drawn. A chart's header also
+/// holds back [`new_chart_width`] where its title still reads whole.
 pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
     buttons
         .step_back
         .iter()
         .map(|control| pill_width(ui, &control.pill()) + spacing::SPACE_3)
         .sum()
+}
+
+/// The width New chart takes in a pane header with its trailing gap, or `0.0`
+/// where the header offers none.
+pub(super) fn new_chart_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
+    buttons.new_chart.as_ref().map_or(0.0, |control| {
+        pill_width(ui, &control.pill()) + spacing::SPACE_3
+    })
 }
 
 /// The width a grid's `N of M columns` note takes beside its row count, its

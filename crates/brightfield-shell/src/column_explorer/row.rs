@@ -307,6 +307,14 @@ fn consume_vertical_arrows(ctx: &egui::Context) -> (bool, isize) {
 
 /// Draw the rows the filter keeps, in the sort's order, inside a scroll area
 /// over `list`, and the open cards beneath their rows.
+/// The most a leading card's histogram grows over its resting height, so one
+/// card alone on a tall rail stays a chart and not a wall of bars.
+const MOST_TALLER: f32 = 160.0;
+
+/// The most a leading card's histogram gives up so that every leading card
+/// shows whole.
+const MOST_SHORTER: f32 = 16.0;
+
 pub(super) fn draw_list(
     ui: &mut egui::Ui,
     list: egui::Rect,
@@ -348,22 +356,51 @@ pub(super) fn draw_list(
     // Each item's top and height, from arithmetic alone: nothing is laid out
     // for an item the scroll leaves off screen.
     let width = list.width();
+    let height_of = |column: &ExplorerColumn<'_>, taller: f32| {
+        if !state.open.contains(column.name()) {
+            return 0.0;
+        }
+        card::height(
+            column,
+            width,
+            &input.filter,
+            input.reference_joins_for(column.name()),
+            taller,
+        )
+    };
+    // The leading cards share what the list has left once each stands at its
+    // resting height, so on a tall rail their pictures fill it.
+    let grows = |column: &ExplorerColumn<'_>| {
+        state.leading.iter().any(|name| name == column.name())
+            && state.open.contains(column.name())
+            && card::has_histogram(column)
+    };
+    let growing = order.iter().filter(|&&i| grows(&input.columns[i])).count();
+    let taller = if growing == 0 {
+        0.0
+    } else {
+        let resting: f32 = order
+            .iter()
+            .map(|&i| &input.columns[i])
+            .filter(|column| state.leading.iter().any(|name| name == column.name()))
+            .map(|column| ROW_HEIGHT + height_of(column, 0.0))
+            .sum();
+        let share = ((list.height() - resting) / growing as f32).floor();
+        // A little short, they give up a few points each so that all of them
+        // show whole; further short, the list scrolls and they stay readable.
+        if share < -MOST_SHORTER {
+            0.0
+        } else {
+            share.min(MOST_TALLER)
+        }
+    };
     let mut tops = Vec::with_capacity(order.len());
     let mut y = 0.0f32;
     for &i in &order {
         let column = &input.columns[i];
-        let open = state.open.contains(column.name());
-        let card_h = if open {
-            card::height(
-                column,
-                width,
-                &input.filter,
-                input.reference_joins_for(column.name()),
-            )
-        } else {
-            0.0
-        };
-        tops.push((y, card_h));
+        let taller = if grows(column) { taller } else { 0.0 };
+        let card_h = height_of(column, taller);
+        tops.push((y, card_h, taller));
         y += ROW_HEIGHT + card_h;
     }
     let total = y;
@@ -435,7 +472,7 @@ pub(super) fn draw_list(
             let origin = ui.max_rect().min;
             let row_w = ui.max_rect().width();
             for (k, &i) in order.iter().enumerate() {
-                let (top, card_h) = tops[k];
+                let (top, card_h, taller) = tops[k];
                 if top + ROW_HEIGHT + card_h < viewport.top() || top > viewport.bottom() {
                     continue;
                 }
@@ -462,7 +499,15 @@ pub(super) fn draw_list(
                         egui::pos2(rect.left(), rect.bottom()),
                         egui::vec2(row_w, card_h),
                     );
-                    let card = card::draw_card(ui, card_rect, column, input, state, palette, drawn);
+                    let card = card::draw_card(
+                        ui,
+                        (card_rect, taller),
+                        column,
+                        input,
+                        state,
+                        palette,
+                        drawn,
+                    );
                     drawn.cards.push(card);
                 }
             }

@@ -54,8 +54,8 @@ pub enum Cell {
     /// column to them, which picking writes into the Protocol
     /// ([`crate::chart_kinds::choose_choropleth`]).
     Choropleth { offer: chart_kinds::ChoroplethOffer },
-    /// A chart cell no kind could fill: one line saying what the next kind
-    /// would have drawn and what it lacked.
+    /// A chart cell no kind could fill, which the four-square leaves out: what
+    /// the next kind would have drawn and what it lacked.
     Reason { line: String },
 }
 
@@ -79,9 +79,8 @@ const MIN_DASHBOARD_PREVIEW_HEIGHT: f32 = 380.0;
 /// when it is one a form may add a step to: with none, the choropleth's cell
 /// is offered greyed, saying why.
 ///
-/// A chart cell left over when fewer than three kinds fit takes the next kind
-/// that does not, and says in one line what it would have drawn and why it
-/// cannot: never blank.
+/// A chart cell left over when fewer than three kinds fit is a
+/// [`Cell::Reason`], which [`draw`] leaves out, giving its room to the rest.
 #[must_use]
 pub fn suggestions(
     columns: &[ColumnProfile],
@@ -185,7 +184,7 @@ pub fn suggestions(
     }
     if dashboard.tiles().is_empty() {
         cells.push(Cell::Reason {
-            line: "A dashboard over every column: none of them can be charted".to_string(),
+            line: "Summary dashboard: no column can be charted".to_string(),
         });
         return cells
             .try_into()
@@ -201,7 +200,7 @@ pub fn suggestions(
                 spec,
             },
             (Err(why), _) => Cell::Reason {
-                line: format!("A dashboard over every column: {why}"),
+                line: format!("Summary dashboard: {why}"),
             },
         },
     );
@@ -212,10 +211,11 @@ pub fn suggestions(
 }
 
 /// What the dashboard cell is headed with.
-pub const DASHBOARD_TITLE: &str = "A dashboard of every column, a hero beside a tile for each";
+pub const DASHBOARD_TITLE: &str = "Summary dashboard for every column";
 
-/// The header of a cell no kind could fill.
-pub const REASON_HEADER: &str = "Not offered";
+/// What the four-square says over a table with nothing to draw.
+pub const NOTHING_TO_SUGGEST: &str =
+    "No chart to suggest for this table. Put a column on the shelf above to start one.";
 
 impl Cell {
     /// What the cell says it is: a chart's description, the dashboard's
@@ -271,16 +271,32 @@ impl Cell {
         }
     }
 
-    /// The short name in the cell's header: the kind's id, `dashboard`, or
-    /// [`REASON_HEADER`].
+    /// Whether the cell holds something to pick. One that no kind could fill
+    /// is not drawn, and the cells beside it take its room.
+    #[must_use]
+    pub const fn is_offered(&self) -> bool {
+        !matches!(self, Self::Reason { .. })
+    }
+
+    /// The short name in the cell's header: the kind's id in words, or
+    /// `Dashboard`.
     fn header(&self) -> String {
         match self {
-            Self::Chart { kind, .. } => kind.to_string(),
-            Self::Choropleth { .. } => chart_kinds::CHOROPLETH.to_string(),
-            Self::Dashboard { .. } => "dashboard".to_string(),
-            Self::Reason { .. } => REASON_HEADER.to_string(),
+            Self::Chart { kind, .. } => in_words(&kind.to_string()),
+            Self::Choropleth { .. } => in_words(&chart_kinds::CHOROPLETH.to_string()),
+            Self::Dashboard { .. } => "Dashboard".to_string(),
+            Self::Reason { .. } => String::new(),
         }
     }
+}
+
+/// A kind's id as a heading: `line-over-time` reads `Line over time`.
+fn in_words(id: &str) -> String {
+    let mut words = id.replace('-', " ");
+    if let Some(first) = words.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    words
 }
 
 /// A cell's picture, composed into its body, or why it could not be.
@@ -650,8 +666,8 @@ pub struct FourSquare {
     focused: bool,
     pictures: [Option<Picture>; 4],
     picture_generations: [u64; 4],
-    composed_at: Option<(egui::Vec2, Mode)>,
-    pending: Option<(egui::Vec2, Instant)>,
+    composed_at: Option<([egui::Vec2; 4], Mode)>,
+    pending: Option<([egui::Vec2; 4], Instant)>,
     generation: u64,
     in_flight: Option<InFlight>,
     rasters: [Option<Raster>; 4],
@@ -690,12 +706,13 @@ impl FourSquare {
                 .preview_spec()
                 .and_then(|spec| bind_cell_rows(spec, table, file))
         });
+        let cursor = cells.iter().position(Cell::is_offered).unwrap_or(0);
         Self {
             node: node.to_string(),
             cells,
             sources,
             preview_sources,
-            cursor: 0,
+            cursor,
             entered: false,
             focused: false,
             pictures: Default::default(),
@@ -745,22 +762,36 @@ impl FourSquare {
     }
 
     /// **Take a key the chart pane was given**: an arrow moves the cursor to
-    /// the cell beside it in the 2×2, and Enter picks the cell it is on, which
-    /// the next [`draw`] answers. Answers whether the key was one of these.
+    /// the cell beside it as they are laid out, and Enter picks the cell it is
+    /// on, which the next [`draw`] answers. Answers whether the key was one of
+    /// these.
     pub fn key(&mut self, key: egui::Key) -> bool {
-        let (row, column) = (self.cursor / 2, self.cursor % 2);
-        let (row, column) = match key {
-            egui::Key::ArrowLeft => (row, 0),
-            egui::Key::ArrowRight => (row, 1),
-            egui::Key::ArrowUp => (0, column),
-            egui::Key::ArrowDown => (1, column),
+        let offered: Vec<usize> = (0..self.cells.len())
+            .filter(|&i| self.cells[i].is_offered())
+            .collect();
+        let Some(at) = offered.iter().position(|&i| i == self.cursor) else {
+            return false;
+        };
+        let to = match key {
+            egui::Key::ArrowLeft => at - at % 2,
+            egui::Key::ArrowRight => at - at % 2 + 1,
+            egui::Key::ArrowUp => at % 2,
+            egui::Key::ArrowDown => at % 2 + 2,
             egui::Key::Enter => {
                 self.entered = true;
                 return true;
             }
             _ => return false,
         };
-        self.cursor = row * 2 + column;
+        // Of three cells the last has the whole second row, so moving down
+        // from either above it lands there; a lone row has nothing below.
+        let to = match key {
+            egui::Key::ArrowDown if offered.len() > 2 => to.min(offered.len() - 1),
+            _ => to,
+        };
+        if let Some(&cell) = offered.get(to) {
+            self.cursor = cell;
+        }
         true
     }
 
@@ -832,36 +863,36 @@ impl FourSquare {
     /// held for a moment, as the panel tiles are.
     fn compose_for(
         &mut self,
-        body: egui::Vec2,
+        bodies: [egui::Vec2; 4],
         mode: Mode,
         ctx: &egui::Context,
         worker: &FourSquareWorker,
     ) {
-        if body.x < 1.0 || body.y < 1.0 {
+        if !bodies.iter().any(|b| b.x >= 1.0 && b.y >= 1.0) {
             return;
         }
         let Some((at, was)) = self.composed_at else {
-            self.recompose(body, mode, ctx, worker);
+            self.recompose(bodies, mode, ctx, worker);
             return;
         };
-        if (at - body).abs().max_elem() <= 1.0 && was == mode {
+        if same_sizes(&at, &bodies) && was == mode {
             self.pending = None;
             return;
         }
         if was != mode {
-            self.recompose(body, mode, ctx, worker);
+            self.recompose(bodies, mode, ctx, worker);
             return;
         }
         match self.pending {
-            Some((size, since)) if (size - body).abs().max_elem() <= 1.0 => {
+            Some((size, since)) if same_sizes(&size, &bodies) => {
                 if since.elapsed() >= RESIZE_SETTLE {
-                    self.recompose(body, mode, ctx, worker);
+                    self.recompose(bodies, mode, ctx, worker);
                 } else {
                     ctx.request_repaint_after(RESIZE_SETTLE);
                 }
             }
             _ => {
-                self.pending = Some((body, Instant::now()));
+                self.pending = Some((bodies, Instant::now()));
                 ctx.request_repaint_after(RESIZE_SETTLE);
             }
         }
@@ -869,7 +900,7 @@ impl FourSquare {
 
     fn recompose(
         &mut self,
-        body: egui::Vec2,
+        bodies: [egui::Vec2; 4],
         mode: Mode,
         ctx: &egui::Context,
         worker: &FourSquareWorker,
@@ -877,7 +908,7 @@ impl FourSquare {
         self.in_flight = None;
         self.generation += 1;
         let generation = self.generation;
-        self.composed_at = Some((body, mode));
+        self.composed_at = Some((bodies, mode));
         self.pending = None;
 
         let jobs: Vec<CellJob> = self
@@ -886,7 +917,7 @@ impl FourSquare {
             .enumerate()
             .filter_map(|(index, source)| {
                 let source = source.as_ref()?.clone();
-                let vp = cell_viewport(&self.cells[index], body);
+                let vp = cell_viewport(&self.cells[index], bodies[index]);
                 Some(CellJob {
                     index,
                     source: PictureOf::Text(source),
@@ -912,6 +943,13 @@ impl FourSquare {
     }
 }
 
+/// Whether two sets of cell sizes are the same to within a point.
+fn same_sizes(a: &[egui::Vec2; 4], b: &[egui::Vec2; 4]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| (*a - *b).abs().max_elem() <= 1.0)
+}
+
 /// The raster slot key of the cell at `index`.
 fn cell_key(index: usize) -> PaneKey {
     const KEYS: [&str; 4] = [
@@ -923,19 +961,28 @@ fn cell_key(index: usize) -> PaneKey {
     PaneKey::new(ItemId::new(KEYS[index]))
 }
 
-/// The four cells' rects across `area`: two by two, the panel tiles' gap
-/// between them, with no floor on their size.
+/// The rects of `count` cells across `area`: two to a row, the panel tiles'
+/// gap between them, with no floor on their size. A last cell with no
+/// neighbour takes its whole row.
 #[must_use]
-pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
-    let w = ((area.width() - TILE_GAP) / 2.0).max(0.0);
-    let h = ((area.height() - TILE_GAP) / 2.0).max(0.0);
-    std::array::from_fn(|i| {
-        let (row, column) = (i / 2, i % 2);
-        egui::Rect::from_min_size(
-            area.min + egui::vec2(column as f32 * (w + TILE_GAP), row as f32 * (h + TILE_GAP)),
-            egui::vec2(w, h),
-        )
-    })
+pub fn cell_rects(area: egui::Rect, count: usize) -> Vec<egui::Rect> {
+    let rows = count.div_ceil(2).max(1);
+    let h = ((area.height() - (rows - 1) as f32 * TILE_GAP) / rows as f32).max(0.0);
+    let half = ((area.width() - TILE_GAP) / 2.0).max(0.0);
+    (0..count)
+        .map(|i| {
+            let (row, column) = (i / 2, i % 2);
+            let alone = column == 0 && i + 1 == count;
+            egui::Rect::from_min_size(
+                area.min
+                    + egui::vec2(
+                        column as f32 * (half + TILE_GAP),
+                        row as f32 * (h + TILE_GAP),
+                    ),
+                egui::vec2(if alone { area.width() } else { half }, h),
+            )
+        })
+        .collect()
 }
 
 /// **Draw the four-square across `area`**, and answer the cell picked: by a
@@ -946,7 +993,8 @@ pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
 /// head of its body and its picture under that, composed at the body's size
 /// and rastered through `host` into a slot of its own. A window with no
 /// device behind it draws the frames and the words, and leaves the pictures
-/// out. A cell no kind could fill says why in place of a picture.
+/// out. A cell no kind could fill is not drawn, and a table no kind fits says
+/// so in one sentence ([`NOTHING_TO_SUGGEST`]).
 pub fn draw(
     ui: &mut egui::Ui,
     area: egui::Rect,
@@ -956,15 +1004,40 @@ pub fn draw(
     mode: Mode,
 ) -> Option<usize> {
     cells.poll();
-    let rects = cell_rects(area);
-    cells.drawn = rects;
+    let offered: Vec<usize> = (0..cells.cells.len())
+        .filter(|&i| cells.cells[i].is_offered())
+        .collect();
+    let rects = cell_rects(area, offered.len());
+    cells.drawn = [egui::Rect::NOTHING; 4];
+    for (&index, &rect) in offered.iter().zip(&rects) {
+        cells.drawn[index] = rect;
+    }
+    if offered.is_empty() {
+        let ink = chrome::colour(semantic(mode.is_dark()).text.secondary);
+        let mut job = egui::text::LayoutJob::single_section(
+            NOTHING_TO_SUGGEST.to_string(),
+            egui::TextFormat::simple(ui_font(), ink),
+        );
+        job.wrap.max_width = area.width();
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(area.min, galley, ink);
+        cells.entered = false;
+        return None;
+    }
     let caption = caption_height(ui);
     let picture_body = |rect: egui::Rect| {
         let mut body = crate::panel_tiles::body_of(rect);
         body.min.y += caption;
         body
     };
-    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx(), worker);
+    let bodies = cells.drawn.map(|rect| {
+        if rect.is_positive() {
+            picture_body(rect).size().max(egui::Vec2::ZERO)
+        } else {
+            egui::Vec2::ZERO
+        }
+    });
+    cells.compose_for(bodies, mode, ui.ctx(), worker);
     if cells.is_composing() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
@@ -973,7 +1046,7 @@ pub fn draw(
     let sem = semantic(mode.is_dark());
     let mut host = host;
     let mut picked = std::mem::take(&mut cells.entered).then_some(cells.cursor);
-    for (index, rect) in rects.iter().copied().enumerate() {
+    for (index, rect) in offered.into_iter().zip(rects.iter().copied()) {
         let cell = &cells.cells[index];
         let subject = Subject::new(cell.header(), Icon("chart-bar"), BindingContext::Workspace);
         let mut frame = ui.new_child(
@@ -984,19 +1057,13 @@ pub fn draw(
         frame.shrink_clip_rect(rect.intersect(ui.clip_rect()));
         let body_ui = chrome::pane_frame(&mut frame, &subject, true, mode);
         let body = body_ui.max_rect();
-        let ink = match cell {
-            Cell::Reason { .. } => sem.text.secondary,
-            _ => sem.text.primary,
-        };
+        let ink = sem.text.primary;
         let mut job = egui::text::LayoutJob::single_section(
             cell.says().to_string(),
             egui::TextFormat::simple(ui_font(), chrome::colour(ink)),
         );
         job.wrap.max_width = body.width();
-        job.wrap.max_rows = match cell {
-            Cell::Reason { .. } => usize::MAX,
-            _ => CAPTION_ROWS,
-        };
+        job.wrap.max_rows = CAPTION_ROWS;
         let galley = body_ui.painter().layout_job(job);
         body_ui
             .painter()
@@ -1355,7 +1422,7 @@ mod tests {
         };
         assert_eq!(offer.column, "country");
         assert_eq!(offer.greyed, None);
-        assert_eq!(cells[1].header(), "choropleth");
+        assert_eq!(cells[1].header(), "Choropleth");
         assert!(
             cells[1].spec().is_none(),
             "the map draws before it is picked"
@@ -1511,7 +1578,7 @@ mod tests {
         );
         let cells = suggestions(&columns, "flags", path(), None);
         assert!(
-            matches!(&cells[3], Cell::Reason { line } if line.contains("none of them can be charted")),
+            matches!(&cells[3], Cell::Reason { line } if line.contains("no column can be charted")),
             "the dashboard's cell gives no reason"
         );
         assert!(cells[3].spec().is_none());
@@ -1522,6 +1589,83 @@ mod tests {
             cells[3].spec().is_some(),
             "one chartable column is offered no dashboard"
         );
+    }
+
+    /// Draw the four-square over `columns` once in a 600 by 400 area, and say
+    /// what it drew.
+    fn drawn_over(columns: &[ColumnProfile]) -> (FourSquare, Vec<String>) {
+        let mut square = FourSquare::new(
+            "n",
+            suggestions(columns, "Sales", path(), None),
+            "Sales",
+            path(),
+        );
+        let worker = FourSquareWorker::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+            let _ = draw(ui, area, &mut square, &worker, None, Mode::Light);
+        });
+        let mut said = Vec::new();
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                said.push(text.galley.text().to_owned());
+            }
+        }
+        (square, said)
+    }
+
+    #[test]
+    fn a_kind_the_table_cannot_fill_is_not_drawn_and_leaves_no_gap() {
+        // One category: a bar chart, two kinds that do not fit, a dashboard.
+        let (square, said) = drawn_over(&[column("region", "VARCHAR", 4)]);
+        let drawn = square.drawn();
+        assert!(
+            !drawn[1].is_positive() && !drawn[2].is_positive(),
+            "{drawn:?}"
+        );
+        assert_eq!(drawn[0].size(), drawn[3].size());
+        assert!((drawn[3].right() - 600.0).abs() < 0.5, "{drawn:?}");
+        assert!((drawn[0].height() - 400.0).abs() < 0.5, "{drawn:?}");
+        for cell in [1, 2] {
+            let hidden = square.cells()[cell].says();
+            assert!(!said.iter().any(|s| s == hidden), "{hidden} was drawn");
+        }
+    }
+
+    #[test]
+    fn each_cell_is_headed_in_words_and_not_by_an_id() {
+        let cells = suggestions(&mixed(), "Sales", path(), None);
+        let heads: Vec<String> = cells.iter().map(Cell::header).collect();
+        assert_eq!(
+            heads,
+            [
+                "Binned histogram",
+                "Scatter",
+                "Counts over time",
+                "Dashboard"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_with_nothing_to_draw_says_so_once() {
+        let (square, said) = drawn_over(&[column("status", "VARCHAR", 1)]);
+        assert!(square.drawn().iter().all(|r| !r.is_positive()));
+        assert_eq!(said, [NOTHING_TO_SUGGEST]);
+    }
+
+    #[test]
+    fn the_arrow_keys_step_over_cells_that_are_not_drawn() {
+        let cells = suggestions(&[column("region", "VARCHAR", 4)], "Sales", path(), None);
+        let mut square = FourSquare::new("n", cells, "Sales", path());
+        assert_eq!(square.cursor, 0);
+        assert!(square.key(egui::Key::ArrowDown));
+        assert_eq!(square.cursor, 0, "moved to a row that is not there");
+        assert!(square.key(egui::Key::ArrowRight));
+        assert_eq!(square.cursor, 3, "the dashboard is beside the bars");
+        assert!(square.key(egui::Key::ArrowLeft));
+        assert_eq!(square.cursor, 0);
     }
 
     #[test]

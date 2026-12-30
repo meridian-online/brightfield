@@ -2,19 +2,28 @@
 
 The right rail has two tabs, `Columns (N)` and `Details`. The Columns tab is the column explorer: one row for each column of the table the grid shows, painted from the column's profile, with a card under each row the reader opens. When the canvas shows Grid alone over a table with an auto-generated hero chart, a separate rounded sheet holding the collapsible map or main chart preview stacks directly above the `Columns | Details` sheet separated by the 6 pt frame gap. It is the window's one view of a table's columns; the grid holds its rows. This says when each tab is shown, how the auto-chart preview sheet behaves, what a row and a card draw, how the list is filtered and sorted, where the figures come from, how a card's `log` and `symlog` pictures are read, what it replaced and why. The Details tab's sections are in `docs/inspector.md`.
 
+## The cards beside a chart
+
+Where the canvas shows one chart over its rows (`docs/charts-and-dashboards.md`), three cards stand open in the Columns tab: the first three number or date columns, in the table's order, that the chart puts on neither x nor y (`MeridianApp::linked_columns`).
+
+- **They are the tab's own cards,** not new charts and not saved. A click on a value, a brush, the scale switch and the row that opens and closes a card work as they do over a grid, and a brush filters the chart beside them.
+- **They are listed first,** so they stand together at the top of the tab, and their histograms share what height the list has left over, up to 160 points more each. The other columns follow in the tab's sort.
+- **A column with nothing to picture is passed over:** one with a single value, and one that numbers the rows, which draws a flat block.
+- **The reader's own choice stands.** A card they close stays closed and one they open is theirs. Putting a column on x or y closes its card and opens the next; a column the shelf only previews changes nothing. Leaving the chart closes the cards the window opened and no others (`ExplorerRail::link`).
+
 ## The rail's two tabs
 
 The rail's strip names both tabs, and the collapsed stub names the one that is shown. `Columns (N)` counts the columns the explorer lists; with no table to describe, or while the count is not yet known, it reads `Columns`. ⌘⌥B (`toggle-inspector-rail`) shuts and opens the rail on whichever tab it holds.
 
 Which tab is shown (`window/explorer_rail.rs`):
 
-- **The canvas chooses.** A canvas that moves to a table's grid, alone or in a split, shows Columns; a canvas that moves to anything else (a chart alone, a dashboard, the graph, a report) shows Details. Rows the model pane opened in the grid are a grid; the model pane itself on the canvas is not. Splitting a chart file opened on its own leaves Details up, since the rows beside it have no profiles to list.
+- **The canvas chooses.** A canvas that moves to a table's grid, alone, in a split or beneath a chart, or to the suggestions for a new chart, shows Columns; a canvas that moves to anything else (a dashboard of several charts, the graph, a report) shows Details. Rows the model pane opened in the grid are a grid; the model pane itself on the canvas is not. Splitting a chart file opened on its own leaves Details up, since the rows beside it have no profiles to list.
 - **A tab the reader picks stays** until the canvas moves to another node or view.
 - **A click on the node already on the canvas keeps Columns.** A click on the grid's own node or one of its columns, and the selection that settles on the node a grid shows a frame after it opens, leave the tab as it is. Any pick of a node other than the one the canvas shows, with the canvas where it was, shows Details, where that node's details are.
 - **An ask borrows Details and gives the tab back.** A foot field, an operation form, `add-check`, by-example or Retype opening the rail shows Details. However the ask ends (Esc, Enter on a foot field, Keep or Cancel on a form, a type chosen or the picker closed for Retype), the tab, the collapse and each section the ask opened go back as the reader left them, once nothing else is still asking: an ask that ends while another holds the rail leaves it to the last one's end, and an ask begun while another is open changes nothing that is put back. A tab the reader picks in the strip while an ask holds the rail is their own choice: the ask's end leaves the rail open on that tab, and still puts the sections back. Another document drops the record, and opens at its own defaults (`window/rails.rs`, `RailBeforeAsk`).
 - **Keeping a step reopens a shut rail.** A step kept from a form grows the Protocol, and a grown Protocol takes its rails' defaults however the step was kept, so the collapse after Keep may be the default's rather than the reader's.
 
-With the rail shut over a chart, a column is picked by opening the Columns tab: a command greyed for want of a column says to open Columns in the right rail, since the grid's lists that picked columns are gone and the rail is the one place the columns are listed. Over a grid, alone or in the split, the rail's key opens it on Columns; over a dashboard alone it opens on Details, and a click on the Columns tab shows the columns.
+With the rail shut over a chart, a column is picked by opening the Columns tab: a command greyed for want of a column says to open Columns in the right rail, since the grid's lists that picked columns are gone and the rail is the one place the columns are listed. Over a grid, alone, in the split or beneath a chart, the rail's key opens it on Columns; over a dashboard of several charts it opens on Details, and a click on the Columns tab shows the columns.
 
 ## What it describes
 
@@ -37,7 +46,7 @@ When the active held table has a live auto-generated hero chart (`ChartDoc::has_
 
 - **Compact preview:** A 34-point header (`13` pt SemiBold title naming the plotted columns with `Open map` or `Open chart` in link ink on the right) sits over an 180-point live preview composed from `HERO_PLOT` via `PlotPlacement::MiniHero` (`ChartDoc::compose_hero_mini`), budgeting height in short windows so the Column Explorer below stays reachable. Axes, gridlines, graticules, titles, legends, sample notices, and dense-region overlays are stripped for mini-scale legibility while bundled geographic country backdrops and active `Coordinator` selections stay live.
 - **Collapse and expand:** Clicking the chevron or title collapses the sheet to its 34-point header bar, freeing the rail height for column rows. The collapse state is held per session in `MiniMapCardState` and is never saved to disk.
-- **Expand onto canvas and auto-hide:** Clicking the preview or `Open map` / `Open chart` opens Split view (`⌘\`) with the full hero chart beside the Grid (falling back to Chart view `⌥⌘C` on a single-tile table that cannot split). Whenever Split or Chart already displays the full hero chart on the canvas, the preview sheet auto-hides so `HERO_PLOT` is composed strictly once per frame at either mini-card or canvas dimensions. Returning to Grid-only view restores the sheet in its previous collapse state.
+- **Expand onto canvas and auto-hide:** Clicking the preview or `Open map` / `Open chart` opens the Chart view (`⌥⌘C`), as the Chart switch does, with the full hero chart over a few of its rows. It opened Split before, which put the chart in half the width without being asked to. Whenever Split or Chart already displays the full hero chart on the canvas, the preview sheet auto-hides so `HERO_PLOT` is composed strictly once per frame at either mini-card or canvas dimensions. Returning to Grid-only view restores the sheet in its previous collapse state.
 - **Omitted where no auto-chart applies:** Tables with no auto-generated hero chart, unrun step previews, typed SQL previews, panel-tile grids, and Model-behind-grid peeks omit the sheet.
 
 ## A closed row

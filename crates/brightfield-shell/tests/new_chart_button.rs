@@ -474,6 +474,57 @@ fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why()
     );
 }
 
+/// Click the notice button reading `label`.
+fn click_notice(win: &mut scenes::Window, label: &str) {
+    let at = win
+        .drawn
+        .iter()
+        .rev()
+        .find(|(_, said)| said == label)
+        .unwrap_or_else(|| panic!("no {label} was drawn"))
+        .0
+        .center();
+    win.click(at);
+    win.settle();
+}
+
+#[test]
+fn the_notice_over_an_unkept_edit_discards_it_where_it_is_read() {
+    let (mut win, file, _) = edited_chart("ncnotice-discard");
+    let before = std::fs::read_to_string(&file).ok();
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().has_unsaved_chart_edit(),
+        "the edit is still there: {}",
+        win.said()
+    );
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the notice outlived what it was about"
+    );
+    assert_eq!(std::fs::read_to_string(&file).ok(), before);
+}
+
+#[test]
+fn the_notice_over_an_unkept_edit_saves_it_where_it_is_read() {
+    let (mut win, file, _) = edited_chart("ncnotice-save");
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    click_notice(&mut win, "Save");
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains("an unsaved title")),
+        "Save wrote no title to {}: {}",
+        file.display(),
+        win.said()
+    );
+    assert!(!win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+}
+
 /// Whether the last frame drew `text` anywhere.
 fn drew(win: &scenes::Window, text: &str) -> bool {
     win.drawn.iter().any(|(_, said)| said == text)

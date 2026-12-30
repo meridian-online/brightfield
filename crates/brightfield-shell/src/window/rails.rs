@@ -507,18 +507,6 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
     }
 
-    /// Whether the document this window holds opens with the canvas split open
-    /// by default.
-    ///
-    /// Standalone charts, bundled gallery starts, open panel tiles, authored
-    /// dashboards (`dashboards/*.yaml`), and saved charts (`charts/*.yaml`)
-    /// open full-width (`false`) so visual artefacts claim the full centre
-    /// canvas until Split (`⌘\`) is asked for. Raw single-file drops keep
-    /// `true` so switching to the generated auto-chart pairs it with rows.
-    pub(super) fn default_split_open(&self) -> bool {
-        !self.is_standalone_chart() && !self.opens_as_authored_dashboard()
-    }
-
     /// Put the navigator, ledger, and inspector rails at the defaults for the
     /// document this window is now holding, and reset the inspector's sections.
     pub(super) fn apply_rail_defaults(&mut self) {
@@ -583,13 +571,17 @@ impl MeridianApp {
             if !within_doc {
                 self.collapsed.insert(arrangement::LEDGER_RAIL);
             }
-            if matches!(
-                self.canvas_holds,
-                super::CanvasHolds::View {
-                    view: crate::protocol::NodeView::Grid,
-                    ..
-                }
-            ) {
+            // A chart drawn over its rows opens beside their columns, as a
+            // grid does; a dashboard of several charts takes the width.
+            if self.rows_beneath()
+                || matches!(
+                    self.canvas_holds,
+                    super::CanvasHolds::View {
+                        view: crate::protocol::NodeView::Grid,
+                        ..
+                    }
+                )
+            {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             } else {
                 self.collapsed.insert(arrangement::INSPECTOR_RAIL);

@@ -346,14 +346,14 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
     let mut win = Window::over(boot, restored);
     win.run(Vec::new());
     // A raw data file now opens on its Grid canvas (not in the ledger);
-    // switching to its dashboard puts the grid beside the hero.
+    // splitting its chart puts the grid beside the hero.
     assert_eq!(
         win.pane_names(),
         vec!["grid"],
         "a layout that kept the grid in the ledger did not open with it on the canvas"
     );
     win.app.open_queue().ask_verb("show-chart");
-    win.settle();
+    win.press_split();
     assert_eq!(
         win.pane_names(),
         vec!["map", "grid"],
@@ -431,8 +431,8 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
         {
             assert_eq!(
                 win.pane_names(),
-                vec!["map", "grid"],
-                "{file}: the canvas is not split"
+                vec!["map", "rows"],
+                "{file}: the chart is not over its rows"
             );
             let area = win.hero_data_area();
             let shapes = win.shapes();
@@ -625,19 +625,18 @@ fn a_live_multi_plot_standalone_spec_splits_with_its_rows_and_closes() {
 }
 
 #[test]
-fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
+fn another_document_opens_with_the_split_closed() {
     let scatter =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scatter.yaml");
     let scatter_str = scatter.to_str().expect("utf-8 scatter path").to_string();
     let csv = housing();
     let csv_str = csv.to_str().expect("utf-8 csv path").to_string();
 
-    // Starting from a data-file Protocol switched to its split dashboard,
-    // opening a standalone chart lands unsplit.
+    // Starting from a data-file Protocol with its chart split, opening a standalone chart lands unsplit.
     let mut win = Window::housing();
     assert_eq!(win.pane_names(), vec!["grid"]);
     win.app.open_queue().ask_verb("show-chart");
-    win.settle();
+    win.press_split();
     assert_eq!(win.pane_names(), vec!["map", "grid"]);
 
     win.app.open_protocol_path(&win.ctx, &scatter_str);
@@ -648,8 +647,7 @@ fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
         win.pane_names()
     );
 
-    // Starting from an unsplit standalone chart, opening a data-file Protocol
-    // resets the split latch so its dashboard lands split as before.
+    // And a data-file Protocol after it opens its chart over its rows.
     win.app.open_protocol_path(&win.ctx, &csv_str);
     win.settle();
     assert_eq!(win.pane_names(), vec!["grid"]);
@@ -657,7 +655,7 @@ fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
     win.settle();
     assert_eq!(
         win.pane_names(),
-        vec!["map", "grid"],
-        "opening a data-file Protocol after a standalone chart starts split"
+        vec!["map", "rows"],
+        "a data-file Protocol opened its chart beside the grid unasked"
     );
 }

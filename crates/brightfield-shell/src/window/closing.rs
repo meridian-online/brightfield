@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use brightfield_protocol::graph::AssetId;
 use brightfield_workbench::PaneKey;
-use meridian_egui::{Notification, NotificationId, Severity};
+use meridian_egui::{
+    Notification, NotificationAction, NotificationActionClick, NotificationId, Severity, Toast,
+    ToastLayer,
+};
 
 use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
@@ -130,6 +133,33 @@ impl Leaving {
 /// The banner that says a move inside the window was refused because Versions
 /// could not keep the unsaved work it would drop.
 const UNSAVED_NOT_KEPT_BANNER: &str = "internal-move-unsaved";
+
+/// The key of a notice's Save button.
+const SAVE_UNSAVED: &str = "save-unsaved";
+
+/// The key of a notice's Discard button.
+const DISCARD_UNSAVED: &str = "discard-unsaved";
+
+/// The two buttons a notice about unsaved edits carries, so it can be answered
+/// where it is read. Neither is filled: a screen fills one button, and the
+/// title band's Save has it.
+pub(super) fn unsaved_actions() -> [NotificationAction; 2] {
+    [
+        NotificationAction::new(SAVE_UNSAVED, "Save")
+            .hover_text("Save the Protocol and its charts"),
+        NotificationAction::new(DISCARD_UNSAVED, "Discard")
+            .hover_text("Undo every unsaved edit. This cannot be taken back."),
+    ]
+}
+
+/// What a notice says when Versions could not keep unsaved edits: the store's
+/// reason, then what to do `before` what was asked.
+pub(super) fn unsaved_not_kept_words(why: &str, before: &str) -> String {
+    format!(
+        "{} Save or discard them before {before}.",
+        crate::app::ended_as_a_sentence(why)
+    )
+}
 
 /// The banner that says the window closes once the runs it started land.
 const CLOSING_AFTER_RUN_BANNER: &str = "closing-after-run";
@@ -1091,12 +1121,46 @@ impl MeridianApp {
                 Severity::Warning,
                 "Could not keep unsaved edits in Versions",
             )
-            .body(format!(
-                "{} {} or Step back before switching.",
-                crate::app::ended_as_a_sentence(why),
-                self.save_words()
-            )),
+            .body(unsaved_not_kept_words(why, "switching"))
+            .actions(unsaved_actions()),
         );
+    }
+
+    /// **Answer a click on a notice's Save or Discard** ([`unsaved_actions`]).
+    /// The notice goes once nothing it is about is left unsaved.
+    pub(super) fn answer_unsaved_notice(
+        &mut self,
+        ctx: &egui::Context,
+        click: &NotificationActionClick,
+    ) {
+        match click.action.as_str() {
+            SAVE_UNSAVED => self.save_everything(ctx),
+            DISCARD_UNSAVED => self.discard_unsaved(ctx),
+            _ => return,
+        }
+        if !self.has_evictable_chart_or_editor_work() {
+            self.notifications.dismiss(click.notification);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Take back each unsaved edit in view, newest first, as Step back does,
+    /// and let go of the YAML editor's text, saying so once.
+    fn discard_unsaved(&mut self, ctx: &egui::Context) {
+        // Step back says each move it takes back; this says the whole of it.
+        let toasts = std::mem::replace(&mut self.toasts, ToastLayer::new());
+        while self.step_back(ctx) {}
+        self.toasts = toasts;
+        self.drop_evictable_editor_buffer();
+        let (severity, said) = if self.has_evictable_chart_or_editor_work() {
+            (
+                Severity::Warning,
+                "Some edits could not be discarded. Save them, or undo them one at a time.",
+            )
+        } else {
+            (Severity::Info, "Discarded the unsaved edits")
+        };
+        self.toasts.push(Toast::new(severity, said));
     }
 
     /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it

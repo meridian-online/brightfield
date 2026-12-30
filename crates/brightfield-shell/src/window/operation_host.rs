@@ -1756,6 +1756,9 @@ impl MeridianApp {
             )
         });
         self.operation.draft_before_grid_switch = None;
+        // A grid of its own, or one split beside the chart, shows the rows the
+        // operation makes; the few listed beneath a chart are too few to judge
+        // it by, and a short window lists none.
         let needs_grid_switch = !matches!(
             self.canvas_holds(),
             CanvasHolds::View {

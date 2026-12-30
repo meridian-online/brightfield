@@ -1604,7 +1604,7 @@ impl MeridianApp {
                 view: NodeView::Grid,
                 ..
             }
-        ) || (self.split_open && self.split_partner().is_some());
+        ) || self.chart_has_its_rows();
         if !grid_visible {
             return false;
         }

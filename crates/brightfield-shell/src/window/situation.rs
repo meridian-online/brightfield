@@ -1034,7 +1034,8 @@ impl MeridianApp {
                 .body(format!(
                     "The type of {dataset}.{field} changed in the model. Save the dashboard, or undo its \
                      edits, then open {dataset} in the grid again to see its new values."
-                )),
+                ))
+                .actions(super::closing::unsaved_actions()),
             );
             self.refresh_model_possible_copies();
             return;

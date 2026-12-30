@@ -476,17 +476,13 @@ impl MeridianApp {
                 let opened = self
                     .open_the_page_again()
                     .map(|()| self.wire_chart_columns());
-                if opened.is_ok() && self.split_user_choice.is_none() {
-                    self.split_open = self.default_split_open();
-                }
                 opened
             } else {
-                let opened = self.open_chart_file(chart, table);
-                if opened.is_ok() && self.split_user_choice != Some(true) {
-                    self.split_open = false;
-                }
-                opened
+                self.open_chart_file(chart, table)
             };
+            if opened.is_ok() && self.split_user_choice != Some(true) {
+                self.split_open = false;
+            }
             if let Err(e) = opened {
                 self.toasts.push(Toast::new(
                     Severity::Error,

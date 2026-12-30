@@ -2062,11 +2062,11 @@ impl MeridianApp {
                         Severity::Warning,
                         "Could not keep unsaved edits in Versions",
                     )
-                    .body(format!(
-                        "{} {} or Step back before returning to the model.",
-                        crate::app::ended_as_a_sentence(&why),
-                        self.save_words()
-                    )),
+                    .body(super::closing::unsaved_not_kept_words(
+                        &why,
+                        "returning to the model",
+                    ))
+                    .actions(super::closing::unsaved_actions()),
                 );
                 return false;
             }

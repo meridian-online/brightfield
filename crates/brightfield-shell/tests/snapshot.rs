@@ -180,7 +180,7 @@ fn capture_four_square(mode: Mode, name: &str) -> image::RgbaImage {
                 app.open_draft(&egui::Context::default(), &table),
                 "no draft opened over {table}"
             );
-            assert!(app.split_partner().is_some(), "the draft draws alone");
+            assert!(app.split_partner().is_none(), "the draft opened split");
             cells = app.four_square_cells();
         },
     )
