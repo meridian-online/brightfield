@@ -1335,6 +1335,10 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
 /// The reason when the database cannot be opened or a table cannot be dropped.
 pub fn drop_unmade_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
+    // A long read of the database would hold an edit up, and the run after it
+    // stops the read anyway (`an_edit_does_not_wait_for_a_long_read` in
+    // `window/step_loss.rs`).
+    brightfield_engine::ProtocolDbGate::for_db(&db).stop_reads();
     let _writing = database_lock(&db);
     if !db.is_file() {
         return Ok(());

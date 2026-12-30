@@ -152,6 +152,14 @@ impl ProtocolDbGate {
     /// `ATTACH`/copy/`DETACH` to release `attach_mu`.
     pub fn begin_run(&self) {
         self.run_active.fetch_add(1, Ordering::SeqCst);
+        self.stop_reads();
+        drop(self.lock_attach());
+    }
+
+    /// Signal every registered stop, as [`Self::begin_run`] does, without
+    /// marking a run active: for a write that takes the database before the
+    /// run it is part of begins.
+    pub fn stop_reads(&self) {
         let stops: Vec<PreviewStop> = self
             .active_stops
             .lock()
@@ -162,7 +170,6 @@ impl ProtocolDbGate {
         for stop in stops {
             stop.stop();
         }
-        drop(self.lock_attach());
     }
 
     /// Decrement the active-run reference count (saturating at zero).

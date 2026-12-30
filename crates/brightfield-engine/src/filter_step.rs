@@ -51,15 +51,9 @@ pub fn filter_step(sql: &str) -> Option<FilterStep> {
         return None;
     }
     // DuckDB lets a condition use a name the select list gives, so each it uses
-    // is kept beside `*`.
-    let mut used = Vec::new();
-    bare_names(&condition, &mut used);
+    // is kept beside `*`, with those it is itself made from.
     let mut list = shape["select_list"].as_array()?.clone();
-    let named = node["select_list"].as_array()?.iter().filter(|item| {
-        let alias = item["alias"].as_str().unwrap_or_default();
-        used.iter().any(|name| name.eq_ignore_ascii_case(alias))
-    });
-    list.extend(named.cloned());
+    list.extend(names_used(&condition, node["select_list"].as_array()?));
     node["where_clause"] = condition;
     node["select_list"] = Value::Array(list);
     node["modifiers"] = Value::Array(Vec::new());
@@ -157,19 +151,42 @@ fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
     .unwrap_or(true)
 }
 
-/// The columns `tree` names on their own, with no table before them.
-fn bare_names(tree: &Value, names: &mut Vec<String>) {
+/// The items of `list` whose names `condition` uses, and those whose names
+/// they use in turn, in the list's order. An item that reads a column of its
+/// own name is not one: the condition's name is then the table's column, and
+/// the item may fail on a row the condition keeps from it, as a cast may.
+fn names_used(condition: &Value, list: &[Value]) -> Vec<Value> {
+    let mut used = Vec::new();
+    column_names(condition, &mut used);
+    let mut kept = vec![false; list.len()];
+    loop {
+        let found = list.iter().enumerate().find_map(|(at, item)| {
+            let alias = item["alias"].as_str().filter(|alias| !alias.is_empty())?;
+            let mut made_from = Vec::new();
+            column_names(item, &mut made_from);
+            let is_named = |names: &[String]| names.iter().any(|n| n.eq_ignore_ascii_case(alias));
+            (!kept[at] && is_named(&used) && !is_named(&made_from)).then_some((at, made_from))
+        });
+        let Some((at, made_from)) = found else {
+            break;
+        };
+        kept[at] = true;
+        used.extend(made_from);
+    }
+    let kept = list.iter().zip(kept).filter(|(_, kept)| *kept);
+    kept.map(|(item, _)| item.clone()).collect()
+}
+
+/// The columns `tree` names, each without the table before it.
+fn column_names(tree: &Value, names: &mut Vec<String>) {
     match tree {
-        Value::Array(items) => items.iter().for_each(|item| bare_names(item, names)),
+        Value::Array(items) => items.iter().for_each(|item| column_names(item, names)),
         Value::Object(fields) => {
             if tree["class"] == "COLUMN_REF" {
-                if let Some([Value::String(name)]) =
-                    tree["column_names"].as_array().map(Vec::as_slice)
-                {
-                    names.push(name.clone());
-                }
+                let name = tree["column_names"].as_array().and_then(|path| path.last());
+                names.extend(name.and_then(Value::as_str).map(str::to_string));
             }
-            fields.values().for_each(|value| bare_names(value, names));
+            fields.values().for_each(|value| column_names(value, names));
         }
         _ => {}
     }
@@ -228,6 +245,7 @@ mod tests {
             "CREATE TABLE big AS SELECT id, (SELECT max(amount) FROM orders) m FROM orders \
              WHERE amount > 10",
             "SELECT id AS n, amount * 2 AS twice FROM orders WHERE Twice > 20",
+            "SELECT id, amount * 2 AS twice, twice + 1 AS more FROM orders WHERE more > 21",
             "CREATE TABLE big AS SELECT *, row_number() OVER (ORDER BY id) AS place FROM orders \
              WHERE amount > 10",
         ] {
@@ -235,6 +253,21 @@ mod tests {
         }
         let either = "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 OR id = 1";
         assert_eq!(left_out(either), Some(vec![3, 5]));
+    }
+
+    /// `amount` in the condition is the table's, so the cast the condition
+    /// guards is not made of the rows it left out.
+    #[test]
+    fn an_item_named_for_the_column_it_reads_is_left_out_of_the_query() {
+        for column in ["amount", "o.amount"] {
+            let step = format!(
+                "SELECT id, CAST(CASE WHEN {column} > 10 THEN '1' ELSE 'no' END AS INT) AS amount \
+                 FROM orders o WHERE amount > 10"
+            );
+            assert_eq!(left_out(&step), Some(vec![1, 3, 5]), "{step}");
+            let read = filter_step(&step).unwrap();
+            assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
+        }
     }
 
     #[test]

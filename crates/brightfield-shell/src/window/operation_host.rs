@@ -3110,6 +3110,7 @@ impl MeridianApp {
                 continue;
             }
             let gate = brightfield_engine::ProtocolDbGate::for_db(&db_path);
+            self.step_loss.give_way();
             let _attach = gate.lock_attach();
             if gate.is_run_active() {
                 return Err(PICK_AFTER_THE_RUN.to_string());
@@ -3194,6 +3195,7 @@ impl MeridianApp {
                 continue;
             };
             let gate = brightfield_engine::ProtocolDbGate::for_db(db_path);
+            self.step_loss.give_way();
             let _attach = gate.lock_attach();
             if gate.is_run_active() {
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));

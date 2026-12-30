@@ -34,9 +34,6 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// How long a read a run held up waits before it is tried again.
 const RETRY: Duration = Duration::from_millis(250);
 
-/// How long the window waits for its workers as it goes.
-const LEAVING: Duration = Duration::from_secs(5);
-
 /// The finished run whose counts are held: the Protocol folder and the run's id.
 type RunKey = (PathBuf, String);
 
@@ -128,16 +125,22 @@ impl Drop for StepLossHost {
         self.count_flight = None;
         self.asked_flight = None;
         self.repair_flight = None;
-        let deadline = Instant::now() + LEAVING;
-        for worker in self.workers.drain(..) {
-            while !worker.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        }
+        crate::data_grid::join_preview_workers(self.workers.drain(..));
     }
 }
 
 impl StepLossHost {
+    /// Call off the reads under way, so a caller on the window's thread can
+    /// take the database now. Each is started again once it may be.
+    pub(super) fn give_way(&self) {
+        let counting = self.count_flight.as_ref().map(|flight| &flight.stop);
+        let showing = self.asked_flight.as_ref().map(|flight| &flight.stop);
+        let repairing = self.repair_flight.as_ref().map(|flight| &flight.stop);
+        for stop in [counting, showing, repairing].into_iter().flatten() {
+            stop.stop();
+        }
+    }
+
     /// Hold `worker` until it ends, so the window can wait for it.
     fn hold(&mut self, worker: std::thread::JoinHandle<()>) {
         self.workers.retain(|held| !held.is_finished());
@@ -276,11 +279,14 @@ fn page(conn: &duckdb::Connection, sql: &str) -> Result<GridPage, String> {
 /// The types a column's values may be read as where its step could not convert
 /// them: the type, how the values it is for are written, as a regular
 /// expression, and how to say that. A percentage is not among them, since
-/// reading a column as one rescales the values it already holds.
+/// reading a column as one rescales the values it already holds. A currency
+/// amount is kept to two decimal places, so one written with more is not of its
+/// kind: reading it would round it
+/// (`an_amount_the_repair_would_round_is_not_one_it_is_for`).
 const REPAIRS: &[(&str, &str, &str)] = &[
     (
         "finance.currency.amount",
-        r"\s*-?[$£€¥]\s?-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?\s*",
+        r"\s*-?[$£€¥]\s?-?(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?\s*",
         "with a currency sign",
     ),
     (
@@ -925,6 +931,87 @@ impl MeridianApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_amount_the_repair_would_round_is_not_one_it_is_for() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        let (_, written_as, _) = REPAIRS[0];
+        let is_one = |value: &str| -> bool {
+            conn.query_row("SELECT regexp_full_match(?, ?)", [value, written_as], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        for value in ["£20", "$1,234.50", "-€3.5", "¥ 100"] {
+            assert!(is_one(value), "{value}");
+        }
+        for value in ["£1.459", "€1.234", "20", "£"] {
+            assert!(!is_one(value), "{value}");
+        }
+    }
+
+    /// A Protocol's folder with a database, and a read of it that would take
+    /// many minutes, under way.
+    fn long_read(name: &str) -> (PathBuf, PreviewStop, Receiver<bool>) {
+        let dir = std::env::temp_dir().join(format!("bf-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            "name: slow\nengine: duckdb\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+        let db = arc::spec::protocol_db_path(&dir).unwrap();
+        drop(duckdb::Connection::open(&db).unwrap());
+        let (started, reading) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let stop = PreviewStop::default();
+        let (read_dir, read_stop) = (dir.clone(), stop.clone());
+        spawn_worker("bf-long-read", move || {
+            let read = read_database(&read_dir, &read_stop, |conn| {
+                started.send(()).unwrap();
+                conn.query_row(
+                    "SELECT sum(a.i * b.i) FROM range(10000000) a(i), range(10000000) b(i)",
+                    [],
+                    |r| r.get::<_, f64>(0),
+                )
+                .map_err(|e| e.to_string())
+            });
+            tx.send(matches!(read, Read::Deferred)).unwrap();
+        });
+        reading.recv_timeout(Duration::from_secs(30)).unwrap();
+        (dir, stop, rx)
+    }
+
+    #[test]
+    fn an_edit_does_not_wait_for_a_long_read() {
+        let (dir, _stop, read) = long_read("edit");
+        let protocol = crate::own_files::OwnProtocol {
+            dir: dir.clone(),
+            sources: Default::default(),
+            profiles: Vec::new(),
+        };
+        let model = brightfield_ossie::read(include_str!(
+            "../../../brightfield-ossie/fixtures/retail_extract/model.ossie.yaml"
+        ))
+        .unwrap();
+        let asked = Instant::now();
+        let _ = crate::own_files::drop_unmade_silver(&protocol, &model);
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        // The read is to be made again, and is not a count that failed.
+        assert!(read.recv_timeout(Duration::from_secs(20)).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_read_gives_way_when_it_is_asked_to() {
+        let (dir, stop, read) = long_read("way");
+        let (_tx, rx) = mpsc::channel();
+        let mut host = StepLossHost::default();
+        host.asked_flight = Some(Flight { key: (), stop, rx });
+        host.give_way();
+        assert!(read.recv_timeout(Duration::from_secs(20)).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_window_waits_for_its_workers_as_it_goes() {
