@@ -143,7 +143,7 @@ In the window, `⌘⇧C` copies the chart under the pointer to the clipboard as 
 
 With nothing open, the window shows the front door: on the left Open a file, New Protocol, Keys, and the Protocols to pick up again with the tree of the Protocols folder (see below); on the right a chart of a dataset that ships inside the binary, drawn live, over a row of tiles. The large chart and the tiles are the six starts, and each tile shows the first chart of what a click opens:
 
-- **The USGS earthquakes of 2025** are the large chart, a map drawn when the door is, from the 8,502 earthquakes the binary carries. They and **Palmer Penguins** carry their data in their folders, so their first run reads no network.
+- **The USGS earthquakes of 2025** are the large chart, a map drawn when the door is, of those around the Pacific among the 8,502 the binary carries. They and **Palmer Penguins** carry their data in their folders, so their first run reads no network.
 - **NYC yellow taxi trips** (January 2026, from the TLC), **Online Retail II** (from the UCI Machine Learning Repository) and **Epoch AI's notable models** fetch their data from the publisher's own URL on their first run, and their tiles say "over the network". With no network, a banner names the URL the run could not reach, and the window stays up.
 - **A run of the EDGAR↔GLEIF crosswalk** opens a Protocol with a recorded run, and reads no network.
 

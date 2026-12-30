@@ -1330,7 +1330,8 @@ fn the_doors_ways_in_are_on_screen_at_every_size() {
 }
 
 /// The large view's words are what the file it draws holds: how many
-/// earthquakes, and the least magnitude among them.
+/// earthquakes a click opens, since the map shows those around the Pacific, and
+/// the least magnitude among them.
 #[test]
 fn the_large_views_words_are_what_its_file_holds() {
     let start = starts::find(starts::USGS_EARTHQUAKES).expect("the earthquakes start");
@@ -1353,7 +1354,7 @@ fn the_large_views_words_are_what_its_file_holds() {
         )
         .expect("read the earthquakes");
     let said = start.door_words().line;
-    let count = format!("{},{:03} of them", rows / 1000, rows % 1000);
+    let count = format!("Opens all {},{:03}.", rows / 1000, rows % 1000);
     assert!(said.contains(&count), "{said:?} does not say {count:?}");
     assert!(
         said.contains(&format!("magnitude {least} and over")),
