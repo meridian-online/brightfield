@@ -49,7 +49,7 @@ pub enum AxisTicks {
 }
 
 /// What was written for one axis. A setting left out, or written as a value its
-/// judge refuses, is `None`, and the axis draws that part as it always has.
+/// judge refuses, is `None`, and the axis draws that part by its default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AxisSettings {
     /// `{prefix}Axis`, or the plot's `axis`.
@@ -312,8 +312,8 @@ fn arrow(value: &SpecValue) -> Option<LabelArrow> {
 /// `value` is something else; `None` when `value` is read. It is the one judge:
 /// the settings are read through it and a refused value is named from it.
 ///
-/// A `null` is the key left out, but for `Axis` and `LabelArrow`, where it asks
-/// for none.
+/// A `null` is the key left out, but for `Axis` and `LabelArrow`, where it hides
+/// that part.
 #[must_use]
 pub fn axis_setting_needs(setting: &str, prefix: &str, value: &SpecValue) -> Option<&'static str> {
     if matches!(value, SpecValue::Null) {
@@ -435,7 +435,7 @@ fn read_settings<'a>(
 
 /// The ticks a list names: its numbers and words, up to [`MAX_TICK_COUNT`] of
 /// them. `None` for a value that is no list, a longer list, or one that holds
-/// anything else.
+/// another kind of value.
 fn tick_values(value: &SpecValue) -> Option<AxisTicks> {
     let SpecValue::Array(items) = value else {
         return None;
@@ -583,7 +583,7 @@ pub fn margins_beside(axes: &AxesSettings) -> FrameSides {
 }
 
 /// What each side grows by for the axis titles the plot draws, `titled` saying
-/// whether x and y have one (a hidden axis has one only where a mark draws it):
+/// whether x and y have one (a hidden axis has one where a mark draws it):
 /// a [`TITLE_BAND`] on the side the title stands at.
 /// A y title at the top or the foot of its axis lies across the margin there
 /// and takes no band beside it.
@@ -612,7 +612,7 @@ pub fn title_bands(axes: &AxesSettings, titled: (bool, bool)) -> FrameSides {
 }
 
 /// The aspect ratio `value` asks for, `true` being 1, or `None` for a value
-/// that asks for none.
+/// that is not a ratio.
 fn aspect_ratio(value: &SpecValue) -> Option<f64> {
     match value {
         SpecValue::Bool(true) => Some(1.0),
@@ -659,7 +659,7 @@ fn plot_clip(value: &SpecValue) -> Option<PlotClip> {
     }
 }
 
-/// A plot's `clip`, or `None` where it writes none and each mark is held as its
+/// A plot's `clip`, or `None` where it is not written and each mark is held as its
 /// kind is by default.
 #[must_use]
 pub fn resolve_plot_clip_in(

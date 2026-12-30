@@ -218,7 +218,7 @@ impl FacetValues {
     /// These values with their names on the side the plot's axes leave them.
     /// Observable Plot puts them opposite an axis that is above the panels or at
     /// their right, and beyond one that is on both sides. `drawn` says whether
-    /// anything draws the x axis, and the y ([`crate::scene::axes_drawn`]).
+    /// the x axis is drawn, and the y ([`crate::scene::axes_drawn`]).
     #[must_use]
     pub fn beside_axes(mut self, axes: &AxesSettings, drawn: (bool, bool)) -> Self {
         let x = axes.x.edges(FrameEdge::Bottom);

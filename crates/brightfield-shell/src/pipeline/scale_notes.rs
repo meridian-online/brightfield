@@ -114,8 +114,8 @@ pub(super) fn inert_scale_settings(
     out
 }
 
-/// The warnings for a plot's axis and frame settings that nothing in it acts on:
-/// every setting of an axis on a map, which has none, a tick spacing on an axis
+/// The warnings for a plot's axis and frame settings that it does not act on:
+/// the settings of an axis on a map, which has no axis, a tick spacing on an axis
 /// that does not follow a count of ticks, an `aspectRatio` beside a written
 /// height or over scales it cannot compare, and `clip: sphere` with no globe.
 pub(super) fn inert_frame_settings(

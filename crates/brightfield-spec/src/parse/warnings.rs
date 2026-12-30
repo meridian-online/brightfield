@@ -817,8 +817,8 @@ pub enum ParseWarning {
         total: usize,
     },
 
-    /// A setting of a plot's whole frame (`aspectRatio` or `clip`) that nothing
-    /// in this plot can act on.
+    /// A setting of a plot's whole frame (`aspectRatio` or `clip`) that
+    /// this plot cannot act on.
     ///
     /// Raised by composition, which is where the plot's scales are known.
     FrameSettingUnused {

@@ -894,8 +894,8 @@ pub fn build_multi_mark_scene_with_domains(
 /// An empty `pins` reproduces [`build_multi_mark_scene_with_domains`] scale for
 /// scale — [`apply_pinned_domains`] writes nothing without a pin to write.
 ///
-/// A default `axes` draws each axis as it was drawn before a plot could ask for
-/// anything of it, at [`brightfield_spec::layout::DEFAULT_TICK_COUNT`] ticks and
+/// A default `axes` draws each axis as it was drawn before a plot could
+/// place it, at [`brightfield_spec::layout::DEFAULT_TICK_COUNT`] ticks and
 /// with gridlines on both.
 pub fn build_multi_mark_scene_pinned(
     entries: &[&ChartData<'_>],

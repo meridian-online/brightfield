@@ -42,7 +42,7 @@ impl FrameShape {
         .unwrap_or_default()
     }
 
-    /// `titles` without that of an axis nothing draws.
+    /// `titles` without that of an axis that is not drawn.
     pub fn titles(&self, titles: ResolvedTitles, layers: &[&ChartData<'_>]) -> ResolvedTitles {
         let (x, y) = axes_drawn(layers, &self.axes);
         ResolvedTitles {
@@ -69,7 +69,7 @@ impl FrameShape {
     }
 
     /// `layout` in the shape the plot's `aspectRatio` asks for over `scales`, or
-    /// `None` where it asks for none or its scales cannot be compared. `grid` is
+    /// `None` where it is not written or its scales cannot be compared. `grid` is
     /// the plot's small charts, the first of which `scales` place.
     pub fn shaped(
         &self,

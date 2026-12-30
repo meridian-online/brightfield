@@ -1,8 +1,8 @@
 //! A plot's own axes: which of them it draws beside any `axis*` and `grid*`
 //! marks, on which side of the frame, and where their parts came out.
 //!
-//! An axis that writes none of the settings that move it is drawn by
-//! `crate::axis`, as it was before they were read. Any other is drawn by the
+//! An axis left where it stands by its settings is drawn by
+//! `crate::axis`, as it was before they were read. A moved one is drawn by the
 //! routine an `axisX` or `axisY` mark is drawn by.
 
 use arrow::datatypes::Schema;

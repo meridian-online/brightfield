@@ -53,7 +53,7 @@ pub(crate) enum AxisOwner {
     Plot,
     /// An `axisX` or `axisY` mark's.
     Mark,
-    /// An `axisFx` or `axisFy` mark's, whose every name is drawn.
+    /// An `axisFx` or `axisFy` mark's, which names the panels.
     FacetMark,
 }
 

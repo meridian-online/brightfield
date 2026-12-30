@@ -236,7 +236,8 @@ impl AxisPlace<'_> {
 
 /// `text` with the arrow its axis asks for. An axis that asks for `auto` points
 /// the way its values grow, unless it is an axis of names or the title already
-/// holds an arrow; one that writes no `labelArrow` has none.
+/// holds an arrow; one that writes no `labelArrow` keeps
+/// its text as it is.
 pub(crate) fn titled_with_arrow(
     text: &str,
     settings: &AxisSettings,
