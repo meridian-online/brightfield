@@ -407,7 +407,7 @@ fn a_column_of_lists_is_in_no_chart() {
 /// A list of decimals is no number, so no step makes a line of it.
 #[test]
 fn a_list_of_decimals_is_no_number() {
-    for ty in ["DECIMAL(10,2)[]", "NUMERIC(10,2)[3]"] {
+    for ty in ["DECIMAL(10,2)[]", "NUMERIC(10,2)[3]", " DECIMAL(10,2)[] "] {
         assert!(!chart_kinds::is_binnable_type(ty), "{ty}");
         let cells = list(
             &[

@@ -1340,7 +1340,7 @@ fn ranked_category_bars() -> ChartKind<String> {
 ///   categories a reader can tell apart.
 /// - **a place on an axis.** A list, a map, a union, a struct too wide to take
 ///   apart and a geometry have none, so the private `is_nested_type` below
-///   leaves them out: `a_column_of_lists_is_in_no_chart`.
+///   leaves them out: `a_type_with_no_place_on_an_axis_is_offered_no_field`.
 /// - **order.** Measures first, in the table's own order; then dates, in the
 ///   table's own order; then categories, fewest distinct values first.
 ///   [`ChartKind::bind`] is first-fit in slot order, so this is what decides
@@ -1536,18 +1536,12 @@ pub(crate) fn is_temporal_type(duckdb_type: &str) -> bool {
 /// `a_time_no_chart_here_draws_is_not_offered_a_band` asks for `TIMESTAMP WITH
 /// TIME ZONE`, which is the fold. The first alone leaves the fold unheld.
 ///
-/// **The trim is held as a behaviour, not per call site.** Deleting either
-/// `.trim()` below on its own leaves
-/// `a_columns_field_type_follows_what_can_be_binned` green — measured, one at a
-/// time — and deleting both reddens it, on ` integer `.
-/// The outer one is subsumed — the inner runs after the split and strips the
-/// same ends, so removing it changes this function's answer on no input at all
-/// and no test could hold it. The inner one is not subsumed: it is what a type
-/// written `DECIMAL (10,2)`, with a space before the paren, would need, and
-/// nothing here asks for one.
+/// The outer `.trim()` is what the list check needs, since it reads the end of
+/// the name. The inner one is for a type written `DECIMAL (10,2)`, with a space
+/// before the paren.
 ///
 /// A list keeps its whole name, so `DECIMAL(10,2)[]` is not taken for a
-/// number: `a_list_of_decimals_is_no_number` holds it.
+/// number, padded or not: `a_list_of_decimals_is_no_number` holds it.
 pub(crate) fn type_base(duckdb_type: &str) -> String {
     let upper = duckdb_type.trim().to_ascii_uppercase();
     if upper.ends_with(']') {
@@ -2049,6 +2043,24 @@ mod tests {
                 "{undrawable} was offered a field, and nothing here draws one"
             );
         }
+    }
+
+    #[test]
+    fn a_type_with_no_place_on_an_axis_is_offered_no_field() {
+        for nested in [
+            "VARCHAR[]",
+            "INTEGER[3]",
+            "MAP(VARCHAR, INTEGER)",
+            "UNION(a INTEGER, b VARCHAR)",
+            "STRUCT(a INTEGER)",
+            "GEOMETRY",
+        ] {
+            assert!(
+                fields_of(&[column("n", nested, 4)]).is_empty(),
+                "{nested} was offered a field"
+            );
+        }
+        assert_eq!(fields_of(&[column("n", "VARCHAR", 4)]).len(), 1);
     }
 
     /// **A daily series past the grid ceiling gets a field and a kind.**
