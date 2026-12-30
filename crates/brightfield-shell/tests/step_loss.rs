@@ -342,6 +342,50 @@ fn a_typed_source_says_the_rows_of_each_table_it_reads() {
     assert!(says(&win, "2 rows in from raw_areas"), "{:?}", rail(&win));
 }
 
+/// The run counts tables as it ends, so where a later step adds rows to a
+/// filter's table, what the filter left out is counted by its condition.
+#[test]
+fn a_filter_whose_table_a_later_step_changes_still_says_what_it_left_out() {
+    let dir = protocol_of(
+        "upserted",
+        &[
+            STEPS[0],
+            STEPS[1],
+            (
+                "more",
+                "INSERT INTO kept SELECT * FROM orders WHERE id = 4;\n",
+            ),
+        ],
+    );
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the filter's count", |w| {
+        output(w, "kept").as_deref() == Some("5 rows, 2 left out")
+    });
+}
+
+/// A step file changed on disk while the Protocol is open is out of date once
+/// a table is opened, too.
+#[test]
+fn a_step_changed_while_it_is_open_says_to_run_it_with_its_table_held() {
+    let (dir, mut win) = trusted("changed_open");
+    until(&mut win, "the filter's count", |w| {
+        output(w, "kept").as_deref() == Some("4 rows, 2 left out")
+    });
+    std::fs::write(
+        dir.join("models/kept.sql"),
+        "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders WHERE amount <> '30';\n",
+    )
+    .expect("the edit writes");
+    pick(&mut win, "kept");
+    assert!(
+        win.app.protocol_model().source().is_some(),
+        "a table is held"
+    );
+    assert!(says(&win, LOSS_NEEDS_RUN), "{:?}", rail(&win));
+    assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
+}
+
 /// One row that fails in two columns is two values, and one a default took the
 /// place of is among them, as it was written.
 #[test]
@@ -590,11 +634,38 @@ fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
     assert!(silver.expect("the step").contains("DECIMAL(18,2)"));
     // Reload types the file afresh, and keeps the choice.
     let runner = scenes::runner();
-    brightfield_shell::data_file::reload_one_table(&dir, &runner).expect("reloads");
-    let silver = std::fs::read_to_string(dir.join("models/02_silver_orders.sql"));
-    assert!(silver.expect("the step").contains("DECIMAL(18,2)"));
+    let (_, mut protocol) =
+        brightfield_shell::data_file::reload_one_table(&dir, &runner).expect("reloads");
+    let silver = || {
+        let steps = std::fs::read_dir(dir.join("models")).expect("the steps");
+        let mut of_orders = steps.flatten().filter(|step| {
+            step.file_name()
+                .to_string_lossy()
+                .ends_with("silver_orders.sql")
+        });
+        let step = of_orders.next().expect("the step").path();
+        std::fs::read_to_string(step).expect("the step reads")
+    };
+    assert!(silver().contains("DECIMAL(18,2)"));
     let canvas = win.app.canvas_holds();
     assert!(!matches!(canvas, CanvasHolds::Graph), "{canvas:?}");
+    // So does adding a second file, which gives the Protocol its model file.
+    drop(win);
+    let people = dir.with_file_name("people.csv");
+    std::fs::write(&people, "id,name\n1,Ana\n2,Bo\n").expect("the file writes");
+    brightfield_shell::own_files::add_sources_with(
+        &mut protocol,
+        &[people],
+        &[],
+        &runner,
+        &brightfield_shell::discovery::StandIn,
+    )
+    .expect("the file is added");
+    let model = std::fs::read_to_string(protocol.dir.join("model.ossie.yaml"));
+    assert!(model
+        .expect("the model")
+        .contains("finance.currency.amount"));
+    assert!(silver().contains("DECIMAL(18,2)"));
 }
 
 /// A closed drawer's row says what the steps in it lost, and says no more once

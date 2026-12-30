@@ -628,6 +628,11 @@ pub(crate) fn add_sources_named_with_cancel(
             for join in &joins {
                 model = accept_join_if_present(&model, join)?;
             }
+            // The types chosen while the Protocol had one table are in its
+            // data package, and are the model file's to keep from here.
+            if !next.dir.join(crate::discovery::MODEL_FILE).is_file() {
+                crate::data_file::keep_chosen_types(&next.dir, &mut model);
+            }
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;
             model
         } else {
@@ -1335,10 +1340,10 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
 /// The reason when the database cannot be opened or a table cannot be dropped.
 pub fn drop_unmade_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
     let db = arc::spec::protocol_db_path(&p.dir).map_err(|e| e.to_string())?;
-    // A long read of the database would hold an edit up, and the run after it
-    // stops the read anyway (`an_edit_does_not_wait_for_a_long_read` in
-    // `window/step_loss.rs`).
-    brightfield_engine::ProtocolDbGate::for_db(&db).stop_reads();
+    // This writes the database, so it holds off the window's reads of it as a
+    // run does, and does not wait for a long one
+    // (`an_edit_does_not_wait_for_a_long_read` in `window/step_loss.rs`).
+    let _run_guard = brightfield_engine::ProtocolDbGate::for_db(&db).begin_run_guard();
     let _writing = database_lock(&db);
     if !db.is_file() {
         return Ok(());

@@ -1993,11 +1993,11 @@ impl ProtocolDoc {
         {
             // Carry forward in-memory edit markers that `mark_stale_edits` does
             // not re-derive from disk SQL (saved operator steps whose adopted
-            // record has no `sql_text`, and `through_arc` or non-data-file
-            // reloads that bypass `mark_stale_edits`). Applied before
+            // record has no `sql_text`, and reloads with no table held).
+            // Applied before
             // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
             // sheet as well as the Spine and Inspector.
-            let recomputes_sql = inputs.source.as_ref().is_some_and(|s| !s.through_arc);
+            let recomputes_sql = inputs.source.is_some();
             for step in prev_edited {
                 let recorded = inputs.steps.get(&step).is_some_and(|view| {
                     run_state_recorded(Some(view.state), view.skip_reason_kind())
@@ -3108,8 +3108,8 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 2. Reload on a `through_arc` Protocol preserves SQL + operator edits and updates StepsSheet.
-        doc.open_for_reload(load(Some(true)), false);
+        // 2. Reload with no table held preserves SQL + operator edits and updates StepsSheet.
+        doc.open_for_reload(load(None), false);
         assert_eq!(
             doc.model.step_run_state("build_orders"),
             brightfield_workbench::RunState::StaleOwnEdit
@@ -3121,21 +3121,24 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 3. Reload on a data-file Protocol (`through_arc: false`) drops SQL edits
+        // 3. Reload with a table held, through arc's reading or not, drops SQL edits
         //    (deferring to `mark_stale_edits`) while keeping operator edits and StepsSheet sync.
-        doc.open_for_reload(load(Some(false)), false);
-        assert_eq!(
-            doc.model.step_run_state("build_orders"),
-            brightfield_workbench::RunState::Fresh
-        );
-        assert_eq!(
-            doc.model.step_run_state("export_stata"),
-            brightfield_workbench::RunState::StaleOwnEdit
-        );
-        assert_eq!(
-            row_status(&doc, "build_orders"),
-            Some(brightfield_protocol::sheet::UP_TO_DATE)
-        );
-        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        for through_arc in [true, false] {
+            doc.model.mark_steps_edited(&["build_orders".to_string()]);
+            doc.open_for_reload(load(Some(through_arc)), false);
+            assert_eq!(
+                doc.model.step_run_state("build_orders"),
+                brightfield_workbench::RunState::Fresh
+            );
+            assert_eq!(
+                doc.model.step_run_state("export_stata"),
+                brightfield_workbench::RunState::StaleOwnEdit
+            );
+            assert_eq!(
+                row_status(&doc, "build_orders"),
+                Some(brightfield_protocol::sheet::UP_TO_DATE)
+            );
+            assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        }
     }
 }

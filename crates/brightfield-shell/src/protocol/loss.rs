@@ -82,6 +82,36 @@ impl ProtocolModel {
         !self.is_typed(step) && self.step_ran(step) && self.step_stale_state(step).is_none()
     }
 
+    /// Whether another step changes the rows of a table `step` makes or reads.
+    /// The run counts each table's rows as it ends, so the difference between
+    /// two of them is then not what `step` left out.
+    #[must_use]
+    pub(crate) fn others_change_its_tables(&self, step: &str) -> bool {
+        let edges = &self.graph_full.edges;
+        let changed = |table: &AssetId| {
+            edges.iter().any(|edge| {
+                edge.from == *table && edge.to == *table && edge.via.as_deref() != Some(step)
+            })
+        };
+        self.table_made_by(step).is_some_and(changed)
+            || edges
+                .iter()
+                .any(|edge| edge.via.as_deref() == Some(step) && changed(&edge.from))
+    }
+
+    /// What a query over the run's tables counted `step` as having lost, as
+    /// `loss` says it, or why there is no count.
+    fn counted_loss(&self, step: &str, loss: impl Fn(u64) -> Loss) -> Loss {
+        match self.step_readings.counts.get(step) {
+            Some(ValueCount::Counted(n)) => loss(*n),
+            Some(ValueCount::Failed(why)) => Loss::Uncounted(why.clone()),
+            None => {
+                let held = self.step_readings.held.clone();
+                held.map_or(Loss::NotCounted, Loss::Held)
+            }
+        }
+    }
+
     /// The tables `step` reads, with the rows the run counted in each.
     fn rows_read_by(&self, step: &str) -> Vec<(String, u64)> {
         let mut read: Vec<(String, u64)> = Vec::new();
@@ -138,22 +168,18 @@ impl ProtocolModel {
             match kind {
                 Some(StepKind::Filter { table, .. }) => {
                     rows_in.retain(|(label, _)| label.eq_ignore_ascii_case(table));
-                    match (rows_in.first(), rows_out) {
-                        (Some((_, came)), Some(kept)) => {
-                            came.checked_sub(kept).map_or(Loss::None, Loss::RowsLeftOut)
+                    if self.others_change_its_tables(step) {
+                        self.counted_loss(step, Loss::RowsLeftOut)
+                    } else {
+                        match (rows_in.first(), rows_out) {
+                            (Some((_, came)), Some(kept)) => {
+                                came.checked_sub(kept).map_or(Loss::None, Loss::RowsLeftOut)
+                            }
+                            _ => Loss::None,
                         }
-                        _ => Loss::None,
                     }
                 }
-                Some(StepKind::Layout(_)) => match self.step_readings.counts.get(step) {
-                    Some(ValueCount::Counted(n)) => Loss::ValuesNotConverted(*n),
-                    Some(ValueCount::Failed(why)) => Loss::Uncounted(why.clone()),
-                    None => self
-                        .step_readings
-                        .held
-                        .clone()
-                        .map_or(Loss::NotCounted, Loss::Held),
-                },
+                Some(StepKind::Layout(_)) => self.counted_loss(step, Loss::ValuesNotConverted),
                 _ => Loss::None,
             }
         };

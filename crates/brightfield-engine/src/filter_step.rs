@@ -157,36 +157,43 @@ fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
 /// the item may fail on a row the condition keeps from it, as a cast may.
 fn names_used(condition: &Value, list: &[Value]) -> Vec<Value> {
     let mut used = Vec::new();
-    column_names(condition, &mut used);
+    column_names(condition, false, &mut used);
     let mut kept = vec![false; list.len()];
     loop {
         let found = list.iter().enumerate().find_map(|(at, item)| {
             let alias = item["alias"].as_str().filter(|alias| !alias.is_empty())?;
-            let mut made_from = Vec::new();
-            column_names(item, &mut made_from);
+            let mut reads = Vec::new();
+            column_names(item, true, &mut reads);
             let is_named = |names: &[String]| names.iter().any(|n| n.eq_ignore_ascii_case(alias));
-            (!kept[at] && is_named(&used) && !is_named(&made_from)).then_some((at, made_from))
+            (!kept[at] && is_named(&used) && !is_named(&reads)).then_some((at, item))
         });
-        let Some((at, made_from)) = found else {
+        let Some((at, item)) = found else {
             break;
         };
         kept[at] = true;
-        used.extend(made_from);
+        column_names(item, false, &mut used);
     }
     let kept = list.iter().zip(kept).filter(|(_, kept)| *kept);
     kept.map(|(item, _)| item.clone()).collect()
 }
 
-/// The columns `tree` names, each without the table before it.
-fn column_names(tree: &Value, names: &mut Vec<String>) {
+/// The columns `tree` names on their own, which may be a select list's names,
+/// and with `of_tables` those it names after a table too, without the table.
+fn column_names(tree: &Value, of_tables: bool, names: &mut Vec<String>) {
     match tree {
-        Value::Array(items) => items.iter().for_each(|item| column_names(item, names)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| column_names(item, of_tables, names)),
         Value::Object(fields) => {
             if tree["class"] == "COLUMN_REF" {
-                let name = tree["column_names"].as_array().and_then(|path| path.last());
+                let path = tree["column_names"].as_array();
+                let path = path.filter(|path| of_tables || path.len() == 1);
+                let name = path.and_then(|path| path.last());
                 names.extend(name.and_then(Value::as_str).map(str::to_string));
             }
-            fields.values().for_each(|value| column_names(value, names));
+            fields
+                .values()
+                .for_each(|value| column_names(value, of_tables, names));
         }
         _ => {}
     }
@@ -268,6 +275,12 @@ mod tests {
             let read = filter_step(&step).unwrap();
             assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
         }
+        // A name after a table is the table's column, whatever the list names.
+        let step = "SELECT id, CAST(CASE WHEN o.id > 1 THEN '1' ELSE 'no' END AS INT) AS amount, \
+                    o.amount * 2 AS twice FROM orders o WHERE twice > 20 AND o.amount > 10";
+        assert_eq!(left_out(step), Some(vec![1, 3, 5]));
+        let read = filter_step(step).unwrap();
+        assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
     }
 
     #[test]

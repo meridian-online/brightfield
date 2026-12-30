@@ -1868,8 +1868,15 @@ pub(crate) fn one_table_model(
     protocol: &crate::own_files::OwnProtocol,
 ) -> Result<brightfield_ossie::Model, String> {
     let mut model = crate::discovery::sample_pass(&crate::discovery::StandIn, protocol)?;
+    keep_chosen_types(&protocol.dir, &mut model);
+    Ok(model)
+}
+
+/// Type each column of `model` an analyst chose a type for as the data packages of the Protocol
+/// in `dir` record it.
+pub(crate) fn keep_chosen_types(dir: &Path, model: &mut brightfield_ossie::Model) {
     for dataset in &mut model.datasets {
-        let recorded = protocol_fields(&protocol.dir, &dataset.name);
+        let recorded = protocol_fields(dir, &dataset.name);
         for field in &mut dataset.fields {
             let chosen = recorded.get(&field.name).filter(|record| record.nominated);
             if let Some(label) = chosen.and_then(|record| record.label.clone()) {
@@ -1878,7 +1885,6 @@ pub(crate) fn one_table_model(
             }
         }
     }
-    Ok(model)
 }
 
 /// Read `column` of the one table of `protocol` as `finetype` from now on: the choice is kept in

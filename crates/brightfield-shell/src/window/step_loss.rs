@@ -87,7 +87,16 @@ struct Asked {
     in_grid: bool,
 }
 
-/// A layout step's count and the text of the step it was made for.
+/// A SQL step on screen: its text, whether the run's counts of it stand, and
+/// whether another step changes a table it makes or reads.
+struct SqlStep {
+    name: String,
+    sql: String,
+    stands: bool,
+    others_change_its_tables: bool,
+}
+
+/// A step's count and the text of the step it was made for.
 type Counts = BTreeMap<String, (String, ValueCount)>;
 
 /// The step a repair was looked for, and in which run.
@@ -412,15 +421,20 @@ impl MeridianApp {
             self.offer_reads_links();
             return;
         };
-        let steps: Vec<(String, String, bool)> = model
+        let steps: Vec<SqlStep> = model
             .sql_steps()
-            .map(|(step, sql)| (step.into(), sql.into(), model.step_counts_stand(step)))
+            .map(|(step, sql)| SqlStep {
+                name: step.into(),
+                sql: sql.into(),
+                stands: model.step_counts_stand(step),
+                others_change_its_tables: model.others_change_its_tables(step),
+            })
             .collect();
         let run = model.run().map(|run| (dir, run.run_id.clone()));
         self.step_loss.awaits_spine = false;
         self.take_step_kinds(ctx, &steps);
         if let Some(run) = &run {
-            self.take_layout_counts(ctx, run, &steps, held.is_some());
+            self.take_counts(ctx, run, &steps, held.is_some());
         }
         let host = &self.step_loss;
         let counted = host
@@ -431,7 +445,10 @@ impl MeridianApp {
             held,
             ..StepReadings::default()
         };
-        for (step, sql, _) in &steps {
+        for SqlStep {
+            name: step, sql, ..
+        } in &steps
+        {
             if let Some(kind) = host.kinds.get(sql) {
                 readings.kinds.insert(step.clone(), kind.clone());
             }
@@ -454,7 +471,7 @@ impl MeridianApp {
     }
 
     /// Read the kind of each step text not read yet.
-    fn take_step_kinds(&mut self, ctx: &egui::Context, steps: &[(String, String, bool)]) {
+    fn take_step_kinds(&mut self, ctx: &egui::Context, steps: &[SqlStep]) {
         let host = &mut self.step_loss;
         if let Some(flight) = &host.kinds_flight {
             match flight.poll() {
@@ -463,7 +480,7 @@ impl MeridianApp {
                     // Only the texts on screen are kept, so typing into a step
                     // does not grow this.
                     host.kinds
-                        .retain(|sql, _| steps.iter().any(|(_, held, _)| held == sql));
+                        .retain(|sql, _| steps.iter().any(|step| step.sql == *sql));
                     host.kinds.extend(kinds);
                 }
                 Err(()) => {}
@@ -472,7 +489,7 @@ impl MeridianApp {
         }
         let unread: Vec<String> = steps
             .iter()
-            .map(|(_, sql, _)| sql.clone())
+            .map(|step| step.sql.clone())
             .filter(|sql| !host.kinds.contains_key(sql))
             .collect();
         if unread.is_empty() {
@@ -498,15 +515,10 @@ impl MeridianApp {
         host.hold(worker);
     }
 
-    /// Count the values each layout step of `run` could not convert, once for
-    /// the run, whoever started it.
-    fn take_layout_counts(
-        &mut self,
-        ctx: &egui::Context,
-        run: &RunKey,
-        steps: &[(String, String, bool)],
-        held: bool,
-    ) {
+    /// Count the values each layout step of `run` could not convert, and the
+    /// rows a filter left out where the run's record cannot say, once for the
+    /// run, whoever started it.
+    fn take_counts(&mut self, ctx: &egui::Context, run: &RunKey, steps: &[SqlStep], held: bool) {
         let host = &mut self.step_loss;
         if host.counts.as_ref().is_none_or(|(of, _)| of != run) {
             host.counts = Some((run.clone(), Counts::new()));
@@ -536,13 +548,18 @@ impl MeridianApp {
         if held {
             return;
         }
-        let next = steps.iter().find_map(|(step, sql, stands)| {
-            let StepKind::Layout(casts) = host.kinds.get(sql).filter(|_| *stands)? else {
-                return None;
+        let next = steps.iter().filter(|step| step.stands).find_map(|held| {
+            let (step, sql) = (&held.name, &held.sql);
+            let count = match host.kinds.get(sql)? {
+                StepKind::Layout(casts) => casts.count_sql(),
+                StepKind::Filter { left_out, .. } if held.others_change_its_tables => {
+                    format!("SELECT count(*) FROM ({left_out})")
+                }
+                _ => return None,
             };
             let (_, counts) = host.counts.as_ref()?;
             let counted = counts.get(step).is_some_and(|(of, _)| of == sql);
-            (!counted).then(|| (step.clone(), sql.clone(), casts.count_sql()))
+            (!counted).then(|| (step.clone(), sql.clone(), count))
         });
         let Some((step, sql, count)) = next else {
             return;
