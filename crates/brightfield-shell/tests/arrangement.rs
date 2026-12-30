@@ -584,6 +584,49 @@ fn the_front_door_draws_no_rail() {
     assert!(win.app.region_rect(arrangement::CANVAS).is_some());
 }
 
+/// The two keys that act on the navigator rail act on nothing over the front
+/// door, which draws no rail, and say why.
+#[test]
+fn the_navigator_rails_keys_are_refused_on_the_front_door() {
+    for (modifiers, verb) in [
+        (egui::Modifiers::COMMAND, "toggle-outline-rail"),
+        (
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            "cycle-spine-width",
+        ),
+    ] {
+        let mut win = Live::over(Boot::empty());
+        win.settle();
+        let before = (win.app.spine_width(), win.app.focused_pane());
+        win.run(vec![vec![egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]]);
+        win.settle();
+        assert_eq!(
+            (win.app.spine_width(), win.app.focused_pane()),
+            before,
+            "{verb} acted on a rail the door does not draw"
+        );
+        assert!(
+            matches!(
+                win.app.availability_of(verb),
+                Some(brightfield_keys::Availability::Missing(_))
+            ),
+            "{verb} is offered on the door"
+        );
+        assert!(
+            win.app
+                .menu_said()
+                .is_some_and(|said| said.contains("Protocol")),
+            "{verb} was refused without a word"
+        );
+    }
+}
+
 /// Each rail's size in points, in the one place the numbers are spelled, measured off the drawn
 /// rect.
 ///

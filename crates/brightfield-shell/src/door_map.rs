@@ -114,7 +114,11 @@ impl DoorMap {
     /// Forget the raster, whose slot the canvas host frees on a frame that
     /// draws no door. The composed scene is kept, so the door draws its map at
     /// once when it is shown again.
+    ///
+    /// A composition under way is let go: nothing polls for it while no door is
+    /// drawn, and the door asks again if it still needs one.
     pub(crate) fn hide(&mut self) {
+        self.pending = None;
         if let Some(drawn) = self.drawn.as_mut() {
             drawn.raster = None;
         }
@@ -365,7 +369,7 @@ fn quoted(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{compose, covering, degrees_shown, BLEED};
+    use super::{compose, covering, degrees_shown, DoorMap, Pending, Want, BLEED, MIN_SIDE};
     use crate::design::Mode;
 
     /// A degree is the same size across and down at any shape of box, and no
@@ -400,6 +404,24 @@ mod tests {
                 "{mode:?}: an empty map"
             );
         }
+    }
+
+    /// A composition the door is left during is let go rather than waited on.
+    #[test]
+    fn leaving_the_door_lets_go_of_a_map_under_way() {
+        let want = Want {
+            width: MIN_SIDE,
+            height: MIN_SIDE,
+            mode: Mode::Light,
+        };
+        let (_send, answer) = std::sync::mpsc::channel();
+        let mut map = DoorMap {
+            pending: Some(Pending { want, answer }),
+            ..DoorMap::default()
+        };
+        assert!(map.is_pending());
+        map.hide();
+        assert!(!map.is_pending());
     }
 
     /// A box of another shape takes the middle of the picture, unstretched.

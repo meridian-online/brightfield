@@ -2193,7 +2193,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "toggle-outline-rail",
             label: "Go to spine",
-            needs: &[],
+            needs: NEEDS_PROTOCOL,
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-b")],
             scope_applicability: vec![Dashboard, View, Protocol],
@@ -2206,7 +2206,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "cycle-spine-width",
             label: "Spine width",
-            needs: &[],
+            needs: NEEDS_PROTOCOL,
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-b")],
             scope_applicability: vec![Dashboard, View, Protocol],

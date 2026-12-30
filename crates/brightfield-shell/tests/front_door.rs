@@ -1674,8 +1674,8 @@ fn the_door_offers_only_starts_that_declare_themselves_for_it() {
 /// caller a rectangle with no control under it.
 ///
 /// Watched redden, one mutation: registering a way in for the pane of each
-/// shipped start after `datasets_section` draws its cards, rather than
-/// registering inside `door_card` for the card actually drawn. The pane's
+/// shipped start after `door_charts` draws them, rather than
+/// registering inside `door_sheet` for the one actually drawn. The pane's
 /// entry comes back and the assertions fail at "the door recorded a way in for
 /// the chart pane over a start it drew no card for".
 #[test]
@@ -3302,76 +3302,40 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
     );
 }
 
-/// No pixel in the **image area** of any card the door draws is within
-/// [`TOLERANCE`] of `INK_LIGHT.surface`, in the committed dark baseline — the
-/// defect this card exists to fix (`front_door_dark.png` used to draw its
-/// chrome correctly dark and then show light cards under it).
-///
-/// The cards it walks are the starts that declare themselves for the door, not
-/// the shipped set, because a start with no card has no image area to scan and
-/// asking for its rect panics before the scan begins.
-///
-/// Scans each card's image sub-rect pixel by pixel — `card.min + (SPACE_2,
-/// SPACE_2)`, sized `card.width() - 2*SPACE_2` by `CARD_IMAGE_HEIGHT` — not
-/// one sampled point. A single point is not enough: `capture::thumbnail`
-/// (`src/capture.rs:606`) letterboxes a capture that is not exactly 16:10
-/// with **transparent** padding, and `door_card` composites that padding
-/// over the card's own fill (`sem.surfaces.raised`), not over the
-/// thumbnail's ink (the doc comment on `capture::thumbnail`, and `door_card` in
-/// `crates/brightfield-shell/src/window/front_door.rs`) — so a point
-/// chosen inside that band reads the card's fill instead of shipped
-/// thumbnail content. `edgar-gleif-crosswalk-dark.png` and
-/// `edgar-gleif-crosswalk-chart-dark.png` — the two this walk reaches — each
-/// carry a letterbox band tall enough to swallow a single point sampled a few
-/// pixels below the image's top edge; a full-area scan cannot miss the same
-/// way, wherever that band happens to fall.
-///
-/// `SPACE_2` is [`meridian_design::spacing::SPACE_2`] — the same shared
-/// design token `door_card`'s own `img_rect` is built from
-/// (in `crates/brightfield-shell/src/window/front_door.rs`), read here rather
-/// than duplicated. `card.width()` comes from the rect
-/// [`front_door_card_rect`] already returns, leaving the thumbnails' 16:10 as
-/// the one number duplicated from that file's `CARD_IMAGE_HEIGHT`,
-/// which has no public accessor to read instead; scanning a shade short of
-/// the true image height costs a thin strip of the card's own fill at the
-/// bottom (still not light), and scanning a shade past it stops short of
-/// where the card's label text starts (`SPACE_4` further down), so an
-/// approximate value here cannot turn a real defect invisible.
-///
-/// Measured on the real committed baseline, 2026-09-06: 0 of 27,040 pixels
-/// per card (208 × 130) are within [`TOLERANCE`] of `INK_LIGHT.surface`, on
-/// each of the two cards the door draws. Measured under the mutation below on
-/// the same day, each card drawn from its light slice and the baseline
-/// regenerated over it: 81.5% (22,025 of 27,040) of the crosswalk card's
-/// pixels are, and 60.5% (16,366) of the crosswalk chart's — the margin either
-/// side of [`TOLERANCE`] is not a close call.
-///
-/// [`front_door_card_rect`]: brightfield_shell::window::MeridianApp::front_door_card_rect
-///
-/// Watched redden, one mutation: pointing `ensure_door_thumbs` at
-/// `start.thumbnail` (the light slice) instead of
-/// `start.thumbnail_for(self.mode)` and regenerating the baseline — both
-/// cards are then wrong, at the two percentages given above, and the loop
-/// panics at `edgar-gleif-crosswalk`, the first the walk reaches, because the
-/// scan finds a bad pixel wherever one falls rather than where one particular
-/// sampled point happened to land.
+/// How near a pixel's channels are to the light surface's to count as it.
 // `INK_LIGHT.surface` is `[252, 252, 251]` and `INK_LIGHT.page` is `[248, 247, 246]`
 // (within 5 per channel); 10 covers both light surface tones while excluding pale
 // blue choropleth fills such as `#F0F9FF` (`[240, 249, 255]`).
 const TOLERANCE: i32 = 10;
 
-/// The image sub-rect `door_card` draws each thumbnail into — see the test
-/// above for why this, and not the whole card, is what gets scanned.
-fn card_image_rect(card: egui::Rect) -> egui::Rect {
-    let pad = meridian_design::spacing::SPACE_2;
-    // The thumbnails' own 16:10, as the window derives the drawn height.
-    let width = card.width() - 2.0 * pad;
+/// Where the picture of the start `id` is drawn in the sheet at `sheet`: under
+/// its heading for the large view, which `door_lead` draws, and inset by
+/// `SPACE_4` at a tile's top, where `door_tile` does. The thumbnails' own shape,
+/// 16 by 10, says how tall a tile's is.
+fn picture_rect(id: &str, sheet: egui::Rect) -> egui::Rect {
+    if id == starts::USGS_EARTHQUAKES {
+        // Past the title and the line under it, whatever their exact height.
+        return sheet.with_min_y(sheet.min.y + 80.0);
+    }
+    let inset = meridian_design::spacing::SPACE_4;
+    let width = sheet.width() - 2.0 * inset;
     egui::Rect::from_min_size(
-        card.min + egui::vec2(pad, pad),
+        sheet.min + egui::vec2(inset, inset),
         egui::vec2(width, width / 1.6),
     )
 }
 
+/// No pixel of a picture the door draws is within [`TOLERANCE`] of the light
+/// theme's surface, in the committed dark baseline: a dark door once drew its
+/// frame dark and light pictures inside it.
+///
+/// It scans the whole of each picture rather than one point of it, since a
+/// point can land on a part a thumbnail leaves clear, where the sheet's own
+/// dark fill shows through.
+///
+/// To see it fail, point `ensure_door_thumbs` at `start.thumbnail`, the light
+/// picture, in place of `start.thumbnail_for(self.mode)` and redraw the
+/// baseline.
 #[test]
 fn no_front_door_card_shows_the_light_surface_family_in_the_dark_baseline() {
     let mut win = Window::open(Boot::empty());
@@ -3395,7 +3359,7 @@ fn no_front_door_card_shows_the_light_surface_family_in_the_dark_baseline() {
             .app
             .front_door_card_rect(start.id)
             .unwrap_or_else(|| panic!("the door drew no card for {}", start.id));
-        let image = card_image_rect(card);
+        let image = picture_rect(start.id, card);
         let x0 = image.min.x.round() as u32;
         let y0 = image.min.y.round() as u32;
         let x1 = image.max.x.round() as u32;

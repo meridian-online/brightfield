@@ -845,13 +845,16 @@ impl MeridianApp {
             .cycle_spine_width_binding
             .is_some_and(|t| consume_token(ctx, t))
         {
-            self.answered(CYCLE_SPINE_WIDTH);
-            self.cycle_spine_width(ctx);
+            if !self.refuse_key(ctx, CYCLE_SPINE_WIDTH) {
+                self.answered(CYCLE_SPINE_WIDTH);
+                self.cycle_spine_width(ctx);
+            }
             return;
         }
         if self
             .navigator_binding
             .is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, NAVIGATOR_TOGGLE)
         {
             self.answered(NAVIGATOR_TOGGLE);
             self.toggle_navigator_focus(ctx);

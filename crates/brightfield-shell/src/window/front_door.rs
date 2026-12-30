@@ -252,6 +252,14 @@ fn small_spine(steps: &[RunState], run: RunState) -> Vec<RunState> {
         .collect()
 }
 
+/// How far in a tree row at `depth` starts in a column `width` points wide: its
+/// folder's indent, short of the point where its name and its words would no
+/// longer have [`ROW_NAME_FLOOR`] each and would be drawn over one another.
+fn row_indent(depth: usize, width: f32) -> f32 {
+    let needed = SMALL_SPINE_WIDTH + 2.0 * (ROW_NAME_FLOOR + spacing::SPACE_5);
+    tree_indent(depth).min((width - needed).max(0.0))
+}
+
 /// Paint a row's small spine: its marks on one line from `left`, a ring for a
 /// step not run and a disc for one that has.
 fn paint_small_spine(
@@ -767,6 +775,14 @@ impl MeridianApp {
         &self.door_map
     }
 
+    /// Whether the front door is drawn and its map is still being composed. A
+    /// map under way when the door is left is not waited for, since nothing
+    /// draws it.
+    #[must_use]
+    pub fn front_door_map_awaited(&self) -> bool {
+        self.front_door_is_live() && self.door_map.is_pending()
+    }
+
     // -----------------------------------------------------------------------
     // The front door
     // -----------------------------------------------------------------------
@@ -1131,7 +1147,7 @@ impl MeridianApp {
         let DoorColumn { width, sem, .. } = column;
         let recent = &row.recent;
         let in_tree = depth.is_some();
-        let indent = depth.map_or(0.0, tree_indent);
+        let indent = depth.map_or(0.0, |depth| row_indent(depth, width));
         let name_left = indent + SMALL_SPINE_WIDTH + spacing::SPACE_5;
         // Laid out ahead of the row's rect and of the visibility test: a name that wraps makes its
         // row taller, and a row scrolled out of sight still answers
@@ -1586,8 +1602,12 @@ fn door_row_hover(sem: &semantic::Semantic) -> meridian_design::colour::Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{relative_time, small_spine, SMALL_SPINE_MARKS};
+    use super::{
+        relative_time, row_indent, small_spine, tree_indent, ROW_NAME_FLOOR, SMALL_SPINE_MARKS,
+        SMALL_SPINE_WIDTH,
+    };
     use brightfield_workbench::RunState;
+    use meridian_design::spacing;
 
     /// A small spine marks each step of a short Protocol, and of a long one no more than it has
     /// room for, with a failed step never hidden among the ones that ran.
@@ -1606,6 +1626,23 @@ mod tests {
                 1,
                 "step {failed} of 40 failed: {marks:?}"
             );
+        }
+    }
+
+    /// However deep a Protocol is filed, its row leaves room for its name and its words side by
+    /// side, and a shallow one keeps its folder's indent.
+    #[test]
+    fn a_deep_row_keeps_room_for_its_name_and_its_words() {
+        for width in [300.0, 418.0, 485.0] {
+            for depth in 0..=16 {
+                let name_left = row_indent(depth, width) + SMALL_SPINE_WIDTH + spacing::SPACE_5;
+                let room = width - name_left;
+                assert!(
+                    room >= 2.0 * ROW_NAME_FLOOR + spacing::SPACE_5,
+                    "depth {depth} in {width} points leaves {room}"
+                );
+            }
+            assert_eq!(row_indent(1, width), tree_indent(1));
         }
     }
 

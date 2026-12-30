@@ -706,6 +706,10 @@ impl MeridianApp {
 
     /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
     pub(super) fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        // The front door draws no spine to widen.
+        if self.front_door_is_live() {
+            return;
+        }
         self.rails_shut_for_tiles = false;
         let next = self.spine_width.next();
         self.set_spine_width(next);
@@ -1202,6 +1206,10 @@ impl MeridianApp {
     /// in has no focused pane, and putting focus back there is a state the
     /// window can be in rather than a missing answer.
     pub(super) fn toggle_navigator_focus(&mut self, ctx: &egui::Context) {
+        // The front door draws no spine to go to.
+        if self.front_door_is_live() {
+            return;
+        }
         let rail = PaneKey::new(OUTLINE);
         if self.ws().focus() == Some(rail) {
             let back = self.focus_return.take();

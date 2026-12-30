@@ -341,7 +341,7 @@ fn capture_window(
             && (app.chart_doc().regions_pending()
                 || app.chart_doc().pictures_pending()
                 || app.four_square_pending()
-                || app.front_door_map().is_pending());
+                || app.front_door_map_awaited());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, app.mode(), target_format, out)

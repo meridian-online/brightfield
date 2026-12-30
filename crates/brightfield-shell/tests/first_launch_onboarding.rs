@@ -511,8 +511,8 @@ fn new_protocol_from_cold_launch_triggers_deferred_folder_grant_without_opening_
         vec!["telemetry-card"]
     );
 
-    // Clicking New Protocol… on the front door triggers the deferred folder grant on managed.
-    harness.get_by_label("New Protocol\u{2026}").click();
+    // Clicking New Protocol on the front door triggers the deferred folder grant on managed.
+    harness.get_by_label("New Protocol").click();
     step_checked(&mut harness, Some(&panel), 3, "after clicking New Protocol");
 
     if managed() {
@@ -542,8 +542,8 @@ fn new_protocol_from_cold_launch_triggers_deferred_folder_grant_without_opening_
             .iter()
             .any(|n| n.id == meridian_egui::NotificationId::new(NO_PROTOCOLS_FOLDER_BANNER)));
 
-        // Click New Protocol… again and grant the folder.
-        harness.get_by_label("New Protocol\u{2026}").click();
+        // Click New Protocol again and grant the folder.
+        harness.get_by_label("New Protocol").click();
         step_checked(&mut harness, Some(&panel), 2, "second New Protocol");
         let chosen = scratch()
             .join("chosen")
@@ -1613,7 +1613,8 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
         .expect("system clock after epoch")
         .as_secs();
     let long_title =
-        "Training compute of notable AI models doubles every six months across 1,104 models";
+        "Training compute of notable AI models doubles every six months across 1,104 models, \
+         with the hardware each was trained on and what the training is thought to have cost";
 
     for mode in [Mode::Light, Mode::Dark] {
         for size in [SCREEN_SIZE, egui::vec2(1280.0, 800.0)] {

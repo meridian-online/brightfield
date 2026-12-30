@@ -396,9 +396,9 @@ fn the_window_keeps_drawing_while_a_remote_start_is_fetching() {
 /// own glyphs — rather than off the meter, because the claim is about what a
 /// reader sees at the foot of the card they just clicked.
 ///
-/// Watched redden, one mutation: `door_card`'s `foot` bound to
-/// `REMOTE_MARK` unconditionally. The card then reads the resting
-/// promise while the fetch is outstanding, no frame carries ` of `, and both
+/// Watched redden, one mutation: `tile_words`'s `foot` bound to
+/// `REMOTE_MARK` unconditionally. The tile then reads its resting
+/// words while the fetch is outstanding, no frame carries ` of `, and both
 /// assertions below fail.
 #[test]
 fn the_card_reads_what_has_arrived_against_the_declared_length() {
