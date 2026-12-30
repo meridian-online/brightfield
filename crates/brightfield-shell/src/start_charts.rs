@@ -190,13 +190,17 @@ pub fn more_charts(table: &Table<'_>, first: &[Cell]) -> Vec<Cell> {
     }
 
     let charts = list.cells;
+    let nth_plain = |fields: &[&'_ Field], n: usize| {
+        let mut named = fields.iter().filter(|f| plain(f));
+        named.nth(n).map(|f| f.name.clone())
+    };
     let likely = [
-        measures.first(),
-        measures.get(1),
-        dates.first(),
-        categories.first(),
-    ]
-    .map(|field| field.filter(|f| plain(f)).map(|f| f.name.as_str()));
+        nth_plain(&measures, 0),
+        nth_plain(&measures, 1),
+        nth_plain(&dates, 0),
+        nth_plain(&categories, 0),
+    ];
+    let likely = likely.each_ref().map(Option::as_deref);
     let marks = every_mark(table, columns, first.iter().chain(&charts), likely);
     charts.into_iter().chain(marks).collect()
 }
@@ -314,6 +318,7 @@ fn lines_for_each_column(table: &Table<'_>, columns: &[ColumnProfile]) -> Option
         chart_kinds::LINE_OVER_TIME,
         &base,
         "unpivot-columns",
+        None,
         |names| format!("One line for each column: {}", listed(names)),
     )
 }
@@ -341,6 +346,7 @@ fn top_five(table: &Table<'_>, columns: &[ColumnProfile], category: &str) -> Opt
         crate::ranked_bars::KIND_ID,
         &base,
         "top-five-other",
+        Some(category),
         |_| title.clone(),
     )
 }
@@ -361,13 +367,14 @@ fn listed(names: &[String]) -> String {
 
 /// The chart that `outcome` makes of `base`, with the step it adds. `None`
 /// where the outcome is not offered over it. `title` is given the columns the
-/// step reads.
+/// step gathers, or the `category` it folds.
 fn step_cell(
     table: &Table<'_>,
     columns: &[ColumnProfile],
     kind: ChartKindId,
     base: &str,
     outcome: &str,
+    category: Option<&str>,
     title: impl Fn(&[String]) -> String,
 ) -> Option<Cell> {
     let spec = rebind_source_for_columns(base, table.name, columns).ok()?;
@@ -399,12 +406,15 @@ fn step_cell(
         .and_then(|(_, value)| value.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|v| v.as_str().map(str::to_string))
+        .filter_map(|v| v.as_str())
+        .chain(category)
+        .map(str::to_string)
         .collect();
     Some(Cell::Step {
         kind,
         title: title(&names),
         words: format!("{} {} {}", found.label, found.words, names.join(" ")),
+        columns: names,
         spec,
         outcome: found.id.clone(),
         step: Box::new(step.clone()),
@@ -541,6 +551,18 @@ fn every_mark<'a>(
             words: words.to_string(),
             on,
         };
+        // Shapes are drawn from the table's geometry, and an x or y beside it
+        // would stretch the map's own scales.
+        if mark.kind == MarkKind::Geo && mark.available() {
+            let names = columns
+                .iter()
+                .filter(|c| c.name == "geom")
+                .map(|c| c.name.clone())
+                .collect();
+            let spec = plain_plot(mark.kind.wire_name(), table.name, None, None);
+            offered.push(cell(Ok((spec, names))));
+            continue;
+        }
         if let Some((spec, names, _)) = base {
             offered.push(cell(Ok(((*spec).clone(), (*names).clone()))));
             continue;
@@ -562,16 +584,6 @@ fn every_mark<'a>(
                     mark.kind.wire_name()
                 };
                 offered.push(cell(Ok((plain_plot(base, table.name, *x, *y), names))));
-            }
-            // Shapes are drawn from the table's geometry, with no x or y.
-            None if mark.kind == MarkKind::Geo && mark.available() => {
-                let names = columns
-                    .iter()
-                    .filter(|c| c.name == "geom")
-                    .map(|c| c.name.clone())
-                    .collect();
-                let spec = plain_plot(mark.kind.wire_name(), table.name, None, None);
-                offered.push(cell(Ok((spec, names))));
             }
             // An empty chart is one of dots, so it has no reason against them.
             None => greyed.push(cell(Err(mark
@@ -661,15 +673,26 @@ fn split(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+/// Whether `many` is `one` in the plural: maps, boxes, categories.
+fn is_plural_of(many: &str, one: &str) -> bool {
+    many.strip_suffix('s') == Some(one)
+        || many.strip_suffix("es") == Some(one)
+        || many
+            .strip_suffix("ies")
+            .is_some_and(|stem| one.strip_suffix('y') == Some(stem))
+}
+
 /// How many of `wanted` are among `words`. A word is found by its beginning,
-/// and a longer one by a shorter word it begins with, so "regions" finds
-/// `region`.
+/// by its plural, and by a longer word it begins, so "averaged" finds
+/// `average`. A word of three letters begins too many others for the last.
 #[must_use]
 pub fn found(wanted: &[String], words: &str) -> usize {
     let held: Vec<String> = split(words).collect();
     let is = |word: &String| {
         held.iter().any(|h| {
-            h.starts_with(word.as_str()) || (h.chars().count() > 3 && word.starts_with(h.as_str()))
+            h.starts_with(word.as_str())
+                || is_plural_of(word, h)
+                || (h.chars().count() > 3 && word.starts_with(h.as_str()))
         })
     };
     wanted.iter().filter(|word| is(word)).count()
@@ -678,15 +701,7 @@ pub fn found(wanted: &[String], words: &str) -> usize {
 /// The columns `cell` draws, or reads for its step.
 fn columns_of(cell: &Cell) -> Vec<String> {
     match cell {
-        Cell::Chart { columns, .. } => columns.clone(),
-        Cell::Step { step, .. } => step
-            .args
-            .iter()
-            .filter(|(name, _)| name == "columns")
-            .filter_map(|(_, value)| value.as_array())
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
+        Cell::Chart { columns, .. } | Cell::Step { columns, .. } => columns.clone(),
         Cell::Choropleth { offer } => vec![offer.column.clone()],
         _ => Vec::new(),
     }

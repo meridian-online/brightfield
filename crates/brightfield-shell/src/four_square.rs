@@ -57,6 +57,9 @@ pub enum Cell {
         title: String,
         /// Other words it is searched by.
         words: String,
+        /// The columns it is about: those the step gathers, or the category it
+        /// folds.
+        columns: Vec<String>,
         /// The chart the step starts from.
         spec: String,
         /// The outcome of that chart ([`crate::outcomes`]) that adds the step.
@@ -1103,7 +1106,8 @@ impl FourSquare {
             self.keep_cursor_shown();
         } else if enter || escape || down || tab {
             ctx.memory_mut(|m| m.surrender_focus(words_id()));
-            self.bring_cursor = true;
+            // Enter picks what is in view, so it does not say it moved there.
+            self.bring_cursor = !enter;
         }
         if enter || escape || down || tab {
             ctx.request_repaint();

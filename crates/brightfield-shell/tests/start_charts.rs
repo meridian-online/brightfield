@@ -380,15 +380,9 @@ fn more_charts_clears_the_words() {
     assert_eq!(listed(&win).shown().len(), all);
 }
 
-/// Enter over a list the wheel has moved picks nothing nobody can see: it goes
-/// back to the ringed entry, and the next Enter picks it.
-#[test]
-fn enter_goes_back_to_an_entry_scrolled_out_of_view() {
-    let (mut win, _) = new_chart_over("orders", &orders_csv());
-    let more = listed(&win).more_drawn().expect("the button");
-    let at = win.app.four_square_cell_rect(0).expect("a cell").center();
-    win.click(more.center());
-    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
+/// Turn the wheel over the list until its first cells are out of view.
+fn wheel_away(win: &mut Window, over: egui::Pos2) {
+    win.run(vec![vec![egui::Event::PointerMoved(over)]]);
     for _ in 0..8 {
         win.run(vec![vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -401,7 +395,11 @@ fn enter_goes_back_to_an_entry_scrolled_out_of_view() {
     for _ in 0..20 {
         win.settle();
     }
-    let cursor = listed(&win).cursor();
+}
+
+/// Enter over an entry out of view goes back to it, and the next picks it.
+fn enter_goes_back_first(win: &mut Window) {
+    let cursor = listed(win).cursor();
     assert!(
         win.app.four_square_cell_rect(cursor).is_none(),
         "still in view"
@@ -416,6 +414,30 @@ fn enter_goes_back_to_an_entry_scrolled_out_of_view() {
     win.key(egui::Key::Enter);
     win.settle();
     assert!(win.app.start_list().is_none(), "Enter does not pick it");
+}
+
+/// Enter over a list the wheel has moved picks nothing nobody can see.
+#[test]
+fn enter_goes_back_to_an_entry_scrolled_out_of_view() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    let more = listed(&win).more_drawn().expect("the button");
+    let at = win.app.four_square_cell_rect(0).expect("a cell").center();
+    win.click(more.center());
+    wheel_away(&mut win, at);
+    enter_goes_back_first(&mut win);
+}
+
+/// The same from the words box, which keeps the keys while the wheel turns.
+#[test]
+fn enter_in_the_words_box_goes_back_to_the_first_found() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    let at = win.app.four_square_cell_rect(0).expect("a cell").center();
+    win.key(egui::Key::ArrowUp);
+    win.type_text("amount");
+    win.settle();
+    wheel_away(&mut win, at);
+    assert!(win.ctx.memory(|m| m.has_focus(words_id())), "no words box");
+    enter_goes_back_first(&mut win);
 }
 
 /// The list follows the Protocol: a step's picture is greyed while the folder
@@ -464,11 +486,39 @@ fn a_change_made_after_the_first_was_undone_steps_back_alone() {
     win.key(egui::Key::Enter);
     win.settle();
     assert!(win.app.draft().is_some_and(|d| d.started_changed));
+    let moves = win.app.chart_doc().exploratory_moves().len();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            order: Some("amount desc".to_string()),
+            ..Default::default()
+        });
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().exploratory_moves().len(),
+        moves + 1,
+        "the sort is no move"
+    );
     win.key(egui::Key::E);
     win.key(egui::Key::U);
     win.settle();
-    assert_ne!(marks(&win)[0].kind.wire_name(), "areaY", "not undone");
-    assert!(!win.app.draft().expect("the draft").started_changed);
+    let started_from = marks(&win)[0].kind;
+    assert_ne!(started_from.wire_name(), "areaY", "not undone");
+    // The sort goes, and the draft's pick is the last move again.
+    win.press("cmd-alt-z");
+    win.settle();
+    win.key(egui::Key::Escape);
+    win.app.open_queue().ask_verb("change-chart");
+    win.settle();
+    win.type_text("areaY");
+    win.key(egui::Key::Enter);
+    win.settle();
+    win.key(egui::Key::Escape);
+    assert_eq!(marks(&win)[0].kind.wire_name(), "areaY", "{}", win.said());
+    win.press("cmd-alt-z");
+    win.settle();
+    assert!(win.app.draft().is_some(), "the draft went too");
+    assert_eq!(marks(&win)[0].kind, started_from);
 }
 
 /// The words box gives up the keys when the list leaves the canvas.

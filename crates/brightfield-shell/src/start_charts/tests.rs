@@ -103,6 +103,18 @@ fn a_columns_name_counts_for_more_than_a_word_for_the_kind() {
     };
     assert_eq!(*kind, crate::ranked_bars::KIND_ID);
     assert_eq!(*columns, ["region"]);
+
+    // A step nobody asked for does not lead a plain count.
+    let cells = list(&orders(), None);
+    assert!(
+        !matches!(first_for(&cells, "how many rows"), Cell::Step { .. }),
+        "{:?}",
+        first_for(&cells, "how many rows")
+    );
+    assert!(matches!(
+        first_for(&cells, "top five product"),
+        Cell::Step { columns, .. } if *columns == ["product"]
+    ));
 }
 
 /// Each mark listed as one that can be drawn loads and draws over real rows,
@@ -220,6 +232,11 @@ fn a_word_is_found_by_its_beginning_and_by_the_shorter_word_it_begins_with() {
     let words = |query: &str| wanted(query);
     assert_eq!(found(&words("regions"), "region"), 1);
     assert_eq!(found(&words("scatter"), "scatterplot"), 1);
+    assert_eq!(found(&words("maps"), "map"), 1);
+    assert_eq!(found(&words("days"), "day"), 1);
+    assert_eq!(found(&words("boxes"), "box"), 1);
+    assert_eq!(found(&words("categories"), "category"), 1);
+    assert_eq!(found(&words("ideas"), "id"), 0, "id begins too much");
     assert_eq!(found(&words("on"), "region"), 0, "on says nothing");
     assert_eq!(found(&words("ion"), "region"), 0, "not a word's middle");
     assert!(wanted("show me the chart").is_empty());
@@ -336,30 +353,35 @@ fn the_list_ends_with_every_mark_and_its_reason() {
     }
 }
 
-/// Shapes need no column on x or y.
+/// Shapes need no column on x or y, and take none where the table has some.
 #[test]
 fn a_table_of_shapes_offers_the_map_of_them() {
-    let cells = list(
-        &[
-            column("id", "VARCHAR", 100),
-            column("geom", "GEOMETRY", 100),
-        ],
-        None,
-    );
-    let geo = cells
-        .iter()
-        .find_map(|c| match c {
-            Cell::Mark {
-                mark: MarkKind::Geo,
-                on,
-                ..
-            } => Some(on),
-            _ => None,
-        })
-        .expect("geo is listed");
-    let (spec, columns) = geo.as_ref().expect("geo is offered");
-    assert!(spec.contains("mark: geo"), "{spec}");
-    assert_eq!(*columns, ["geom"]);
+    let shapes = vec![
+        column("id", "VARCHAR", 100),
+        column("geom", "GEOMETRY", 100),
+    ];
+    let mut measured = shapes.clone();
+    measured.push(column("region", "VARCHAR", 4));
+    measured.push(column("population", "BIGINT", 90));
+    measured.push(column("area", "DOUBLE", 90));
+    for columns in [shapes, measured] {
+        let cells = list(&columns, None);
+        let geo = cells
+            .iter()
+            .find_map(|c| match c {
+                Cell::Mark {
+                    mark: MarkKind::Geo,
+                    on,
+                    ..
+                } => Some(on),
+                _ => None,
+            })
+            .expect("geo is listed");
+        let (spec, names) = geo.as_ref().expect("geo is offered");
+        assert!(spec.contains("mark: geo"), "{spec}");
+        assert!(!spec.contains("x:") && !spec.contains("y:"), "{spec}");
+        assert_eq!(*names, ["geom"]);
+    }
 }
 
 /// A table of many columns lists a bounded number of charts of its pairs.
