@@ -305,8 +305,6 @@ fn consume_vertical_arrows(ctx: &egui::Context) -> (bool, isize) {
     (pressed, delta)
 }
 
-/// Draw the rows the filter keeps, in the sort's order, inside a scroll area
-/// over `list`, and the open cards beneath their rows.
 /// The most a leading card's histogram grows over its resting height, so one
 /// card alone on a tall rail stays a chart and not a wall of bars.
 const MOST_TALLER: f32 = 160.0;
@@ -315,6 +313,8 @@ const MOST_TALLER: f32 = 160.0;
 /// shows whole.
 const MOST_SHORTER: f32 = 16.0;
 
+/// Draw the rows the filter keeps, in the sort's order, inside a scroll area
+/// over `list`, and the open cards beneath their rows.
 pub(super) fn draw_list(
     ui: &mut egui::Ui,
     list: egui::Rect,
