@@ -448,7 +448,7 @@ pub fn draw_view(
         ui.label(egui::RichText::new(text).font(ui_font()).color(ink));
     };
     ui.add_space(spacing::SPACE_4);
-    line(ui, &SETTINGS_LABEL.to_uppercase(), muted);
+    line(ui, SETTINGS_LABEL, muted);
     if view.lines.is_empty() {
         line(ui, "Tried once, with no time limit.", muted);
     }

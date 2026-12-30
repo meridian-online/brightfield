@@ -70,7 +70,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
 | `filled.rs` | Which button the window fills: the rule's four lines as a pure function (`filled` over `Screen`), and the window's reading of itself for it. |
-| `filter_condition.rs` | A saved filter's condition as the Step section's field edits it: read out of the step's SQL buffer, put back into it, and handed to the grid's preview. |
+| `filter_condition.rs` | A saved filter's condition or sort's order as the Step section's words and field edit it, and the few words the pane's header says a step does: read out of the step's SQL buffer, put back into it, and handed to the grid's preview. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
 | `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
 | `grants.rs` | The folders the window asks for: the Protocols-folder question and the folder grants an open, a move or the sources browser needs. |
@@ -204,11 +204,11 @@ In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level
 
 In `crates/brightfield-engine/src/preview.rs`, `PreviewBounds` groups the resource and cancellation bounds (`file_limit_bytes`, `deadline`, `stop`) shared by `preview_first_page_stoppable`, `preview_row_count_stoppable`, `preview_profile_stoppable`, and private `with_chain`.
 
-Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor` (which previews the next statement when the cursor's own only prepares the session, as a load step's first does), and scoped completion context for live step preview.
+`crates/brightfield-engine/src/plain_step.rs` reads a filter's condition or a sort's order, by DuckDB's own parse, into the column, comparison and value plain words can say, and writes them back as SQL. Among `brightfield-engine`'s public modules, `crates/brightfield-engine/src/sql_ast.rs` holds the SQL lexer, statement splitter, CTE discovery, cursor-aware active `SELECT` clause and expression spans, `analyse_cursor` (which previews the next statement when the cursor's own only prepares the session, as a load step's first does), and scoped completion context for live step preview.
 
 `crates/brightfield-engine/src/file_pattern.rs` writes a file's path so that DuckDB's file readers read that file alone, and reads such a path back. `sources.rs` (load steps), `step_preview.rs`, and the shell's `share_protocol.rs` and `rename.rs`, use it.
 
-Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups. `crates/brightfield-shell/src/typed_sql/names.rs`, a child of `typed_sql.rs`, works out the names offered on the palette's statement form from the same `analyse_cursor` reading: tables and columns only, scoped to the tables the statement reads, with a step's columns read on the form's shared preview connection. `typed_card.rs` lists them at the caret.
+Outside the `window/` family, `crates/brightfield-shell/src/rail_section.rs` draws the header and the folding body of each section on the Details tab; `crates/brightfield-shell/src/step_editor.rs` holds the highlighted SQL code editor widget used by `window/step_pane.rs`: syntax token inks, active-clause wash and expression highlight, line-number gutter, read-only rendering, and scoped SQL completion popups. `crates/brightfield-shell/src/typed_sql/names.rs`, a child of `typed_sql.rs`, works out the names offered on the palette's statement form from the same `analyse_cursor` reading: tables and columns only, scoped to the tables the statement reads, with a step's columns read on the form's shared preview connection. `typed_card.rs` lists them at the caret.
 
 ## The spec crate's layout and parse modules
 

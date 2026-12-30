@@ -1,6 +1,6 @@
 //! Committed light and dark GPU baselines for `StepPane` (SQL split editor,
 //! CTE chips, active clause wash, and live output grid with
-//! `PREVIEW_STATISTICS`) and the Protocol graph with a step picked via `s`
+//! the sheet headed by what it makes) and the Protocol graph with a step picked via `s`
 //! (`AssetInk` part-node and edge highlights).
 //!
 //! Each test asserts structural and state facts before taking its snapshot so
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::asset_scene::{render_asset_graph_with_marks, AssetInk, GraphMarks};
 use brightfield_shell::capture::{capture_png_awaiting, WindowCapture};
-use brightfield_shell::data_grid::PREVIEW_STATISTICS;
 use brightfield_shell::design::Mode;
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::load_protocol_through_arc;
@@ -329,8 +328,8 @@ fn capture_step_pane_split(mode: Mode, name: &str) -> image::RgbaImage {
         probe
             .drawn
             .iter()
-            .any(|(_, t)| t.contains(PREVIEW_STATISTICS)),
-        "{name}: expected {PREVIEW_STATISTICS:?} drawn in StepPane"
+            .any(|(_, t)| t.as_str() == "What regional makes"),
+        "{name}: expected the picked CTE to head its rows in StepPane"
     );
     drop(probe);
 
@@ -489,7 +488,7 @@ fn capture_graph_picked_step(mode: Mode, name: &str) -> image::RgbaImage {
         .filter(|(rect, _)| inspector_rect.contains(rect.center()))
         .map(|(_, t)| t.clone())
         .collect();
-    for want in ["rollup", "READS", "raw_items", "WRITES", "summary"] {
+    for want in ["rollup", "Reads", "raw_items", "Writes", "summary"] {
         assert!(
             inspector_texts.iter().any(|t| t == want),
             "{name}: missing {want:?} in Inspector Step facts: {inspector_texts:?}"

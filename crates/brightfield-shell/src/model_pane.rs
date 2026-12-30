@@ -2063,6 +2063,7 @@ impl ModelPane {
             &mut self.file_draft,
             Access::Editable,
             mode,
+            crate::editor::Language::Yaml,
             scroll_to,
         );
         self.file_focused = surface.focused;

@@ -1954,6 +1954,20 @@ impl ProtocolModel {
         })
     }
 
+    /// How many rows `node` holds: what the run measured, or `held_rows`, the
+    /// rows of the open data file, where `node` is its table.
+    #[must_use]
+    pub fn row_count_of(&self, node: &AssetId, held_rows: Option<u64>) -> Option<u64> {
+        self.assets
+            .get(node)
+            .and_then(|meta| meta.row_count)
+            .or_else(|| {
+                (self.table.as_ref() == Some(node))
+                    .then_some(held_rows)
+                    .flatten()
+            })
+    }
+
     /// The pane header's size note beside the title for `node`: its measured or
     /// held row count (`"19,028 rows"`), falling back to its kind label when no
     /// row count is known.
@@ -1966,16 +1980,7 @@ impl ProtocolModel {
             .get(node)
             .or_else(|| self.graph_full.nodes.get(node))?;
         let kind = brightfield_protocol::panel::kind_label(asset.kind);
-        let rows = self
-            .assets
-            .get(node)
-            .and_then(|meta| meta.row_count)
-            .or_else(|| {
-                (self.table.as_ref() == Some(node))
-                    .then_some(held_rows)
-                    .flatten()
-            });
-        Some(match rows {
+        Some(match self.row_count_of(node, held_rows) {
             Some(rows) => rows_output(rows),
             None => kind.to_string(),
         })

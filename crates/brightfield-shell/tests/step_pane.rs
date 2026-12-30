@@ -13,7 +13,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{Pick, SpineRole};
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp, StepPreviewStatus, TrustScope};
-use brightfield_shell::{data_grid, own_files, protocols_dir, run_params, startup, trust};
+use brightfield_shell::{own_files, protocols_dir, run_params, startup, trust};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -331,10 +331,7 @@ fn clicking_sql_step_opens_live_split_and_edits_preview_without_flashing_on_synt
     let snap = win.app.step_pane_snapshot();
     assert_eq!(snap.preview_rows, 4);
     assert!(snap.has_statistics_band);
-    assert!(
-        win.has_drawn_containing(data_grid::PREVIEW_STATISTICS)
-            || snap.status_lead.contains("4 rows")
-    );
+    assert!(win.has_drawn_containing("What it makes") && snap.status_lead.contains("4 rows"));
 
     // Valid edit updates row count live.
     let filtered = "CREATE OR REPLACE TABLE high_prices AS\nSELECT price, beds FROM prices WHERE price >= 30;\n";
@@ -858,7 +855,8 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
     });
     assert!(
         re_ready,
-        "StepPane preview did not reopen after manifest update"
+        "StepPane preview did not reopen after manifest update: {:?}",
+        win.app.step_pane_snapshot()
     );
     let extra_asset = win
         .app
@@ -1426,8 +1424,8 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
         win.app.step_pane_snapshot()
     );
     assert!(
-        win.has_drawn_containing("Run enrich first"),
-        "expected calm 'Run enrich first' notice"
+        win.has_drawn_containing("enrich must run before this step can be previewed. Choose Run."),
+        "expected calm notice naming enrich"
     );
 
     // Deleting `local.duckdb` externally after an earlier ready preview still reports MissingUpstream.

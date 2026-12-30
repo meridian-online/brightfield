@@ -337,9 +337,8 @@ pub(super) fn draw_inspector_sections(
             .iter()
             .map(|(_, open)| header_step + if *open { body_inset } else { 0.0 })
             .sum();
-        let header = meridian_egui::Section::new(section.title(), *open);
         charts.inspector_sections.drawing(Some(*section));
-        let drawn = meridian_egui::section(&mut column, header, |ui| {
+        let drawn = crate::rail_section::rail_section(&mut column, section.title(), *open, |ui| {
             // The body scrolls within the room the headers below leave
             // it, so a tall body cannot push them out of the rail.
             let mut room =

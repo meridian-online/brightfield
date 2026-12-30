@@ -109,12 +109,12 @@ fn show_step_section(win: &mut OpWindow) {
     win.app
         .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
     win.settle();
-    if !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
-    if !win.texts.iter().any(|t| t == "ADDRESS") && win.texts.iter().any(|t| t == "STEP") {
-        win.click_text("STEP");
+    if !win.texts.iter().any(|t| t == "Address") && win.texts.iter().any(|t| t == "Step") {
+        win.click_text("Step");
         win.settle();
     }
 }

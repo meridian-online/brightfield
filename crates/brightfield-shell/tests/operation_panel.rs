@@ -222,7 +222,7 @@ fn a_short_window_keeps_the_step_header_in_the_rail() {
         win.app.inspector_sections()
     );
     assert!(
-        has(&drawn, "STEP"),
+        has(&drawn, "Step"),
         "the Step header left the rail: {drawn:?}"
     );
 }

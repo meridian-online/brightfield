@@ -11,7 +11,8 @@ use brightfield_engine::RowsView;
 use brightfield_shell::design::Mode;
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::{
-    condition_field_id, FilterCondition, SpineRole, CONDITION_LABEL, REVERT_CONDITION,
+    condition_field_id, condition_value_id, FilterCondition, SpineRole, CONDITION_LABEL,
+    KEEPS_LABEL, ORDER_LABEL, REVERT_CONDITION, SORTS_LABEL,
 };
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{
@@ -46,6 +47,28 @@ SELECT *
 FROM orders
 WHERE amount > 15;
 ";
+
+/// The fixture's sort, as arc writes one.
+const SORTED: &str = "-- generated: sort-rows on orders
+-- operation: {\"arguments\":{\"order_by\":\"amount DESC\"},\"on\":\"orders\",\"operation\":\"sort-rows\"}
+CREATE OR REPLACE TABLE \"big\" AS
+SELECT *
+FROM orders
+ORDER BY amount DESC;
+";
+
+/// The parts of a condition a test names, without what the words say of it.
+fn facts_of(c: &FilterCondition) -> (String, String, bool, bool, Option<String>) {
+    let FilterCondition {
+        step,
+        text,
+        edited,
+        reads,
+        refusal,
+        ..
+    } = c.clone();
+    (step, text, edited, reads, refusal)
+}
 
 /// This process's folders, apart from the machine's own.
 fn scratch(test: &str) -> PathBuf {
@@ -164,14 +187,16 @@ impl Window {
         self.app.set_right_rail_tab(RightRailTab::Inspector);
         self.settle();
         assert_eq!(self.condition().map(|c| c.step.as_str()), Some(step));
-        // Drawn in capitals over the field and over the text that stands in
-        // for it.
+        // Beside the field and beside the text that stands in for it.
         let drawn = |w: &Self| {
             let mut texts = w.texts.iter();
-            texts.any(|(_, t)| t.eq_ignore_ascii_case(CONDITION_LABEL))
+            texts.any(|(_, t)| t == CONDITION_LABEL || t == ORDER_LABEL)
         };
         if !drawn(self) {
             self.app.toggle_inspector_section(Section::Step);
+        }
+        // An opened section unfolds over `DURATION_MORPH_S`.
+        for _ in 0..4 {
             self.settle();
         }
         assert!(drawn(self), "no condition is drawn: {:?}", self.texts);
@@ -211,6 +236,10 @@ impl Window {
             .0;
         self.run(click_at(at + egui::vec2(3.0, 3.0)));
         self.settle();
+    }
+
+    fn drew(&self, text: &str) -> bool {
+        self.texts.iter().any(|(_, t)| t == text)
     }
 
     /// Put the graph on the canvas from its chip on the spine.
@@ -389,14 +418,14 @@ fn an_unrun_filters_condition_previews_in_the_grid_and_saves_in_place() {
     assert_eq!(saves(&dir), before + 1, "one save is recorded");
     assert!(!win.app.carries_unsaved_mark());
     assert_eq!(
-        win.condition(),
-        Some(&FilterCondition {
-            step: HOUSING_FILTER.to_owned(),
-            text: "house_age > 51".to_owned(),
-            edited: false,
-            reads: true,
-            refusal: None,
-        }),
+        win.condition().map(facts_of),
+        Some((
+            HOUSING_FILTER.to_owned(),
+            "house_age > 51".to_owned(),
+            false,
+            true,
+            None
+        )),
         "the Step section left the step it saved"
     );
     win.until("the saved rows", |w| {
@@ -424,10 +453,7 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     win.click_row("big", |role| role != SpineRole::Step);
     win.show_condition("big");
     assert!(matches!(win.app.canvas_holds(), CanvasHolds::View { .. }));
-    assert!(win
-        .texts
-        .iter()
-        .any(|(_, t)| *t == CONDITION_LABEL.to_uppercase()));
+    assert!(win.texts.iter().any(|(_, t)| *t == CONDITION_LABEL));
 
     win.type_condition("big", "amount > 3");
     assert_eq!(win.app.canvas_holds(), &in_step_pane);
@@ -593,14 +619,14 @@ fn a_model_named_filter_in_a_multi_file_protocol_is_text_while_an_ordinary_filte
         let canvas_before = win.app.canvas_holds().clone();
         win.show_condition(step);
         assert_eq!(
-            win.condition(),
-            Some(&FilterCondition {
-                step: step.to_owned(),
-                text: "amount > 15".to_owned(),
-                edited: false,
-                reads: true,
-                refusal: Some(MODEL_WRITES_THIS_STEP.to_owned()),
-            }),
+            win.condition().map(facts_of),
+            Some((
+                step.to_owned(),
+                "amount > 15".to_owned(),
+                false,
+                true,
+                Some(MODEL_WRITES_THIS_STEP.to_owned())
+            )),
             "{step} must carry the buffer's read-only refusal"
         );
         assert!(
@@ -721,4 +747,127 @@ fn a_closed_protocols_condition_is_not_kept() {
     win.settle();
     assert!(win.app.front_door_is_live());
     assert_eq!(win.condition(), None, "the closed Protocol's is kept");
+}
+
+/// Open the hand-written fixture with `sql` as its `big` step, on that step.
+fn on_big(test: &str, sql: &str) -> (PathBuf, Window) {
+    let dir = scratch(test);
+    orders_protocol(&dir);
+    std::fs::write(dir.join("models/big.sql"), sql).expect("the step writes");
+    let ran = brightfield_shell::run::Run::begin(&runner(), &dir, || {}).wait();
+    assert!(ran.succeeded, "{}", ran.log);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = Window::over(Boot::empty());
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
+    win.settle();
+    win.click_row("big", |role| role != SpineRole::Step);
+    win.show_condition("big");
+    let mark = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.matches_step("big"))
+        .and_then(|r| r.step_rect)
+        .expect("the step's mark");
+    win.run(click_at(mark.center()));
+    win.until("the step's rows", |w| {
+        w.app.step_pane_snapshot().status == StepPreviewStatus::Ready
+    });
+    win.settle();
+    (dir, win)
+}
+
+/// The step's SQL as it stands in its pane.
+fn sql_of(win: &Window) -> String {
+    let buffer = win.app.step_sql_buffer("big");
+    buffer.map(|b| b.current.clone()).unwrap_or_default()
+}
+
+/// **A filter's words and its SQL are one condition**: a comparison or value
+/// changed in words is written into the SQL, and SQL typed over the condition
+/// comes back as words, or as the field alone where the words cannot say it.
+#[test]
+fn changing_a_filters_words_or_its_sql_changes_the_other() {
+    let (dir, mut win) = on_big("words", BIG);
+    assert!(win.drew(KEEPS_LABEL), "{:?}", win.texts);
+
+    win.click_text("more than");
+    win.click_text("at least");
+    assert!(
+        sql_of(&win).contains("WHERE amount >= 15;"),
+        "{}",
+        sql_of(&win)
+    );
+
+    let value = win
+        .ctx
+        .read_response(condition_value_id("big"))
+        .expect("the value's field is drawn")
+        .rect;
+    win.run(click_at(value.center()));
+    win.chord(egui::Key::A);
+    // Half a number changes nothing and stays in the field.
+    win.run(vec![egui::Event::Text("-".to_string())]);
+    win.settle();
+    assert!(
+        sql_of(&win).contains("WHERE amount >= 15;"),
+        "{}",
+        sql_of(&win)
+    );
+    win.run(vec![egui::Event::Text("5".to_string())]);
+    win.settle();
+    assert!(
+        sql_of(&win).contains("WHERE amount >= -5;"),
+        "{}",
+        sql_of(&win)
+    );
+
+    let typed = BIG.replace("WHERE amount > 15", "WHERE amount < 25");
+    win.app.set_step_sql_text(&win.ctx, "big", &typed);
+    win.settle();
+    assert!(win.drew("less than"), "{:?}", win.texts);
+    win.until("the rows of the typed SQL", |w| {
+        w.app.step_pane_snapshot().preview_rows == 2
+    });
+
+    let two = BIG.replace("WHERE amount > 15", "WHERE amount > 5 AND amount < 25");
+    win.app.set_step_sql_text(&win.ctx, "big", &two);
+    win.settle();
+    assert!(!win.drew(KEEPS_LABEL), "two conditions drew as one");
+    assert_eq!(
+        win.condition().map(|c| c.text.as_str()),
+        Some("amount > 5 AND amount < 25")
+    );
+    assert_eq!(read(&dir.join("models/big.sql")), BIG, "nothing is written");
+}
+
+/// **A sort's words and its SQL are one order**, saved in place as a sort, and
+/// SQL that is no longer the sort arc wrote is SQL alone.
+#[test]
+fn changing_a_sorts_words_or_its_sql_changes_the_other() {
+    let (dir, mut win) = on_big("order-words", SORTED);
+    assert!(win.drew(SORTS_LABEL), "{:?}", win.texts);
+
+    win.click_text("high to low");
+    win.click_text("low to high");
+    assert!(
+        sql_of(&win).contains("ORDER BY amount ASC;"),
+        "{}",
+        sql_of(&win)
+    );
+    win.chord(egui::Key::S);
+    let saved = read(&dir.join("models/big.sql"));
+    assert!(saved.contains("\"order_by\":\"amount ASC\""), "{saved}");
+    assert!(saved.contains("ORDER BY amount ASC;"), "{saved}");
+
+    win.app
+        .set_step_sql_text(&win.ctx, "big", &saved.replace("ASC;", "DESC;"));
+    win.settle();
+    assert!(win.drew("high to low"), "{:?}", win.texts);
+
+    let other = "CREATE OR REPLACE TABLE big AS SELECT amount FROM orders LIMIT 2;\n";
+    win.app.set_step_sql_text(&win.ctx, "big", other);
+    win.settle();
+    assert_eq!(win.condition(), None, "other SQL still reads as the sort");
+    assert!(!win.drew(SORTS_LABEL));
 }

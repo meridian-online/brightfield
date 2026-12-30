@@ -33,6 +33,7 @@ mod execute;
 mod load;
 mod materialise;
 mod navigation;
+mod plain_step;
 mod profiler;
 mod reactive;
 mod rows;
@@ -74,6 +75,7 @@ pub use join_profile::{
 pub use load::{Engine, LoadOptions, LoadResult, NetworkPolicy};
 pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
+pub use plain_step::{plain_condition, plain_order, Comparison, PlainCondition, PlainOrder};
 pub use preview::{
     model_needs_geometry_always_xy, op_needs_geometry_always_xy, preview_chart_step_to_parquet,
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,

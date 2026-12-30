@@ -349,6 +349,7 @@ fn same_column_draws_same_kind_colour_and_glyph_in_all_five_places() {
                         id_salt: "five-place-sql",
                         text: &mut sql_text,
                         access: Access::ReadOnly,
+                        foot_trailing: 0.0,
                         mode,
                         tokens: &sql_tokens,
                         active_select_span: None,

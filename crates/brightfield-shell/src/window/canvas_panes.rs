@@ -2134,13 +2134,14 @@ impl MeridianApp {
         self.crumb_link_rect
     }
 
-    /// Build the pane header for `StepPane`: `<step>` or `<step> › <active_output>`,
-    /// segmented switcher (`Step`, plus `Grid ⌥⌘G` / `Chart ⌥⌘C` when
-    /// `step_active_output` is `Some`), and right-aligned `<model path or op@version> · <state/duration>`.
+    /// Build the pane header for `StepPane`: `<step>`, or `<step> › <active_output>` where the
+    /// table it makes has another name, what the step does in a few words
+    /// ([`Self::step_phrase`]), and the segmented switcher (`Step`, plus `Grid ⌥⌘G` /
+    /// `Chart ⌥⌘C` when `step_active_output` is `Some`). The step's file and state are the
+    /// Details tab's.
     /// Over a waiting model pane the crumbs lead with `Model`, the link back to it.
     pub(super) fn step_pane_header(&self, step: &str) -> NodeHeader {
         use brightfield_keys::activity::{SHOW_CHART, SHOW_GRID};
-        use brightfield_protocol::graph::SeamKind;
         let model = &self.protocol.doc.model;
         let active_out = self.step_active_output(step);
         let mut breadcrumb = Vec::new();
@@ -2150,7 +2151,9 @@ impl MeridianApp {
         breadcrumb.push(Crumb::new(step.to_owned()));
         if let Some(out_id) = &active_out {
             let label = model.label_of(out_id).unwrap_or(out_id.as_str());
-            breadcrumb.push(Crumb::new(label.to_owned()));
+            if label != step {
+                breadcrumb.push(Crumb::new(label.to_owned()));
+            }
         }
         let activities = active_out.as_ref().map(|_| {
             let avail_reason = |verb: &str| match self.availability_of(verb) {
@@ -2181,42 +2184,11 @@ impl MeridianApp {
                 0usize,
             )
         });
-        let detail = match model.step_seam_kind(step) {
-            Some(SeamKind::Sql { model: path })
-            | Some(SeamKind::Check { model: path })
-            | Some(SeamKind::Measure { model: path }) => Some(path),
-            Some(SeamKind::Op { name, version }) => Some(format!("{name}@{version}")),
-            Some(SeamKind::Command) => Some("command".to_owned()),
-            Some(SeamKind::Opaque) => Some("opaque".to_owned()),
-            None => None,
-        };
-        let state_word = if model.step_stale_state(step).is_some() {
-            "stale"
-        } else if model.step_ran(step) {
-            "ok"
-        } else {
-            match model.statuses().get(step).copied() {
-                Some(brightfield_protocol::contract_graph::SeamStatus::Failed) => "failed",
-                Some(brightfield_protocol::contract_graph::SeamStatus::Skipped) => "skipped",
-                Some(brightfield_protocol::contract_graph::SeamStatus::Running) => "running",
-                _ => "not run",
-            }
-        };
-        let duration = model
-            .step_duration_ms(step)
-            .map(crate::spine::duration_text);
-        let state_note = detail.map(|head| {
-            let text = match duration {
-                Some(d) => format!("{head} \u{b7} {state_word} \u{b7} {d}"),
-                None => format!("{head} \u{b7} {state_word}"),
-            };
-            (text, Tone::Neutral)
-        });
         NodeHeader {
             breadcrumb,
             activities,
-            size_note: None,
-            state_note,
+            size_note: self.step_phrase(step),
+            state_note: None,
             titled: false,
         }
     }

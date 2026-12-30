@@ -15,10 +15,6 @@ use crate::column_mark::{ColumnMark, ColumnMarkDrawn, ColumnMarkIndex, MarkPaint
 use crate::design::{to_color32, Mode};
 use crate::editor::{treatment, Access};
 
-/// Height of the referenced-columns chip strip rendered above the status bar
-/// when known columns are referenced in the SQL text.
-const REFERENCED_STRIP_HEIGHT: f32 = 22.0;
-
 /// Maximum number of completion rows shown in the floating popup at once.
 pub(crate) const MAX_VISIBLE_COMPLETIONS: usize = 12;
 
@@ -78,6 +74,9 @@ pub struct StepEditorInput<'a> {
     pub text: &'a mut String,
     /// Editable vs full-contrast selectable read-only treatment.
     pub access: Access,
+    /// The width kept clear at the trailing end of the foot, for a control the
+    /// caller draws there.
+    pub foot_trailing: f32,
     /// Light or dark theme mode.
     pub mode: Mode,
     /// Lexed SQL tokens from the latest script snapshot.
@@ -498,7 +497,7 @@ pub fn draw_step_sql_editor(
 ) -> StepEditorOutcome {
     let dark = input.mode.is_dark();
     let treat = treatment(input.access, dark);
-    let status_h = control::binding(spacing::ROW_DENSE).row;
+    let foot_h = control::binding(spacing::ROW_DENSE).row;
     let avail = ui.available_rect_before_wrap();
     let referenced_marks: Vec<ColumnMark> = input
         .column_marks
@@ -509,31 +508,17 @@ pub fn draw_step_sql_editor(
                 .collect()
         })
         .unwrap_or_default();
-    let show_chip_strip =
-        !referenced_marks.is_empty() && avail.height() >= status_h + REFERENCED_STRIP_HEIGHT + 24.0;
-    let chip_h = if show_chip_strip {
-        REFERENCED_STRIP_HEIGHT
-    } else {
-        0.0
-    };
     let editor_rect = egui::Rect::from_min_max(
         avail.min,
-        egui::pos2(
-            avail.max.x,
-            (avail.max.y - status_h - chip_h).max(avail.min.y),
-        ),
+        egui::pos2(avail.max.x, (avail.max.y - foot_h).max(avail.min.y)),
     );
-    let chip_rect = egui::Rect::from_min_max(
-        egui::pos2(avail.min.x, editor_rect.max.y),
-        egui::pos2(avail.max.x, (editor_rect.max.y + chip_h).min(avail.max.y)),
-    );
-    let status_rect = egui::Rect::from_min_max(egui::pos2(avail.min.x, chip_rect.max.y), avail.max);
+    let foot_rect = egui::Rect::from_min_max(egui::pos2(avail.min.x, editor_rect.max.y), avail.max);
 
     let mut outcome = StepEditorOutcome::default();
     let manual_open = intercept_editor_keys(ui, state, &mut input, &mut outcome);
 
     ui.painter()
-        .rect_filled(editor_rect, radius::NONE, to_color32(treat.background));
+        .rect_filled(avail, radius::PANEL, to_color32(treat.background));
 
     let inner_rect = editor_rect.shrink(spacing::SPACE_3);
     let mut inner = ui.new_child(
@@ -799,33 +784,39 @@ pub fn draw_step_sql_editor(
         }
     }
 
-    if show_chip_strip {
-        outcome.column_marks =
-            draw_referenced_column_strip(ui, chip_rect, &referenced_marks, &treat, input.mode);
-    }
-
-    draw_status_line(ui, status_rect, input.text, &treat, state, input.mode);
+    let mut chips = foot_rect;
+    chips.max.x = (chips.max.x - input.foot_trailing).max(chips.min.x);
+    chips.max.x = draw_foot_note(
+        ui,
+        chips,
+        input.text,
+        &treat,
+        state,
+        outcome.focused,
+        input.mode,
+    );
+    outcome.column_marks = draw_referenced_columns(ui, chips, &referenced_marks, input.mode);
     ui.advance_cursor_after_rect(avail);
     outcome
 }
 
-/// Paint referenced columns as a compact horizontal row of shared column mark
-/// chips above the SQL editor status bar.
-fn draw_referenced_column_strip(
+/// The height the editor needs to show the whole of `sql` with its foot.
+#[must_use]
+pub fn step_sql_height(ui: &egui::Ui, sql: &str) -> f32 {
+    let rows = sql.trim_end().split('\n').count().max(1) as f32;
+    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+    2.0f32.mul_add(spacing::SPACE_3, rows * row) + control::binding(spacing::ROW_DENSE).row
+}
+
+/// Paint the columns the SQL names as column mark chips, along the foot of the
+/// editor.
+fn draw_referenced_columns(
     ui: &egui::Ui,
     rect: egui::Rect,
     marks: &[ColumnMark],
-    treat: &crate::editor::SurfaceTreatment,
     mode: Mode,
 ) -> Vec<ColumnMarkDrawn> {
-    let sem = semantic(mode.is_dark());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.rect_filled(rect, radius::NONE, to_color32(treat.background));
-    painter.hline(
-        rect.x_range(),
-        rect.top(),
-        egui::Stroke::new(1.0, to_color32(sem.borders.subtle)),
-    );
     let b = control::binding(spacing::ROW_DENSE);
     let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
     let paint_params = MarkPaint::new(font.clone(), control::ICON_XS, MarkShape::Chip, mode);
@@ -1035,49 +1026,36 @@ fn draw_completions_popup(
     None
 }
 
-fn draw_status_line(
+/// The quiet words at the trailing end of the editor's foot: that the SQL is
+/// read-only, or where the cursor is while the editor has the keys. Answers
+/// where they begin.
+fn draw_foot_note(
     ui: &egui::Ui,
     rect: egui::Rect,
     text: &str,
     treat: &crate::editor::SurfaceTreatment,
     state: &StepEditorState,
+    focused: bool,
     mode: Mode,
-) {
+) -> f32 {
     let sem = semantic(mode.is_dark());
-    let b = control::binding(spacing::ROW_DENSE);
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        radius::NONE,
-        to_color32(sem.containers.status_bar_background),
-    );
-    let font = egui::FontId::proportional(typography::UI_SIZE);
-    let (line, col) = line_col_from_byte(text, state.cursor_byte);
-    painter.text(
-        egui::pos2(rect.left() + b.pad_x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        format!("Ln {line}, Col {col}"),
-        font.clone(),
-        to_color32(sem.text.muted),
-    );
-    let mut x = rect.right() - b.pad_x;
-    if let Some(badge) = treat.badge {
-        let drawn = painter.text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            badge,
-            font.clone(),
-            to_color32(sem.text.secondary),
-        );
-        x = drawn.left() - spacing::CONTROL_GAP;
-    }
-    painter.text(
-        egui::pos2(x, rect.center().y),
+    let right = rect.right() - control::binding(spacing::ROW_DENSE).pad_x;
+    let note = match treat.badge {
+        Some(badge) => badge.to_owned(),
+        None if focused => {
+            let (line, col) = line_col_from_byte(text, state.cursor_byte);
+            format!("Ln {line}, Col {col}")
+        }
+        None => return rect.right(),
+    };
+    let drawn = ui.painter().text(
+        egui::pos2(right, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        "DuckDB SQL",
-        font,
+        note,
+        egui::FontId::proportional(typography::UI_SIZE),
         to_color32(sem.text.muted),
     );
+    drawn.left() - spacing::CONTROL_GAP
 }
 
 #[cfg(test)]
@@ -1197,6 +1175,7 @@ mod tests {
                     id_salt: "ro-test",
                     text: &mut sql,
                     access: Access::ReadOnly,
+                    foot_trailing: 0.0,
                     mode: Mode::Light,
                     tokens: &tokens,
                     active_select_span: None,
@@ -1222,6 +1201,7 @@ mod tests {
                     id_salt: "ro-test",
                     text: &mut sql,
                     access: Access::ReadOnly,
+                    foot_trailing: 0.0,
                     mode: Mode::Light,
                     tokens: &tokens,
                     active_select_span: None,
@@ -1273,6 +1253,7 @@ mod tests {
                         id_salt: "cmp-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1306,6 +1287,7 @@ mod tests {
                     id_salt: "cmp-test",
                     text: &mut sql,
                     access: Access::Editable,
+                    foot_trailing: 0.0,
                     mode: Mode::Light,
                     tokens: &tokens,
                     active_select_span: None,
@@ -1344,6 +1326,7 @@ mod tests {
                     id_salt: "cmp-test",
                     text: &mut sql,
                     access: Access::Editable,
+                    foot_trailing: 0.0,
                     mode: Mode::Light,
                     tokens: &tokens,
                     active_select_span: None,
@@ -1394,6 +1377,7 @@ mod tests {
                         id_salt: "run-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1426,6 +1410,7 @@ mod tests {
                     id_salt: "run-test",
                     text: &mut sql,
                     access: Access::Editable,
+                    foot_trailing: 0.0,
                     mode: Mode::Light,
                     tokens: &tokens,
                     active_select_span: None,
@@ -1509,6 +1494,7 @@ mod tests {
                         id_salt: "click-cmp-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1541,6 +1527,7 @@ mod tests {
                         id_salt: "click-cmp-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1572,6 +1559,7 @@ mod tests {
                         id_salt: "click-cmp-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1609,6 +1597,7 @@ mod tests {
                         id_salt: "click-cmp-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1670,6 +1659,7 @@ mod tests {
                         id_salt: "pending-open-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1698,6 +1688,7 @@ mod tests {
                         id_salt: "pending-open-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1737,6 +1728,7 @@ mod tests {
                         id_salt: "pending-open-test",
                         text: &mut sql,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,
@@ -1818,6 +1810,7 @@ mod tests {
                         id_salt: "col-marks-test",
                         text: &mut buf,
                         access: Access::Editable,
+                        foot_trailing: 0.0,
                         mode: Mode::Light,
                         tokens: &tokens,
                         active_select_span: None,

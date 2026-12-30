@@ -318,7 +318,7 @@ All regions stayed positive this week.
     assert_eq!(facts.kind, AssetKind::Report);
     assert_eq!(facts.issue, None);
     assert!(
-        texts.iter().any(|t| t.contains("report ·")),
+        texts.iter().any(|t| t == "Report"),
         "inspector gloss mentions report kind: {texts:?}"
     );
     assert!(
@@ -403,7 +403,7 @@ steps:
     let facts = app.protocol_model().inspector(None);
     assert!(facts.issue.is_some());
     assert!(
-        texts.iter().any(|t| t == "ISSUE"),
+        texts.iter().any(|t| t == "Issue"),
         "inspector surfaces parse error issue on degraded Report: {texts:?}"
     );
 }

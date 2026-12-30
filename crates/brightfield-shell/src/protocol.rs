@@ -91,10 +91,12 @@ pub(crate) use filter_bar::{
     spine_filter_search_id,
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
+pub(crate) use inspector_pane::order_words;
 pub use inspector_pane::{
-    condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
-    ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI,
-    EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    comparison_words, condition_field_id, condition_value_id, ClauseColumn, ConditionEdit,
+    FilterCondition, PlainClause, SinkOutputSummary, SinkOutputTarget, ASKING_STEP_VALUES,
+    CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, KEEPS_LABEL,
+    MEASURES_LABEL, ORDER_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION, SORTS_LABEL,
 };
 #[cfg(test)]
 pub(crate) use load::load_manifest;

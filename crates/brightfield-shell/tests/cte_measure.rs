@@ -189,15 +189,15 @@ fn expanded_cte_measures_describe_schema_and_explain_estimate_in_window_and_insp
     let shapes = win.frame();
     let texts = drawn_texts(&shapes);
     assert!(
-        texts.iter().any(|t| t == "ESTIMATED ROWS"),
-        "Inspector shows ESTIMATED ROWS label: {texts:?}"
+        texts.iter().any(|t| t == "Estimated rows"),
+        "Inspector shows Estimated rows label: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == &est_label),
         "Inspector shows formatted estimate {est_label}: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "SCHEMA"),
+        texts.iter().any(|t| t == "Schema"),
         "Inspector shows SCHEMA section: {texts:?}"
     );
     assert!(
@@ -274,7 +274,7 @@ fn expanded_cte_without_database_stays_honestly_unmeasured() {
     let shapes = win.frame();
     let texts = drawn_texts(&shapes);
     assert!(
-        !texts.iter().any(|t| t == "ESTIMATED ROWS"),
+        !texts.iter().any(|t| t == "Estimated rows"),
         "unmeasured CTE must not fabricate an estimate"
     );
     assert!(
@@ -398,8 +398,8 @@ fn enclosing_stage_fold_and_unfold_preserves_cte_measurements() {
     let shapes = win.frame();
     let texts = drawn_texts(&shapes);
     assert!(
-        texts.iter().any(|t| t == "ESTIMATED ROWS"),
-        "Inspector still displays ESTIMATED ROWS after stage unfold: {texts:?}"
+        texts.iter().any(|t| t == "Estimated rows"),
+        "Inspector still displays Estimated rows after stage unfold: {texts:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -538,8 +538,8 @@ fn in_place_reload_with_unchanged_db_preserves_cte_measurements_and_inspector() 
     let shapes = win.frame();
     let texts = drawn_texts(&shapes);
     assert!(
-        texts.iter().any(|t| t == "ESTIMATED ROWS"),
-        "Inspector still displays ESTIMATED ROWS after in-place reload: {texts:?}"
+        texts.iter().any(|t| t == "Estimated rows"),
+        "Inspector still displays Estimated rows after in-place reload: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "3 columns"),

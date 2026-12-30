@@ -1022,7 +1022,7 @@ pub fn column_commands(
 fn subheading(ui: &mut egui::Ui, text: &str, mode: Mode) {
     let sem = semantic(mode.is_dark());
     ui.label(
-        egui::RichText::new(text.to_uppercase())
+        egui::RichText::new(text)
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );
@@ -1051,7 +1051,7 @@ fn table_body(ui: &mut egui::Ui, inspected: &InspectedTable, mode: Mode) {
     );
     ui.add_space(spacing::SPACE_4);
     ui.label(
-        egui::RichText::new("PRODUCED BY")
+        egui::RichText::new("Produced by")
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );
@@ -1060,7 +1060,7 @@ fn table_body(ui: &mut egui::Ui, inspected: &InspectedTable, mode: Mode) {
 
     ui.add_space(spacing::SPACE_4);
     ui.label(
-        egui::RichText::new("COLUMNS · FROM THE ENGINE")
+        egui::RichText::new("Columns, from the engine")
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );

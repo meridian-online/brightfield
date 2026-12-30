@@ -60,7 +60,7 @@ fn run_protocol(win: &mut OpWindow) {
 
 /// Ensure the right rail is open and switched to the Inspector tab.
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }

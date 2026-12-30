@@ -801,7 +801,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
 
     if !keeps_table_alone(kind_of(draft)) {
         ui.add_space(spacing::SPACE_4);
-        caption(ui, cx, "ITS COLUMNS START WITH");
+        caption(ui, cx, "Its columns start with");
         let hint = format!("{other}_");
         if let Some(text) = field(ui, draft, "prefix", PREFIX_FIELD, &hint) {
             draft.set("prefix", text);

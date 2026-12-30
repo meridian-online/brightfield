@@ -261,7 +261,8 @@ fn paint(c: Rgba) -> egui::Color32 {
     chrome::colour(c)
 }
 
-fn title_font(ui: &egui::Ui) -> egui::FontId {
+/// The face a sheet's title is set in: Inter SemiBold where it is loaded.
+pub(crate) fn title_font(ui: &egui::Ui) -> egui::FontId {
     let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
     let family = if ui.fonts(|f| f.families().contains(&semibold)) {
         semibold

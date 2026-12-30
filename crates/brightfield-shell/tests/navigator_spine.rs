@@ -1309,7 +1309,7 @@ fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
     let shapes = win.shapes();
     let step = texts(&shapes)
         .into_iter()
-        .find(|(text, _, _)| text == "STEP")
+        .find(|(text, _, _)| text == "Step")
         .map(|(_, rect, _)| rect)
         .expect("the inspector draws a Step section");
     win.run(vec![click_at(step.center()), Vec::new(), Vec::new()]);
@@ -1322,7 +1322,7 @@ fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
          though the canvas holds the table's dashboard: {drawn:?}"
     );
     assert!(
-        drawn.iter().any(|t| t == "ADDRESS"),
+        drawn.iter().any(|t| t == "Address"),
         "the Operator pane drew no Address field for the table the canvas \
          holds: {drawn:?}"
     );
