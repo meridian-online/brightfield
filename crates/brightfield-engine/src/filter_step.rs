@@ -136,19 +136,34 @@ fn changes_the_row_count(conn: &Connection, list: &Value) -> bool {
     }
 }
 
-/// Whether the function `name` aggregates or makes rows. One DuckDB does not
+/// Whether the function `name` aggregates or makes rows, itself or, for one of
+/// DuckDB's macros, through a function its text calls. One DuckDB does not
 /// answer for is taken to, so a step is not read as a filter on a guess.
 fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
     if ["unnest", "unlist", "generate_subscripts"].contains(&name.to_lowercase().as_str()) {
         return true;
     }
-    conn.query_row(
-        "SELECT count(*) = 0 OR bool_or(function_type = 'aggregate') \
-         FROM duckdb_functions() WHERE lower(function_name) = lower(?)",
-        [name],
-        |row| row.get::<_, bool>(0),
-    )
-    .unwrap_or(true)
+    let asked = conn
+        .prepare(
+            "SELECT function_type, macro_definition FROM duckdb_functions() \
+             WHERE lower(function_name) = lower(?)",
+        )
+        .and_then(|mut found| {
+            let rows = found.query_map([name], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        });
+    let Ok(kinds) = asked else {
+        return true;
+    };
+    kinds.is_empty()
+        || kinds.iter().any(|(kind, text)| match text {
+            _ if kind == "aggregate" => true,
+            Some(text) => crate::sql_gate::serialized_sql(conn, &format!("SELECT {text}"))
+                .map_or(true, |tree| changes_the_row_count(conn, &tree)),
+            None => kind.contains("macro"),
+        })
 }
 
 /// The items of `list` whose names `condition` uses, and those whose names
@@ -253,6 +268,7 @@ mod tests {
              WHERE amount > 10",
             "SELECT id AS n, amount * 2 AS twice FROM orders WHERE Twice > 20",
             "SELECT id, amount * 2 AS twice, twice + 1 AS more FROM orders WHERE more > 21",
+            "SELECT id, list_append([1], 2) AS l FROM orders WHERE amount > 10",
             "CREATE TABLE big AS SELECT *, row_number() OVER (ORDER BY id) AS place FROM orders \
              WHERE amount > 10",
         ] {
@@ -292,6 +308,11 @@ mod tests {
             "CREATE TABLE a AS SELECT DISTINCT amount FROM orders WHERE amount > 10",
             "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 LIMIT 1",
             "CREATE TABLE a AS SELECT unnest([1, 2]) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT weighted_avg(amount, id) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT wavg(amount, id) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT geomean(amount) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT id, regexp_split_to_table('a,b', ',') FROM orders \
+             WHERE amount > 10",
             "CREATE TABLE a AS SELECT * FROM orders JOIN b USING (id) WHERE amount > 10",
             "CREATE TABLE a AS WITH o AS (SELECT 1 AS n) SELECT * FROM o WHERE n > 1",
             "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 UNION SELECT * FROM orders",

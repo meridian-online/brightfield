@@ -11,6 +11,7 @@ use brightfield_shell::protocol::{
     SpineRole, SpineRow, BACK_TO_TABLE, KEEP_REPAIR, LOSS_NEEDS_RUN, SHOW_ROWS_LEFT_OUT,
     SHOW_VALUES_NOT_CONVERTED,
 };
+use brightfield_shell::step_loss::StepKind;
 use brightfield_shell::trust;
 use brightfield_shell::window::{Boot, CanvasHolds, RightRailTab};
 
@@ -125,6 +126,16 @@ fn until(win: &mut Window, what: &str, mut done: impl FnMut(&Window) -> bool) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Wait for the window to have read `step` as a filter. Its row says the same
+/// until then as it does where no count is given.
+fn read_as_a_filter(win: &mut Window, step: &str) {
+    until(win, "the step read as a filter", |w| {
+        let kinds = &w.app.protocol_model().step_readings().kinds;
+        matches!(kinds.get(step), Some(StepKind::Filter { .. }))
+    });
+    win.settle();
 }
 
 fn rows(win: &Window) -> Vec<SpineRow> {
@@ -400,7 +411,7 @@ fn a_step_whose_input_changes_later_is_given_no_count() {
         output(w, "distinct_orders").as_deref() == Some("5 rows")
     });
     pick(&mut win, "kept");
-    win.settle();
+    read_as_a_filter(&mut win, "kept");
     assert_eq!(output(&win, "kept").as_deref(), Some("4 rows"));
     assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
     assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
@@ -433,9 +444,12 @@ fn a_filter_whose_lookup_changes_later_is_given_no_count() {
             });
         }
         pick(&mut win, "kept");
-        until(&mut win, "the filter's own rows", |w| {
-            matches!(output(w, "kept").as_deref(), Some("3 rows" | "4 rows"))
-        });
+        read_as_a_filter(&mut win, "kept");
+        let made = output(&win, "kept");
+        assert!(
+            matches!(made.as_deref(), Some("3 rows" | "4 rows")),
+            "{made:?}"
+        );
         assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
     }
 }
@@ -456,13 +470,40 @@ fn a_step_whose_input_is_written_over_is_given_no_count() {
         trust::Store::current().trust(&dir).expect("trusted");
         let mut win = open(&dir);
         pick(&mut win, label);
-        // Long enough for the kinds of the steps to have been read.
-        for _ in 0..60 {
-            win.settle();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        read_as_a_filter(&mut win, steps[1].0);
         assert_eq!(output(&win, label).as_deref(), Some(rows), "{name}");
         assert!(!says(&win, SHOW_ROWS_LEFT_OUT), "{name}");
+    }
+}
+
+/// A view's rows are those of its table as it stands, so a later change of the
+/// table is one of the view. A table made from it holds the rows it was made of.
+#[test]
+fn a_filter_of_a_view_is_given_no_count_once_its_table_changes() {
+    let kept = "CREATE OR REPLACE TABLE kept AS SELECT * FROM recent WHERE amount <> '40';\n";
+    let gone = "DELETE FROM orders WHERE id = 4;\n";
+    for (name, recent, says_made) in [
+        ("of_a_view", "VIEW", "4 rows"),
+        ("of_a_table", "TABLE", "4 rows, 2 left out"),
+    ] {
+        let recent = format!("CREATE OR REPLACE {recent} recent AS SELECT * FROM orders;\n");
+        let steps = [
+            STEPS[0],
+            ("recent", recent.as_str()),
+            ("kept", kept),
+            ("gone", gone),
+        ];
+        let dir = protocol_of(name, &steps);
+        trust::Store::current().trust(&dir).expect("trusted");
+        let mut win = open(&dir);
+        pick(&mut win, "kept");
+        read_as_a_filter(&mut win, "kept");
+        assert_eq!(output(&win, "kept").as_deref(), Some(says_made), "{name}");
+        assert_eq!(
+            says(&win, SHOW_ROWS_LEFT_OUT),
+            says_made != "4 rows",
+            "{name}"
+        );
     }
 }
 

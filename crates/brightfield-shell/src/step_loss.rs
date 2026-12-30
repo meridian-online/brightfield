@@ -13,7 +13,7 @@
 //! step changes, from a query the window runs on a worker
 //! (`window/step_loss.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::column_header::thousands;
 use crate::sql_ident::quote;
@@ -234,6 +234,8 @@ pub struct Held {
 pub struct StepReadings {
     /// What each SQL step does. A step not read yet is absent.
     pub kinds: BTreeMap<String, StepKind>,
+    /// The steps that make a view, whose rows change with the tables it reads.
+    pub views: BTreeSet<String>,
     /// Each count a query made for the run on screen: a layout step's, and a
     /// filter's where a later step changes its table. One being counted is
     /// absent.

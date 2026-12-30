@@ -1,6 +1,8 @@
 //! What each step of the Protocol lost ([`crate::step_loss`]), read off the
 //! graph, the run's record and what the window has read of the steps.
 
+use std::collections::BTreeSet;
+
 use brightfield_protocol::graph::{AssetId, AssetKind};
 
 use crate::step_loss::{Held, Loss, StepKind, StepLoss, StepReadings, ValueCount};
@@ -102,9 +104,28 @@ impl ProtocolModel {
     }
 
     /// Whether the run's `table` no longer holds the rows `step` read from it:
-    /// a later step changes it, or `step` writes over it.
+    /// a later step changes it, or `step` writes over it, or it is a view of a
+    /// table that has gone the same way.
     fn replaced_since(&self, step: &str, table: &AssetId) -> bool {
-        self.table_made_by(step) == Some(table) || self.changed_after(step, table)
+        let mut look = vec![table];
+        let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
+        while let Some(table) = look.pop() {
+            if !seen.insert(table) {
+                continue;
+            }
+            if self.table_made_by(step) == Some(table) || self.changed_after(step, table) {
+                return true;
+            }
+            let made_by = self.graph_full.nodes.get(table);
+            let view = made_by
+                .and_then(|node| node.step.as_ref())
+                .filter(|made_by| self.step_readings.views.contains(*made_by));
+            if view.is_some() {
+                let under = self.graph_full.edges.iter();
+                look.extend(under.filter(|e| e.via.as_ref() == view).map(|e| &e.from));
+            }
+        }
+        false
     }
 
     /// Whether a later step changes the table `step` makes.

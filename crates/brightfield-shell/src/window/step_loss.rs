@@ -96,6 +96,9 @@ struct SqlStep {
     output_changed_later: bool,
 }
 
+/// What each step's text does, and whether it makes a view.
+type Kinds = BTreeMap<String, (StepKind, bool)>;
+
 /// A step's count and the text of the step it was made for.
 type Counts = BTreeMap<String, (String, ValueCount)>;
 
@@ -106,8 +109,8 @@ type RepairKey = (RunKey, String);
 #[derive(Default)]
 pub(super) struct StepLossHost {
     /// Each step text's kind.
-    kinds: BTreeMap<String, StepKind>,
-    kinds_flight: Option<Flight<(), BTreeMap<String, StepKind>>>,
+    kinds: Kinds,
+    kinds_flight: Option<Flight<(), Kinds>>,
     counts: Option<(RunKey, Counts)>,
     count_flight: Option<Flight<(RunKey, String, String), Read<u64>>>,
     asked: Option<Asked>,
@@ -450,8 +453,11 @@ impl MeridianApp {
             name: step, sql, ..
         } in &steps
         {
-            if let Some(kind) = host.kinds.get(sql) {
+            if let Some((kind, makes_view)) = host.kinds.get(sql) {
                 readings.kinds.insert(step.clone(), kind.clone());
+                if *makes_view {
+                    readings.views.insert(step.clone());
+                }
             }
             if let Some((_, count)) = counted
                 .and_then(|(_, counts)| counts.get(step))
@@ -506,7 +512,8 @@ impl MeridianApp {
                 .take_while(|_| !worker_stop.is_stopped())
                 .map(|sql| {
                     let kind = crate::step_loss::kind_of(&sql);
-                    (sql, kind)
+                    let makes_view = brightfield_engine::sql_ast::makes_view(&sql);
+                    (sql, (kind, makes_view))
                 })
                 .collect();
             let _ = tx.send(kinds);
@@ -558,7 +565,7 @@ impl MeridianApp {
         }
         let next = steps.iter().filter(|step| step.stands).find_map(|held| {
             let (step, sql) = (&held.name, &held.sql);
-            let count = match host.kinds.get(sql)? {
+            let count = match &host.kinds.get(sql)?.0 {
                 StepKind::Layout(casts) => casts.count_sql(),
                 StepKind::Filter { left_out, .. } if held.output_changed_later => {
                     let left_out = with_run_params(left_out, params);

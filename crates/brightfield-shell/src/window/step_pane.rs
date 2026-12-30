@@ -223,6 +223,10 @@ fn load_step_preview_params(
         }
     }
     for (key, raw_json) in last_run_params {
+        // Not a value: what the record holds in place of one it leaves out.
+        if brightfield_protocol::checks::is_redacted(raw_json) {
+            continue;
+        }
         // A value from a past run's `--param` (`cli`) must not shadow a
         // manifest default once the Run parameters field is cleared; the next
         // Run will use the default (or a newly typed value overlaid below).
@@ -3912,6 +3916,17 @@ mod tests {
             initial.get("REQUIRED").map(String::as_str),
             Some("last-cli")
         );
+
+        let redacted = [
+            ("env_only".to_owned(), "\"[redacted]\"".to_owned()),
+            ("required".to_owned(), "\"***REDACTED***\"".to_owned()),
+        ];
+        let without = load_step_preview_params(dir.path(), &redacted, Some(&sources));
+        assert_eq!(
+            without.get("ENV_ONLY").map(String::as_str),
+            Some("fallback")
+        );
+        assert_eq!(without.get("REQUIRED"), None);
 
         crate::run_params::give(dir.path(), "region", "south");
         crate::run_params::give(dir.path(), "env_only", "typed");
