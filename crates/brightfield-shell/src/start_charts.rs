@@ -328,9 +328,9 @@ fn lines_for_each_column(table: &Table<'_>, columns: &[ColumnProfile]) -> Option
 /// a chart of them readable, that repeat. The five commonest of values that
 /// are mostly unique, such as names, are five rows out of the table.
 fn folds_well(column: &ColumnProfile) -> bool {
-    let text = ["VARCHAR", "ENUM"]
-        .iter()
-        .any(|ty| column.type_name.to_uppercase().starts_with(ty));
+    let ty = column.type_name.trim().to_uppercase();
+    // A list of text is written VARCHAR[], and has no place on an axis.
+    let text = (ty.starts_with("VARCHAR") || ty.starts_with("ENUM")) && !ty.ends_with(']');
     text && !column.is_struct_field()
         && chart_kinds::nameable(&column.name)
         && !crate::protocol_panels::is_lineage_column(&column.name)
@@ -346,7 +346,9 @@ fn top_five(table: &Table<'_>, columns: &[ColumnProfile], category: &str) -> Opt
     let _ = writeln!(base, "    data: {{ from: {SOURCE} }}");
     let _ = writeln!(base, "    x: {{ count: }}");
     let _ = writeln!(base, "    y: {}", quoted(category));
-    let _ = writeln!(base, "    sort: {{ y: -x }}");
+    // This chart is drawn on the way to the folded one, which has seven bars
+    // at most. The step ranks the whole table whatever is drawn here.
+    let _ = writeln!(base, "    sort: {{ y: -x, limit: 10 }}");
     let _ = writeln!(base, "marginLeft: 90");
     let title = format!("How many rows for the top five {category}, and the rest as Other");
     step_cell(

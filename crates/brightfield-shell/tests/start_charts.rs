@@ -224,6 +224,29 @@ fn columns_are_compared_with_the_keyboard() {
     compares_products(&mut win, &dir);
 }
 
+/// The five commonest of thousands of values, and the rest as one bar.
+#[test]
+fn a_very_wide_category_starts_from_its_top_five() {
+    let mut csv = String::from("product\n");
+    for i in 0..3000 {
+        // The first five are counted more often than the others' twice.
+        let times = if i < 5 { 12 - i } else { 2 };
+        csv.push_str(&format!("item {i}\n").repeat(times));
+    }
+    let (mut win, _) = new_chart_over("wide", &csv);
+    win.key(egui::Key::ArrowUp);
+    win.type_text("top five product");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(reads(&marks(&win)[0]), "wide_top_five", "{}", win.said());
+    let bars = &win.app.chart_doc().composed.plots[0].scales;
+    let drawn = format!("{bars:?}");
+    for name in ["item 0", "item 4", "Other"] {
+        assert!(drawn.contains(name), "{name} is not drawn: {drawn}");
+    }
+    assert!(!drawn.contains("item 5"), "a sixth value is drawn: {drawn}");
+}
+
 /// The chart and the step it needed are one move, over a chart nobody asked to
 /// see: one Step back takes back all of it.
 #[test]

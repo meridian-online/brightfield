@@ -328,7 +328,11 @@ fn a_very_wide_category_offers_the_top_five_and_a_unique_one_does_not() {
     product.non_null = 5000;
     let mut order = column("order_id", "VARCHAR", 4990);
     order.non_null = 5000;
-    let cells = list(&[product, order], None);
+    let mut tags = column("tags", "VARCHAR[]", 200);
+    tags.non_null = 5000;
+    let mut size = column("size", "ENUM('a', 'b')", 20);
+    size.non_null = 5000;
+    let cells = list(&[product, order, tags, size], None);
     let folded: Vec<_> = cells
         .iter()
         .filter_map(|c| match c {
@@ -336,7 +340,12 @@ fn a_very_wide_category_offers_the_top_five_and_a_unique_one_does_not() {
             _ => None,
         })
         .collect();
-    assert_eq!(folded, [["product"]]);
+    assert_eq!(folded, [["product"], ["size"]]);
+    for cell in &cells {
+        if let Cell::Step { spec, .. } = cell {
+            assert!(spec.contains("limit"), "every value is drawn: {spec}");
+        }
+    }
     assert!(matches!(
         first_for(&cells, "top five product"),
         Cell::Step { outcome, .. } if outcome == "top-five-other"
