@@ -118,45 +118,107 @@ fn read_level(dir: &Path, depth: usize, budget: &mut usize) -> Vec<Node> {
 ///   manifest will not read, is [`RunState::NeverRun`].
 #[must_use]
 pub fn run_state(dir: &Path) -> RunState {
-    door_state(dir).0
+    door_state(dir).run
 }
 
-/// [`run_state`] for the Protocol in `dir`, with when the run it was read from was recorded: its
-/// record's modification time, or `None` when no finished whole run is on record. The manifest is
-/// read once and each record at most once.
+/// What the door reads of one Protocol on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// What the Protocol reads as: see [`run_state`].
+    pub run: RunState,
+    /// When the run it was read from was recorded: its record's modification time, or `None` when
+    /// no finished whole run is on record.
+    pub ran_at: Option<SystemTime>,
+    /// The state of each step, in the order they run: what the row's small spine draws. Empty
+    /// for a manifest that will not read.
+    pub steps: Vec<RunState>,
+}
+
+/// The states a small spine draws for the steps of `manifest`, in run order, from what a run said
+/// of each step and what the whole Protocol reads as.
+///
+/// A step the run has no word on has not run. A record says that a manifest has changed since its
+/// run and not which step did, so a changed Protocol whose every step has run marks its last one:
+/// that step's output is the one the change reaches.
+///
+/// A run can fail with no step said to have failed. The first step it did not finish is marked, or
+/// the last one when it finished them all, so a row that says its run failed shows where.
+fn step_states(
+    manifest: &brightfield_protocol::Manifest,
+    said: impl Fn(&str) -> RunState,
+    run: RunState,
+) -> Vec<RunState> {
+    let mut steps: Vec<RunState> = manifest
+        .in_run_order()
+        .into_iter()
+        .map(|step| said(&step.name))
+        .collect();
+    if run.is_stale() && steps.iter().all(|s| *s == RunState::Fresh) {
+        if let Some(last) = steps.last_mut() {
+            *last = run;
+        }
+    }
+    if run == RunState::Failed && !steps.contains(&RunState::Failed) {
+        let stopped_at = steps
+            .iter()
+            .position(|s| *s != RunState::Fresh)
+            .or(steps.len().checked_sub(1));
+        if let Some(step) = stopped_at {
+            steps[step] = RunState::Failed;
+        }
+    }
+    steps
+}
+
+/// The small spine of a Protocol known by its manifest's text and what it was last seen as, with no
+/// run record to read: a shipped start's. Every step reads as the Protocol does.
 #[must_use]
-pub fn door_state(dir: &Path) -> (RunState, Option<SystemTime>) {
+pub fn steps_as(manifest: &str, run: RunState) -> Vec<RunState> {
+    let every = if run.is_stale() { RunState::Fresh } else { run };
+    brightfield_protocol::parse_manifest_str(manifest)
+        .map(|manifest| step_states(&manifest, |_| every, run))
+        .unwrap_or_default()
+}
+
+/// [`run_state`] for the Protocol in `dir`, with when its run was recorded and the state of each
+/// of its steps. The manifest is read once and each record at most once.
+#[must_use]
+pub fn door_state(dir: &Path) -> Reading {
     let Ok(manifest_bytes) = std::fs::read(dir.join(arc::spec::MANIFEST_FILENAME)) else {
-        return (RunState::NeverRun, None);
+        return Reading::default();
     };
     let Ok(manifest) =
         brightfield_protocol::parse_manifest_str(&String::from_utf8_lossy(&manifest_bytes))
     else {
-        return (RunState::NeverRun, None);
+        return Reading::default();
     };
     let not_run = || {
         let previewed = !crate::run::preview_ids(dir).is_empty()
             || arc::spec::protocol_db_path(dir).is_ok_and(|db| db.is_file());
-        if previewed {
+        let run = if previewed {
             RunState::Previewed
         } else {
             RunState::NeverRun
+        };
+        Reading {
+            run,
+            ran_at: None,
+            steps: step_states(&manifest, |_| RunState::NeverRun, run),
         }
     };
     let Some(run) = newest_finished_whole_run(dir, &manifest.name) else {
-        return (not_run(), None);
+        return not_run();
     };
-    let view = &run.view;
-    let state = match view.run.outcome {
+    let statuses = run.view.seam_statuses();
+    let state = match run.view.run.outcome {
         Outcome::Error | Outcome::Partial => RunState::Failed,
         Outcome::Success | Outcome::Unknown => {
-            let statuses = view.seam_statuses();
             if statuses.values().any(|s| *s == SeamStatus::Failed) {
                 RunState::Failed
             } else if statuses
                 .values()
                 .any(|s| matches!(s, SeamStatus::Ok | SeamStatus::Skipped))
-                || view.run.outcome == Outcome::Success
+                || run.view.run.outcome == Outcome::Success
             {
                 let ran_this_manifest = run.manifest_sha256.as_ref().is_none_or(|recorded| {
                     *recorded == format!("{:x}", sha2::Sha256::digest(&manifest_bytes))
@@ -167,11 +229,26 @@ pub fn door_state(dir: &Path) -> (RunState, Option<SystemTime>) {
                     RunState::StaleOwnEdit
                 }
             } else {
-                return (not_run(), None);
+                return not_run();
             }
         }
     };
-    (state, Some(run.at))
+    let said = |name: &str| {
+        let status = statuses
+            .iter()
+            .find(|(id, _)| id.as_str() == name)
+            .map(|(_, status)| *status);
+        match status {
+            Some(SeamStatus::Ok | SeamStatus::Skipped) => RunState::Fresh,
+            Some(SeamStatus::Failed) => RunState::Failed,
+            _ => RunState::NeverRun,
+        }
+    };
+    Reading {
+        run: state,
+        ran_at: Some(run.at),
+        steps: step_states(&manifest, said, state),
+    }
 }
 
 /// One finished whole run, as the door reads it.

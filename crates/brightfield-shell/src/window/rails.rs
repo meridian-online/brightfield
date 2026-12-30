@@ -98,23 +98,6 @@ pub(super) fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidt
     navigator_panel_sized(navigator, width).show_separator_line(false)
 }
 
-/// The navigator rail's panel on the front door. At list width it has an id
-/// and a default of its own ([`super::front_door::DOOR_NAVIGATOR_WIDTH`]): the
-/// door's rail gives width to the door's row of cards, and a width dragged
-/// over a document is not narrowed by a visit to the door.
-pub(super) fn door_navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
-    match width {
-        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, "door"))
-            .default_size(super::front_door::DOOR_NAVIGATOR_WIDTH.max(rail_min(navigator)))
-            .min_size(rail_min(navigator))
-            .resizable(true)
-            .show_separator_line(false),
-        crate::spine::SpineWidth::Thin | crate::spine::SpineWidth::Graph => {
-            navigator_panel(navigator, width)
-        }
-    }
-}
-
 /// [`navigator_panel`]'s panel, by its id and size alone.
 fn navigator_panel_sized(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
     match width {
@@ -723,6 +706,10 @@ impl MeridianApp {
 
     /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
     pub(super) fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        // The front door draws no spine to widen.
+        if self.front_door_is_live() {
+            return;
+        }
         self.rails_shut_for_tiles = false;
         let next = self.spine_width.next();
         self.set_spine_width(next);
@@ -1219,6 +1206,10 @@ impl MeridianApp {
     /// in has no focused pane, and putting focus back there is a state the
     /// window can be in rather than a missing answer.
     pub(super) fn toggle_navigator_focus(&mut self, ctx: &egui::Context) {
+        // The front door draws no spine to go to.
+        if self.front_door_is_live() {
+            return;
+        }
         let rail = PaneKey::new(OUTLINE);
         if self.ws().focus() == Some(rail) {
             let back = self.focus_return.take();

@@ -332,15 +332,16 @@ fn capture_window(
         if ui.ctx().will_discard() {
             return;
         }
-        // A plot's regions and the suggestion four-square's cell previews
-        // arrive from workers some frames after they are first drawn, so the
-        // capture waits for both as it waits on `ready`: otherwise the picture
+        // A plot's regions, the suggestion four-square's cell previews and the front
+        // door's map arrive from workers some frames after they are first drawn, so the
+        // capture waits for them as it waits on `ready`: otherwise the picture
         // would hold them or not by how fast the workers ran.
         let unready = !ready(&app);
         waiting_on_regions = !unready
             && (app.chart_doc().regions_pending()
                 || app.chart_doc().pictures_pending()
-                || app.four_square_pending());
+                || app.four_square_pending()
+                || app.front_door_map_awaited());
         held.set(unready || waiting_on_regions);
     });
     finish_capture(&host, full, app.mode(), target_format, out)
@@ -1242,6 +1243,31 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
         .render_to_pixels(&scaled, dev_w, dev_h);
     image::RgbaImage::from_raw(dev_w, dev_h, pixels)
         .ok_or_else(|| "vello pixel buffer size mismatch".to_string())
+}
+
+/// The first chart of `live` alone, `width` by `height` points at `scale`
+/// device pixels to a point, with no title, axes or legend: the picture a
+/// front-door tile shows. What the marks do not cover is transparent past the
+/// chart's own ground.
+///
+/// # Errors
+/// Returns a message when the chart does not compose or the GPU fails.
+pub fn render_first_chart(
+    live: &mut crate::pipeline::LiveDashboard,
+    (width, height): (u32, u32),
+    scale: f32,
+    mode: Mode,
+) -> Result<image::RgbaImage, String> {
+    let plots = brightfield_spec::layout::collect_plot_nodes(live.spec()).len();
+    let _ = live.set_mode(mode);
+    let _ = live.set_viewport(brightfield_spec::layout::Rect::new(
+        0.0,
+        0.0,
+        f64::from(width),
+        f64::from(height),
+    ));
+    let _ = live.set_plot_placements(Some(crate::pipeline::mini_hero_placements(plots)));
+    render_composed(&live.present()?, scale)
 }
 
 /// Render a composed chart for a headless export: the Vello scene, as
