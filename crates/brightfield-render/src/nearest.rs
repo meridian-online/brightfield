@@ -608,6 +608,7 @@ mod tests {
             range_start: 0.0,
             range_end: 300.0,
             padding: 0.1,
+            spacing: None,
         };
         // Each category's own centre round-trips back to that category.
         for cat in ["a", "b", "c"] {
@@ -620,6 +621,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         assert_eq!(band_category_at(&linear, 0.5), None);
     }

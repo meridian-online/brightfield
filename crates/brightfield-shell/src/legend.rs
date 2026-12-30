@@ -2656,6 +2656,7 @@ mod tests {
             domain_max: 120.0,
             range_start: 240.0,
             range_end: 0.0,
+            tuning: Default::default(),
         }
     }
 
@@ -2772,6 +2773,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         assert_eq!(LegendSpec::from_scales(&scales), None);

@@ -28,7 +28,8 @@ include!(concat!(env!("OUT_DIR"), "/schema_axis_attributes.rs"));
 /// The axis attributes brightfield reads, each by a resolver in
 /// [`crate::layout`]: the insets ([`crate::layout::resolve_plot_insets`]), the
 /// titles, the fixed domains, the tick counts and formats, the gridlines, the
-/// axis ends, the reverse switches and the scale types.
+/// axis ends, the reverse switches, the scale types, and the settings
+/// [`crate::layout::read_scale_settings`] reads of each scale.
 ///
 /// A card that teaches a resolver a new axis attribute adds its name here in
 /// the same edit; `the_read_list_is_what_the_layout_resolvers_read` in
@@ -36,28 +37,52 @@ include!(concat!(env!("OUT_DIR"), "/schema_axis_attributes.rs"));
 /// when a name changes what a resolver returns and is missing here, or is here
 /// and changes nothing.
 pub const READ_AXIS_ATTRIBUTES: &[&str] = &[
+    "align",
     "grid",
+    "padding",
+    "xAlign",
+    "xBase",
+    "xClamp",
+    "xConstant",
     "xDomain",
+    "xExponent",
     "xGrid",
     "xInset",
     "xInsetLeft",
     "xInsetRight",
     "xLabel",
     "xNice",
+    "xPadding",
+    "xPaddingInner",
+    "xPaddingOuter",
+    "xPercent",
+    "xRange",
     "xReverse",
+    "xRound",
     "xScale",
     "xTickFormat",
     "xTicks",
     "xZero",
     "xyDomain",
+    "yAlign",
+    "yBase",
+    "yClamp",
+    "yConstant",
     "yDomain",
+    "yExponent",
     "yGrid",
     "yInset",
     "yInsetBottom",
     "yInsetTop",
     "yLabel",
     "yNice",
+    "yPadding",
+    "yPaddingInner",
+    "yPaddingOuter",
+    "yPercent",
+    "yRange",
     "yReverse",
+    "yRound",
     "yScale",
     "yTickFormat",
     "yTicks",

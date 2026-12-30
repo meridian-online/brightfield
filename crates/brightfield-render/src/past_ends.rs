@@ -481,6 +481,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 300.0,
+                tuning: Default::default(),
             },
         );
         let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
@@ -535,6 +536,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 300.0,
+                tuning: Default::default(),
             },
         );
         let past = count_rows_past(&[&entry], &scales, FixedEnds { x: true, y: false });
@@ -593,6 +595,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 300.0,
+                tuning: Default::default(),
             },
         );
         // `select: maxX` keeps only x = 150, dropping x = -20.

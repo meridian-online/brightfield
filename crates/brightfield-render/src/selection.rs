@@ -108,6 +108,7 @@ fn spans(scale: &Scale, selected: &Selected) -> Vec<(f64, f64)> {
             Scale::Linear { .. }
             | Scale::Log { .. }
             | Scale::Symlog { .. }
+            | Scale::Pow { .. }
             | Scale::Time { .. } => {
                 let (a, b) = (scale.map_f64(*lo), scale.map_f64(*hi));
                 vec![(a.min(b), a.max(b))]
@@ -266,6 +267,7 @@ mod tests {
             domain_max: domain.1,
             range_start: range.0,
             range_end: range.1,
+            tuning: Default::default(),
         }
     }
 
@@ -275,6 +277,7 @@ mod tests {
             range_start: range.0,
             range_end: range.1,
             padding: 0.1,
+            spacing: None,
         }
     }
 

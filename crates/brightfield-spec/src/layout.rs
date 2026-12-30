@@ -21,6 +21,7 @@ mod mark_style;
 mod placed;
 mod projection;
 mod scale;
+mod scale_settings;
 mod shape_words;
 
 use indexmap::IndexMap;
@@ -82,6 +83,10 @@ pub use scale::{
     plot_scale_key, read_plot_scales_in, resolve_plot_scales, resolve_plot_scales_in,
     resolve_plot_stack_offset, PlotAxis, PlotScaleReadings, PlotScales, ScaleReading, ScaleType,
     StackOffset, STACK_OFFSET_KEY,
+};
+pub use scale_settings::{
+    data_domains_in, positional_scale_setting, read_scale_settings, resolve_plot_curves_in,
+    scale_setting_needs, PlotCurves, ScaleCurve, ScaleSettings,
 };
 pub use shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LabelAnchor, LabelArrow,
@@ -600,6 +605,12 @@ fn input_widget_height(input: &Input) -> f64 {
         }
         _ => DEFAULT_INPUT_HEIGHT,
     }
+}
+
+/// The width and height a plot declares, the defaults where it declares none.
+#[must_use]
+pub fn declared_plot_size(plot: &PlotNode) -> (f64, f64) {
+    (plot_width(plot), plot_height(plot))
 }
 
 /// Extract a plot's width from its attributes, falling back to the default.

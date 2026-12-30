@@ -192,6 +192,7 @@ fn linear(domain: (f64, f64), range: (f64, f64)) -> Scale {
         domain_max: domain.1,
         range_start: range.0,
         range_end: range.1,
+        tuning: Default::default(),
     }
 }
 
@@ -204,6 +205,7 @@ fn band(range: (f64, f64)) -> Scale {
         range_start: range.0,
         range_end: range.1,
         padding: 0.1,
+        spacing: None,
     }
 }
 

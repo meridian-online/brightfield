@@ -1594,7 +1594,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                 let probe = bin_hover_probe(plot, *axis, p)?;
                 let nonlinear_bin = matches!(
                     plot.scales.get(*axis),
-                    Some(Scale::Log { .. } | Scale::Symlog { .. })
+                    Some(Scale::Log { .. } | Scale::Symlog { .. } | Scale::Pow { .. })
                 );
                 HoverTarget::Bin {
                     axis: *axis,
@@ -3160,6 +3160,7 @@ fn composed_scale_type(plot: &PlotHandle, axis: PlotAxis) -> ScaleType {
     match plot.scales.get(channel) {
         Some(Scale::Log { .. }) => ScaleType::Log,
         Some(Scale::Symlog { .. }) => ScaleType::Symlog,
+        Some(Scale::Pow { .. }) => ScaleType::Pow,
         _ => ScaleType::Linear,
     }
 }
@@ -4588,6 +4589,7 @@ mod tests {
             domain_max: domain.1,
             range_start: range.0,
             range_end: range.1,
+            tuning: Default::default(),
         }
     }
 
@@ -4976,6 +4978,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 90.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         scales.insert(Channel::Y, linear((100.0, 0.0), (0.0, 10.0)));

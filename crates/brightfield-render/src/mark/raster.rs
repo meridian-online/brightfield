@@ -904,6 +904,7 @@ yDomain: [0, 100]
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -913,6 +914,7 @@ yDomain: [0, 100]
                 domain_max: 100.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         RasterRenderer::default().augment_scales(
@@ -993,6 +995,7 @@ yDomain: [0, 100]
                 domain_max: 62.5,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.set_navigated();

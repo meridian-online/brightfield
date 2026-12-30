@@ -278,26 +278,16 @@ impl RangeFacts {
     }
 }
 
-/// The two numbers an axis was drawn over, for a scale that has them.
+/// The two numbers an axis was drawn over, for a scale that has them, as its
+/// file writes them: in percent on a percent axis.
 fn drawn_ends(scale: &Scale) -> Option<Ends> {
-    match scale {
-        Scale::Linear {
-            domain_min,
-            domain_max,
-            ..
-        }
-        | Scale::Log {
-            domain_min,
-            domain_max,
-            ..
-        }
-        | Scale::Symlog {
-            domain_min,
-            domain_max,
-            ..
-        } => Ends::new(*domain_min, *domain_max),
-        _ => None,
-    }
+    let (lo, hi) = scale.number_domain()?;
+    let shown = if scale.tuning().is_some_and(|tuning| tuning.percent) {
+        100.0
+    } else {
+        1.0
+    };
+    Ends::new(lo * shown, hi * shown)
 }
 
 /// The name of the ticks row, which is found by typing it.
@@ -1359,8 +1349,8 @@ pub struct SettingRow {
     /// of the axes leave `None`.
     pub colour: Option<ColourScaleFacts>,
     /// What the chart draws in place of the value the row reads, where the
-    /// value is one the file sets and brightfield cannot draw: `yScale: sqrt`
-    /// reads `sqrt` and draws `linear`. The row and its cell carry the warning
+    /// value is one the file sets and brightfield cannot draw: `yScale: identity`
+    /// reads `identity` and draws `linear`. The row and its cell carry the warning
     /// mark, and the foot says what is drawn instead. `None` where the chart
     /// draws what the row reads.
     pub drawn_instead: Option<&'static str>,
@@ -2703,6 +2693,7 @@ fn axis_phrase(scale: &Scale) -> &'static str {
     match scale {
         Scale::Log { .. } => "a log axis",
         Scale::Symlog { .. } => "a symlog axis",
+        Scale::Pow { .. } => "a power axis",
         Scale::Time { .. } => "a time axis",
         Scale::Band { .. } => match axis_kind(scale) {
             Some(AxisKind::Date) => "an axis of days",
@@ -2735,10 +2726,10 @@ fn ticks_reason(scale: &Scale) -> String {
 }
 
 /// Why zero does not move the ends of `scale`, an axis `axis_ends_apply` has
-/// judged one it does not: a linear axis's alone.
+/// judged one it does not: a linear or power axis's alone.
 fn zero_reason(scale: &Scale) -> String {
     format!(
-        "Only a linear axis reaches zero, and this is {}",
+        "Only a linear or power axis reaches zero, and this is {}",
         axis_phrase(scale)
     )
 }

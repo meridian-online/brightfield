@@ -116,6 +116,7 @@ impl AdvisoryKind {
             | ParseWarning::InvalidGridSwitch { .. }
             | ParseWarning::InvalidAxisEndSwitch { .. }
             | ParseWarning::InvalidAxisReverseSwitch { .. }
+            | ParseWarning::InvalidScaleSetting { .. }
             | ParseWarning::InvalidRegionsSwitch { .. }
             | ParseWarning::RegionsOnPlotDefaults { .. }
             | ParseWarning::UnreadAxisAttribute { .. }
@@ -521,6 +522,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::InvalidGridSwitch { attribute }
         | ParseWarning::InvalidAxisEndSwitch { attribute }
         | ParseWarning::InvalidAxisReverseSwitch { attribute }
+        | ParseWarning::InvalidScaleSetting { attribute, .. }
         | ParseWarning::InvalidTickFormat { attribute, .. }
         | ParseWarning::UnreadDateDirective { attribute, .. }
         | ParseWarning::TickFormatOnWrongAxis { attribute, .. }
@@ -594,6 +596,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::InvalidGridSwitch { .. }
         | ParseWarning::InvalidAxisEndSwitch { .. }
         | ParseWarning::InvalidAxisReverseSwitch { .. }
+        | ParseWarning::InvalidScaleSetting { .. }
         | ParseWarning::InvalidRegionsSwitch { .. }
         | ParseWarning::RegionsOnPlotDefaults { .. }
         | ParseWarning::InvalidTickFormat { .. }
@@ -705,7 +708,7 @@ mod tests {
     fn dfconf_an_undrawn_scale_is_an_advisory_headlined_by_its_key() {
         let d = diagnose(
             "data:\n  t: { file: t.parquet }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
-             x: a\n    y: b\nyScale: sqrt\n",
+             x: a\n    y: b\nyScale: identity\n",
         );
         assert!(d.blocking().is_empty(), "{:?}", d.lines());
         let advisory = d.advisory();
@@ -713,7 +716,7 @@ mod tests {
         assert_eq!(advisory[0].wire_name, "yScale");
         assert_eq!(advisory[0].surface, "plot");
         assert!(
-            advisory[0].message.contains("`yScale: sqrt`"),
+            advisory[0].message.contains("`yScale: identity`"),
             "{}",
             advisory[0].message
         );
@@ -1129,7 +1132,7 @@ mod tests {
     fn a_load_with_other_advisories_has_no_repeat_note() {
         let crossed = ParseWarning::UndrawnScale {
             attribute: "xScale".to_string(),
-            value: "pow".to_string(),
+            value: "utc".to_string(),
             plot: Some("plot 1".to_string()),
             banded: false,
         };

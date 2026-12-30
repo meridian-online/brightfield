@@ -621,6 +621,7 @@ mod tests {
                     domain_max: 5.0,
                     range_start: 0.0,
                     range_end: 100.0,
+                    tuning: Default::default(),
                 },
             );
         }

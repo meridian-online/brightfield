@@ -291,6 +291,19 @@ pub enum ParseWarning {
         attribute: String,
     },
 
+    /// A plot-level scale setting (`xRange`, `yClamp`, `xBase`, `padding` and
+    /// the rest [`crate::layout::positional_scale_setting`] names) carried a
+    /// value it does not take, so the scale is drawn as it is without the key.
+    /// [`crate::layout::scale_setting_needs`] is the sole judge.
+    InvalidScaleSetting {
+        /// The offending attribute key.
+        attribute: String,
+        /// What the author wrote, on one line.
+        value: String,
+        /// What the setting takes, as the sentence says it.
+        needs: String,
+    },
+
     /// A plot, or `plotDefaults:`, set `regions` to something other than
     /// `off`. `regions: off` is the Brightfield extension that turns a plot's
     /// region outlines and names off, and it is the only value written, since
@@ -544,10 +557,10 @@ pub enum ParseWarning {
     },
 
     /// A plot's `xScale` or `yScale` named a scale this build does not draw:
-    /// `sqrt`, `pow`, `band`, a wrong-case `LOG`. The axis draws linear, so the
+    /// `identity`, `band`, a wrong-case `LOG`. The axis draws linear, so the
     /// picture differs from the file, and this names the key, the word and the
     /// plot so an author sees why. A lifted `$param` is read through its
-    /// declared value, so a param holding `sqrt` is named as a literal is; a
+    /// declared value, so a param holding `identity` is named as a literal is; a
     /// `$param` that declares no value names no scale and says nothing.
     ///
     /// Raised by analysis, after the whole spec is built, because a `$param`
@@ -834,6 +847,27 @@ fn label_words(attribute: &str) -> (String, &'static str) {
     }
 }
 
+/// What a scale setting sets, as the start of a sentence.
+fn scale_setting_words(attribute: &str) -> String {
+    let words = match crate::layout::positional_scale_setting(attribute) {
+        Some("Range") => "range",
+        Some("Clamp") => "clamp setting",
+        Some("Round") => "rounding setting",
+        Some("Percent") => "percent setting",
+        Some("Base") => "log base",
+        Some("Constant") => "symlog constant",
+        Some("Exponent") => "power exponent",
+        Some("Padding") => "band padding",
+        Some("PaddingInner") => "inner band padding",
+        Some("PaddingOuter") => "outer band padding",
+        _ => "band alignment",
+    };
+    match attribute {
+        "padding" | "align" => format!("The chart's {words}"),
+        _ => format!("The {} {words}", axis_name(attribute)),
+    }
+}
+
 /// What an axis-end switch asks for: `xZero` starts the axis at zero and
 /// `xNice` rounds its ends.
 fn axis_end_words(attribute: &str) -> &'static str {
@@ -1030,6 +1064,15 @@ impl fmt::Display for ParseWarning {
                 "The {} direction setting (`{attribute}`) must be true or false, so Brightfield \
                  ignored it.",
                 axis_name(attribute)
+            ),
+            Self::InvalidScaleSetting {
+                attribute,
+                value,
+                needs,
+            } => write!(
+                f,
+                "{} (`{attribute}: {value}`) needs {needs}, so Brightfield ignored it.",
+                scale_setting_words(attribute)
             ),
             Self::InvalidRegionsSwitch { value } => write!(
                 f,
@@ -1381,6 +1424,11 @@ mod tests {
             W::InvalidAxisReverseSwitch {
                 attribute: s("xReverse"),
             },
+            W::InvalidScaleSetting {
+                attribute: s("xBase"),
+                value: s("1"),
+                needs: s("a number above zero other than 1"),
+            },
             W::InvalidRegionsSwitch { value: s("on") },
             W::RegionsOnPlotDefaults { value: s("off") },
             W::UnreadAxisAttribute {
@@ -1439,7 +1487,7 @@ mod tests {
             },
             W::UndrawnScale {
                 attribute: s("yScale"),
-                value: s("sqrt"),
+                value: s("identity"),
                 plot: chart(),
                 banded: false,
             },
@@ -1505,7 +1553,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 52, "one of each variant");
+        assert_eq!(all.len(), 53, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,
@@ -1574,7 +1622,7 @@ mod tests {
         let scale = |plot: Option<&str>| {
             ParseWarning::UndrawnScale {
                 attribute: s("yScale"),
-                value: s("sqrt"),
+                value: s("identity"),
                 plot: plot.map(s),
                 banded: false,
             }
@@ -1582,7 +1630,7 @@ mod tests {
         };
         assert_eq!(
             scale(None),
-            "The vertical axis scale (`yScale: sqrt`) is not supported yet, so Brightfield drew \
+            "The vertical axis scale (`yScale: identity`) is not supported yet, so Brightfield drew \
              it as a linear scale."
         );
         assert_eq!(scale(Some("Revenue")), format!("Revenue: {}", scale(None)));

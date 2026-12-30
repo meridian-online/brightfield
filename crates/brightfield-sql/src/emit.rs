@@ -335,25 +335,25 @@ fn enclosing_plot_area_px(spec: &Spec, mark_index: usize) -> Option<(f64, f64)> 
 /// plot attribute reaches a mark's lowerer through this walk: the emit path
 /// knows which plot the mark sits in, and the mark's own options do not carry
 /// the attribute.
-fn enclosing_plot_scales(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::PlotScales {
+fn enclosing_plot_scales(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::PlotCurves {
     collect_mark_plot_scales(spec)
         .get(mark_index)
         .copied()
         .unwrap_or_default()
 }
 
-/// [`brightfield_spec::layout::resolve_plot_scales_in`] for each mark, in
+/// [`brightfield_spec::layout::resolve_plot_curves_in`] for each mark, in
 /// depth-first mark order — mirroring [`collect_marks`].
-fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotScales> {
+fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotCurves> {
     fn walk(
         component: &Component,
         spec: &Spec,
-        current: brightfield_spec::layout::PlotScales,
-        out: &mut Vec<brightfield_spec::layout::PlotScales>,
+        current: brightfield_spec::layout::PlotCurves,
+        out: &mut Vec<brightfield_spec::layout::PlotCurves>,
     ) {
         match component {
             Component::Plot(plot) => {
-                let here = brightfield_spec::layout::resolve_plot_scales_in(plot, &spec.params);
+                let here = brightfield_spec::layout::resolve_plot_curves_in(plot, &spec.params);
                 for item in &plot.items {
                     walk(item, spec, here, out);
                 }
@@ -372,7 +372,7 @@ fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotSc
         walk(
             root,
             spec,
-            brightfield_spec::layout::PlotScales::default(),
+            brightfield_spec::layout::PlotCurves::default(),
             &mut out,
         );
     }
@@ -437,7 +437,7 @@ fn enclosing_plot_domains(
     domains
 }
 
-/// [`brightfield_spec::layout::read_domains_in`] for each mark, in depth-first
+/// [`brightfield_spec::layout::data_domains_in`] for each mark, in depth-first
 /// mark order — mirroring [`collect_mark_plot_scales`].
 fn collect_mark_plot_domains(
     spec: &Spec,
@@ -451,7 +451,7 @@ fn collect_mark_plot_domains(
     ) {
         match component {
             Component::Plot(plot) => {
-                let here = brightfield_spec::layout::read_domains_in(plot, params);
+                let here = brightfield_spec::layout::data_domains_in(plot, params);
                 for item in &plot.items {
                     walk(item, params, &here, out);
                 }
@@ -2228,7 +2228,7 @@ mod query_tests {
             data_sources: &spec.data,
             params: &spec.params,
             plot_px: None,
-            scales: brightfield_spec::layout::PlotScales::default(),
+            scales: brightfield_spec::layout::PlotCurves::default(),
             domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             axis_ends: Default::default(),

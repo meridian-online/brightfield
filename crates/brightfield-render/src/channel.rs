@@ -11,11 +11,11 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    grid_switch, mark_kind_row_selects, plot_scale_key, read_domains_in, read_tick_format,
-    resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
-    AxisFormat, FixedDomains, FrameAnchor, LabelAnchor, LabelArrow, MarkFacets, MarkStackOffset,
-    MarkStyle, NumberOrColumn, PlotAxis, PlotScales, RowSelect, ScaleType, StackOffset, Symbol,
-    TickFormatReading,
+    data_domains_in, declared_plot_size, grid_switch, mark_kind_row_selects, plot_scale_key,
+    read_scale_settings, read_tick_format, resolve_fixed_domains, resolve_mark_facets,
+    resolve_plot_scales_in, resolve_plot_stack_offset, AxisFormat, FixedDomains, FrameAnchor,
+    LabelAnchor, LabelArrow, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis,
+    PlotScales, RowSelect, ScaleType, StackOffset, Symbol, TickFormatReading,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -25,6 +25,8 @@ use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 use peniko::Color;
+
+use crate::scale::AxisTuning;
 
 /// Reserved output column the density / hexbin / cell lowerers alias their
 /// per-group occupancy count to. Must match `brightfield-sql`'s `__bf_count`
@@ -601,6 +603,7 @@ pub struct ChannelMap {
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
     scale_types: PlotScales,
+    axis_tuning: (AxisTuning, AxisTuning),
     bands: Vec<Channel>,
     ordered_bands: Vec<Channel>,
     /// The output column of the first channel that splits a binned rect's bars,
@@ -1426,6 +1429,13 @@ impl ChannelMap {
     #[must_use]
     pub fn scale_types(&self) -> PlotScales {
         self.scale_types
+    }
+
+    /// What this mark's plot writes for its x and y scales beside their types,
+    /// delivered per mark as [`ChannelMap::scale_types`] is.
+    #[must_use]
+    pub fn axis_tuning(&self) -> (AxisTuning, AxisTuning) {
+        self.axis_tuning
     }
 
     /// The transform the axis carrying `channel` asked for.
@@ -2261,6 +2271,13 @@ impl ChannelMap {
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),
         );
+        if let Some(plot) = plot {
+            let (width, height) = declared_plot_size(plot);
+            cm.axis_tuning = (
+                AxisTuning::of(&read_scale_settings(plot, params, "x"), width),
+                AxisTuning::of(&read_scale_settings(plot, params, "y"), height),
+            );
+        }
         if matches!(
             mark.kind,
             MarkKind::Density
@@ -2292,7 +2309,7 @@ impl ChannelMap {
             };
             cm.grid_bins = Some(bins);
             if let Some(plot) = plot {
-                let domains = read_domains_in(plot, params);
+                let domains = data_domains_in(plot, params);
                 let pitch = |reading: &brightfield_spec::layout::DomainReading,
                              scale: ScaleType| {
                     reading

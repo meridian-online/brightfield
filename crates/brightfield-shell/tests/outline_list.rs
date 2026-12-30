@@ -1406,6 +1406,7 @@ fn found_list() -> ColumnList {
             domain_max: 10.0,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     )
 }
@@ -1420,6 +1421,7 @@ fn muted_list() -> ColumnList {
             domain_max: 1000.0,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     )
 }
@@ -1474,6 +1476,7 @@ fn stepped_to_log_list(down: usize) -> ColumnList {
             domain_max: 10.0,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     );
     for _ in 0..down {
@@ -1560,6 +1563,7 @@ fn names_scale() -> Scale {
         range_start: 0.0,
         range_end: 100.0,
         padding: 0.1,
+        spacing: None,
     }
 }
 
@@ -1569,6 +1573,7 @@ fn dates_scale() -> Scale {
         domain_max_us: 86_400_000_000,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 

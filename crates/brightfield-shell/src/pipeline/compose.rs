@@ -44,15 +44,15 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
-    chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
-    param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, read_domains_in,
-    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range,
-    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
-    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
-    resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins,
-    resolve_plot_stack_offset, resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds,
-    AxisFormat, AxisReverse, DomainReading, DomainReadings, PlotAxis, Rect, StackOffset,
-    TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    chart_label, collect_plot_nodes, data_domains_in, grid_switch, literal_attribute,
+    param_held_axis_warnings, param_held_colour_warnings, placed_concat_titles_with,
+    placed_plots_with, read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in,
+    resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
+    resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
+    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
@@ -63,6 +63,7 @@ use vello::Scene;
 
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
+use super::scale_notes::inert_scale_settings;
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -1089,7 +1090,14 @@ pub(super) fn compose_from_results(
                 .find(|(p, _)| *p == plot.path)
                 .map(|(_, node)| read_domains_in(node, &spec.params))
                 .unwrap_or_default();
-            let plot_pins = held_pins.clone().with_written_ends(&written_ends);
+            // The pins are in the data's own numbers, and a percent axis is
+            // written in percent.
+            let data_ends = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| data_domains_in(node, &spec.params))
+                .unwrap_or_default();
+            let plot_pins = held_pins.clone().with_written_ends(&data_ends);
 
             // Which of this plot's marks count their rows past an end the file
             // fixed, index for index with `chart_data`: a dot whose plan returns
@@ -1454,6 +1462,8 @@ pub(super) fn compose_from_results(
                 .collect();
             let drawn_schemas: Vec<_> = chart_data.iter().map(|d| d.batch.schema()).collect();
             drop(refs);
+            let draws_bands = [Channel::X, Channel::Y]
+                .map(|c| chart_data.iter().any(|d| d.channel_map.wants_band(c)));
             drop(chart_data);
 
             if let Some(index) = plot_nodes.iter().position(|(p, _)| *p == plot.path) {
@@ -1488,6 +1498,13 @@ pub(super) fn compose_from_results(
                         written: &written_ends,
                     },
                     &scales,
+                ));
+                found.extend(inert_scale_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    draws_bands,
                 ));
                 for warning in found {
                     if !composed_warnings.contains(&warning) {
@@ -2285,13 +2302,14 @@ fn zero_baseline_checks(
         let Some(scale) = scales.get(channel) else {
             continue;
         };
-        match scale {
-            Scale::Log { .. } | Scale::Symlog { .. } => {
-                let word = match scale {
-                    Scale::Log { .. } => "log",
-                    Scale::Symlog { .. } => "symlog",
-                    _ => unreachable!(),
-                };
+        let bent = match scale {
+            Scale::Log { .. } => Some("log"),
+            Scale::Symlog { .. } => Some("symlog"),
+            Scale::Pow { tuning, .. } if tuning.exponent != 1.0 => Some("power"),
+            _ => None,
+        };
+        match bent {
+            Some(word) => {
                 out.push(Diagnostic::check(
                     CheckRule::ZeroBaseline,
                     "plot",
@@ -2305,7 +2323,7 @@ fn zero_baseline_checks(
                     ),
                 ));
             }
-            _ => {
+            None => {
                 if let reading @ DomainReading::Ends { key, lo, hi } =
                     written.axis(plot_axis(channel))
                 {

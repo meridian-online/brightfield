@@ -9,7 +9,7 @@ use crate::date_format::DateFormat;
 use crate::number_format::NumberFormat;
 use crate::parse::{written_value_text, ParseWarning};
 
-use super::{literal_attribute, PlotAxis};
+use super::{literal_attribute, positional_scale_setting, scale_setting_needs, PlotAxis};
 
 /// Which of a plot's positional axes are pinned by a `Domain: Fixed`
 /// attribute — the request that an axis hold its frame of reference while the
@@ -622,7 +622,13 @@ pub fn param_held_axis_warnings(
             "xReverse" | "yReverse" => axis_reverse_switch(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
-            _ => None,
+            key => positional_scale_setting(key)
+                .and_then(|setting| scale_setting_needs(setting, held))
+                .map(|needs| ParseWarning::InvalidScaleSetting {
+                    attribute,
+                    value: written_value_text(held),
+                    needs: needs.to_string(),
+                }),
         };
         out.extend(warning);
     }

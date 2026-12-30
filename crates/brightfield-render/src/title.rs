@@ -84,7 +84,8 @@ const SHARE_TITLE: &str = "Share";
 /// plain `x`/`y` column), an augment-only axis, and an axis bound only to a
 /// reserved lowerer output ([`RESERVED_COLUMN_PREFIX`]) each name no field, so
 /// `Derive` yields `None` — except [`COUNT_COLUMN`], which names a quantity
-/// rather than a field and titles its axis [`COUNT_TITLE`].
+/// rather than a field and titles its axis [`COUNT_TITLE`]. A derived title of
+/// a percent axis ends in `(%)`.
 fn resolve_axis(
     decision: &AxisTitle,
     channel: Channel,
@@ -96,26 +97,32 @@ fn resolve_axis(
         AxisTitle::Suppress => None,
         AxisTitle::Derive => maps.iter().find_map(|m| {
             let col = m.get(channel)?;
+            let percent = |label: String| match channel {
+                _ if m.wants_band(channel) => label,
+                Channel::X if m.axis_tuning().0.tuning.percent => format!("{label} (%)"),
+                Channel::Y if m.axis_tuning().1.tuning.percent => format!("{label} (%)"),
+                _ => label,
+            };
             // A stack measured against its own total is a share, whatever its
             // segments add up. Any other calculated axis says what it is of.
             let is_share =
                 STACK_TOP_COLUMNS.contains(&col) && matches!(offset, StackOffset::Normalize);
             if let Some(label) = m.computed_label(channel).filter(|_| !is_share) {
-                return Some(match label {
+                return Some(percent(match label {
                     "count" => COUNT_TITLE.to_string(),
                     label => label.to_string(),
-                });
+                }));
             }
             if col == COUNT_COLUMN {
-                return Some(COUNT_TITLE.to_string());
+                return Some(percent(COUNT_TITLE.to_string()));
             }
             if STACK_TOP_COLUMNS.contains(&col) {
-                return Some(match offset {
+                return Some(percent(match offset {
                     StackOffset::Normalize => SHARE_TITLE.to_string(),
                     StackOffset::None => COUNT_TITLE.to_string(),
-                });
+                }));
             }
-            (!col.starts_with(RESERVED_COLUMN_PREFIX)).then(|| col.to_string())
+            (!col.starts_with(RESERVED_COLUMN_PREFIX)).then(|| percent(col.to_string()))
         }),
     }
 }

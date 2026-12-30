@@ -1986,6 +1986,7 @@ mod tests {
             domain_max: 1e-4,
             range_start: 0.0,
             range_end: 400.0,
+            tuning: Default::default(),
         };
         let fmt = brightfield_spec::layout::AxisFormat::Number(
             NumberFormat::parse(small.tick_format.as_deref().unwrap()).unwrap(),
@@ -2025,6 +2026,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 400.0,
+            tuning: Default::default(),
         };
         let fmt = brightfield_spec::layout::AxisFormat::Number(
             NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap(),

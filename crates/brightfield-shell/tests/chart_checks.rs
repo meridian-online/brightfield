@@ -112,6 +112,13 @@ fn zero_baseline_log_symlog_and_omitted_domain_draw_and_raise_info_banner() {
              compared proportionally. Switch the axis scale to linear in the chart shelf.",
         ),
         (
+            "barY with yScale: sqrt",
+            "mark: barY\n    data: { from: t }\n    x: cat\n    y: val",
+            "yScale: sqrt",
+            "This chart uses a power scale on its vertical axis, where bar lengths cannot be \
+             compared proportionally. Switch the axis scale to linear in the chart shelf.",
+        ),
+        (
             "barY with yDomain: [10, 40]",
             "mark: barY\n    data: { from: t }\n    x: cat\n    y: val",
             "yDomain: [10, 40]",

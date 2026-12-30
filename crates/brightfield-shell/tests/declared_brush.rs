@@ -32,6 +32,30 @@ fn a_detail_follows_a_brush_on_an_undeclared_selection() {
     assert_eq!(stage.rows(1), 4);
 }
 
+/// A brush keeps the rows it is drawn over on an axis of any shape: the ends it
+/// publishes are the values its two sides stand on.
+#[test]
+fn a_brush_on_a_tuned_axis_keeps_the_rows_under_it() {
+    for settings in [
+        "xScale: pow, xExponent: 2",
+        "xScale: sqrt, xReverse: true",
+        "xScale: log, xBase: 2",
+        "xScale: symlog, xConstant: 5",
+        "xRange: [300, 80]",
+        "xPercent: true",
+        "xRound: true, xClamp: true, xReverse: true",
+    ] {
+        let keys = settings.replace(", x", "\n  x");
+        let mut stage =
+            Stage::open(&SPEC.replacen("- width: 400\n", &format!("- width: 400\n  {keys}\n"), 1));
+        let from = stage.at(0, On::Number(1.5), On::Number(5.0));
+        let to = stage.at(0, On::Number(3.5), On::Number(5.0));
+        stage.drag(from, to);
+        assert_eq!(stage.held("brush").len(), 1, "{settings}");
+        assert_eq!(stage.rows(1), 2, "{settings}: {:?}", stage.held("brush"));
+    }
+}
+
 /// A brush over the second of two layers reads that layer's column, and still
 /// stands as a rectangle a press can move.
 #[test]

@@ -98,6 +98,7 @@ fn linear(scales: &ScaleSet, channel: Channel) -> (f64, f64, f64, f64) {
             domain_max,
             range_start,
             range_end,
+            ..
         }) => (*domain_min, *domain_max, *range_start, *range_end),
         other => panic!("plot 0's {channel:?} channel is not a linear scale: {other:?}"),
     }

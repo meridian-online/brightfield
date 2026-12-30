@@ -857,6 +857,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -866,6 +867,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales.set_navigated_axes(true, true);
@@ -890,6 +892,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         widen_interval_axis(&mut unnavigated, &batch, &cm, Channel::Y, (200.0, 0.0));

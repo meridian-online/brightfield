@@ -23,9 +23,9 @@ use brightfield_spec::axis_vocabulary::{
     SCHEMA_AXIS_ATTRIBUTES,
 };
 use brightfield_spec::layout::{
-    chart_label, collect_plot_nodes, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
-    resolve_domains, resolve_fixed_domains, resolve_grid_lines, resolve_plot_insets,
-    resolve_plot_scales, resolve_tick_counts, resolve_tick_formats,
+    chart_label, collect_plot_nodes, read_scale_settings, resolve_axis_ends, resolve_axis_reverse,
+    resolve_axis_titles, resolve_domains, resolve_fixed_domains, resolve_grid_lines,
+    resolve_plot_insets, resolve_plot_scales, resolve_tick_counts, resolve_tick_formats,
 };
 use brightfield_spec::support::exception_for;
 use brightfield_spec::{
@@ -218,11 +218,14 @@ const BARE_AXIS_ATTRIBUTES: [&str; 6] = [
     "facetLabel",
 ];
 
-/// **Five of the six bare axis attributes the schema declares are attributes no
+/// The bare axis attributes a resolver reads.
+const READ_BARE: [&str; 3] = ["align", "padding", "xyDomain"];
+
+/// **Three of the six bare axis attributes the schema declares are attributes no
 /// resolver reads, and a plot that sets one is told about it, whatever it is set
-/// to.** `padding: 0.2` is told, as is a `null`, an array and a lifted `$param`;
-/// a name that only resembles one, and is not in the schema, is not. The sixth,
-/// `xyDomain`, is read as two numbers, and is told about when it is Mosaic's
+/// to.** `axis: both` is told, as is a `null`, an array and a lifted `$param`;
+/// a name that only resembles one, and is not in the schema, is not. Of the read
+/// ones, `xyDomain` is read as two numbers, and is told about when it is Mosaic's
 /// `Fixed`, which the vendored specs write, and for no other value.
 #[test]
 fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
@@ -238,8 +241,8 @@ fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
         );
         assert_eq!(
             READ_AXIS_ATTRIBUTES.contains(&name),
-            name == "xyDomain",
-            "`{name}` is read when it is `xyDomain` and by no resolver otherwise"
+            READ_BARE.contains(&name),
+            "`{name}`"
         );
     }
 
@@ -258,7 +261,7 @@ fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
     };
     for name in BARE_AXIS_ATTRIBUTES
         .into_iter()
-        .filter(|n| *n != "xyDomain")
+        .filter(|n| !READ_BARE.contains(n))
     {
         for value in ["Fixed", "null", "[0, 10]", "0.2", "$p", "both"] {
             assert_eq!(
@@ -289,7 +292,7 @@ fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
 /// and not again at each plot that inherits it.**
 #[test]
 fn a_bare_axis_attribute_under_plot_defaults_is_named_once_for_the_block() {
-    let spec = "plotDefaults:\n  xyDomain: Fixed\n  padding: 0.2\nparams:\n  p: 1\ndata:\n  t:\n    - { a: 1, b: 2 }\nvconcat:\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n";
+    let spec = "plotDefaults:\n  xyDomain: Fixed\n  axis: both\nparams:\n  p: 1\ndata:\n  t:\n    - { a: 1, b: 2 }\nvconcat:\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n";
     let out = parse_spec(spec, Format::Yaml).expect("the spec parses");
     let mut named: Vec<(ChartRef, String)> = out
         .warnings
@@ -305,7 +308,7 @@ fn a_bare_axis_attribute_under_plot_defaults_is_named_once_for_the_block() {
     assert_eq!(
         named,
         [
-            (ChartRef::PlotDefaults, "padding".to_string()),
+            (ChartRef::PlotDefaults, "axis".to_string()),
             (ChartRef::PlotDefaults, "xyDomain".to_string())
         ],
         "each is named once, under `plotDefaults`, and by no plot that inherits it"
@@ -338,6 +341,8 @@ fn resolved(plot: &PlotNode) -> String {
             resolve_axis_ends(plot),
             resolve_axis_reverse(plot),
             resolve_plot_scales(plot),
+            read_scale_settings(plot, &Default::default(), "x"),
+            read_scale_settings(plot, &Default::default(), "y"),
         )
     )
 }

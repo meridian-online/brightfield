@@ -2,7 +2,7 @@
 //! the warning banner, with the plot that carries it and the kind of axis, and
 //! the plot draws as it does without the key.**
 //!
-//! Three instructions are read and then dropped by the axis they land on:
+//! These instructions are read and then dropped by the axis they land on:
 //!
 //! - `xZero`, `xNice`, `yZero`, `yNice` move the ends of a linear axis and no
 //!   other: a time, band, log or symlog axis ends where its data and its marks
@@ -11,6 +11,8 @@
 //!   band has a tick per category and a log or symlog axis a tick per decade.
 //! - `xReverse`, `yReverse` turn an axis, but not on a plot with a map
 //!   projection, whose x and y are the projection's planar units.
+//! - `xBase`, `xConstant`, `xExponent`, `xClamp`, `xPercent` and the padding and
+//!   align keys each tune one kind of axis and no other.
 //! - On that same plot no axis is drawn, so `xTicks`, `xTickFormat` and `xGrid`
 //!   have no frame to act on, and `xZero` and `xNice` would move the map's
 //!   extent: each is named and the map draws as it does without the key.
@@ -272,6 +274,69 @@ fn a_tick_count_on_an_axis_that_takes_one_says_nothing() {
 }
 
 // ---------------------------------------------------------------------------
+// A scale setting on an axis of another kind
+// ---------------------------------------------------------------------------
+
+/// **A base off a log axis, a constant off a symlog one, an exponent off a power
+/// one, a clamp or a percent on an axis of names, and the spacing of bands on an
+/// axis with none draw as the plot does without the key, and are named.**
+#[test]
+fn a_scale_setting_on_an_axis_of_another_kind_is_named_and_the_plot_draws_without_it() {
+    for (x, y, axes, key, axis) in [
+        ("n", "n", "", "xBase: 2", "linear"),
+        ("n", "n", "yScale: symlog\n", "yBase: 2", "symlog"),
+        ("n", "n", "", "yConstant: 5", "linear"),
+        ("n", "n", "xScale: log\n", "xConstant: 5", "log"),
+        ("n", "n", "", "xExponent: 2", "linear"),
+        ("n", "n", "yScale: sqrt\n", "yExponent: 2", "sqrt"),
+        ("at", "n", "", "xPercent: true", "date"),
+        ("name", "n", "", "xPercent: true", "category"),
+        ("name", "n", "", "xClamp: true", "category"),
+        ("name", "n", "", "xPaddingInner: 0.5", "point"),
+        ("n", "n", "", "xPadding: 0.5", "linear"),
+        ("n", "n", "", "yPaddingOuter: 0.5", "linear"),
+        ("n", "n", "", "yAlign: 0", "linear"),
+        ("n", "n", "", "padding: 0.5", "linear"),
+        ("n", "n", "", "align: 0", "linear"),
+    ] {
+        assert_named(x, y, axes, key, axis);
+    }
+}
+
+/// **The same settings say nothing on the axis each is for, nor when they ask
+/// for nothing.**
+#[test]
+fn a_scale_setting_on_its_own_axis_says_nothing() {
+    for (x, y, axes, key) in [
+        ("n", "n", "xScale: log\n", "xBase: 2"),
+        ("n", "n", "xScale: symlog\n", "xConstant: 5"),
+        ("n", "n", "xScale: pow\n", "xExponent: 2"),
+        ("n", "n", "", "xRange: [60, 400]"),
+        ("n", "n", "", "yRound: true"),
+        ("n", "n", "", "xClamp: true"),
+        ("n", "n", "", "xPercent: true"),
+        ("name", "n", "", "xPadding: 1"),
+        ("name", "n", "", "xRound: true"),
+        ("name", "n", "", "padding: 1"),
+        ("name", "n", "", "align: 0"),
+        ("name", "n", "", "xClamp: false"),
+        ("name", "n", "", "xPercent: false"),
+    ] {
+        assert_silent(x, y, axes, key);
+    }
+}
+
+/// **A setting Brightfield cannot use is named with what it needs, once.**
+#[test]
+fn a_scale_setting_of_the_wrong_kind_is_named_once() {
+    for key in ["xBase: ten", "xRange: [1]", "yClamp: 3", "padding: wide"] {
+        let lines = said(&compose("n", "n", &format!("{key}\n")));
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(lines[0].contains("needs"), "`{key}`: {lines:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A reversal on a plot with a map projection
 // ---------------------------------------------------------------------------
 
@@ -352,6 +417,20 @@ const PROJECTED_KEYS: [&str; 11] = [
     "grid: true",
 ];
 
+/// The settings of a plot's x and y scales, each asking for something.
+const PROJECTED_SCALE_KEYS: [&str; 10] = [
+    "xRange: [60, 400]",
+    "yClamp: true",
+    "xRound: true",
+    "yPercent: true",
+    "xBase: 2",
+    "yConstant: 5",
+    "xExponent: 2",
+    "yPaddingInner: 0.5",
+    "padding: 0.5",
+    "align: 0",
+];
+
 /// **On a plot with a map projection a tick count, a number tick format, a
 /// gridline switch and a request to zero or round the ends draw as the plot
 /// draws without the key, and the banner names each as changing nothing there.**
@@ -369,7 +448,8 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
     );
     assert!(!points(&unset).is_empty(), "the projected plot paints");
 
-    for key in PROJECTED_KEYS {
+    let keys = [&PROJECTED_KEYS[..], &PROJECTED_SCALE_KEYS].concat();
+    for key in &keys {
         let name = key.split(':').next().expect("a key").trim();
         let asked = compose("lon", "lat", &format!("{PROJECTED}{key}\n"));
         assert_eq!(
@@ -388,11 +468,7 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
         );
     }
 
-    let all = compose(
-        "lon",
-        "lat",
-        &format!("{PROJECTED}{}\n", PROJECTED_KEYS.join("\n")),
-    );
+    let all = compose("lon", "lat", &format!("{PROJECTED}{}\n", keys.join("\n")));
     assert_eq!(
         points(&all),
         points(&unset),
@@ -400,7 +476,7 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
     );
     assert_eq!(
         said(&all).len(),
-        PROJECTED_KEYS.len(),
+        keys.len(),
         "one line for each key: {:?}",
         said(&all)
     );

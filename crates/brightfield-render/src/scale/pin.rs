@@ -44,29 +44,21 @@ impl PinnedDomain {
     /// mechanism ([`ColourOverride`]).
     #[must_use]
     pub fn of(scale: &Scale) -> Option<Self> {
+        if let Some((lo, hi)) = scale.number_domain() {
+            return Some(Self::Linear(lo, hi));
+        }
         match scale {
-            Scale::Linear {
-                domain_min,
-                domain_max,
-                ..
-            }
-            | Scale::Log {
-                domain_min,
-                domain_max,
-                ..
-            }
-            | Scale::Symlog {
-                domain_min,
-                domain_max,
-                ..
-            } => Some(Self::Linear(*domain_min, *domain_max)),
             Scale::Time {
                 domain_min_us,
                 domain_max_us,
                 ..
             } => Some(Self::Time(*domain_min_us, *domain_max_us)),
             Scale::Band { categories, .. } => Some(Self::Band(categories.clone())),
-            Scale::Colour { .. }
+            Scale::Linear { .. }
+            | Scale::Log { .. }
+            | Scale::Symlog { .. }
+            | Scale::Pow { .. }
+            | Scale::Colour { .. }
             | Scale::Sequential { .. }
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
@@ -87,54 +79,20 @@ impl PinnedDomain {
     #[must_use]
     pub(crate) fn applied_to(&self, scale: &Scale) -> Option<Scale> {
         match (self, scale) {
-            (
-                Self::Linear(lo, hi),
-                Scale::Linear {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) => Some(Scale::Linear {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
-            // A log or symlog axis pins the same NUMERIC pair and keeps its
-            // own transform: the pin says what the domain IS, not how it maps
-            // onto pixels, and re-applying it as a linear scale would move
-            // every bar on a pinned log tile.
-            (
-                Self::Linear(lo, hi),
-                Scale::Log {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) if !log_ends_refused(*lo) => Some(Scale::Log {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
-            (
-                Self::Linear(lo, hi),
-                Scale::Symlog {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) => Some(Scale::Symlog {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
+            // A log axis has no place for ends that reach zero.
+            (Self::Linear(lo, _), Scale::Log { .. }) if log_ends_refused(*lo) => None,
+            // Any scale over numbers takes the same pair and keeps its own
+            // transform: the pin says what the domain IS, not how it maps onto
+            // pixels.
+            (Self::Linear(lo, hi), scale) if scale.number_type().is_some() => {
+                Some(scale.with_number_domain(*lo, *hi))
+            }
             (
                 Self::Time(lo, hi),
                 Scale::Time {
                     range_start,
                     range_end,
+                    tuning,
                     ..
                 },
             ) => Some(Scale::Time {
@@ -142,6 +100,7 @@ impl PinnedDomain {
                 domain_max_us: *hi,
                 range_start: *range_start,
                 range_end: *range_end,
+                tuning: *tuning,
             }),
             (
                 Self::Band(categories),
@@ -149,6 +108,7 @@ impl PinnedDomain {
                     range_start,
                     range_end,
                     padding,
+                    spacing,
                     ..
                 },
             ) => Some(Scale::Band {
@@ -156,6 +116,7 @@ impl PinnedDomain {
                 range_start: *range_start,
                 range_end: *range_end,
                 padding: *padding,
+                spacing: *spacing,
             }),
             _ => None,
         }
@@ -440,7 +401,7 @@ pub fn log_ends_refused(lo: f64) -> bool {
 }
 
 /// Whether two numbers written as an axis's ends fix the ends of the axis
-/// `scale` draws: a linear, log or symlog axis, whose domain is a numeric pair.
+/// `scale` draws: a linear, log, symlog or power axis, whose domain is a numeric pair.
 /// A date axis's ends are instants and a band axis's are names, so two numbers
 /// change nothing on either.
 ///
@@ -462,7 +423,7 @@ fn is_number_band(scale: &Scale) -> bool {
 }
 
 /// Whether what a file wrote as an axis's domain changes the axis `scale`
-/// draws. Two numbers fix the ends of a linear, log or symlog axis
+/// draws. Two numbers fix the ends of a linear, log, symlog or power axis
 /// ([`written_ends_apply`]), and are the two categories of a band of numbers;
 /// a listed order fixes a band's order; nothing else applies.
 ///
@@ -489,6 +450,7 @@ fn pinned_onto(pin: &PinnedDomain, written: bool, scale: &Scale) -> Option<Scale
                 range_start,
                 range_end,
                 padding,
+                spacing,
                 ..
             },
         ) if written && is_number_band(scale) => Some(Scale::Band {
@@ -496,6 +458,7 @@ fn pinned_onto(pin: &PinnedDomain, written: bool, scale: &Scale) -> Option<Scale
             range_start: *range_start,
             range_end: *range_end,
             padding: *padding,
+            spacing: *spacing,
         }),
         _ => pin.applied_to(scale),
     }
@@ -849,13 +812,14 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         apply_colour_override(&mut pos, &ov);
         assert!(
             matches!(
                 pos.get(Channel::X),
-                Some(Scale::Linear { domain_min, domain_max, range_start, range_end })
+                Some(Scale::Linear { domain_min, domain_max, range_start, range_end, .. })
                     if *domain_min == 0.0 && *domain_max == 1.0
                         && *range_start == 0.0 && *range_end == 10.0
             ),
@@ -872,6 +836,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         })
         .expect("a linear scale offers a pin");
 
@@ -883,6 +848,7 @@ mod tests {
                 domain_max: 20.0,
                 range_start: 40.0,
                 range_end: 900.0,
+                tuning: Default::default(),
             },
         );
         apply_pinned_domains(
@@ -898,6 +864,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 assert_eq!((*domain_min, *domain_max), (0.0, 100.0), "domain pinned");
                 assert_eq!(
@@ -920,6 +887,7 @@ mod tests {
             range_start: 0.0,
             range_end: 300.0,
             padding: 0.1,
+            spacing: None,
         })
         .expect("a band scale offers a pin");
 
@@ -931,6 +899,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 300.0,
                 padding: 0.2,
+                spacing: None,
             },
         );
         apply_pinned_domains(
@@ -986,6 +955,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 300.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         apply_pinned_domains(
@@ -1015,18 +985,21 @@ mod tests {
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
             "log" => Scale::Log {
                 domain_min: 1.0,
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
             _ => Scale::Symlog {
                 domain_min: 1.0,
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         };
         for kind in ["linear", "log", "symlog"] {
@@ -1037,12 +1010,14 @@ mod tests {
             domain_max_us: 1_000_000,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         };
         let band = Scale::Band {
             categories: vec!["a".into(), "b".into()],
             range_start: 0.0,
             range_end: 100.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(!written_ends_apply(&time), "a date axis takes no numbers");
         assert!(!written_ends_apply(&band), "a band axis takes no numbers");
@@ -1113,6 +1088,7 @@ mod tests {
                 domain_max: 7.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         let empty = PinnedDomains::default();
@@ -1148,6 +1124,7 @@ mod tests {
                     domain_max: hi,
                     range_start: 0.0,
                     range_end: 100.0,
+                    tuning: Default::default(),
                 },
             );
             s
@@ -1398,6 +1375,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         set.insert(
@@ -1407,6 +1385,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         let mut pins = PinnedDomains::default();

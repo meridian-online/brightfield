@@ -105,6 +105,7 @@ pub(crate) fn fit_globe(
                 domain_max: hi,
                 range_start: range.0,
                 range_end: range.1,
+                tuning: crate::scale::Tuning::PLAIN,
             },
         );
     }

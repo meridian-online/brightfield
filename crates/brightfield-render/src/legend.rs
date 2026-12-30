@@ -610,6 +610,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
 
         let mut scene = Scene::new();
@@ -654,6 +655,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         render_colour_legend_at(&mut scene, 10.0, 10.0, &linear, ChartInk::LIGHT);
         assert_eq!(
@@ -708,6 +710,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         render_sequential_legend_at(&mut scene2, 10.0, 10.0, &linear, ChartInk::LIGHT);
         assert_eq!(
@@ -723,6 +726,7 @@ mod tests {
             range_start: 0.0,
             range_end: 10.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(sequential_legend_size(&band).is_none());
 
@@ -790,6 +794,7 @@ mod tests {
             range_start: 0.0,
             range_end: 10.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(swatch_entry_rects(0.0, 0.0, &band).is_empty());
     }

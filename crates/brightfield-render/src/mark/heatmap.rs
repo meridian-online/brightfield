@@ -499,6 +499,7 @@ pub(super) mod tests {
             domain_max: hi,
             range_start: 0.0,
             range_end: hi,
+            tuning: Default::default(),
         };
         let mut scales = ScaleSet::new();
         scales.insert(Channel::X, identity(20.0));

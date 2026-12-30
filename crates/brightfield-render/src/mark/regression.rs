@@ -527,6 +527,7 @@ mod tests {
                 domain_max: 20.0,
                 range_start: 40.0,
                 range_end: 600.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -536,6 +537,7 @@ mod tests {
                 domain_max: 12.0,
                 range_start: 450.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
 
@@ -876,6 +878,7 @@ mod tests {
                 domain_max: 20.0,
                 range_start: 40.0,
                 range_end: 600.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -885,6 +888,7 @@ mod tests {
                 domain_max: 12.0,
                 range_start: 450.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
         (batch, ChannelMap::new(), scales)

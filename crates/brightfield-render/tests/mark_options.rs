@@ -189,6 +189,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 100.0,
             range_start: Y_RANGE.0,
             range_end: Y_RANGE.1,
+            tuning: Default::default(),
         },
     );
 
@@ -255,6 +256,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 100.0,
             range_start: X_RANGE.0,
             range_end: X_RANGE.1,
+            tuning: Default::default(),
         },
     );
 
@@ -330,6 +332,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 50.0,
             range_start: Y_RANGE.0,
             range_end: Y_RANGE.1,
+            tuning: Default::default(),
         },
     );
 

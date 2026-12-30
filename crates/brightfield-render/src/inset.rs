@@ -591,6 +591,7 @@ mod tests {
                     domain_max: 10.0,
                     range_start: rx0,
                     range_end: rx1,
+                    tuning: Default::default(),
                 }
                 .map_f64(10.0)
             };

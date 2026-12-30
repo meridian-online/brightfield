@@ -195,6 +195,7 @@ fn muted_zero() -> ColumnList {
             domain_max: 1000.0,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     );
     list_over("xScale: log\nxZero: true", &drawn)

@@ -104,7 +104,7 @@ pub(super) fn rule_segments(
     };
     let pos_scale = scales.get(pos_channel)?;
     let span_scale = scales.get(span_channel)?;
-    let (raw0, raw1) = (span_scale.range_start(), span_scale.range_end());
+    let (raw0, raw1) = scales.axis_run(span_channel)?;
     let (il, it, ir, ib) = mark_side_insets(channel_map);
     let (inset_lo, inset_hi) = match axis {
         RuleAxis::X => (it, ib),

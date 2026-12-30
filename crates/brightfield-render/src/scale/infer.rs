@@ -11,7 +11,7 @@ use crate::ink::ChartInk;
 use super::anchor::anchor_scale;
 use super::{
     date32_to_micros, distinct_day_categories, order_categories, quantile_sorted, signed_sqrt,
-    sorted_day_categories, Scale, ScaleSet,
+    sorted_day_categories, Scale, ScaleSet, Tuning,
 };
 
 /// Infer scales from a RecordBatch and ChannelMap.
@@ -27,7 +27,7 @@ use super::{
 /// Fold literal channel values (e.g. `y: 0`) into the scale set so a
 /// constant-positioned mark (like a baseline or target rule) stays on-plot. A
 /// literal on a positional axis extends an existing `Linear`, `Log` (for
-/// finite positive values) or `Symlog` (for finite values) scale's domain to
+/// finite positive values), `Symlog` or `Pow` (for finite values) scale's domain to
 /// include the value while keeping its transform, or — when no column gave
 /// that axis a scale — synthesises a `Linear` scale around the value.
 /// `Band`, `Time` and colour scales are left unchanged.
@@ -44,36 +44,20 @@ fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
             _ => continue, // literals only position on x/y axes
         };
         let new_scale = match set.get(channel) {
-            Some(Scale::Linear {
-                domain_min,
-                domain_max,
-                ..
-            }) => Some(Scale::Linear {
-                domain_min: domain_min.min(value),
-                domain_max: domain_max.max(value),
-                range_start,
-                range_end,
-            }),
-            Some(Scale::Log {
-                domain_min,
-                domain_max,
-                ..
-            }) if value.is_finite() && value > 0.0 => Some(Scale::Log {
-                domain_min: domain_min.min(value),
-                domain_max: domain_max.max(value),
-                range_start,
-                range_end,
-            }),
-            Some(Scale::Symlog {
-                domain_min,
-                domain_max,
-                ..
-            }) if value.is_finite() => Some(Scale::Symlog {
-                domain_min: domain_min.min(value),
-                domain_max: domain_max.max(value),
-                range_start,
-                range_end,
-            }),
+            Some(scale) if scale.number_type().is_some() => {
+                let on_axis = value.is_finite() && value > 0.0;
+                match (scale, scale.number_domain()) {
+                    // A log axis has no place for a value at or below zero.
+                    (Scale::Log { .. }, _) if !on_axis => None,
+                    (Scale::Symlog { .. } | Scale::Pow { .. }, _) if !value.is_finite() => None,
+                    (scale, Some((lo, hi))) => Some(
+                        scale
+                            .with_number_domain(lo.min(value), hi.max(value))
+                            .with_range(range_start, range_end),
+                    ),
+                    _ => None,
+                }
+            }
             Some(_) => None, // band/time/colour axis, or non-positive literal on log
             None => {
                 // No column scale on this axis — synthesise one spanning 0..value
@@ -89,6 +73,7 @@ fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
                     domain_max: hi,
                     range_start,
                     range_end,
+                    tuning: crate::scale::Tuning::PLAIN,
                 })
             }
         };
@@ -108,7 +93,7 @@ fn extend_scales_with_literals<I: Iterator<Item = (Channel, f64)>>(
 /// co-rendered marks share one axis; an existing non-Linear (Band/Time/Colour)
 /// scale is left untouched.
 ///
-/// **A log or symlog axis widens like a linear one and keeps its transform.**
+/// **A log, symlog or power axis widens like a linear one and keeps its transform.**
 /// Its domain is in the column's own units — the transform is applied per
 /// value at map time — so a data extent means the same thing on it, and the
 /// `Some(_) => return` branch below would otherwise silently drop the widening
@@ -122,39 +107,24 @@ pub fn merge_linear_scale(
     max: f64,
     range: (f64, f64),
 ) {
-    let (kind, domain_min, domain_max) = match set.get(channel) {
-        Some(Scale::Linear {
-            domain_min,
-            domain_max,
-            ..
-        }) => (ScaleType::Linear, domain_min.min(min), domain_max.max(max)),
-        Some(Scale::Log {
-            domain_min,
-            domain_max,
-            ..
-        }) => (ScaleType::Log, domain_min.min(min), domain_max.max(max)),
-        Some(Scale::Symlog {
-            domain_min,
-            domain_max,
-            ..
-        }) => (ScaleType::Symlog, domain_min.min(min), domain_max.max(max)),
-        // Band / Time / Colour / Sequential: a different KIND of axis, and a
-        // numeric extent is not a widening of one.
-        Some(_) => return,
-        None => (ScaleType::Linear, min, max),
+    let widened = match set.get(channel) {
+        Some(scale) => match scale.number_domain() {
+            Some((lo, hi)) => scale
+                .with_number_domain(lo.min(min), hi.max(max))
+                .with_range(range.0, range.1),
+            // Band / Time / Colour / Sequential: a different KIND of axis, and
+            // a numeric extent is not a widening of one.
+            None => return,
+        },
+        None => Scale::Linear {
+            domain_min: min,
+            domain_max: max,
+            range_start: range.0,
+            range_end: range.1,
+            tuning: Tuning::PLAIN,
+        },
     };
-    set.insert(
-        channel,
-        as_scale_type(
-            Scale::Linear {
-                domain_min,
-                domain_max,
-                range_start: range.0,
-                range_end: range.1,
-            },
-            kind,
-        ),
-    );
+    set.insert(channel, widened);
 }
 
 /// [`merge_linear_scale`] for a mark that is drawn past the values its scale
@@ -175,12 +145,14 @@ pub(crate) fn merge_cell_extent(
             domain_max_us,
             range_start,
             range_end,
+            tuning,
         }) => {
             let widened = Scale::Time {
                 domain_min_us: (*domain_min_us).min(min.floor() as i64),
                 domain_max_us: (*domain_max_us).max(max.ceil() as i64),
                 range_start: *range_start,
                 range_end: *range_end,
+                tuning: *tuning,
             };
             set.insert(channel, widened);
         }
@@ -202,28 +174,40 @@ pub fn as_scale_type(scale: Scale, kind: ScaleType) -> Scale {
         domain_max,
         range_start,
         range_end,
+        tuning,
     } = scale
     else {
         return scale;
     };
     match kind {
-        ScaleType::Linear => Scale::Linear {
-            domain_min,
-            domain_max,
-            range_start,
-            range_end,
-        },
+        ScaleType::Linear => scale,
         ScaleType::Log => Scale::Log {
             domain_min,
             domain_max,
             range_start,
             range_end,
+            tuning,
         },
         ScaleType::Symlog => Scale::Symlog {
             domain_min,
             domain_max,
             range_start,
             range_end,
+            tuning,
+        },
+        ScaleType::Pow | ScaleType::Sqrt => Scale::Pow {
+            domain_min,
+            domain_max,
+            range_start,
+            range_end,
+            tuning: Tuning {
+                exponent: if kind == ScaleType::Sqrt {
+                    0.5
+                } else {
+                    tuning.exponent
+                },
+                ..tuning
+            },
         },
     }
 }
@@ -884,6 +868,7 @@ fn project_positional_domains(
             domain_max: umax,
             range_start: x_range.0,
             range_end: x_range.1,
+            tuning: crate::scale::Tuning::PLAIN,
         },
     );
     set.insert(
@@ -893,6 +878,7 @@ fn project_positional_domains(
             domain_max: vmax,
             range_start: y_range.0,
             range_end: y_range.1,
+            tuning: crate::scale::Tuning::PLAIN,
         },
     );
 }
@@ -904,84 +890,37 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
     }
 
     match &scales[0] {
-        Scale::Linear { .. } => {
-            let mut min = f64::INFINITY;
-            let mut max = f64::NEG_INFINITY;
-            for s in scales {
-                if let Scale::Linear {
-                    domain_min,
-                    domain_max,
-                    ..
-                } = s
-                {
-                    if *domain_min < min {
-                        min = *domain_min;
-                    }
-                    if *domain_max > max {
-                        max = *domain_max;
-                    }
-                }
-            }
-            if min.is_infinite() {
-                None
-            } else {
-                Some(Scale::Linear {
-                    domain_min: min,
-                    domain_max: max,
-                    range_start,
-                    range_end,
-                })
-            }
+        // The transform is applied per value at map time, so the widest pair of
+        // data ends is the union on any scale over numbers, and the union keeps
+        // the first one's transform.
+        first @ (Scale::Linear { .. }
+        | Scale::Log { .. }
+        | Scale::Symlog { .. }
+        | Scale::Pow { .. }) => {
+            let kind = first.number_type();
+            let (min, max) = scales
+                .iter()
+                .filter(|s| s.number_type() == kind)
+                .filter_map(Scale::number_domain)
+                .fold(
+                    (f64::INFINITY, f64::NEG_INFINITY),
+                    |(min, max), (lo, hi)| {
+                        (
+                            if lo < min { lo } else { min },
+                            if hi > max { hi } else { max },
+                        )
+                    },
+                );
+            (!min.is_infinite()).then(|| {
+                first
+                    .with_number_domain(min, max)
+                    .with_range(range_start, range_end)
+            })
         }
-        // A non-linear positional scale unions its DATA domain exactly as a
-        // linear one does — the transform is applied per value at map time,
-        // so the widest pair is still the widest pair — and keeps its own
-        // kind, which a fall-through to the linear arm would lose.
-        first @ (Scale::Log { .. } | Scale::Symlog { .. }) => {
-            let log = matches!(first, Scale::Log { .. });
-            let mut min = f64::INFINITY;
-            let mut max = f64::NEG_INFINITY;
-            for s in scales {
-                let (Scale::Log {
-                    domain_min,
-                    domain_max,
-                    ..
-                }
-                | Scale::Symlog {
-                    domain_min,
-                    domain_max,
-                    ..
-                }) = s
-                else {
-                    continue;
-                };
-                if *domain_min < min {
-                    min = *domain_min;
-                }
-                if *domain_max > max {
-                    max = *domain_max;
-                }
-            }
-            if min.is_infinite() {
-                None
-            } else if log {
-                Some(Scale::Log {
-                    domain_min: min,
-                    domain_max: max,
-                    range_start,
-                    range_end,
-                })
-            } else {
-                Some(Scale::Symlog {
-                    domain_min: min,
-                    domain_max: max,
-                    range_start,
-                    range_end,
-                })
-            }
-        }
-        Scale::Band { padding, .. } => {
-            let padding = *padding;
+        Scale::Band {
+            padding, spacing, ..
+        } => {
+            let (padding, spacing) = (*padding, *spacing);
             let mut categories: Vec<String> = Vec::new();
             for s in scales {
                 if let Scale::Band {
@@ -1000,6 +939,7 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
                 range_start,
                 range_end,
                 padding,
+                spacing,
             })
         }
         Scale::Colour { palette, .. } => {
@@ -1025,7 +965,7 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
                 palette,
             })
         }
-        Scale::Time { .. } => {
+        Scale::Time { tuning, .. } => {
             let mut min = i64::MAX;
             let mut max = i64::MIN;
             for s in scales {
@@ -1051,6 +991,7 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
                     domain_max_us: max,
                     range_start,
                     range_end,
+                    tuning: *tuning,
                 })
             }
         }
@@ -1297,6 +1238,7 @@ fn infer_channel_scale(
                 range_start,
                 range_end,
                 padding: 0.1,
+                spacing: None,
             });
         }
         let numbers = number_categories(col);
@@ -1311,6 +1253,7 @@ fn infer_channel_scale(
                 range_start,
                 range_end,
                 padding: 0.1,
+                spacing: None,
             });
         }
     }
@@ -1398,6 +1341,7 @@ fn infer_column_scale(
                 domain_max: max,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         // Read as the `DOUBLE` it casts to, so the domain is the one the
@@ -1418,6 +1362,7 @@ fn infer_column_scale(
                 domain_max: max,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         DataType::Int64 => {
@@ -1442,6 +1387,7 @@ fn infer_column_scale(
                 domain_max: max as f64,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         DataType::Int32 => {
@@ -1466,6 +1412,7 @@ fn infer_column_scale(
                 domain_max: max as f64,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         DataType::Int16 => {
@@ -1490,6 +1437,7 @@ fn infer_column_scale(
                 domain_max: max as f64,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         // A `DATE` column draws on a continuous time scale under dot, line,
@@ -1521,6 +1469,7 @@ fn infer_column_scale(
                 domain_max_us: max,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         DataType::Utf8 => {
@@ -1546,6 +1495,7 @@ fn infer_column_scale(
                     range_start,
                     range_end,
                     padding: 0.1,
+                    spacing: None,
                 })
             }
         }
@@ -1577,6 +1527,7 @@ fn infer_column_scale(
                     range_start,
                     range_end,
                     padding: 0.1,
+                    spacing: None,
                 })
             }
         }
@@ -1602,6 +1553,7 @@ fn infer_column_scale(
                 domain_max_us: max,
                 range_start,
                 range_end,
+                tuning: crate::scale::Tuning::PLAIN,
             })
         }
         _ => None,
@@ -2348,6 +2300,7 @@ mod tests {
                 domain_max_us: 9_000,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         merge_cell_extent(&mut set, Channel::X, 499.5, 9_500.5, range);
@@ -2379,6 +2332,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 assert_eq!((*domain_min, *domain_max), (2.0, 8.0));
                 assert_eq!((*range_start, *range_end), (0.0, 100.0));
@@ -2407,6 +2361,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 10.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         merge_linear_scale(&mut set2, Channel::X, 1.0, 9.0, range);
@@ -2548,6 +2503,7 @@ mod tests {
                     domain_max,
                     range_start,
                     range_end,
+                    ..
                 }) => (*domain_min, *domain_max, *range_start, *range_end),
                 other => panic!("{col}: expected a linear x scale, got {other:?}"),
             }
@@ -2606,6 +2562,7 @@ mod tests {
                 domain_max: 800.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         super::extend_scales_with_literals(
@@ -2631,6 +2588,7 @@ mod tests {
                 domain_max: 50.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         super::extend_scales_with_literals(
@@ -2656,6 +2614,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 100.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         super::extend_scales_with_literals(

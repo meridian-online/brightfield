@@ -300,8 +300,8 @@ pub fn row_points_for(
     };
     let middle = |channel: Channel| {
         scales
-            .get(channel)
-            .map_or(0.0, |s| f64::midpoint(s.range_start(), s.range_end()))
+            .axis_run(channel)
+            .map_or(0.0, |(a, b)| f64::midpoint(a, b))
     };
     let (x, y) = (axis(Channel::X), axis(Channel::Y));
     let projection = channel_map.projection();
@@ -1278,6 +1278,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: Y.0,
                 range_end: Y.1,
+                tuning: Default::default(),
             },
         );
         let points = row_points(&batch, &map, &scales);
@@ -1337,6 +1338,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1346,6 +1348,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let points = row_points(&batch, &map, &scales);
@@ -1376,6 +1379,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1385,6 +1389,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 120.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
 
@@ -1445,6 +1450,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1454,6 +1460,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 120.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
 

@@ -70,51 +70,17 @@ pub(super) fn augment_paired_scales(
                 (lo.min(v), hi.max(v))
             });
         let updated = match scales.get(bare) {
-            Some(Scale::Linear {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            }) => Some(Scale::Linear {
-                domain_min: domain_min.min(lit_lo),
-                domain_max: domain_max.max(lit_hi),
-                range_start: *range_start,
-                range_end: *range_end,
+            // A log axis has no place for a value at or below zero.
+            Some(scale @ Scale::Log { .. }) => scale.number_domain().map(|(lo, hi)| {
+                let positive = || literals.iter().copied().filter(|&v| v > 0.0);
+                scale.with_number_domain(
+                    positive().fold(lo, f64::min),
+                    positive().fold(hi, f64::max),
+                )
             }),
-            Some(Scale::Log {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            }) => {
-                let pos_lo = literals
-                    .iter()
-                    .copied()
-                    .filter(|&v| v > 0.0)
-                    .fold(*domain_min, f64::min);
-                let pos_hi = literals
-                    .iter()
-                    .copied()
-                    .filter(|&v| v > 0.0)
-                    .fold(*domain_max, f64::max);
-                Some(Scale::Log {
-                    domain_min: pos_lo,
-                    domain_max: pos_hi,
-                    range_start: *range_start,
-                    range_end: *range_end,
-                })
-            }
-            Some(Scale::Symlog {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            }) => Some(Scale::Symlog {
-                domain_min: domain_min.min(lit_lo),
-                domain_max: domain_max.max(lit_hi),
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
+            Some(scale) if scale.number_type().is_some() => scale
+                .number_domain()
+                .map(|(lo, hi)| scale.with_number_domain(lo.min(lit_lo), hi.max(lit_hi))),
             Some(_) => None,
             None => {
                 let (lo, hi) = if (lit_hi - lit_lo).abs() < f64::EPSILON {
@@ -128,6 +94,7 @@ pub(super) fn augment_paired_scales(
                         domain_max: hi,
                         range_start: range.0,
                         range_end: range.1,
+                        tuning: crate::scale::Tuning::PLAIN,
                     },
                     channel_map.scale_type_for(bare),
                 ))

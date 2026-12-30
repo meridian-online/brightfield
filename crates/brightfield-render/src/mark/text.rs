@@ -1032,6 +1032,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.set_plot_frame((0.0, 200.0, 10.0, 110.0));

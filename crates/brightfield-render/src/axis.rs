@@ -13,7 +13,7 @@ use vello::Scene;
 
 use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
-use crate::scale::Scale;
+use crate::scale::{Scale, Tuning};
 use crate::text::{
     draw_heading, draw_text, draw_text_rotated, measure_heading_width, measure_width, TextAnchor,
     HEADING_SIZE, LABEL_SIZE, TITLE_SIZE,
@@ -356,7 +356,7 @@ pub fn compute_ticks(scale: &Scale, target_count: usize) -> Vec<Tick> {
 /// `yTickFormat` can be for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AxisKind {
-    /// A linear, log or symlog axis: numbers, and a d3-format specifier. A band
+    /// A linear, log, symlog or power axis: numbers, and a d3-format specifier. A band
     /// whose categories are all whole numbers reads as one too, for its text.
     Number,
     /// A timestamp axis, or a band of calendar days: dates, and a
@@ -394,7 +394,9 @@ impl AxisKind {
 #[must_use]
 pub fn axis_kind(scale: &Scale) -> Option<AxisKind> {
     match scale {
-        Scale::Linear { .. } | Scale::Log { .. } | Scale::Symlog { .. } => Some(AxisKind::Number),
+        Scale::Linear { .. } | Scale::Log { .. } | Scale::Symlog { .. } | Scale::Pow { .. } => {
+            Some(AxisKind::Number)
+        }
         Scale::Time { .. } => Some(AxisKind::Date),
         Scale::Band { categories, .. } => Some(if day_categories(categories).is_some() {
             AxisKind::Date
@@ -428,6 +430,7 @@ pub fn axis_scale_word(scale: &Scale) -> Option<&'static str> {
         Scale::Linear { .. } => Some("linear"),
         Scale::Log { .. } => Some("log"),
         Scale::Symlog { .. } => Some("symlog"),
+        Scale::Pow { .. } => Some("power"),
         Scale::Band { .. } => Some(if matches!(axis_kind(scale), Some(AxisKind::Date)) {
             AxisKind::Date.word()
         } else {
@@ -446,16 +449,21 @@ pub fn axis_scale_word(scale: &Scale) -> Option<&'static str> {
 }
 
 /// Whether the axis `scale` draws aims its ticks at the count a plot's `xTicks`
-/// / `yTicks` asks for. A linear and a time axis step toward it; a band has a
+/// / `yTicks` asks for. A linear, a power and a time axis step toward it; a band has a
 /// tick per category and a log or symlog axis a tick per decade, so a count
-/// reaches none of them.
+/// reaches none of them. A log axis of a base the plot writes steps over powers
+/// when it holds more than the count.
 ///
 /// It is the one judge the composition warns through, and
 /// `tick_count_applies_where_the_ticks_follow_the_count` holds it to
 /// [`compute_ticks_formatted`] by drawing each kind of scale at two counts.
 #[must_use]
 pub fn tick_count_applies(scale: &Scale) -> bool {
-    matches!(scale, Scale::Linear { .. } | Scale::Time { .. })
+    match scale {
+        Scale::Linear { .. } | Scale::Pow { .. } | Scale::Time { .. } => true,
+        Scale::Log { tuning, .. } => tuning.base != 10.0,
+        _ => false,
+    }
 }
 
 /// The instant each category names, when every category is a calendar day.
@@ -538,39 +546,21 @@ pub fn compute_ticks_formatted(
         Some(AxisFormat::Date(date)) => Some(date),
         _ => None,
     };
+    if let (Some(tuning), Some((lo, hi))) = (scale.tuning(), scale.number_domain()) {
+        if tuning.percent {
+            return percent_ticks(scale, tuning, (lo, hi), target_count, format);
+        }
+    }
     match scale {
-        Scale::Linear {
-            domain_min,
-            domain_max,
-            range_start,
-            range_end,
-        } => compute_linear_ticks(
-            *domain_min,
-            *domain_max,
-            *range_start,
-            *range_end,
-            target_count,
-            number,
-        ),
-        Scale::Band {
-            categories,
-            range_start,
-            range_end,
-            padding,
-        } => compute_band_ticks(categories, *range_start, *range_end, *padding, number, date),
+        Scale::Linear { .. } | Scale::Pow { .. } => {
+            compute_linear_ticks(scale, target_count, number)
+        }
+        Scale::Band { categories, .. } => compute_band_ticks(scale, categories, number, date),
         Scale::Time {
             domain_min_us,
             domain_max_us,
-            range_start,
-            range_end,
-        } => compute_time_ticks(
-            *domain_min_us,
-            *domain_max_us,
-            *range_start,
-            *range_end,
-            target_count,
-            date,
-        ),
+            ..
+        } => compute_time_ticks(scale, *domain_min_us, *domain_max_us, target_count, date),
         // A log axis's ticks are the DECADES, not a nice decimal step: the
         // whole point of the transform is that equal pixel distances are equal
         // ratios, and a 1/2/5 step read off the data extent labels a line at
@@ -579,12 +569,18 @@ pub fn compute_ticks_formatted(
         Scale::Log {
             domain_min,
             domain_max,
+            tuning,
             ..
         } => {
             let text = number
                 .unwrap_or_else(|| NumberFormat::parse(",").expect("a grouping specifier parses"))
                 .decade_format();
-            positioned(scale, &log_tick_values(*domain_min, *domain_max), &text)
+            let values = if tuning.base == 10.0 {
+                log_tick_values(*domain_min, *domain_max)
+            } else {
+                base_tick_values(*domain_min, *domain_max, tuning.base, target_count)
+            };
+            positioned(scale, &values, &text)
         }
         // Symlog's ticks are SIGNED decades with zero among them — the choice
         // recorded for this build. Zero is the value the transform exists to
@@ -680,6 +676,81 @@ fn log_tick_values(lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
+/// The ticks of a log axis whose base the plot writes: the whole powers of
+/// `base` inside `[lo, hi]`, stepped as d3-scale steps them when there are more
+/// than `count`. A domain that holds fewer than two powers takes the whole
+/// multiples of each power instead, as a base-ten axis takes its 2 and 5.
+fn base_tick_values(lo: f64, hi: f64, base: f64, count: usize) -> Vec<f64> {
+    let lo = if lo > 0.0 { lo } else { f64::MIN_POSITIVE };
+    if hi <= lo || count == 0 {
+        return Vec::new();
+    }
+    // The logarithm of a whole power can land a few ulps off the whole number.
+    let exponent = |v: f64| {
+        let e = v.ln() / base.ln();
+        if (e - e.round()).abs() < 1e-9 {
+            e.round()
+        } else {
+            e
+        }
+    };
+    let (a, b) = (exponent(lo), exponent(hi));
+    let (first, last) = (a.min(b), a.max(b));
+    let step = if last - first > count as f64 {
+        nice_step(last - first, count).round().max(1.0)
+    } else {
+        1.0
+    };
+    let powers = linear_tick_values_by(first, last, step);
+    if powers.len() >= 2 {
+        return powers.into_iter().map(|e| base.powf(e)).collect();
+    }
+    let mut out = Vec::new();
+    for e in first.floor() as i32..=last.ceil() as i32 {
+        for multiple in 1..(base.ceil() as i32).max(2) {
+            let v = f64::from(multiple) * base.powi(e);
+            if v >= lo && v <= hi {
+                out.push(v);
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// The whole multiples of `step` inside `[lo, hi]`.
+fn linear_tick_values_by(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    let mut value = (lo / step).ceil() * step;
+    let mut out = Vec::new();
+    while value <= hi + step * 0.001 {
+        out.push(value);
+        value += step;
+    }
+    out
+}
+
+/// The ticks of a percent axis: those of the same axis over a hundred times the
+/// data's numbers, each standing at the value it reads as a percentage of.
+fn percent_ticks(
+    scale: &Scale,
+    tuning: Tuning,
+    (lo, hi): (f64, f64),
+    target_count: usize,
+    format: Option<&AxisFormat>,
+) -> Vec<Tick> {
+    let shown = scale
+        .with_number_domain(lo * 100.0, hi * 100.0)
+        .tuned(Tuning {
+            percent: false,
+            ..tuning
+        });
+    let mut ticks = compute_ticks_formatted(&shown, target_count, format);
+    for tick in &mut ticks {
+        tick.value /= 100.0;
+    }
+    ticks
+}
+
 /// Zero and the signed powers of ten inside `[lo, hi]`, ascending.
 fn symlog_tick_values(lo: f64, hi: f64) -> Vec<f64> {
     if hi <= lo {
@@ -724,6 +795,11 @@ pub fn tick_format_as_drawn(scale: &Scale, target_count: usize, format: &AxisFor
                 domain_min,
                 domain_max,
                 ..
+            }
+            | Scale::Pow {
+                domain_min,
+                domain_max,
+                ..
             },
             AxisFormat::Number(number),
         ) if domain_max > domain_min && target_count > 0 => AxisFormat::Number(widened(
@@ -735,13 +811,13 @@ pub fn tick_format_as_drawn(scale: &Scale, target_count: usize, format: &AxisFor
 }
 
 fn compute_linear_ticks(
-    domain_min: f64,
-    domain_max: f64,
-    range_start: f64,
-    range_end: f64,
+    scale: &Scale,
     target_count: usize,
     format: Option<NumberFormat>,
 ) -> Vec<Tick> {
+    let Some((domain_min, domain_max)) = scale.number_domain() else {
+        return vec![];
+    };
     let span = domain_max - domain_min;
     if span.abs() < f64::EPSILON || target_count == 0 {
         return vec![];
@@ -757,22 +833,11 @@ fn compute_linear_ticks(
     let format =
         format.unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"));
     let text = widened(format, step).tick_format(domain_min, domain_max, step);
-    let first = (domain_min / step).ceil() * step;
-
-    let mut ticks = Vec::new();
-    let mut value = first;
-    while value <= domain_max + step * 0.001 {
-        let t = (value - domain_min) / span;
-        let position = range_start + t * (range_end - range_start);
-        let label = text.format(value);
-        ticks.push(Tick {
-            value,
-            label,
-            position,
-        });
-        value += step;
-    }
-    ticks
+    positioned(
+        scale,
+        &linear_tick_values_by(domain_min, domain_max, step),
+        &text,
+    )
 }
 
 /// A band's ticks: one per category, at its centre. `number` and `date` are the
@@ -783,39 +848,27 @@ fn compute_linear_ticks(
 /// `a_date_format_prints_a_time_axis_and_a_band_of_days_and_leaves_names_alone`
 /// and `whole_number_band_is_a_number_axis` hold.
 fn compute_band_ticks(
+    scale: &Scale,
     categories: &[String],
-    range_start: f64,
-    range_end: f64,
-    padding: f64,
     number: Option<NumberFormat>,
     date: Option<&DateFormat>,
 ) -> Vec<Tick> {
-    let n = categories.len() as f64;
-    if n == 0.0 {
-        return vec![];
-    }
-    let total = range_end - range_start;
-    let band = total / n;
     let days = date.and_then(|format| day_categories(categories).map(|days| (format, days)));
     let wholes = number.and_then(|format| whole_categories(categories).map(|ns| (format, ns)));
 
     categories
         .iter()
         .enumerate()
-        .map(|(i, cat)| {
-            let centre = range_start
-                + band * (padding / 2.0)
-                + band * i as f64
-                + band * (1.0 - padding) / 2.0;
-            Tick {
+        .filter_map(|(i, cat)| {
+            Some(Tick {
                 value: i as f64,
                 label: match (&days, &wholes) {
                     (Some((format, days)), _) => format.format(days[i]),
                     (None, Some((format, wholes))) => format.format(wholes[i] as f64),
                     (None, None) => cat.clone(),
                 },
-                position: centre,
-            }
+                position: scale.band_centre(i)?,
+            })
         })
         .collect()
 }
@@ -1002,10 +1055,9 @@ pub(crate) fn format_default_time_tick(
 }
 
 fn compute_time_ticks(
+    scale: &Scale,
     domain_min_us: i64,
     domain_max_us: i64,
-    range_start: f64,
-    range_end: f64,
     target_count: usize,
     date: Option<&DateFormat>,
 ) -> Vec<Tick> {
@@ -1023,14 +1075,10 @@ fn compute_time_ticks(
 
     values
         .into_iter()
-        .map(|value_us| {
-            let t = (i128::from(value_us) - i128::from(domain_min_us)) as f64 / span_us;
-            let position = range_start + t * (range_end - range_start);
-            Tick {
-                value: value_us as f64,
-                label: formatter.format(value_us),
-                position,
-            }
+        .map(|value_us| Tick {
+            value: value_us as f64,
+            label: formatter.format(value_us),
+            position: scale.map_f64(value_us as f64),
         })
         .collect()
 }
@@ -2026,6 +2074,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
         assert!(!ticks.is_empty(), "should produce ticks");
@@ -2055,6 +2104,7 @@ mod tests {
             range_start: 40.0,
             range_end: 600.0,
             padding: 0.1,
+            spacing: None,
         };
         let ticks = compute_ticks(&scale, 3);
         assert_eq!(ticks.len(), 3, "should produce one tick per category");
@@ -2081,6 +2131,7 @@ mod tests {
             domain_max: max,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         let labels = |scale: &Scale| -> Vec<String> {
             compute_ticks(scale, 10)
@@ -2118,6 +2169,7 @@ mod tests {
             domain_max: max,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         }
     }
 
@@ -2158,6 +2210,7 @@ mod tests {
             range_start: 0.0,
             range_end: 100.0,
             padding: 0.1,
+            spacing: None,
         };
         assert_eq!(
             top_tick_text(&names, 5, Some(&number(",f"))),
@@ -2285,6 +2338,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         assert_eq!(labels_under(&fine_log, None), ["0.001", "0.01", "0.1", "1"]);
     }
@@ -2299,6 +2353,7 @@ mod tests {
             domain_max: 10_000.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         assert_eq!(
             labels_under(&log, Some("s")),
@@ -2313,6 +2368,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         assert_eq!(
             labels_under(&symlog, Some("d")),
@@ -2331,6 +2387,7 @@ mod tests {
             domain_max: 14.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         for spec in [
             None,
@@ -2373,6 +2430,7 @@ mod tests {
             range_start: 40.0,
             range_end: 600.0,
             padding: 0.1,
+            spacing: None,
         };
         assert_eq!(labels_under(&band, Some("s")), ["a", "b"]);
         let time = Scale::Time {
@@ -2380,6 +2438,7 @@ mod tests {
             domain_max_us: 4_000_000,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         assert_eq!(labels_under(&time, Some("s")), labels_under(&time, None));
     }
@@ -2390,6 +2449,7 @@ mod tests {
             range_start: 40.0,
             range_end: 600.0,
             padding: 0.1,
+            spacing: None,
         }
     }
 
@@ -2409,6 +2469,7 @@ mod tests {
             domain_max_us: start + 600_000_000,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         let format = date("%H:%M");
         let drawn = compute_ticks_formatted(&time, 5, Some(&format));
@@ -2532,6 +2593,7 @@ mod tests {
             domain_max_us: 1_000_000,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         let days = band(&["2024-03-01"]);
         let names = band(&["a"]);
@@ -2540,6 +2602,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
 
         assert!(tick_format_crosses_axis(&time, &number));
@@ -2569,6 +2632,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                tuning: Default::default(),
             },
         );
         let log = span(
@@ -2577,6 +2641,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                tuning: Default::default(),
             },
         );
         let symlog = span(
@@ -2585,6 +2650,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                tuning: Default::default(),
             },
         );
         let time = Scale::Time {
@@ -2592,6 +2658,7 @@ mod tests {
             domain_max_us: 1_000_000,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         assert_eq!(axis_scale_word(&linear), Some("linear"));
         assert_eq!(axis_scale_word(&log), Some("log"));
@@ -2621,6 +2688,7 @@ mod tests {
                     domain_max: 1000.0,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             (
@@ -2630,6 +2698,7 @@ mod tests {
                     domain_max_us: 86_400_000_000,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             (
@@ -2639,6 +2708,7 @@ mod tests {
                     domain_max: 1_000_000.0,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             (
@@ -2648,6 +2718,7 @@ mod tests {
                     domain_max: 1000.0,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             ("band of names", band(&["north", "south", "east", "west"])),
@@ -2699,6 +2770,7 @@ mod tests {
                     domain_max_us: 1_709_301_600_000_000 + 600_000_000,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             (
@@ -2708,6 +2780,7 @@ mod tests {
                     domain_max: 1_000_000.0,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             (
@@ -2717,6 +2790,7 @@ mod tests {
                     domain_max: 1000.0,
                     range_start: 40.0,
                     range_end: 600.0,
+                    tuning: Default::default(),
                 },
             ),
             ("band of names", band(&["north", "south", "east", "west"])),
@@ -2766,6 +2840,7 @@ mod tests {
             domain_max_us: 4_000_000,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
         assert!(!ticks.is_empty(), "should produce time ticks");
@@ -2790,6 +2865,7 @@ mod tests {
             domain_max_us: day(2024, 1, 9),
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         let labels: Vec<String> = compute_ticks(&daily, 5)
             .into_iter()
@@ -2813,6 +2889,7 @@ mod tests {
             domain_max_us: day(2024, 12, 31),
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         let labels: Vec<String> = compute_ticks(&yearly_quarters, 5)
             .into_iter()
@@ -2826,6 +2903,7 @@ mod tests {
             domain_max_us: day(2025, 1, 1),
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         let labels: Vec<String> = compute_ticks(&multi_year, 5)
             .into_iter()
@@ -2858,6 +2936,7 @@ mod tests {
             domain_max: 100.0,
             range_start: layout.plot_y_end(),
             range_end: layout.plot_y_start(),
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
 
@@ -2973,6 +3052,7 @@ mod tests {
             domain_max: 100.0,
             range_start: layout.plot_x_start(),
             range_end: layout.plot_x_end(),
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
 
@@ -2994,6 +3074,7 @@ mod tests {
             domain_max: 100.0,
             range_start: layout.plot_y_end(),
             range_end: layout.plot_y_start(),
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
 
@@ -3080,7 +3161,14 @@ mod tests {
         for (min, max) in NICE_DOMAINS {
             for target in [2, 3, 5, 10] {
                 let (lo, hi) = nice_linear_domain(min, max, target);
-                let ticks = compute_linear_ticks(lo, hi, 0.0, 100.0, target, None);
+                let scale = Scale::Linear {
+                    domain_min: lo,
+                    domain_max: hi,
+                    range_start: 0.0,
+                    range_end: 100.0,
+                    tuning: Tuning::PLAIN,
+                };
+                let ticks = compute_linear_ticks(&scale, target, None);
                 let (first, last) = (
                     ticks.first().expect("the domain has ticks").value,
                     ticks.last().expect("the domain has ticks").value,
@@ -3164,6 +3252,7 @@ mod tests {
             range_start,
             range_end,
             padding: 0.1,
+            spacing: None,
         }
     }
 
@@ -3509,6 +3598,7 @@ mod tests {
             domain_max: 100.0,
             range_start: layout.plot_x_start(),
             range_end: layout.plot_x_end(),
+            tuning: Default::default(),
         }
     }
 
@@ -3592,6 +3682,7 @@ mod tests {
             domain_max: 100.0,
             range_start: layout.plot_y_end(),
             range_end: layout.plot_y_start(),
+            tuning: Default::default(),
         };
         let ticks = compute_ticks(&scale, 5);
         let mut scene = Scene::new();
@@ -3756,6 +3847,7 @@ mod tests {
             range_start: 20.0,
             range_end: 130.0,
             padding: 0.1,
+            spacing: None,
         };
         assert_eq!(axis_kind(&category_scale), Some(AxisKind::Category));
         let axis = render_y_axis_with_reserves(
@@ -3793,6 +3885,7 @@ mod tests {
             domain_max: 140_000.0,
             range_start: 130.0,
             range_end: 20.0,
+            tuning: Default::default(),
         };
         assert_ne!(axis_kind(&numeric_scale), Some(AxisKind::Category));
         for sample in ["$140,000", "1.4M", "1e+24", "140,000"] {
@@ -3944,6 +4037,7 @@ mod tests {
             range_start: layout.plot_y_end(),
             range_end: layout.plot_y_start(),
             padding: 0.2,
+            spacing: None,
         };
         let ticks = compute_ticks(&scale, 8);
         let planned = plan_y_axis_labels(&layout, &ticks, true, true);
@@ -3984,12 +4078,14 @@ mod tests {
                     domain_max: 1_700.0,
                     range_start,
                     range_end,
+                    tuning: Default::default(),
                 },
                 Scale::Log {
                     domain_min: 2.0,
                     domain_max: 60.0,
                     range_start,
                     range_end,
+                    tuning: Default::default(),
                 },
             ];
             for (scale, thinned) in scales.iter().zip(&mut thinned) {

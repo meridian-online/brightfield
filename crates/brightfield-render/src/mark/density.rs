@@ -231,6 +231,7 @@ impl MarkRenderer for Density1DRenderer {
                     domain_max: 1.0,
                     range_start: density_range.0,
                     range_end: density_range.1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 },
             );
         }

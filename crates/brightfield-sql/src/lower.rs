@@ -13,8 +13,8 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{
-    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotScales, ScaleType,
-    StackOffset, StackOrder,
+    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotCurves, ScaleCurve,
+    ScaleType, StackOffset, StackOrder,
 };
 use brightfield_spec::vocab::MarkKind;
 
@@ -47,7 +47,7 @@ pub struct LowerCtx<'a> {
     /// the column before it picks the bin scheme, so a log axis's bins are
     /// equal RATIOS and not equal widths. Linear on both axes when the plot
     /// named nothing, which is every spec written before the key was read.
-    pub scales: PlotScales,
+    pub scales: PlotCurves,
     /// The explicit positional domains (`xDomain`, `yDomain`, `xyDomain`) the
     /// mark's enclosing plot declared, resolved at emit time. [`DensityLowerer`]
     /// bins numeric axes over these ends and excludes rows outside them so a
@@ -1286,12 +1286,12 @@ impl MarkLower for DensityLowerer {
 
         let usable_domain =
             |axis: GridAxis,
-             scale: ScaleType,
+             scale: ScaleCurve,
              reading: &brightfield_spec::layout::DomainReading| {
                 (axis == GridAxis::Number)
                     .then(|| reading.ends())
                     .flatten()
-                    .filter(|&(lo, _)| !(scale == ScaleType::Log && lo <= 0.0))
+                    .filter(|&(lo, _)| !(scale.kind == ScaleType::Log && lo <= 0.0))
             };
 
         match self.kind {
@@ -2345,8 +2345,14 @@ pub(crate) struct Stack<'a> {
 /// `lo` and `step` name the columns that hold the bin scheme, and `offset` is
 /// how many bins to move along: 0 for the low edge and 1 for the high one,
 /// which is Mosaic's own option.
-pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: ScaleType) -> String {
-    let value = bin_space_expr(value, kind);
+pub(crate) fn bin_edge(
+    value: &str,
+    lo: &str,
+    step: &str,
+    offset: f64,
+    curve: ScaleCurve,
+) -> String {
+    let value = bin_space_expr(value, curve);
     let index = format!("floor(({value} - {lo}) / CAST({step} AS DOUBLE))");
     let index = if offset == 0.0 {
         index
@@ -2356,7 +2362,7 @@ pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: Sca
     let edge_in_bin_space = format!("{lo} + {step} * {index}");
     format!(
         "CAST({} AS DOUBLE)",
-        from_bin_space_expr(&edge_in_bin_space, kind)
+        from_bin_space_expr(&edge_in_bin_space, curve)
     )
 }
 
@@ -2379,22 +2385,45 @@ pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: Sca
 /// Symlog takes d3's own transform, `sign(v) · ln(1 + |v|/C)` with `C` = 1,
 /// natural log included, because `brightfield_render::scale`'s symlog arm uses
 /// exactly that and the two have to agree for a bar to stand on its edge.
-pub(crate) fn bin_space_expr(value: &str, kind: ScaleType) -> String {
-    match kind {
+///
+/// A plot that writes the scale's base, constant or exponent has its bins cut in
+/// that space, as Mosaic's are: with base 2 a step of 1 is one doubling.
+pub(crate) fn bin_space_expr(value: &str, curve: ScaleCurve) -> String {
+    match curve.kind {
         ScaleType::Linear => value.to_string(),
-        ScaleType::Log => format!("(ln({value}) / {JS_LN10})"),
-        ScaleType::Symlog => format!("(sign({value}) * ln(1 + abs({value})))"),
+        ScaleType::Log if curve.base == 10.0 => format!("(ln({value}) / {JS_LN10})"),
+        ScaleType::Log => format!("(ln({value}) / {})", curve.base.ln()),
+        ScaleType::Symlog if curve.constant == 1.0 => {
+            format!("(sign({value}) * ln(1 + abs({value})))")
+        }
+        ScaleType::Symlog => format!(
+            "(sign({value}) * ln(1 + abs(({value}) / CAST({} AS DOUBLE))))",
+            curve.constant
+        ),
+        ScaleType::Pow | ScaleType::Sqrt => {
+            format!("(sign({value}) * pow(abs({value}), {}))", curve.exponent)
+        }
     }
 }
 
 /// The inverse of [`bin_space_expr`]: a bin edge, computed in bin space, back
 /// in the column's own units — which is what the renderer draws and what the
 /// axis labels.
-fn from_bin_space_expr(expr: &str, kind: ScaleType) -> String {
-    match kind {
+fn from_bin_space_expr(expr: &str, curve: ScaleCurve) -> String {
+    match curve.kind {
         ScaleType::Linear => expr.to_string(),
-        ScaleType::Log => format!("pow(10, {expr})"),
-        ScaleType::Symlog => format!("(sign({expr}) * (exp(abs({expr})) - 1))"),
+        ScaleType::Log => format!("pow({}, {expr})", curve.base),
+        ScaleType::Symlog if curve.constant == 1.0 => {
+            format!("(sign({expr}) * (exp(abs({expr})) - 1))")
+        }
+        ScaleType::Symlog => format!(
+            "(sign({expr}) * (exp(abs({expr})) - 1) * {})",
+            curve.constant
+        ),
+        ScaleType::Pow | ScaleType::Sqrt => format!(
+            "(sign({expr}) * pow(abs({expr}), {}))",
+            1.0 / curve.exponent
+        ),
     }
 }
 
@@ -2403,8 +2432,8 @@ fn from_bin_space_expr(expr: &str, kind: ScaleType) -> String {
 /// Only `log` forces one: its transform is undefined at and below zero, and
 /// Mosaic drops those rows. Symlog is defined everywhere, which is the reason
 /// a spec is offered both.
-fn nonpositive_filter(value: &str, kind: ScaleType) -> String {
-    if kind.drops_nonpositive() {
+fn nonpositive_filter(value: &str, curve: ScaleCurve) -> String {
+    if curve.kind.drops_nonpositive() {
         format!(" AND {value} > 0")
     } else {
         String::new()
@@ -2430,7 +2459,7 @@ pub(crate) fn bin_spec_field(
     value: &str,
     scheme: &NumberScheme,
     field: BinSpecField,
-    kind: ScaleType,
+    curve: ScaleCurve,
 ) -> String {
     let projection = match field {
         BinSpecField::Min => "CASE WHEN span IS NULL THEN 0 ELSE bmin END",
@@ -2440,7 +2469,7 @@ pub(crate) fn bin_spec_field(
     };
     format!(
         "(SELECT {projection} FROM ({}) AS _bs)",
-        bin_spec_query(table, value, scheme, kind)
+        bin_spec_query(table, value, scheme, curve)
     )
 }
 
@@ -2461,7 +2490,7 @@ pub(crate) fn bin_spec_field(
 /// `binStep`'s two `v >= minstep` guards are written when there is a `minstep`
 /// to hold to. A `step:` takes the place of `binStep`, and `nice: false` cuts
 /// the raw extent into `steps` equal parts, whatever `step:` says.
-fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, kind: ScaleType) -> String {
+fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, curve: ScaleCurve) -> String {
     // The `eps` nudge Mosaic applies before flooring the low extent, expressed
     // over `step`: `precision = step >= 1 ? 0 : trunc(-ln(step)/LN10) + 1`,
     // `eps = 10^(-precision - 1)`.
@@ -2472,10 +2501,10 @@ fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, kind: ScaleTy
         "SELECT lo, hi, nullif(hi - lo, 0) AS span FROM (\
          SELECT min({value}) AS lo, max({value}) AS hi FROM {table}{alias}{domain_filter}\
          ) AS _b0",
-        value = bin_space_expr(value, kind),
+        value = bin_space_expr(value, curve),
         alias = crate::render::source_alias(value),
         table = quoted_name(table),
-        domain_filter = match nonpositive_filter(value, kind).strip_prefix(" AND ") {
+        domain_filter = match nonpositive_filter(value, curve).strip_prefix(" AND ") {
             Some(predicate) => format!(" WHERE {predicate}"),
             None => String::new(),
         },
@@ -3358,7 +3387,7 @@ mod tests {
             data_sources,
             params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
             axis_ends: Default::default(),
@@ -3408,7 +3437,7 @@ mod tests {
             data_sources,
             params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
             axis_ends: Default::default(),
@@ -5522,7 +5551,7 @@ mod tests {
             data_sources: &empty_sources,
             params: &empty_params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             axis_ends: Default::default(),
             stack_offset: StackOffset::None,

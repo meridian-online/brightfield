@@ -185,9 +185,13 @@ impl NavOutcome {
     }
 }
 
-/// One axis's continuous state as displayed: its data domain and its pixel
-/// range. `None` for an axis that has no continuous domain.
-fn continuous(scales: &ScaleSet, channel: Channel) -> Result<(f64, f64, f64, f64), AxisRefusal> {
+/// One axis's scale as displayed, with its data domain and its pixel range.
+/// The scale is without its clamp: a frame moves past the ends it has now.
+/// `None` for an axis that has no continuous domain.
+fn continuous(
+    scales: &ScaleSet,
+    channel: Channel,
+) -> Result<(Scale, f64, f64, f64, f64), AxisRefusal> {
     let Some(scale) = scales.get(channel) else {
         return Err(AxisRefusal::Missing);
     };
@@ -201,9 +205,28 @@ fn continuous(scales: &ScaleSet, channel: Channel) -> Result<(f64, f64, f64, f64
             let (Some(lo), Some(hi)) = (lo, hi) else {
                 return Err(AxisRefusal::Categorical);
             };
-            Ok((lo, hi, scale.range_start(), scale.range_end()))
+            Ok((
+                scale.unclamped(),
+                lo,
+                hi,
+                scale.range_start(),
+                scale.range_end(),
+            ))
         }
     }
+}
+
+/// Whether equal pixels on `scale` are equal amounts of data. A frame on any
+/// other scale moves by reading its new ends back through the scale, so a pan
+/// on a log axis multiplies both ends by one ratio.
+fn is_even(scale: &Scale) -> bool {
+    matches!(scale, Scale::Linear { .. } | Scale::Time { .. })
+}
+
+/// The values at two pixels of `scale`, `None` where one is no number.
+fn ends_at(scale: &Scale, start: f64, end: f64) -> Option<(f64, f64)> {
+    let ends = (scale.inverse_f64(start)?, scale.inverse_f64(end)?);
+    (ends.0.is_finite() && ends.1.is_finite() && ends.0 != ends.1).then_some(ends)
 }
 
 /// Pan the displayed frame by a pixel delta.
@@ -226,11 +249,14 @@ pub fn pan(scales: &ScaleSet, lock: AxisLock, dx: f64, dy: f64) -> NavOutcome {
                 refused.push((name, why));
                 None
             }
-            Ok((lo, hi, r0, r1)) => {
+            Ok((scale, lo, hi, r0, r1)) => {
                 let span_px = r1 - r0;
                 if span_px.abs() < f64::EPSILON {
                     refused.push((name, AxisRefusal::Missing));
                     return None;
+                }
+                if !is_even(&scale) {
+                    return ends_at(&scale, r0 - delta, r1 - delta);
                 }
                 let per_px = (hi - lo) / span_px;
                 let shift = -delta * per_px;
@@ -267,12 +293,20 @@ pub fn zoom(
                 refused.push((name, why));
                 None
             }
-            Ok((lo, hi, r0, r1)) => {
+            Ok((scale, lo, hi, r0, r1)) => {
                 if factor.abs() < f64::EPSILON || !factor.is_finite() {
                     refused.push((name, AxisRefusal::Missing));
                     return None;
                 }
                 let span_px = r1 - r0;
+                if !is_even(&scale) {
+                    let centre = at.unwrap_or(f64::midpoint(r0, r1));
+                    return ends_at(
+                        &scale,
+                        centre - (centre - r0) / factor,
+                        centre + (r1 - centre) / factor,
+                    );
+                }
                 let centre = match at {
                     Some(px) if span_px.abs() >= f64::EPSILON => {
                         lo + (px - r0) / span_px * (hi - lo)
@@ -409,6 +443,7 @@ mod tests {
                 domain_max: x.1,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -420,6 +455,7 @@ mod tests {
                 // rendered plot's is.
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales
@@ -438,6 +474,79 @@ mod tests {
         let (lo, hi) = out.extent.x.expect("x panned");
         assert!(close(lo, -1.0) && close(hi, 9.0), "got {lo}..{hi}");
         assert!(out.refused.is_empty());
+    }
+
+    /// The value under a pixel before a gesture is under the pixel the gesture
+    /// took it to, on every scale and through a clamp.
+    #[test]
+    fn a_gesture_keeps_the_value_under_the_pointer_on_every_scale() {
+        use brightfield_render::scale::Tuning;
+        let tuned = |clamp, exponent| Tuning {
+            clamp,
+            exponent,
+            ..Tuning::PLAIN
+        };
+        let (range_start, range_end) = (0.0, 100.0);
+        for clamp in [false, true] {
+            for x in [
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 10.0,
+                    range_start,
+                    range_end,
+                    tuning: tuned(clamp, 1.0),
+                },
+                Scale::Linear {
+                    domain_min: 0.0,
+                    domain_max: 10.0,
+                    range_start: range_end,
+                    range_end: range_start,
+                    tuning: tuned(clamp, 1.0),
+                },
+                Scale::Log {
+                    domain_min: 1.0,
+                    domain_max: 1000.0,
+                    range_start,
+                    range_end,
+                    tuning: tuned(clamp, 1.0),
+                },
+                Scale::Symlog {
+                    domain_min: -10.0,
+                    domain_max: 1000.0,
+                    range_start,
+                    range_end,
+                    tuning: tuned(clamp, 1.0),
+                },
+                Scale::Pow {
+                    domain_min: 4.0,
+                    domain_max: 100.0,
+                    range_start,
+                    range_end,
+                    tuning: tuned(clamp, 0.5),
+                },
+            ] {
+                let mut scales = ScaleSet::new();
+                scales.insert(Channel::X, x.clone());
+                let held = x.inverse_f64(40.0).expect("a value");
+                let near = |extent: (f64, f64), px: f64, what: &str| {
+                    let now = x.with_number_domain(extent.0, extent.1);
+                    let at = now.map_f64(held);
+                    assert!((at - px).abs() < 1e-6, "{what} {x:?}: {held} is at {at}");
+                };
+                let panned = pan(&scales, AxisLock::XOnly, 10.0, 0.0);
+                near(panned.extent.x.expect("x panned"), 50.0, "pan");
+                for factor in [2.0, 0.8] {
+                    let zoomed = zoom(&scales, AxisLock::XOnly, Some((40.0, 0.0)), factor);
+                    let (lo, hi) = zoomed.extent.x.expect("x zoomed");
+                    near((lo, hi), 40.0, "zoom");
+                    let shown = x.unclamped().map_f64(hi) - x.unclamped().map_f64(lo);
+                    assert!(
+                        (shown.abs() - 100.0 / factor).abs() < 1e-6,
+                        "{x:?} by {factor} shows {shown} pixels of the old frame"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -498,6 +607,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 100.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         let out = pan(&scales, AxisLock::Both, 10.0, 10.0);
@@ -531,6 +641,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         let out = zoom(&scales, AxisLock::Both, None, 2.0);

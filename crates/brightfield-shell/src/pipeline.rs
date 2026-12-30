@@ -32,6 +32,7 @@ mod compose;
 mod handles;
 mod live;
 mod reshape;
+mod scale_notes;
 
 use std::path::{Path, PathBuf};
 

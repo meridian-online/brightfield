@@ -111,8 +111,8 @@ were absent and the warning banner names the key and the value as
 written. A `$param` the file never declares, or one that holds a
 selection, holds no value and is read as an absent key. Two numbers on
 a date axis or an axis of names change nothing there, and the banner
-says so; `xNice` or `xZero` beside two numbers on a linear, log or
-symlog axis leave the ends as written, and the banner says so.
+says so; `xNice` or `xZero` beside two numbers on a linear, power, log
+or symlog axis leave the ends as written, and the banner says so.
 A row past an end the file wrote is counted at that end, for a dot
 (DEV-0015).
 
@@ -184,6 +184,9 @@ own extent query so a dropped row cannot set the low edge either.
 `symlog` is NOT rebased: it takes d3's own transform, natural logarithm
 included, because the renderer's symlog arm uses exactly that and the
 two have to agree for a bar to stand on its edge.
+
+A base the file writes (`xBase: 2`) is the base the bins are cut in,
+as it is in Mosaic. Only the unwritten base differs.
 
 
 **Rationale.** The log scale normalises by its own domain span, so `ln` and `log10`
@@ -419,11 +422,11 @@ had nothing to act on.
 
 **Conformance layers suppressed:** 3
 
-## DEV-0014 — plot attributes — `axis`, `facetGrid`, `facetLabel`, `padding`, `align` and `xyDomain` set to `Fixed`, named rather than read
+## DEV-0014 — plot attributes: `axis`, `facetGrid`, `facetLabel` and `xyDomain` set to `Fixed`, named rather than read
 
 **Mosaic behaviour.** Mosaic hands these plot attributes to Observable Plot. `axis` places the
 implicit axis on a side of the frame or on both sides, and `null`
-suppresses it. `padding` and `align` space the bands of an ordinal axis.
+suppresses it.
 `xyDomain` sets the x and y scale domains, and `Fixed` there fixes both
 after the first render. `facetGrid` and `facetLabel` set the default
 gridlines and label of the facet axes.
@@ -440,7 +443,7 @@ it. `xDomain: Fixed` and `yDomain: Fixed` are read (DEV-0005), and
 
 
 **Rationale.** The schema rule that decides which plot attributes are axis attributes
-counted a name by an `x` or `y` before a capital letter, so these six were
+counted a name by an `x` or `y` before a capital letter, so these four were
 neither read nor named: a chart that set one differed from its file and
 the explorer was told nothing. They are named until a chart needs one
 read, which is a change of its own.
@@ -707,5 +710,16 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Rationale.** An app from the Mac App Store may not download code to run.
+
+
+## DEV-0032 — selections: a brush, pan or zoom on an axis in percent (`xPercent`, `yPercent`)
+
+**Mosaic behaviour.** Mosaic reads the ends of a brush, a pan or a zoom off an axis in percent as the numbers the axis shows, a hundred times the column's own, and filters the column by them. A brush from 20% to 40% keeps the rows from 20 to 40.
+
+
+**Brightfield behaviour.** The ends are the column's own numbers. A brush from 20% to 40% keeps the rows from 0.2 to 0.4, which are the rows under it.
+
+
+**Rationale.** A selection keeps what it is drawn over, on an axis in percent as on any other.
 
 

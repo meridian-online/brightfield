@@ -574,6 +574,7 @@ fn numeric_ticks_on_band_scale_resolve_via_category_names() {
             range_start: 40.0,
             range_end: 340.0,
             padding: 0.1,
+            spacing: None,
         },
     );
     scales.insert(
@@ -583,6 +584,7 @@ fn numeric_ticks_on_band_scale_resolve_via_category_names() {
             domain_max: 10.0,
             range_start: 200.0,
             range_end: 20.0,
+            tuning: Default::default(),
         },
     );
     let parsed = parse_spec(

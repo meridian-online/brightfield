@@ -1,9 +1,9 @@
-//! **The register records that a tick format on an axis of names, and the six
+//! **The register records that a tick format on an axis of names, and the four
 //! bare axis attributes the schema declares, are named in the banner and not
 //! read, and `DEVIATIONS.md` carries both.**
 //!
 //! A band axis prints its names, so a number or date format on one has nothing to
-//! act on; `axis`, `facetGrid`, `facetLabel`, `padding` and `align` are plot
+//! act on; `axis`, `facetGrid` and `facetLabel` are plot
 //! attributes no resolver reads, and `xyDomain` is read as two numbers and named
 //! when it is Mosaic's `Fixed`. brightfield draws the chart as the file draws it
 //! without the key and names the key. A difference nobody wrote down is one the
@@ -20,17 +20,10 @@ use brightfield_conformance::deviations::{load_deviations, Deviation};
 const NAMES_SURFACE: &str = "a tick format (`xTickFormat`, `yTickFormat`) of either kind";
 const BARE_SURFACE: &str = "named rather than read";
 
-/// The six keys the schema declares and the banner names, `xyDomain` as `Fixed`.
+/// The four keys the schema declares and the banner names, `xyDomain` as `Fixed`.
 /// The entry names each, so a key added to the banner without the register fails
 /// here.
-const BARE_KEYS: [&str; 6] = [
-    "`axis`",
-    "`facetGrid`",
-    "`facetLabel`",
-    "`padding`",
-    "`align`",
-    "`xyDomain`",
-];
+const BARE_KEYS: [&str; 4] = ["`axis`", "`facetGrid`", "`facetLabel`", "`xyDomain`"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +98,7 @@ fn the_generated_document_carries_both_entries() {
     let doc = std::fs::read_to_string(repo_root().join("DEVIATIONS.md")).expect("DEVIATIONS.md");
     for (surface, what) in [
         (NAMES_SURFACE, "a tick format on an axis of names"),
-        (BARE_SURFACE, "the six bare axis attributes"),
+        (BARE_SURFACE, "the four bare axis attributes"),
     ] {
         let id = entry(surface).id;
         assert!(

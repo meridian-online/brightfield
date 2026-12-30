@@ -732,6 +732,11 @@ fn scale(s: &Drawn) -> Scale {
             domain_max,
             ..
         } => ("symlog", ends(*domain_min, *domain_max)),
+        Drawn::Pow {
+            domain_min,
+            domain_max,
+            ..
+        } => ("pow", ends(*domain_min, *domain_max)),
         Drawn::Sqrt {
             domain_min,
             domain_max,

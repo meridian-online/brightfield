@@ -1028,12 +1028,14 @@ mod tests {
                 domain_max: x1,
                 range_start: xr0,
                 range_end: xr1,
+                ..
             }),
             Some(Scale::Linear {
                 domain_min: y0,
                 domain_max: y1,
                 range_start: yr0,
                 range_end: yr1,
+                ..
             }),
         ) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
@@ -1462,6 +1464,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1471,6 +1474,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales.set_plot_frame((0.0, 100.0, 20.0, 80.0));
@@ -1534,6 +1538,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales_t.insert(
@@ -1543,6 +1548,7 @@ mod tests {
                 domain_max_us: (day1 + 1) as i64 * us_per_day,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let dots_t = super::placed_dots(super::DotAxis::X, false, &t_batch, &cm_t, &scales_t)
@@ -1570,6 +1576,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales_y.insert(
@@ -1579,6 +1586,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales_y.set_plot_frame((10.0, 90.0, 0.0, 100.0));

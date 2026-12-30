@@ -141,6 +141,16 @@ Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, or 
 - **A value equal to auto is the option taken out**, as on the axis rows. A size or opacity the file binds to a column, an expression or a `$param` reads as the file's own, and the row writes nothing over it, also where it is on another of the cell's marks than the one the row reads.
 - The edits are `ChartEdit::SetMarkOption` and `ChartEdit::RemoveMarkOption`, which Save writes as one line in the mark's own mapping with the file's comments kept.
 
+## Scale settings a file writes
+
+A chart file can tune its x and y scales with keys the shelf has no row for. `ScaleSettings` (`brightfield-spec/src/layout/scale_settings.rs`) reads them, and `AxisTuning` (`brightfield-render/src/scale/tuning.rs`) puts them on the scale once the ends are settled, in this order: domain, zero, reverse, nice, range, clamp.
+
+- **`xRange`** is in the pixels of the size the plot declares. A plot drawn larger or smaller scales the range with it. Rules, frames and other marks that span the plot still span all of it.
+- **`xPercent`** multiplies the numbers on the axis by 100 and ends the axis's derived title in `(%)`. `xDomain` is then in percent. A selection made on the axis holds the data's own numbers.
+- **`xClamp`** holds a value past an end at that end, and a pointer past it reads the end's value. **`xRound`** draws at whole pixels.
+- **Padding and align** space the bands of an axis of names. Without any of them, bands keep Brightfield's own gaps. `padding` and `align` stand for both axes, and an axis's own key is read first.
+- **A setting that cannot act** where it is written is named in the notes banner and changes nothing (`pipeline/scale_notes.rs`).
+
 ## A bar over rows that share a category
 
 A `barY` or `barX` that names a plain column for its value stacks the rows that share a category, so each bar ends at their total. Observable Plot does the same, so the file draws the same bars in Mosaic. An author who wants another figure, such as an average, writes the summary (`y: { avg: wind }`).

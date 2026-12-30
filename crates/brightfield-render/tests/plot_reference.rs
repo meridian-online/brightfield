@@ -272,6 +272,7 @@ fn reference_scales() -> ScaleSet {
             domain_max: 10.0,
             range_start: 40.0,
             range_end: 280.0,
+            tuning: Default::default(),
         },
     );
     scales.insert(
@@ -281,6 +282,7 @@ fn reference_scales() -> ScaleSet {
             domain_max: 10.0,
             range_start: 170.0,
             range_end: 20.0,
+            tuning: Default::default(),
         },
     );
     scales
@@ -297,6 +299,7 @@ fn reference_band_scales() -> ScaleSet {
             range_start: 40.0,
             range_end: 280.0,
             padding: 0.1,
+            spacing: None,
         },
     );
     scales
@@ -582,6 +585,7 @@ fn insets_frames_ticks_and_rounded_rects_match_plot() {
                 domain_max: 10.0,
                 range_start: 40.0,
                 range_end: 280.0,
+                tuning: Default::default(),
             },
         );
         let mut cm = ChannelMap::new();

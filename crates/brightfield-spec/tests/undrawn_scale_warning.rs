@@ -72,14 +72,14 @@ fn line(attribute: &str, value: &str, plot: &str) -> (String, String, Option<Str
 /// component path, and only the chart that sets it.
 #[test]
 fn a_scale_this_build_does_not_draw_is_named_with_its_key_word_and_plot() {
-    let spec = spec_of("", "    yScale: sqrt", "");
-    assert_eq!(warned(&spec), [line("yScale", "sqrt", "upper")]);
+    let spec = spec_of("", "    yScale: identity", "");
+    assert_eq!(warned(&spec), [line("yScale", "identity", "upper")]);
 
-    let both = spec_of("", "    xScale: pow", "    yScale: band");
+    let both = spec_of("", "    xScale: utc", "    yScale: band");
     assert_eq!(
         warned(&both),
         [
-            line("xScale", "pow", "upper"),
+            line("xScale", "utc", "upper"),
             line("yScale", "band", "Chart 2"),
         ]
     );
@@ -89,7 +89,7 @@ fn a_scale_this_build_does_not_draw_is_named_with_its_key_word_and_plot() {
 /// draws linear.
 #[test]
 fn the_warning_reads_as_a_sentence_naming_the_key_and_the_word() {
-    let spec = spec_of("", "    yScale: sqrt", "");
+    let spec = spec_of("", "    yScale: identity", "");
     let said: Vec<String> = analyse_spec(&spec)
         .expect("the spec analyses")
         .warnings
@@ -99,7 +99,7 @@ fn the_warning_reads_as_a_sentence_naming_the_key_and_the_word() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(
         said[0],
-        "upper: The vertical axis scale (`yScale: sqrt`) is not supported yet, so Brightfield \
+        "upper: The vertical axis scale (`yScale: identity`) is not supported yet, so Brightfield \
          drew it as a linear scale."
     );
 }
@@ -119,12 +119,12 @@ fn a_scale_it_draws_the_default_and_no_key_raise_nothing() {
     }
 }
 
-/// A `$param` is read through its declared value: one holding `sqrt` is named as
+/// A `$param` is read through its declared value: one holding `identity` is named as
 /// the literal is, and one nobody declared, or one holding `log`, is not.
 #[test]
 fn a_param_holding_an_undrawn_scale_is_named_as_a_literal_is() {
-    let held = spec_of("params:\n  s: sqrt", "    yScale: $s", "");
-    assert_eq!(warned(&held), [line("yScale", "sqrt", "upper")]);
+    let held = spec_of("params:\n  s: identity", "    yScale: $s", "");
+    assert_eq!(warned(&held), [line("yScale", "identity", "upper")]);
 
     for (prelude, what) in [
         ("params:\n  s: log", "a param holding log"),
@@ -139,19 +139,19 @@ fn a_param_holding_an_undrawn_scale_is_named_as_a_literal_is() {
 /// own scale wins over the default's.
 #[test]
 fn a_default_scale_is_named_at_each_plot_that_inherits_it() {
-    let inherited = spec_of("plotDefaults:\n  yScale: sqrt", "", "");
+    let inherited = spec_of("plotDefaults:\n  yScale: identity", "", "");
     assert_eq!(
         warned(&inherited),
         [
-            line("yScale", "sqrt", "upper"),
-            line("yScale", "sqrt", "Chart 2"),
+            line("yScale", "identity", "upper"),
+            line("yScale", "identity", "Chart 2"),
         ]
     );
 
-    let overridden = spec_of("plotDefaults:\n  yScale: sqrt", "    yScale: log", "");
+    let overridden = spec_of("plotDefaults:\n  yScale: identity", "    yScale: log", "");
     assert_eq!(
         warned(&overridden),
-        [line("yScale", "sqrt", "Chart 2")],
+        [line("yScale", "identity", "Chart 2")],
         "the top plot sets its own and is not named"
     );
 }
@@ -160,7 +160,11 @@ fn a_default_scale_is_named_at_each_plot_that_inherits_it() {
 /// resolves linear, and every plot it is not raised for keeps a scale it set.
 #[test]
 fn a_plot_that_is_named_is_drawn_linear() {
-    let spec = spec_of("", "    xScale: log\n    yScale: sqrt", "    yScale: log");
+    let spec = spec_of(
+        "",
+        "    xScale: log\n    yScale: identity",
+        "    yScale: log",
+    );
     let named: Vec<Option<String>> = warned(&spec).into_iter().map(|(_, _, plot)| plot).collect();
     assert_eq!(named, [Some("upper".to_string())]);
 
@@ -176,7 +180,7 @@ fn a_plot_that_is_named_is_drawn_linear() {
 /// linear; and `band` there is the band it draws, named not at all.
 #[test]
 fn a_bars_band_axis_is_named_as_drawing_bands() {
-    let source = "data:\n  t:\n    - { m: 1, v: 2 }\nplot:\n  - { mark: barY, data: { from: t }, x: m, y: v }\nxScale: sqrt\n";
+    let source = "data:\n  t:\n    - { m: 1, v: 2 }\nplot:\n  - { mark: barY, data: { from: t }, x: m, y: v }\nxScale: identity\n";
     let spec = parse_spec(source, Format::Yaml)
         .expect("the spec parses")
         .spec;
@@ -189,11 +193,11 @@ fn a_bars_band_axis_is_named_as_drawing_bands() {
         .collect();
     assert_eq!(
         said,
-        ["The horizontal axis scale (`xScale: sqrt`) is not supported yet, so Brightfield drew it \
+        ["The horizontal axis scale (`xScale: identity`) is not supported yet, so Brightfield drew it \
           as bands."]
     );
 
-    let band = parse_spec(&source.replace("sqrt", "band"), Format::Yaml)
+    let band = parse_spec(&source.replace("identity", "band"), Format::Yaml)
         .expect("parses")
         .spec;
     assert!(

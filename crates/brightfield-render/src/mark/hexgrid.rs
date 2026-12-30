@@ -53,24 +53,8 @@ impl Default for HexgridRenderer {
 
 /// The pixel range `(start, end)` a scale maps onto, for the positional scales.
 fn scale_pixel_range(scale: &Scale) -> Option<(f64, f64)> {
-    match scale {
-        Scale::Linear {
-            range_start,
-            range_end,
-            ..
-        }
-        | Scale::Time {
-            range_start,
-            range_end,
-            ..
-        }
-        | Scale::Band {
-            range_start,
-            range_end,
-            ..
-        } => Some((*range_start, *range_end)),
-        _ => None,
-    }
+    (scale.number_type().is_some() || matches!(scale, Scale::Time { .. } | Scale::Band { .. }))
+        .then(|| (scale.range_start(), scale.range_end()))
 }
 
 /// `(domain_min, domain_max, range_start, range_end)` of a linear scale — the
@@ -83,6 +67,7 @@ fn linear_parts(scale: &Scale) -> Option<(f64, f64, f64, f64)> {
             domain_max,
             range_start,
             range_end,
+            ..
         } => Some((*domain_min, *domain_max, *range_start, *range_end)),
         _ => None,
     }
@@ -382,6 +367,7 @@ impl MarkRenderer for HexgridRenderer {
                     domain_max: 1.0,
                     range_start: x_range.0,
                     range_end: x_range.1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 },
             );
         }
@@ -393,6 +379,7 @@ impl MarkRenderer for HexgridRenderer {
                     domain_max: 1.0,
                     range_start: y_range.0,
                     range_end: y_range.1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 },
             );
         }
@@ -442,6 +429,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: x.0,
                 range_end: x.1,
+                tuning: Default::default(),
             },
         );
         s.insert(
@@ -451,6 +439,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: y.0,
                 range_end: y.1,
+                tuning: Default::default(),
             },
         );
         s
@@ -604,6 +593,7 @@ mod tests {
                         domain_max: hi,
                         range_start: range.0,
                         range_end: range.1,
+                        tuning: Default::default(),
                     },
                 );
             }
@@ -726,6 +716,7 @@ mod tests {
                 domain_max: 50.0,
                 range_start: 40.0,
                 range_end: 600.0,
+                tuning: Default::default(),
             },
         );
         renderer.augment_scales(

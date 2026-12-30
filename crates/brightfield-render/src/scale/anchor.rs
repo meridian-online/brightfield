@@ -50,6 +50,9 @@ pub fn anchor_scales(launch: &ScaleSet, fresh: ScaleSet) -> ScaleSet {
     if let Some(frame) = launch.plot_frame().or_else(|| fresh.plot_frame()) {
         anchored.set_plot_frame(frame);
     }
+    if let Some((x, y)) = launch.plot_runs.or(fresh.plot_runs) {
+        anchored.set_plot_runs(x, y);
+    }
     if let Some(width) = launch.tile_width().or_else(|| fresh.tile_width()) {
         anchored.set_tile_width(width);
     }
@@ -74,71 +77,24 @@ pub fn anchor_scales(launch: &ScaleSet, fresh: ScaleSet) -> ScaleSet {
 /// rule (see [`anchor_scales`]). Continuous scales widen the launch domain to
 /// include fresh; categorical scales and any kind mismatch keep launch.
 pub(crate) fn anchor_scale(launch: &Scale, fresh: &Scale) -> Scale {
+    // A log, symlog or power axis widens as a linear one does, in the same DATA
+    // units, so a tile whose rows grew past its launch extent widens rather than
+    // clipping them.
+    if let (Some((lmin, lmax)), Some((fmin, fmax))) =
+        (launch.number_domain(), fresh.number_domain())
+    {
+        if launch.number_type() == fresh.number_type() {
+            return launch.with_number_domain(lmin.min(fmin), lmax.max(fmax));
+        }
+    }
     match (launch, fresh) {
-        (
-            Scale::Linear {
-                domain_min: lmin,
-                domain_max: lmax,
-                range_start,
-                range_end,
-            },
-            Scale::Linear {
-                domain_min: fmin,
-                domain_max: fmax,
-                ..
-            },
-        ) => Scale::Linear {
-            domain_min: lmin.min(*fmin),
-            domain_max: lmax.max(*fmax),
-            range_start: *range_start,
-            range_end: *range_end,
-        },
-        // A log or symlog axis widens on the same rule and in the same DATA
-        // units. Without these two arms the pair falls to the kind-mismatch
-        // catch-all, which keeps launch — so a log tile whose rows grew past
-        // its launch extent would clip them instead of widening.
-        (
-            Scale::Log {
-                domain_min: lmin,
-                domain_max: lmax,
-                range_start,
-                range_end,
-            },
-            Scale::Log {
-                domain_min: fmin,
-                domain_max: fmax,
-                ..
-            },
-        ) => Scale::Log {
-            domain_min: lmin.min(*fmin),
-            domain_max: lmax.max(*fmax),
-            range_start: *range_start,
-            range_end: *range_end,
-        },
-        (
-            Scale::Symlog {
-                domain_min: lmin,
-                domain_max: lmax,
-                range_start,
-                range_end,
-            },
-            Scale::Symlog {
-                domain_min: fmin,
-                domain_max: fmax,
-                ..
-            },
-        ) => Scale::Symlog {
-            domain_min: lmin.min(*fmin),
-            domain_max: lmax.max(*fmax),
-            range_start: *range_start,
-            range_end: *range_end,
-        },
         (
             Scale::Time {
                 domain_min_us: lmin,
                 domain_max_us: lmax,
                 range_start,
                 range_end,
+                tuning,
             },
             Scale::Time {
                 domain_min_us: fmin,
@@ -150,6 +106,7 @@ pub(crate) fn anchor_scale(launch: &Scale, fresh: &Scale) -> Scale {
             domain_max_us: (*lmax).max(*fmax),
             range_start: *range_start,
             range_end: *range_end,
+            tuning: *tuning,
         },
         (
             Scale::Sequential {
@@ -210,6 +167,7 @@ mod tests {
             domain_max: max,
             range_start: 0.0,
             range_end: 400.0,
+            tuning: Default::default(),
         }
     }
 
@@ -353,6 +311,7 @@ mod tests {
             domain_max: max,
             range_start: 0.0,
             range_end,
+            tuning: Default::default(),
         };
         let mut launch = ScaleSet::new();
         launch.insert(Channel::X, log(10.0, 1000.0, 400.0));
@@ -365,6 +324,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             }) => {
                 assert_eq!(
                     (*domain_min, *domain_max),
@@ -392,6 +352,7 @@ mod tests {
             domain_max: max,
             range_start: 0.0,
             range_end: 400.0,
+            tuning: Default::default(),
         };
         let mut launch = ScaleSet::new();
         launch.insert(Channel::X, symlog(1.0, 100.0));
@@ -425,6 +386,7 @@ mod tests {
             domain_max: max,
             range_start: 45.0,
             range_end: 615.0,
+            tuning: Default::default(),
         };
         let mut launch = ScaleSet::new();
         launch.insert(Channel::X, inset_launch(0.0, 100.0));
@@ -438,6 +400,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             }) => {
                 assert_eq!((*domain_min, *domain_max), (-10.0, 130.0), "domain widened");
                 assert_eq!(

@@ -688,6 +688,43 @@ fn a_histogram_leaves_out_the_rows_its_axis_has_no_place_for() {
     assert_eq!(numbers(&dates, "__bf_count").iter().sum::<f64>(), 4.0);
 }
 
+/// Bins are cut in even steps of the space the axis is drawn in: the logarithm
+/// to a log axis's own base, the transform with a symlog axis's own constant,
+/// and the power a pow axis raises to.
+#[test]
+fn a_histograms_bins_follow_the_base_constant_and_exponent_of_its_axis() {
+    let edges = |scale: &str| {
+        let drawn = over_gaps(&format!(
+            "plot:\n  - mark: rectY\n    data: {{ from: g }}\n    \
+             x: {{ bin: v }}\n    y: {{ count: }}\n{scale}"
+        ));
+        numbers(&drawn, "__bf_bin_x2")
+    };
+    // A bin step is 1, 2 or 5 of a power of ten, so here each edge is a whole
+    // number of tenths.
+    let near = |edges: Vec<f64>, to: fn(f64) -> f64, what: &str| {
+        assert!(!edges.is_empty(), "{what}");
+        for edge in &edges {
+            let steps = to(*edge) * 10.0;
+            assert!(
+                (steps - steps.round()).abs() < 1e-6,
+                "{what}: {edges:?} is at {steps}"
+            );
+        }
+    };
+    near(edges("xScale: log\nxBase: 3\n"), |v| v.log(3.0), "base 3");
+    near(
+        edges("xScale: symlog\nxConstant: 20\n"),
+        |v| v.signum() * (v.abs() / 20.0).ln_1p(),
+        "constant 20",
+    );
+    near(
+        edges("xScale: pow\nxExponent: 0.5\n"),
+        |v| v.signum() * v.abs().sqrt(),
+        "exponent 0.5",
+    );
+}
+
 /// A histogram split by a bin of another column stacks its segments: each
 /// bin's topmost ends at the count of the whole bin.
 #[test]

@@ -881,6 +881,7 @@ impl MarkRenderer for GeoRenderer {
                             domain_max: hi,
                             range_start: range.0,
                             range_end: range.1,
+                            tuning: crate::scale::Tuning::PLAIN,
                         },
                     );
                 }
@@ -1264,12 +1265,14 @@ mod tests {
                 domain_max: xd1,
                 range_start: xr0,
                 range_end: xr1,
+                ..
             }),
             Some(Scale::Linear {
                 domain_min: yd0,
                 domain_max: yd1,
                 range_start: yr0,
                 range_end: yr1,
+                ..
             }),
         ) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
@@ -1613,6 +1616,7 @@ mod tests {
                 domain_max: -40.0,
                 range_start: x_range.0,
                 range_end: x_range.1,
+                tuning: Default::default(),
             },
         );
         GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);

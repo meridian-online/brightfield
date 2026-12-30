@@ -2,6 +2,7 @@
 //! into a single vello::Scene.
 
 mod facet;
+mod tuned;
 
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
@@ -35,6 +36,7 @@ use crate::scale::{
     PinnedDomain, PinnedDomains, Scale, ScaleSet, ViewExtent,
 };
 use crate::title::ResolvedTitles;
+use tuned::apply_axis_tuning;
 
 /// Fill the full chart area with the mode's chart surface
 /// ([`ChartInk::background`]). Must be the first geometry added to the scene so
@@ -160,31 +162,25 @@ fn render_entry(scene: &mut Scene, entry: &ChartData<'_>, scales: &ScaleSet) {
 /// Orchestrates: infer scales -> render grid -> render marks -> render axes -> render legend.
 /// Returns the scene and the inferred scales (for interaction coordinate mapping).
 /// Override a scale's domain with the given min/max values.
-/// Only applies to continuous scales (Linear, Time). Band and Colour are returned unchanged.
+/// Only applies to continuous scales. Band and Colour are returned unchanged, as
+/// is a log scale over ends that reach zero, where it has no place.
 fn override_scale_domain(scale: &Scale, new_min: f64, new_max: f64) -> Scale {
     match scale {
-        Scale::Linear {
-            range_start,
-            range_end,
-            ..
-        } => Scale::Linear {
-            domain_min: new_min,
-            domain_max: new_max,
-            range_start: *range_start,
-            range_end: *range_end,
-        },
+        Scale::Log { .. } if log_ends_refused(new_min) => scale.clone(),
         Scale::Time {
             range_start,
             range_end,
+            tuning,
             ..
         } => Scale::Time {
             domain_min_us: new_min as i64,
             domain_max_us: new_max as i64,
             range_start: *range_start,
             range_end: *range_end,
+            tuning: *tuning,
         },
-        // Band and Colour scales are not navigable — return unchanged.
-        other => other.clone(),
+        // Band and Colour scales are not navigable: the domain is unchanged.
+        other => other.with_number_domain(new_min, new_max),
     }
 }
 
@@ -199,22 +195,15 @@ fn plot_area_rect(layout: &ChartLayout) -> Rect {
     )
 }
 
-/// Extend a linear scale's domain to include zero, so e.g. bars baseline on the
-/// axis instead of extrapolating off the plot. Non-linear scales are unchanged.
+/// Extend a linear or power scale's domain to include zero, so e.g. bars
+/// baseline on the axis instead of extrapolating off the plot. Any other scale
+/// is unchanged.
 fn extend_domain_to_zero(scale: &Scale) -> Scale {
-    match scale {
-        Scale::Linear {
-            domain_min,
-            domain_max,
-            range_start,
-            range_end,
-        } => Scale::Linear {
-            domain_min: domain_min.min(0.0),
-            domain_max: domain_max.max(0.0),
-            range_start: *range_start,
-            range_end: *range_end,
-        },
-        other => other.clone(),
+    match (scale, scale.number_domain()) {
+        (Scale::Linear { .. } | Scale::Pow { .. }, Some((lo, hi))) => {
+            scale.with_number_domain(lo.min(0.0), hi.max(0.0))
+        }
+        _ => scale.clone(),
     }
 }
 
@@ -263,6 +252,7 @@ pub fn build_chart_scene(data: &ChartData<'_>, ink: ChartInk) -> (Scene, ScaleSe
         );
     }
     show_the_globe(&mut scales, &[data]);
+    apply_axis_tuning(&mut scales, &[data]);
 
     // Anchor the value axis at zero for marks that need it (e.g. bars), so the
     // baseline lands on the axis rather than extrapolating off the plot. Applied
@@ -1050,6 +1040,7 @@ fn seed_written_empty_scales(
                             domain_max: *hi,
                             range_start: range.0,
                             range_end: range.1,
+                            tuning: crate::scale::Tuning::PLAIN,
                         },
                         scale_type,
                     ),
@@ -1079,6 +1070,7 @@ fn seed_written_empty_scales(
                         domain_max_us: *hi,
                         range_start: range.0,
                         range_end: range.1,
+                        tuning: crate::scale::Tuning::PLAIN,
                     },
                 );
             }
@@ -1111,12 +1103,14 @@ fn seed_written_empty_scales(
                         range_start: range.0,
                         range_end: range.1,
                         padding: 0.1,
+                        spacing: None,
                     },
                 );
             }
             PinnedDomain::Band(_) => {}
         }
     }
+    apply_axis_tuning(scales, entries);
 }
 
 fn count_for_scales(
@@ -1423,14 +1417,15 @@ fn apply_colour_reverse(scales: &mut ScaleSet, reverse: bool) {
 }
 
 /// Whether a plot's `xZero` / `xNice` / `yZero` / `yNice` can move the ends of
-/// the axis `scale` draws: a linear axis's alone, since a log, symlog, time or
-/// band axis's ends are not a linear step's to round or a zero's to reach.
+/// the axis `scale` draws: a linear or power axis's alone, since a log, symlog,
+/// time or band axis's ends are not a linear step's to round or a zero's to
+/// reach.
 ///
 /// It is the judge `apply_axis_ends` draws through (a private function) and the
 /// composition warns through.
 #[must_use]
 pub fn axis_ends_apply(scale: &Scale) -> bool {
-    matches!(scale, Scale::Linear { .. })
+    matches!(scale, Scale::Linear { .. } | Scale::Pow { .. })
 }
 
 /// Run each positional axis from its high end to its low end, as the plot's
@@ -1669,7 +1664,10 @@ pub fn apply_unsampled_domains(scales: &mut ScaleSet, domains: &UnsampledDomains
         let Some(scale) = scales.get(channel) else {
             continue;
         };
-        if matches!(scale, Scale::Linear { .. } | Scale::Time { .. }) {
+        if matches!(
+            scale,
+            Scale::Linear { .. } | Scale::Pow { .. } | Scale::Time { .. }
+        ) {
             let lo = scale.domain_min().map_or(lo, |drawn| drawn.min(lo));
             let hi = scale.domain_max().map_or(hi, |drawn| drawn.max(hi));
             let widened = override_scale_domain(scale, lo, hi);
@@ -1691,12 +1689,14 @@ pub fn apply_unsampled_domains(scales: &mut ScaleSet, domains: &UnsampledDomains
                 range_start,
                 range_end,
                 padding,
+                spacing,
                 ..
             } => restored_band_categories(scale, domains, channel).map(|categories| Scale::Band {
                 categories,
                 range_start: *range_start,
                 range_end: *range_end,
                 padding: *padding,
+                spacing: *spacing,
             }),
             _ => restored_ramp(scale, domains, channel),
         };
@@ -1866,6 +1866,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         entries.iter().map(|d| (d.batch, d.channel_map)).collect();
 
     let mut scales = infer_scales_multi_in(&pairs, layout.x_range(), layout.y_range(), ink);
+    apply_axis_tuning(&mut scales, entries);
     // Record the un-inset plot frame so `frameAnchor` labels stay aligned with
     // the plot frame rather than shifting inward with scale insets.
     scales.set_plot_frame((
@@ -1935,6 +1936,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
                     domain_max: x_max,
                     range_start: layout.x_range().0,
                     range_end: layout.x_range().1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 });
             let overridden = override_scale_domain(&base, x_min, x_max);
             scales.insert(Channel::X, overridden);
@@ -1948,6 +1950,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
                     domain_max: y_max,
                     range_start: layout.y_range().0,
                     range_end: layout.y_range().1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 });
             let overridden = override_scale_domain(&base, y_min, y_max);
             scales.insert(Channel::Y, overridden);
@@ -1992,6 +1995,9 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         }
     }
 
+    // Again, for a scale a mark brought itself and for the ranges the steps
+    // above set from the layout.
+    apply_axis_tuning(&mut scales, entries);
     scales
 }
 
@@ -2598,6 +2604,7 @@ fn scale_kind(scale: &Scale) -> &'static str {
         Scale::Linear { .. } => "a linear",
         Scale::Log { .. } => "a log",
         Scale::Symlog { .. } => "a symlog",
+        Scale::Pow { .. } => "a power",
         Scale::Time { .. } => "a time",
         Scale::Band { .. } => "a band",
         _ => "a colour",
@@ -2941,6 +2948,7 @@ mod tests {
                     domain_max: 3.0,
                     range_start: 0.0,
                     range_end: 100.0,
+                    tuning: Default::default(),
                 },
             );
         }
@@ -4681,6 +4689,7 @@ mod tests {
             range_start: 0.0,
             range_end: 100.0,
             padding: 0.1,
+            spacing: None,
         }
     }
 
@@ -6089,6 +6098,7 @@ yDomain: [0, 100]
                     domain_max: 40.0,
                     range_start: 0.0,
                     range_end: 200.0,
+                    tuning: Default::default(),
                 },
             );
             let mut scene = Scene::new();
@@ -6135,6 +6145,7 @@ yDomain: [0, 100]
                 domain_max: 40.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         let mut selected_scene = Scene::new();

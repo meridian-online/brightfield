@@ -1017,6 +1017,7 @@ mod tests {
             range_start: 0.0,
             range_end: 200.0,
             padding: 0.1,
+            spacing: None,
         };
         let bw = scale.band_width().expect("should compute band width");
         // 2 categories in 200px: each band is 100px, with 10% padding = 90px
@@ -1292,6 +1293,7 @@ mod tests {
                             domain_max: 100.0,
                             range_start: 40.0,
                             range_end: 540.0,
+                            tuning: Default::default(),
                         },
                     );
                     scales.insert(
@@ -1301,6 +1303,7 @@ mod tests {
                             range_start: 440.0,
                             range_end: 40.0,
                             padding: 0.1,
+                            spacing: None,
                         },
                     );
                 }
@@ -1314,6 +1317,7 @@ mod tests {
                             range_start: 40.0,
                             range_end: 540.0,
                             padding: 0.1,
+                            spacing: None,
                         },
                     );
                     scales.insert(
@@ -1323,6 +1327,7 @@ mod tests {
                             domain_max: 100.0,
                             range_start: 440.0,
                             range_end: 40.0,
+                            tuning: Default::default(),
                         },
                     );
                 }

@@ -154,6 +154,9 @@ impl Walker {
                             });
                         }
                     }
+                    for (key, value) in defaults.iter() {
+                        self.warn_scale_setting(key, value);
+                    }
                     // `regions` is a plot's own key, so it is named and kept
                     // out of the bag each plot fills its unset keys from; the
                     // spec's own `plotDefaults:` keeps it as written.
@@ -704,6 +707,7 @@ impl Walker {
                     attribute: key.clone(),
                 });
             }
+            self.warn_scale_setting(&key, &value);
             // A plot-level `projectionType` that names a projection v1 can't
             // render (or a non-string value) is not drawn through: a `geo` mark
             // falls back to the default equirectangular fit and a `dot` mark to
@@ -1301,6 +1305,24 @@ impl Walker {
             self.warnings.push(ParseWarning::UnreadColourKey {
                 attribute: key.to_string(),
                 value: written_value_text(value),
+            });
+        }
+    }
+
+    /// Raise [`ParseWarning::InvalidScaleSetting`] when `value` is no value the
+    /// scale setting `key` takes. A lifted `$param` is judged by what it holds,
+    /// in [`crate::layout::param_held_axis_warnings`].
+    fn warn_scale_setting(&mut self, key: &str, value: &SpecValue) {
+        if matches!(value, SpecValue::Param(_)) {
+            return;
+        }
+        let needs = crate::layout::positional_scale_setting(key)
+            .and_then(|setting| crate::layout::scale_setting_needs(setting, value));
+        if let Some(needs) = needs {
+            self.warnings.push(ParseWarning::InvalidScaleSetting {
+                attribute: key.to_string(),
+                value: written_value_text(value),
+                needs: needs.to_string(),
             });
         }
     }

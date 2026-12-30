@@ -68,7 +68,7 @@
 //!
 //! A row the file sets to a value brightfield cannot draw, or that does not
 //! apply to the axis as it is drawn, carries the warning triangle in the dot's
-//! place, and so does its channel's cell. `yScale: sqrt` reads `sqrt` in full
+//! place, and so does its channel's cell. `yScale: identity` reads `identity` in full
 //! ink, set, and the foot says the axis draws linear; `yZero: true` on a log axis
 //! stays muted with its reason and takes the triangle too. Putting the value or
 //! the scale back takes both marks away ([`SettingRow::warns`]).
@@ -1595,7 +1595,7 @@ mod paint_words_tests {
 
     #[test]
     fn a_warning_triangle_and_a_scaled_word_keep_their_marks_too() {
-        for scale in [None, Some("sqrt")] {
+        for scale in [None, Some("identity")] {
             let narrowest = narrowest(false, true, scale);
             // The word and the triangle together need more than 88.
             assert!(narrowest < 88.0, "narrowest {narrowest} for {scale:?}");

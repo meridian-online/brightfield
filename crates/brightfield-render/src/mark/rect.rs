@@ -1061,6 +1061,7 @@ mod tests {
                     domain_max: 1.0,
                     range_start,
                     range_end,
+                    tuning: Default::default(),
                 },
             );
         }
@@ -1126,6 +1127,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales_y.insert(
@@ -1135,6 +1137,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let mut scene_y = Scene::new();
@@ -1197,6 +1200,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales_x.insert(
@@ -1206,6 +1210,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let mut scene_x = Scene::new();
@@ -1267,6 +1272,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1276,6 +1282,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let mut scene = Scene::new();

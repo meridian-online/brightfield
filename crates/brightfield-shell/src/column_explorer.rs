@@ -1156,7 +1156,7 @@ const fn rebin_scale(scale: ScaleType) -> Option<RebinScale> {
     match scale {
         ScaleType::Log => Some(RebinScale::Log),
         ScaleType::Symlog => Some(RebinScale::Symlog),
-        ScaleType::Linear => None,
+        ScaleType::Linear | ScaleType::Pow | ScaleType::Sqrt => None,
     }
 }
 

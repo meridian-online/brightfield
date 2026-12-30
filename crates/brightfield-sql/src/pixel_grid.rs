@@ -423,9 +423,14 @@ impl MarkLower for PixelGridLowerer {
                     DomainReading::Ends { lo, hi, .. } => Some((lo.to_string(), hi.to_string())),
                     _ => None,
                 },
-                // The axis itself rounds the ends of a linear scale over numbers
-                // and of no other, so the grid does the same.
-                nice: nice && scale == ScaleType::Linear && !ctx.dates.contains(&operand),
+                // The axis itself rounds the ends of a linear or power scale over
+                // numbers and of no other, so the grid does the same.
+                nice: nice
+                    && matches!(
+                        scale.kind,
+                        ScaleType::Linear | ScaleType::Pow | ScaleType::Sqrt
+                    )
+                    && !ctx.dates.contains(&operand),
                 cells: format!("CAST(least({MOST_CELLS}, greatest(1, {cells})) AS INTEGER)"),
                 space: bin_space_expr("{}", scale),
             }

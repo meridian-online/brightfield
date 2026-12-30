@@ -22,7 +22,7 @@ use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
     AggregateFunc, DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{MarkStackOffset, MarkStyle, PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::layout::{MarkStackOffset, MarkStyle, PlotAxis, ScaleCurve, StackOffset};
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, grouped_by_option,
     splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
@@ -332,7 +332,7 @@ fn cut(
         scale: match key {
             "x" => ctx.scales.axis(PlotAxis::X),
             "y" => ctx.scales.axis(PlotAxis::Y),
-            _ => ScaleType::Linear,
+            _ => ScaleCurve::default(),
         },
     })
 }
@@ -399,7 +399,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 held.push(format!("{value} IS NOT NULL"));
                 let axis = if key == "x" { PlotAxis::X } else { PlotAxis::Y };
                 let dated = lifted_date_bin(mark, key, ctx.dates).is_some();
-                if !dated && ctx.scales.axis(axis).drops_nonpositive() {
+                if !dated && ctx.scales.axis(axis).kind.drops_nonpositive() {
                     held.push(format!("{value} > 0"));
                 }
                 (value, quoted_name(operand.name()), options)

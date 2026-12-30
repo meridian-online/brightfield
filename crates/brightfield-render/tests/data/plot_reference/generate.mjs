@@ -114,6 +114,76 @@ files.anchors = Object.fromEntries([
   ['dot rotate', draw([Plot.dot([[5, 5]], {symbol: 'triangle', rotate: 45, r: 6})])]
 ]);
 
+// What a pair of scales does with the settings a chart writes for them, by the
+// names Mosaic gives those settings. A case holds the pixel of each value, the
+// value under each pixel, the width and distance of its bands, and the text on
+// its axis.
+const NUMBERS = [-5, 0, 1, 2.5, 4, 7.3, 9, 50];
+const NAMES = ['a', 'b', 'c', 'd', 'e'];
+const PIXELS = [10, 60, 133, 210, 295];
+const settle = (written, axis, type) => {
+  const options = type ? {type} : {};
+  for (const [key, value] of Object.entries(written)) {
+    if (!key.startsWith(axis)) continue;
+    const name = key[1].toLowerCase() + key.slice(2);
+    options[name === 'scale' ? 'type' : name] = value;
+  }
+  return options;
+};
+const plain = (value) => (value === undefined || Number.isNaN(value) ? null : value);
+const scaled = (written, axis, kind) => {
+  const other = axis === 'x' ? 'y' : 'x';
+  const names = kind !== 'number';
+  const plot = Plot.plot({
+    document, width: 300, height: 200, marginLeft: 40, marginRight: 20, marginTop: 20, marginBottom: 30,
+    padding: written.padding, align: written.align,
+    [axis]: {...(names ? {domain: NAMES} : {}), ...settle(written, axis, names ? kind : undefined)},
+    [other]: {domain: [0, 10], axis: null}
+  });
+  const scale = plot.scale(axis);
+  const values = names ? NAMES : NUMBERS;
+  return {
+    kind, axis, written,
+    positions: values.map((v) => [v, plain(scale.apply(names || !scale.percent ? v : v * 100))]),
+    values: names ? [] : PIXELS.map((p) => [p, plain(scale.invert(p) / (scale.percent ? 100 : 1))]),
+    bandwidth: plain(scale.bandwidth), step: plain(scale.step),
+    ticks: elements(plot).filter((e) => e.tag === 'text' && e.text).map((e) => e.text)
+  };
+};
+const D = {xDomain: [0, 10]};
+const CASES = [
+  ...[
+    {...D, xRange: [60, 220]}, {...D, xRange: [220, 60]}, {...D, xRange: [60, 220], xReverse: true},
+    {xDomain: [2, 8], xClamp: true}, {xDomain: [2, 8], xClamp: true, xReverse: true},
+    {xDomain: [0, 7], xRound: true}, {xDomain: [0, 500], xPercent: true, xTicks: 5},
+    {...D, xScale: 'pow', xExponent: 2, xTicks: 5}, {xDomain: [-4, 9], xScale: 'pow', xExponent: 0.5},
+    {...D, xScale: 'pow'}, {xDomain: [0, 9], xScale: 'sqrt'}, {xDomain: [0, 9], xScale: 'sqrt', xExponent: 3},
+    {xDomain: [0, 9], xScale: 'sqrt', xClamp: true, xRound: true, xRange: [250, 50]},
+    {xDomain: [-100, 100], xScale: 'symlog', xConstant: 10},
+    {xDomain: [-100, 100], xScale: 'symlog', xConstant: 10, xPercent: true},
+    {xDomain: [1, 64], xScale: 'log', xBase: 2, xTicks: 5}, {xDomain: [1, 81], xScale: 'log', xBase: 3, xClamp: true},
+    {xDomain: [2, 32], xScale: 'log'}, {xDomain: [2, 32], xScale: 'log', xClamp: true, xReverse: true}
+  ].map((written) => ['x', 'number', written]),
+  ...[
+    {yDomain: [0, 10], yRange: [150, 40]}, {yDomain: [2, 8], yClamp: true}, {yDomain: [0, 7], yRound: true},
+    {yDomain: [0, 10], yScale: 'pow', yExponent: 3}, {yDomain: [0, 1000], yPercent: true, yTicks: 5}
+  ].map((written) => ['y', 'number', written]),
+  ...[
+    {xPadding: 0.3, xRound: false}, {xPaddingInner: 0.5, xRound: false}, {xPaddingOuter: 1, xRound: false},
+    {xPaddingOuter: 1, xAlign: 0, xRound: true}, {xPadding: 0.2, xAlign: 1, xRound: true},
+    {xPadding: 0.2, xAlign: 1, xRound: true, xReverse: true}, {padding: 0.4, align: 0, xRound: true},
+    {padding: 0.6, xPadding: 0.2, xRound: false}, {xPadding: 0.2, xRange: [60, 207], xRound: false},
+    {xPadding: 0.2, xAlign: 0, xRange: [207, 60], xRound: true}
+  ].map((written) => ['x', 'band', written]),
+  ...[{xPadding: 1, xRound: false}, {xAlign: 0, xRound: true}, {align: 1, xRound: true}]
+    .map((written) => ['x', 'point', written]),
+  ...[{yPadding: 0.4, yRound: false}, {yPadding: 0.4, yAlign: 0, yRound: true}]
+    .map((written) => ['y', 'band', written])
+];
+files.scales = Object.fromEntries(
+  CASES.map(([axis, kind, written]) => [`${kind} ${JSON.stringify(written)}`, scaled(written, axis, kind)])
+);
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);
