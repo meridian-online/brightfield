@@ -483,8 +483,8 @@ impl MeridianApp {
     /// **The columns whose cards stand open beside the chart on the canvas**:
     /// the first [`LINKED_CARDS`] number or date columns of its table, in the
     /// table's order, that the chart puts on neither x nor y. A column of one
-    /// value has nothing to picture and one that numbers the rows draws a flat
-    /// block, so neither takes a place. Empty where the canvas holds no chart
+    /// value has nothing to picture, one that numbers the rows draws a flat
+    /// block and a lineage column is Brightfield's own, so none takes a place. Empty where the canvas holds no chart
     /// with its rows beneath.
     ///
     /// `None` while the shelf previews a column the cursor is passing over:
@@ -510,6 +510,7 @@ impl MeridianApp {
             ColumnProfile::expand_struct_fields(held)
                 .iter()
                 .filter(|p| p.moments.is_some() || p.temporal.is_some())
+                .filter(|p| !crate::protocol_panels::is_lineage_column(&p.name))
                 .filter(|p| p.distinct > 1 && !crate::dashboard::numbers_the_rows(p))
                 .filter(|p| !on_axis(&p.name))
                 .take(LINKED_CARDS)

@@ -509,6 +509,70 @@ fn the_notice_over_an_unkept_edit_discards_it_where_it_is_read() {
     assert_eq!(std::fs::read_to_string(&file).ok(), before);
 }
 
+/// Try to leave the draft in view while Versions can keep nothing, and click
+/// the notice's Discard.
+fn discard_the_draft(win: &mut scenes::Window) {
+    win.app.set_history(None);
+    scenes::click_grid_under(win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.draft().is_some(),
+        "the draft was left: {}",
+        win.said()
+    );
+    assert!(
+        win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "leaving the draft raised no notice: {}",
+        win.said()
+    );
+    click_notice(win, "Discard");
+    assert!(win.app.draft().is_none(), "the draft is still there");
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the notice outlived the draft"
+    );
+}
+
+#[test]
+fn discard_over_a_new_chart_leaves_the_edits_of_the_chart_it_replaced() {
+    let (mut win, _, _) = edited_chart("ncnotice-over");
+    win.press("cmd-alt-n");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0), "no cell was picked");
+    win.settle();
+    discard_the_draft(&mut win);
+    assert_eq!(
+        win.app.chart_doc().unsaved_edits().len(),
+        1,
+        "the chart put back lost its edit"
+    );
+}
+
+#[test]
+fn discard_drops_a_new_chart_begun_on_the_shelf() {
+    let mut win = scenes::two_tables("ncnotice-shelf", &[]);
+    win.press("cmd-alt-n");
+    win.settle();
+    let table = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("the file is held")
+        .profiles
+        .clone();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .keep_shelf_column(0, ShelfChannel::X, "price", &table),
+        "the shelf refused the column: {}",
+        win.said()
+    );
+    win.settle();
+    discard_the_draft(&mut win);
+    assert!(!win.app.chart_doc().has_unsaved_work());
+}
+
 #[test]
 fn the_notice_over_an_unkept_edit_saves_it_where_it_is_read() {
     let (mut win, file, _) = edited_chart("ncnotice-save");

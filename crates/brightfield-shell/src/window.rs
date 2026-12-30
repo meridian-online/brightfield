@@ -640,6 +640,9 @@ pub struct MeridianApp {
     /// The node a move to was refused, so the window does not ask for it again
     /// on every frame until the canvas leaves it.
     move_refused: Option<AssetId>,
+    /// The table and field the model retyped while unsaved edits kept the grid
+    /// on the values from before, which the notice about it opens again.
+    retyped_unsaved: Option<(String, String)>,
     /// The preview run of a node no run reached, and what its pane says: see
     /// [`MeridianApp::preview_unreached`].
     node_preview: preview_run::NodePreview,
@@ -1897,6 +1900,7 @@ impl MeridianApp {
             save_parked_node: None,
             rows_unread: None,
             move_refused: None,
+            retyped_unsaved: None,
             node_preview: preview_run::NodePreview::default(),
             table_sessions: crate::table_session::TableSessions::new(),
             focus_return: None,
@@ -2669,6 +2673,7 @@ impl MeridianApp {
         self.unreached = None;
         self.save_parked_node = None;
         self.move_refused = None;
+        self.retyped_unsaved = None;
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
         self.notifications

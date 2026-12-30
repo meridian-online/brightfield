@@ -18,9 +18,12 @@ fn on_chart(size: egui::Vec2) -> scenes::Window {
 
 /// The window over the test data file `name`, at `size`, on Chart.
 fn on_chart_of(name: &str, size: egui::Vec2) -> scenes::Window {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data")
-        .join(name);
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    on_chart_over(&data.join(name), size)
+}
+
+/// The window over `file`, at `size`, on Chart.
+fn on_chart_over(file: &std::path::Path, size: egui::Vec2) -> scenes::Window {
     let boot = Boot::data_file(file.to_str().expect("utf-8 path")).expect("the file opens");
     let mut win = scenes::Window::open(boot);
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -230,6 +233,30 @@ fn placing_a_linked_column_on_an_axis_moves_the_cards_on() {
         "a column on x is still linked: {after:?}"
     );
     assert_eq!(after.len(), 3, "{after:?}");
+}
+
+#[test]
+fn a_lineage_column_is_not_a_linked_chart() {
+    let mut csv = String::from("__source_row,lat,lon,height,weight\n");
+    for i in 0..40 {
+        // Row numbers that repeat, as those of a table loaded from two files do.
+        csv.push_str(&format!(
+            "{},{}.5,{}.25,{}.5,{}.75\n",
+            i % 20 + 1,
+            i % 30,
+            i % 25 + 100,
+            i * 7 % 31,
+            i * 11 % 37
+        ));
+    }
+    let dir = scenes::scratch().join(format!("lineage-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let file = dir.join("two_files.csv");
+    std::fs::write(&file, csv).expect("the file writes");
+    let win = on_chart_over(&file, FULL);
+    let cards = open_cards(&win);
+    assert!(!cards.is_empty(), "no card stands open beside the chart");
+    assert!(!cards.contains(&"__source_row".to_owned()), "{cards:?}");
 }
 
 #[test]

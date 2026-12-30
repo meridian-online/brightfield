@@ -69,8 +69,7 @@ pub struct MiniMapCardState {
 pub enum MiniMapCardAction {
     /// Collapse or expand the preview canvas.
     ToggleCollapsed,
-    /// Expand the hero chart onto the canvas (Split view, or Chart view when
-    /// Split is unavailable).
+    /// Open the Chart view: the hero chart at full width.
     Expand,
 }
 

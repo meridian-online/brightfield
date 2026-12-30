@@ -3155,9 +3155,9 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
     );
 }
 
-/// **Clicking the mini-map preview or `Expand ↗` opens Split view with the full
-/// hero chart and auto-hides the card; returning to Grid-only restores the card
-/// in its previous collapse state.**
+/// **Clicking the mini-map preview or `Expand ↗` opens the Chart view with the
+/// hero chart at full width over its rows, and hides the card; returning to
+/// Grid brings the card back as it was, open or collapsed.**
 #[test]
 fn clicking_the_mini_map_opens_the_chart_at_full_width_and_hides_the_card() {
     let csv = write_airports_14_col_csv("expand-autohide");

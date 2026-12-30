@@ -1133,34 +1133,55 @@ impl MeridianApp {
         ctx: &egui::Context,
         click: &NotificationActionClick,
     ) {
-        match click.action.as_str() {
-            SAVE_UNSAVED => self.save_everything(ctx),
+        let settled = match click.action.as_str() {
+            SAVE_UNSAVED => {
+                self.save_everything(ctx);
+                !self.has_evictable_chart_or_editor_work()
+            }
             DISCARD_UNSAVED => self.discard_unsaved(ctx),
             _ => return,
-        }
-        if !self.has_evictable_chart_or_editor_work() {
+        };
+        if settled {
             self.notifications.dismiss(click.notification);
+            self.show_retyped_once_settled(ctx, click.notification);
         }
         ctx.request_repaint();
     }
 
     /// Take back each unsaved edit in view, newest first, as Step back does,
-    /// and let go of the YAML editor's text, saying so once.
-    fn discard_unsaved(&mut self, ctx: &egui::Context) {
+    /// and let go of the YAML editor's text, saying so once. Whether nothing
+    /// in view is left unsaved.
+    ///
+    /// Over a new chart that holds work, the new chart goes as a whole and the
+    /// chart it took the place of comes back as it was left, its own unsaved
+    /// edits with it
+    /// (`discard_over_a_new_chart_leaves_the_edits_of_the_chart_it_replaced`
+    /// in `tests/new_chart_button.rs`).
+    fn discard_unsaved(&mut self, ctx: &egui::Context) -> bool {
+        if self.charts.draft.is_some() && self.charts.doc.has_unsaved_chart_edit() {
+            self.drop_evictable_editor_buffer();
+            self.drop_the_draft();
+            self.restore_settled_canvas();
+            self.toasts
+                .push(Toast::new(Severity::Info, "Discarded the new chart"));
+            return true;
+        }
         // Step back says each move it takes back; this says the whole of it.
         let toasts = std::mem::replace(&mut self.toasts, ToastLayer::new());
         while self.step_back(ctx) {}
         self.toasts = toasts;
         self.drop_evictable_editor_buffer();
-        let (severity, said) = if self.has_evictable_chart_or_editor_work() {
+        let settled = !self.has_evictable_chart_or_editor_work();
+        let (severity, said) = if settled {
+            (Severity::Info, "Discarded the unsaved edits")
+        } else {
             (
                 Severity::Warning,
                 "Some edits could not be discarded. Save them, or undo them one at a time.",
             )
-        } else {
-            (Severity::Info, "Discarded the unsaved edits")
         };
         self.toasts.push(Toast::new(severity, said));
+        settled
     }
 
     /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it
