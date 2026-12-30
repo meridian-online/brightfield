@@ -156,7 +156,7 @@ impl ProtocolDbGate {
         drop(self.lock_attach());
     }
 
-    /// Signal every registered stop, as [`Self::begin_run`] does, without
+    /// Signal the registered stops, as [`Self::begin_run`] does, without
     /// marking a run active: for a write that takes the database before the
     /// run it is part of begins.
     pub fn stop_reads(&self) {
