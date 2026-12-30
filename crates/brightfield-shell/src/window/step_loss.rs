@@ -7,7 +7,8 @@
 //! network, file or extension access, behind the gate a run takes, so a run
 //! interrupts a count rather than waiting for it. Nothing is read from it
 //! while the Protocol is restricted, or while its trust has been taken away and
-//! a draft holds it on the canvas (`a_restricted_protocol_starts_no_query` in
+//! a draft holds it on the canvas (`a_restricted_protocol_starts_no_query` and
+//! `a_protocol_whose_trust_was_withdrawn_starts_no_query` in
 //! `tests/step_loss.rs`). A step's kind is read from its text alone.
 
 use std::collections::BTreeMap;
@@ -32,6 +33,9 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a read a run held up waits before it is tried again.
 const RETRY: Duration = Duration::from_millis(250);
+
+/// How long the window waits for its workers as it goes.
+const LEAVING: Duration = Duration::from_secs(5);
 
 /// The finished run whose counts are held: the Protocol folder and the run's id.
 type RunKey = (PathBuf, String);
@@ -111,14 +115,54 @@ pub(super) struct StepLossHost {
     awaits_spine: bool,
     /// How many reads of a Protocol's database this window has started.
     reads_started: usize,
+    /// The workers started and not known to have ended.
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// The window waits for its workers to leave DuckDB as it goes. A process that
+/// ends with one inside DuckDB frees what the worker is using, and aborts
+/// (`the_window_waits_for_its_workers_as_it_goes`).
+impl Drop for StepLossHost {
+    fn drop(&mut self) {
+        self.kinds_flight = None;
+        self.count_flight = None;
+        self.asked_flight = None;
+        self.repair_flight = None;
+        let deadline = Instant::now() + LEAVING;
+        for worker in self.workers.drain(..) {
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
 }
 
 impl StepLossHost {
+    /// Hold `worker` until it ends, so the window can wait for it.
+    fn hold(&mut self, worker: std::thread::JoinHandle<()>) {
+        self.workers.retain(|held| !held.is_finished());
+        self.workers.push(worker);
+    }
+
     /// Forget what was asked of the document that was here. A count that
     /// failed is tried again, and one that stands is kept for its run.
-    pub(super) fn reset(&mut self) {
-        self.asked = None;
-        self.asked_flight = None;
+    ///
+    /// Where the same document is read again, as when the window takes the
+    /// table whose rows were just asked for, the ask stands and its rows are
+    /// put in the new grid
+    /// (`the_rows_left_out_open_at_the_first_click_from_the_graph`).
+    /// [`MeridianApp::lost_rows_grid_step`] lets it go where it no longer fits.
+    pub(super) fn reset(&mut self, same_document: bool) {
+        if same_document {
+            if let Some(asked) = &mut self.asked {
+                asked.in_grid = false;
+            }
+        } else {
+            self.asked = None;
+            self.asked_flight = None;
+        }
+        self.count_flight = None;
+        self.awaits_spine = false;
         self.refused = None;
         self.repair = None;
         self.repair_flight = None;
@@ -153,15 +197,15 @@ fn start<K, T: Send + 'static>(
     dir: &Path,
     ctx: &egui::Context,
     read: impl FnOnce(&duckdb::Connection) -> Result<T, String> + Send + 'static,
-) -> Flight<K, Read<T>> {
+) -> (Flight<K, Read<T>>, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let stop = PreviewStop::default();
     let (worker_stop, dir, ctx) = (stop.clone(), dir.to_path_buf(), ctx.clone());
-    spawn_worker("bf-step-loss", move || {
+    let worker = spawn_worker("bf-step-loss", move || {
         let _ = tx.send(read_database(&dir, &worker_stop, read));
         ctx.request_repaint();
     });
-    Flight { key, stop, rx }
+    (Flight { key, stop, rx }, worker)
 }
 
 /// Run `read` over the database in `dir`, unless a run holds it.
@@ -430,9 +474,12 @@ impl MeridianApp {
         }
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        spawn_worker("bf-step-kinds", move || {
+        let stop = PreviewStop::default();
+        let worker_stop = stop.clone();
+        let worker = spawn_worker("bf-step-kinds", move || {
             let kinds = unread
                 .into_iter()
+                .take_while(|_| !worker_stop.is_stopped())
                 .map(|sql| {
                     let kind = crate::step_loss::kind_of(&sql);
                     (sql, kind)
@@ -441,11 +488,8 @@ impl MeridianApp {
             let _ = tx.send(kinds);
             ctx.request_repaint();
         });
-        host.kinds_flight = Some(Flight {
-            key: (),
-            stop: PreviewStop::default(),
-            rx,
-        });
+        host.kinds_flight = Some(Flight { key: (), stop, rx });
+        host.hold(worker);
     }
 
     /// Count the values each layout step of `run` could not convert, once for
@@ -501,10 +545,12 @@ impl MeridianApp {
             return;
         }
         host.reads_started += 1;
-        host.count_flight = Some(start((run.clone(), step, sql), &run.0, ctx, move |conn| {
+        let (flight, worker) = start((run.clone(), step, sql), &run.0, ctx, move |conn| {
             conn.query_row(&count, [], |r| r.get(0))
                 .map_err(|e| e.to_string())
-        }));
+        });
+        host.count_flight = Some(flight);
+        host.hold(worker);
     }
 
     /// Take the page of the rows or values asked for, when it has been read.
@@ -535,7 +581,9 @@ impl MeridianApp {
         };
         if host.may_read(ctx) {
             host.reads_started += 1;
-            host.asked_flight = Some(start((), &dir, ctx, move |conn| page(conn, &sql)));
+            let (flight, worker) = start((), &dir, ctx, move |conn| page(conn, &sql));
+            host.asked_flight = Some(flight);
+            host.hold(worker);
         }
     }
 
@@ -596,9 +644,11 @@ impl MeridianApp {
         let host = &mut self.step_loss;
         host.reads_started += 1;
         let (dir, step) = (key.0 .0.clone(), key.1.clone());
-        host.repair_flight = Some(start(key, &dir, ctx, move |conn| {
+        let (flight, worker) = start(key, &dir, ctx, move |conn| {
             repair_of(conn, &model, &step, &table)
-        }));
+        });
+        host.repair_flight = Some(flight);
+        host.hold(worker);
     }
 
     /// Say in the Step section what stands beside the counts.
@@ -802,7 +852,10 @@ impl MeridianApp {
     pub(super) fn lost_rows_grid_step(&mut self) -> Option<String> {
         let asked = self.step_loss.asked.as_ref()?;
         let run = self.protocol.doc.model.run().map(|run| &run.run_id);
-        if !self.canvas_shows_grid_of(&asked.node) || run != Some(&asked.run) {
+        if !self.canvas_shows_grid_of(&asked.node)
+            || run != Some(&asked.run)
+            || !self.protocol.doc.model.step_counts_stand(&asked.step)
+        {
             self.close_lost_rows();
             return None;
         }
@@ -866,5 +919,30 @@ impl MeridianApp {
             )),
             Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_waits_for_its_workers_as_it_goes() {
+        let left = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = PreviewStop::default();
+        let (worker_stop, worker_left) = (stop.clone(), left.clone());
+        let worker = spawn_worker("bf-step-loss-test", move || {
+            while !worker_stop.is_stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            worker_left.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let (_tx, rx) = mpsc::channel();
+        let mut host = StepLossHost::default();
+        host.asked_flight = Some(Flight { key: (), stop, rx });
+        host.hold(worker);
+        drop(host);
+        assert!(left.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

@@ -2554,7 +2554,7 @@ impl MeridianApp {
         self.charts.change_worker.withdraw();
         self.step_sql_read = None;
         self.cte_measure.reset();
-        self.step_loss.reset();
+        self.step_loss.reset(matches!(rails, RailUpdate::Preserve));
         self.sink_output_dir_cache = None;
         self.model_summary_cache.clear();
         self.operation.clear_kept_schemas();

@@ -16,8 +16,9 @@ use serde_json::Value;
 pub struct FilterStep {
     /// The table it reads, as the statement names it.
     pub table: String,
-    /// The query that reads the rows it left out: every column of the table,
-    /// for the rows its condition is false or missing for.
+    /// The query that reads the rows it left out: the table's columns, and any
+    /// column the step names and its condition uses, for the rows its condition
+    /// is false or missing for.
     pub left_out: String,
 }
 
@@ -49,8 +50,18 @@ pub fn filter_step(sql: &str) -> Option<FilterStep> {
     if !put_for_column(&mut condition, "x", &node["where_clause"]) {
         return None;
     }
+    // DuckDB lets a condition use a name the select list gives, so each it uses
+    // is kept beside `*`.
+    let mut used = Vec::new();
+    bare_names(&condition, &mut used);
+    let mut list = shape["select_list"].as_array()?.clone();
+    let named = node["select_list"].as_array()?.iter().filter(|item| {
+        let alias = item["alias"].as_str().unwrap_or_default();
+        used.iter().any(|name| name.eq_ignore_ascii_case(alias))
+    });
+    list.extend(named.cloned());
     node["where_clause"] = condition;
-    node["select_list"] = shape["select_list"].clone();
+    node["select_list"] = Value::Array(list);
     node["modifiers"] = Value::Array(Vec::new());
     let left_out = conn
         .query_row(
@@ -146,6 +157,24 @@ fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
     .unwrap_or(true)
 }
 
+/// The columns `tree` names on their own, with no table before them.
+fn bare_names(tree: &Value, names: &mut Vec<String>) {
+    match tree {
+        Value::Array(items) => items.iter().for_each(|item| bare_names(item, names)),
+        Value::Object(fields) => {
+            if tree["class"] == "COLUMN_REF" {
+                if let Some([Value::String(name)]) =
+                    tree["column_names"].as_array().map(Vec::as_slice)
+                {
+                    names.push(name.clone());
+                }
+            }
+            fields.values().for_each(|value| bare_names(value, names));
+        }
+        _ => {}
+    }
+}
+
 /// Put `with` where the column `name` stands in `tree`. Whether it stood there.
 fn put_for_column(tree: &mut Value, name: &str, with: &Value) -> bool {
     let is_it = tree["class"] == "COLUMN_REF"
@@ -197,6 +226,9 @@ mod tests {
             "SELECT id, amount * 2 AS twice FROM orders o WHERE o.amount > 10 ORDER BY id",
             "CREATE VIEW big AS SELECT id, upper('a') FROM orders WHERE amount > 10",
             "CREATE TABLE big AS SELECT id, (SELECT max(amount) FROM orders) m FROM orders \
+             WHERE amount > 10",
+            "SELECT id AS n, amount * 2 AS twice FROM orders WHERE Twice > 20",
+            "CREATE TABLE big AS SELECT *, row_number() OVER (ORDER BY id) AS place FROM orders \
              WHERE amount > 10",
         ] {
             assert_eq!(left_out(step), Some(vec![1, 3, 5]), "{step}");

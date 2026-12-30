@@ -3851,7 +3851,10 @@ impl MeridianApp {
             }
         };
         if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
-            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+            if !preview.is_typed()
+                && preview.lost_line().is_none()
+                && preview.step().eq_ignore_ascii_case(&table)
+            {
                 return preview
                     .page()
                     .and_then(crate::model_summary::ModelSummary::from_grid_page);

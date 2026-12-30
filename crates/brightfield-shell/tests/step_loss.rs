@@ -66,11 +66,16 @@ const STEPS: &[(&str, &str)] = &[
 /// Write the Protocol of [`STEPS`] in a fresh folder, and run it as a run
 /// outside the window would.
 fn orders_protocol(name: &str) -> PathBuf {
+    protocol_of(name, STEPS)
+}
+
+/// Write the Protocol of `steps`, each a name and its SQL, and run it.
+fn protocol_of(name: &str, steps: &[(&str, &str)]) -> PathBuf {
     let dir = scenes::scratch().join(format!("loss-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("models")).expect("the models folder");
     let mut manifest = format!("name: {name}\nengine: duckdb\ndb: local.duckdb\nsteps:\n");
-    for (step, sql) in STEPS {
+    for (step, sql) in steps {
         manifest.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
         std::fs::write(dir.join(format!("models/{step}.sql")), sql).expect("a step writes");
     }
@@ -282,6 +287,61 @@ fn a_filters_left_out_rows_open_in_the_grid_with_the_missing_ones() {
     assert!(!win.app.shows_lost_rows());
 }
 
+/// From the graph, with no table's grid opened yet, the first click opens the
+/// rows, though the window takes the step's table on the way.
+#[test]
+fn the_rows_left_out_open_at_the_first_click_from_the_graph() {
+    let (_, mut win) = trusted("first_click");
+    until(&mut win, "the filter's count", |w| {
+        output(w, "kept").as_deref() == Some("4 rows, 2 left out")
+    });
+    let kept = win.app.protocol_model().table_made_by("kept").cloned();
+    let kept = kept.expect("its table");
+    win.app.protocol_model_mut().select_id(kept);
+    win.settle();
+    assert!(matches!(win.app.canvas_holds(), CanvasHolds::Graph));
+    show_section(&mut win, Section::Step);
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows left out", |w| w.app.shows_lost_rows());
+    assert_eq!(grid_page(&win, &["id"]), Some(cells(&[&["4"], &["5"]])));
+}
+
+/// A typed source says the rows of each table it reads, whichever sorts first:
+/// here one folded in stands before its own.
+#[test]
+fn a_typed_source_says_the_rows_of_each_table_it_reads() {
+    let dir = protocol_of(
+        "folded",
+        &[
+            (
+                "raw",
+                "CREATE OR REPLACE TABLE raw_orders AS SELECT i AS id FROM range(6) t(i);\n",
+            ),
+            (
+                "areas",
+                "CREATE OR REPLACE TABLE raw_areas AS SELECT i AS id FROM range(2) t(i);\n",
+            ),
+            (
+                "orders",
+                "CREATE OR REPLACE TABLE orders AS SELECT o.* FROM raw_orders o \
+                 LEFT JOIN raw_areas a USING (id);\n",
+            ),
+            (
+                "failed",
+                "CREATE OR REPLACE TABLE orders__failed AS SELECT * FROM raw_orders LIMIT 1;\n",
+            ),
+        ],
+    );
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the source's table", |w| {
+        output(w, "orders").is_some_and(|o| o.starts_with("6 rows"))
+    });
+    pick(&mut win, "orders");
+    assert!(says(&win, "6 rows in from raw_orders"), "{:?}", rail(&win));
+    assert!(says(&win, "2 rows in from raw_areas"), "{:?}", rail(&win));
+}
+
 /// One row that fails in two columns is two values, and one a default took the
 /// place of is among them, as it was written.
 #[test]
@@ -326,6 +386,29 @@ fn a_restricted_protocol_starts_no_query() {
         output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
     });
     assert_eq!(win.app.step_loss_reads_started(), 1, "counted once");
+}
+
+/// Trust taken away while the window holds the Protocol stops the queries, and
+/// the section says why in place of the rows.
+#[test]
+fn a_protocol_whose_trust_was_withdrawn_starts_no_query() {
+    let (dir, mut win) = trusted("withdrawn");
+    until(&mut win, "the layout's count", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    pick(&mut win, "fitted");
+    assert!(says(&win, SHOW_VALUES_NOT_CONVERTED));
+    let started = win.app.step_loss_reads_started();
+    trust::Store::current()
+        .revoke_protocol(&dir)
+        .expect("revoked");
+    until(&mut win, "the button to go", |w| {
+        !says(w, SHOW_VALUES_NOT_CONVERTED)
+    });
+    assert!(win.app.restricted().is_none(), "the window still holds it");
+    pick(&mut win, "kept");
+    assert!(!says(&win, SHOW_ROWS_LEFT_OUT), "{:?}", rail(&win));
+    assert_eq!(win.app.step_loss_reads_started(), started);
 }
 
 /// A step changed since the run hides its counts and says to run it.

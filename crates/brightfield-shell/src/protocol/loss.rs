@@ -132,7 +132,6 @@ impl ProtocolModel {
             Vec::new()
         };
         let loss = if let Some((_, failed)) = typed_source {
-            rows_in.truncate(1);
             self.node_row_count(failed)
                 .map_or(Loss::None, Loss::ValuesNotConverted)
         } else {
