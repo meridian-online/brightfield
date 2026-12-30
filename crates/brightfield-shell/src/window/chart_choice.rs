@@ -473,10 +473,8 @@ impl MeridianApp {
                     && !(through_arc && has_authored_file)
             });
             let opened = if page == Some(chart) {
-                let opened = self
-                    .open_the_page_again()
-                    .map(|()| self.wire_chart_columns());
-                opened
+                self.open_the_page_again()
+                    .map(|()| self.wire_chart_columns())
             } else {
                 self.open_chart_file(chart, table)
             };
