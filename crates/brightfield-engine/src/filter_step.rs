@@ -23,7 +23,7 @@ pub struct FilterStep {
 
 /// Read `sql`, a step's whole text, as a filter: one statement, whose query
 /// reads one table under a `WHERE` and gives a row for each row it keeps.
-/// `None` for anything else, among it a query that groups, aggregates, limits,
+/// `None` for another kind of statement, and for a query that groups, aggregates, limits,
 /// samples or removes duplicates, since the rows missing from its answer are
 /// not the ones its condition dropped.
 ///

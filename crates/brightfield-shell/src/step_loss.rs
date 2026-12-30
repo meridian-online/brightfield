@@ -273,8 +273,8 @@ pub struct StepLoss {
 
 impl Loss {
     /// The words after the row count on the step's row: `105 left out`,
-    /// `105 values not converted`. `None` where nothing was lost, so a step
-    /// that lost nothing reads as any other.
+    /// `105 values not converted`. `None` where there is no loss to say, so
+    /// the row reads as another step's does.
     #[must_use]
     pub fn row_words(&self) -> Option<String> {
         match self {

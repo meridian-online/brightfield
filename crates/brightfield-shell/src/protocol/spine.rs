@@ -249,7 +249,7 @@ pub struct SpineRow {
     pub output: Option<String>,
     /// What the step lost, in the words that follow its row count
     /// ([`crate::step_loss::Loss::row_words`]), or what the steps of a closed
-    /// drawer lost. `None` when nothing was, or nothing is known.
+    /// drawer lost. `None` when there is no loss to say.
     pub lost: Option<String>,
     /// Measured row count on an asset or quarantine row when known.
     pub row_count: Option<u64>,

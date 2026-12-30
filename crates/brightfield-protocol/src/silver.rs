@@ -490,10 +490,10 @@ pub fn failed_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
 /// Whether `field` of `dataset` could be read as `finetype` in place of the type it has, over the
 /// raw table: a query of one row with two counts. `converts` is the values that do not convert now
 /// and would. `upset` is what the change would spoil: a value read now that would be read
-/// otherwise or not at all, and a value it would convert that is not written as `written_as`, a
-/// regular expression, says, since a transform can make a number of text that holds none.
+/// otherwise or no longer read, and a value it would convert that is not written as `written_as`,
+/// a regular expression, says, since a transform can make a number of text that holds none.
 ///
-/// `None` for a field the silver table does not cast, or a type that casts nothing.
+/// `None` for a field the silver table does not cast, or a type with no cast.
 #[must_use]
 pub fn retype_fit_sql(
     model: &Model,
