@@ -1334,7 +1334,9 @@ fn ranked_category_bars() -> ChartKind<String> {
 ///   emitted SQL and the synthesised YAML unchanged, when it has a non-null
 ///   value, and when it has more than one distinct value — a constant column
 ///   bins to a single bar and crosses to a single row, which is a true picture
-///   of nothing. A category is offered only up to the private
+///   of nothing. A column of the private `is_nested_type` below (a list, a
+///   map, a union, a struct too wide to take apart, a geometry) is offered
+///   nothing, since it has no place on an axis. A category is offered only up to the private
 ///   `GRID_MAX_DISTINCT` ceiling above; **a date is offered at any width**,
 ///   because a date is not a category and the ceiling is a bound on how many
 ///   categories a reader can tell apart.
@@ -1364,7 +1366,7 @@ fn ranked_category_bars() -> ChartKind<String> {
 ///   offered as a temporal field by [`crate::dashboard`]. This function maps
 ///   the columns a table **has**; declaring a new one belongs to whoever writes
 ///   the `data:` block, which is the dashboard;
-/// - everything else is a category.
+/// - every other type that is offered at all is a category.
 #[must_use]
 pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
     let expanded = ColumnProfile::expand_struct_fields(columns);
@@ -1542,8 +1544,14 @@ pub(crate) fn is_temporal_type(duckdb_type: &str) -> bool {
 /// and no test could hold it. The inner one is not subsumed: it is what a type
 /// written `DECIMAL (10,2)`, with a space before the paren, would need, and
 /// nothing here asks for one.
+///
+/// A list keeps its whole name, so `DECIMAL(10,2)[]` is not taken for a
+/// number: `a_list_of_decimals_is_no_number` holds it.
 pub(crate) fn type_base(duckdb_type: &str) -> String {
     let upper = duckdb_type.trim().to_ascii_uppercase();
+    if upper.ends_with(']') {
+        return upper;
+    }
     upper
         .split('(')
         .next()

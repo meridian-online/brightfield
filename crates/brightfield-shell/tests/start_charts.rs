@@ -271,6 +271,30 @@ fn a_step_still_loading_is_recorded() {
     assert_eq!(recorded, ["products_unpivoted"]);
 }
 
+/// The four-square's own reasons do not hold back the mark words find.
+#[test]
+fn a_place_no_chart_fills_does_not_come_before_a_mark_that_draws() {
+    let mut csv = String::from("at,amount\n");
+    for i in 0..40 {
+        csv.push_str(&format!("2026-01-01 10:{i:02}:00,{}.5\n", i * 7 % 50));
+    }
+    let (mut win, _) = new_chart_over("moments", &csv);
+    assert!(listed(&win)
+        .cells()
+        .any(|c| matches!(c, Cell::Reason { line } if line.contains("dots"))));
+    win.key(egui::Key::ArrowUp);
+    win.type_text("dots");
+    let first = listed(&win).shown()[0];
+    let first = listed(&win).cells().nth(first);
+    assert!(
+        matches!(first, Some(Cell::Mark { on: Ok(_), .. })),
+        "{first:?}"
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.start_list().is_none(), "nothing was picked");
+}
+
 /// The four-square's own reasons come after the charts words find.
 #[test]
 fn a_place_no_chart_fills_is_not_what_enter_picks() {

@@ -404,6 +404,27 @@ fn a_column_of_lists_is_in_no_chart() {
     }
 }
 
+/// A list of decimals is no number, so no step makes a line of it.
+#[test]
+fn a_list_of_decimals_is_no_number() {
+    for ty in ["DECIMAL(10,2)[]", "NUMERIC(10,2)[3]"] {
+        assert!(!chart_kinds::is_binnable_type(ty), "{ty}");
+        let cells = list(
+            &[
+                column("day", "DATE", 100),
+                column("prices", ty, 60),
+                column("tea", "DOUBLE", 60),
+            ],
+            None,
+        );
+        assert!(
+            !cells.iter().any(|c| matches!(c, Cell::Step { .. })),
+            "{ty}: {cells:?}"
+        );
+    }
+    assert!(chart_kinds::is_binnable_type("DECIMAL(10,2)"));
+}
+
 /// A time of day has no place on a line's axis, and a date after it has.
 #[test]
 fn one_line_for_each_column_stands_on_a_date_and_not_a_time_of_day() {

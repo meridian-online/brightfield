@@ -978,8 +978,10 @@ impl FourSquare {
     }
 
     /// **The entries that show, in the order they are listed**: the first four;
-    /// the whole list; or what the words find, the best answer first. A mark is found by all of the words, since a mark's name is
-    /// what is typed for one, and stands after the charts.
+    /// the whole list; or what the words find, the best answer first. A mark is
+    /// found by all of the words, since a mark's name is what is typed for one,
+    /// and stands after the charts. A place in the four-square that no chart
+    /// could fill is found only where nothing that draws is.
     #[must_use]
     pub fn shown(&self) -> Vec<usize> {
         let wanted = crate::start_charts::wanted(&self.query);
@@ -1000,11 +1002,16 @@ impl FourSquare {
                 Some((i, entry.sought.answers(&wanted, least)?))
             })
             .collect();
-        // A place in the four-square that no chart could fill answers last.
-        let unfilled = |i: usize| matches!(self.cell(i), Some(Cell::Reason { .. }));
-        hits.sort_by_key(|(i, answer)| {
-            (self.is_mark(*i), unfilled(*i), std::cmp::Reverse(*answer))
-        });
+        let draws = |i: usize| {
+            !matches!(
+                self.cell(i),
+                None | Some(Cell::Reason { .. } | Cell::Mark { on: Err(_), .. })
+            )
+        };
+        if hits.iter().any(|(i, _)| draws(*i)) {
+            hits.retain(|(i, _)| !matches!(self.cell(*i), Some(Cell::Reason { .. })));
+        }
+        hits.sort_by_key(|(i, answer)| (self.is_mark(*i), std::cmp::Reverse(*answer)));
         hits.into_iter().map(|(i, _)| i).collect()
     }
 
