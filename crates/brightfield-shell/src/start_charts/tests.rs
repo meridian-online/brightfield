@@ -320,6 +320,29 @@ fn a_category_of_many_values_offers_the_top_five_and_other() {
     );
 }
 
+/// A category too wide for a chart of its own is the one folding helps most.
+/// One whose values hardly repeat has no five to show.
+#[test]
+fn a_very_wide_category_offers_the_top_five_and_a_unique_one_does_not() {
+    let mut product = column("product", "VARCHAR", 200);
+    product.non_null = 5000;
+    let mut order = column("order_id", "VARCHAR", 4990);
+    order.non_null = 5000;
+    let cells = list(&[product, order], None);
+    let folded: Vec<_> = cells
+        .iter()
+        .filter_map(|c| match c {
+            Cell::Step { columns, .. } => Some(columns.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(folded, [["product"]]);
+    assert!(matches!(
+        first_for(&cells, "top five product"),
+        Cell::Step { outcome, .. } if outcome == "top-five-other"
+    ));
+}
+
 /// The list ends with every mark once, those that can be drawn first, and the
 /// rest each with a reason.
 #[test]

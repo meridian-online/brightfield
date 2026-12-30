@@ -151,7 +151,7 @@ pub fn more_charts(table: &Table<'_>, first: &[Cell]) -> Vec<Cell> {
             &total,
         );
     }
-    for category in categories.iter().filter(|f| plain(f)) {
+    for category in columns.iter().filter(|c| folds_well(c)) {
         if let Some(cell) = top_five(table, columns, &category.name) {
             list.cells.push(cell);
         }
@@ -323,15 +323,24 @@ fn lines_for_each_column(table: &Table<'_>, columns: &[ColumnProfile]) -> Option
     )
 }
 
-/// Every row counted for the five commonest values of `category`, and the rest
-/// as Other, where it has many.
-fn top_five(table: &Table<'_>, columns: &[ColumnProfile], category: &str) -> Option<Cell> {
-    let many = columns
+/// Whether "the top five and the rest as Other" says something about `column`:
+/// text with many values, with no upper limit since folding them is what makes
+/// a chart of them readable, that repeat. The five commonest of values that
+/// are mostly unique, such as names, are five rows out of the table.
+fn folds_well(column: &ColumnProfile) -> bool {
+    let text = ["VARCHAR", "ENUM"]
         .iter()
-        .any(|c| c.name == category && c.distinct > MANY_CATEGORIES);
-    if !many {
-        return None;
-    }
+        .any(|ty| column.type_name.to_uppercase().starts_with(ty));
+    text && !column.is_struct_field()
+        && chart_kinds::nameable(&column.name)
+        && !crate::protocol_panels::is_lineage_column(&column.name)
+        && column.distinct > MANY_CATEGORIES
+        && column.distinct <= column.non_null / 2
+}
+
+/// Every row counted for the five commonest values of `category`, and the rest
+/// as Other.
+fn top_five(table: &Table<'_>, columns: &[ColumnProfile], category: &str) -> Option<Cell> {
     let mut base = String::from("plot:\n");
     let _ = writeln!(base, "  - mark: barX");
     let _ = writeln!(base, "    data: {{ from: {SOURCE} }}");
