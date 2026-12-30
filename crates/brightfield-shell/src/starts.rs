@@ -139,7 +139,7 @@
 //! view's empty canvas offers the crosswalk manifest — [`for_pane`] hands a
 //! pane the FIRST start that fills it, and the manifest is still first.
 //! Neither switches the view out from under the click, and neither empty pane
-//! offers a start that needs the network. The front door's Datasets section
+//! offers a start that needs the network. The front door
 //! offers the starts that declare [`Start::on_door`], which are the six above.
 //!
 //! # The one thing the crosswalk MANIFEST has to say out loud
@@ -378,7 +378,7 @@ pub struct Start {
     /// test draws them from a committed copy of the data, through
     /// [`load_with`].
     pub remote: bool,
-    /// Whether the front door's Datasets section offers this start.
+    /// Whether the front door offers this start.
     ///
     /// **Not the same question as whether the build ships it.** A start that
     /// clears this is still in [`STARTS`], still resolves through [`find`] and
@@ -390,7 +390,7 @@ pub struct Start {
     /// chart starts draw a picture and offer nothing to do with it, over data
     /// no analyst has a reason to care about, and a first screen whose
     /// catalogue is mostly those is a first screen that argues against the
-    /// product. The Datasets section is therefore the real subject — the
+    /// product. The front door is therefore the real subject — the
     /// five real-data starts and the crosswalk run — and the generated starts
     /// stay in the binary for the job they are actually good at: giving the
     /// chart pane's empty state a button that works with no network, and
@@ -488,7 +488,37 @@ impl ShippedProtocol {
     }
 }
 
+/// What the front door calls a start: a noun for the tile's title and one line
+/// under it. A button elsewhere is a verb ([`Start::label`]); a tile is the
+/// thing itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorWords {
+    /// The dataset's name, or the Protocol's.
+    pub title: &'static str,
+    /// What its chart shows.
+    pub line: &'static str,
+}
+
 impl Start {
+    /// What the front door's tile for this start says. A start the door does
+    /// not offer answers with its button's own words.
+    #[must_use]
+    pub fn door_words(&self) -> DoorWords {
+        let (title, line) = match self.id {
+            USGS_EARTHQUAKES => (
+                "A year of earthquakes",
+                "8,502 of them, magnitude 4.5 and over, coloured by depth",
+            ),
+            PALMER_PENGUINS => ("Palmer penguins", "Bill length and depth, by species"),
+            NYC_YELLOW_TAXI => ("NYC yellow taxi trips", "Pickups by hour and weekday"),
+            ONLINE_RETAIL => ("Online Retail II", "Orders a month, new and returning"),
+            EPOCH_AI_MODELS => ("Notable AI models", "Training compute, by year"),
+            CROSSWALK_RUN => ("EDGAR to GLEIF", "A Protocol's graph, after a run"),
+            _ => (self.label, self.summary),
+        };
+        DoorWords { title, line }
+    }
+
     /// This start's thumbnail for `mode` — one of the two compiled-in byte
     /// slices [`thumbnail`](Self::thumbnail) or
     /// [`thumbnail_dark`](Self::thumbnail_dark), picked here rather than by a
@@ -787,32 +817,12 @@ pub fn for_pane(pane: ItemId) -> Option<&'static Start> {
     STARTS.iter().find(|s| s.fills == pane)
 }
 
-/// The starts the front door's Datasets section offers, in [`STARTS`] order.
+/// The starts the front door offers, in [`STARTS`] order.
 ///
 /// See [`Start::on_door`] for what clearing the flag does and does not take
 /// away.
 pub fn on_door() -> impl Iterator<Item = &'static Start> {
     STARTS.iter().filter(|s| s.on_door)
-}
-
-/// How many starts [`on_door`] yields, at compile time.
-///
-/// The door's column is as wide as its Datasets row needs, and that width is a
-/// `const` because the window's own geometry is derived from it before any
-/// frame is drawn. A `const fn` over [`STARTS`] keeps the count and the flag
-/// the same fact; deriving the width from `STARTS.len()` is what made a
-/// two-card door lay out a five-card column.
-#[must_use]
-pub const fn on_door_count() -> usize {
-    let mut count = 0;
-    let mut i = 0;
-    while i < STARTS.len() {
-        if STARTS[i].on_door {
-            count += 1;
-        }
-        i += 1;
-    }
-    count
 }
 
 /// A loaded chart start: the first composition, and the session it came off.

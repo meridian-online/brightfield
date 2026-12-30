@@ -26,7 +26,7 @@ use super::shelf_host::{carve_shelf_band, hero_shelf_channels};
 use super::{
     clear_selection_egui_key, consume_token, draw_inline_restricted_banner, CanvasHolds, ChartView,
     InlineRestrictedResult, MeridianApp, ModelDoc, ProtocolView, Restricted, CLEAR_SELECTION,
-    DOOR_COLUMN_WIDTH,
+    EMPTY_CANVAS_WIDTH,
 };
 
 /// What the canvas of a Protocol with no sources says, `name` being the Protocol's.
@@ -1045,7 +1045,7 @@ pub(super) fn draw_empty_canvas(ui: &mut egui::Ui, said: &str, mode: Mode) -> bo
     let mut add = false;
     ui.vertical_centered(|ui| {
         ui.add_space(spacing::SECTION_GAP);
-        ui.set_max_width(DOOR_COLUMN_WIDTH.min(ui.available_width()));
+        ui.set_max_width(EMPTY_CANVAS_WIDTH.min(ui.available_width()));
         ui.label(
             egui::RichText::new(said)
                 .font(ui_font())

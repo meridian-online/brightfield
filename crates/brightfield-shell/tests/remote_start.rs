@@ -46,9 +46,9 @@ use crate::support::shipped_protocol;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::spec_data_files;
 use brightfield_shell::remote;
-use brightfield_shell::starts;
+use brightfield_shell::starts::{self, REMOTE_MARK};
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp, DOOR_ENTRY_PROMISE};
+use brightfield_shell::window::{Boot, MeridianApp};
 use http_stub::{Stub, PATIENCE};
 
 /// The distinct strings in `readouts`, in first-seen order.
@@ -397,7 +397,7 @@ fn the_window_keeps_drawing_while_a_remote_start_is_fetching() {
 /// reader sees at the foot of the card they just clicked.
 ///
 /// Watched redden, one mutation: `door_card`'s `foot` bound to
-/// `DOOR_ENTRY_PROMISE` unconditionally. The card then reads the resting
+/// `REMOTE_MARK` unconditionally. The card then reads the resting
 /// promise while the fetch is outstanding, no frame carries ` of `, and both
 /// assertions below fail.
 #[test]
@@ -444,7 +444,7 @@ fn the_card_reads_what_has_arrived_against_the_declared_length() {
         distinct(&readouts)
     );
     assert!(
-        readouts.iter().all(|r| r != DOOR_ENTRY_PROMISE),
+        readouts.iter().all(|r| r != REMOTE_MARK),
         "a frame with the fetch outstanding still drew the resting promise: \
          {:?}",
         distinct(&readouts)
@@ -487,7 +487,7 @@ fn the_card_reads_the_count_alone_when_no_length_was_declared() {
         distinct(&readouts)
     );
     assert!(
-        readouts.iter().any(|r| r != DOOR_ENTRY_PROMISE),
+        readouts.iter().any(|r| r != REMOTE_MARK),
         "no frame's card said anything about the fetch: {:?}",
         distinct(&readouts)
     );

@@ -7,14 +7,11 @@
 //! made it *reachable* — `Boot::empty()` on a no-argument launch, the shipped
 //! starts, `EmptyState::with_next` on the view-filling panes — landed next.
 //! What is asserted here is the content built on top of it: a window with
-//! nothing open draws the front door in place of the dock, the door heads a
-//! Datasets section over the starts that declare themselves for it and a
-//! Protocols section over what this install has opened before, and taking any
-//! card lands on a rendered result rather than on an instrument. The Datasets
-//! set is a subset of what the binary ships, and which subset is
-//! `starts::Start::on_door`'s answer. The zone names this comment
-//! used to list were replaced; `the_door_heads_two_sections_and_says_neither_
-//! of_the_names_it_replaced` asserts the old ones are absent from the frame.
+//! nothing open draws the front door in place of the dock, the door draws a
+//! chart for each start that declares itself for it and lists what this
+//! install has opened before, and taking any chart lands on a rendered result
+//! rather than on an instrument. The starts drawn are a subset of what the
+//! binary ships, and which subset is `starts::Start::on_door`'s answer.
 //!
 //! Interaction tests are GPU-free. `MeridianApp::headless` has no device, so
 //! neither canvas pane paints; every rect is the same either way, and each
@@ -41,8 +38,8 @@ use brightfield_shell::protocol::{
 use brightfield_shell::starts::{self, Opened};
 use brightfield_shell::startup::{default_layout, opening_boot};
 use brightfield_shell::window::{
-    Boot, MeridianApp, DATASETS_SECTION, DOOR_ENTRY_PROMISE, PROTOCOLS_EMPTY_BODY,
-    PROTOCOLS_EMPTY_TITLE, PROTOCOLS_SECTION,
+    row_words, Boot, MeridianApp, DROP_LINE, PROTOCOLS_EMPTY_BODY, PROTOCOLS_EMPTY_TITLE,
+    PROTOCOLS_SECTION, PROTOCOLS_SECTION_EMPTY,
 };
 use brightfield_workbench::{Action, PaneKey, Recent, RunState, SavedLayout, Subject};
 
@@ -474,13 +471,13 @@ fn every_shipped_start_loads_into_a_document_with_something_in_it() {
     // off it, and this assertion went on reading the wrong one until the door
     // grew a third card and the shipped set a sixth entry.
     assert!(
-        (2..=7).contains(&starts::on_door_count()),
+        (2..=7).contains(&starts::on_door().count()),
         "the door offers {} card(s) — few enough to choose from at a glance, \
          enough to read as a gallery, is the recorded size",
-        starts::on_door_count()
+        starts::on_door().count()
     );
     assert!(
-        starts::on_door_count() < starts::STARTS.len(),
+        starts::on_door().count() < starts::STARTS.len(),
         "every shipped start is on the door, so `on_door` has stopped being a \
          choice and this assertion has stopped measuring one"
     );
@@ -1238,67 +1235,130 @@ fn a_launch_restoring_the_data_file_start_with_no_file_opens_the_door() {
     );
 }
 
-/// **The Datasets row fits the door's column** — every card the door draws is
-/// inside the window, and the six lie on one row.
-///
-/// This is the row's geometry, and it is a different claim from
-/// `a_first_run_populates_datasets_and_states_what_protocols_will_hold`, which
-/// asks whether the Protocols heading below the gallery landed on screen. That
-/// one catches a wrap by its consequence and only while the section below
-/// happens to be pushed off the bottom; this catches the wrap itself. Both
-/// were written because a hard-coded `DOOR_COLUMN_WIDTH` was short by one card
-/// and the gallery quietly went to two rows.
-///
-/// Watched redden, one mutation: `starts::on_door_count`'s walk stopping one
-/// entry short of `STARTS.len()` — a width derived from a count that missed a
-/// card, which is the original defect — fails here at the fourth card sitting
-/// below the first.
-#[test]
-fn the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen() {
-    let mut win = Window::open(Boot::empty());
-    win.settle();
+/// The window sizes the door is held to: the smallest a window can be, the
+/// default, and the size its design was drawn at.
+const DOOR_SIZES: [(f32, f32); 3] = [(960.0, 640.0), (1280.0, 820.0), (1440.0, 909.0)];
 
-    let cards: Vec<(&str, egui::Rect)> = starts::on_door()
-        .map(|start| {
-            let rect = win
-                .app
-                .front_door_card_rect(start.id)
-                .unwrap_or_else(|| panic!("the door drew no card for {}", start.id));
-            (start.id, rect)
-        })
-        .collect();
-    assert_eq!(
-        cards.len(),
-        6,
-        "the door shows six starts, and a row of any other count is not the \
-         one this column was sized for"
+/// A headless window of `size` over an empty boot, with `layout`.
+fn door_window(layout: SavedLayout, size: (f32, f32)) -> Window {
+    let mut win = Window {
+        app: MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light),
+        ctx: egui::Context::default(),
+        screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
+    };
+    win.settle();
+    win
+}
+
+/// **At every size the door has a large view and one row of tiles under it,
+/// all on screen**, and the large view is the biggest thing on it.
+#[test]
+fn the_doors_charts_are_one_large_view_over_one_row_of_tiles() {
+    for size in DOOR_SIZES {
+        let win = door_window(brightfield_shell::startup::default_layout(), size);
+        let card = |id: &str| {
+            win.app
+                .front_door_card_rect(id)
+                .unwrap_or_else(|| panic!("{size:?}: the door drew nothing for {id}"))
+        };
+        let lead = card(starts::USGS_EARTHQUAKES);
+        let tiles: Vec<(&str, egui::Rect)> = starts::on_door()
+            .filter(|s| s.id != starts::USGS_EARTHQUAKES)
+            .map(|s| (s.id, card(s.id)))
+            .collect();
+        assert_eq!(tiles.len(), 5, "the door shows six starts");
+        for (id, rect) in &tiles {
+            assert!(
+                (rect.min.y - tiles[0].1.min.y).abs() < 1.0,
+                "{size:?}: the {id} tile is on a row of its own"
+            );
+            assert!(
+                win.screen.contains_rect(*rect),
+                "{size:?}: the {id} tile is at {rect:?}, off the window"
+            );
+            assert!(
+                rect.min.y > lead.max.y,
+                "{size:?}: the {id} tile is over the large view"
+            );
+            assert!(
+                lead.area() > 3.0 * rect.area(),
+                "{size:?}: the large view, {lead:?}, does not stand out from the \
+                 {id} tile, {rect:?}"
+            );
+        }
+        for pair in tiles.windows(2) {
+            assert!(
+                pair[1].1.left() > pair[0].1.right(),
+                "{size:?}: the {} tile overlaps the {} tile",
+                pair[1].0,
+                pair[0].0
+            );
+        }
+        assert!(win.screen.contains_rect(lead), "{size:?}: {lead:?}");
+        assert!(
+            lead.height() > win.screen.height() / 2.0,
+            "{size:?}: the large view is {} points tall",
+            lead.height()
+        );
+    }
+}
+
+/// Every control of the door is on screen at every size, and none is under the
+/// charts: the three buttons, and on a returning door the first row.
+#[test]
+fn the_doors_ways_in_are_on_screen_at_every_size() {
+    for size in DOOR_SIZES {
+        let win = door_window(layout_remembering(&returning_recents()), size);
+        let lead = win
+            .app
+            .front_door_card_rect(starts::USGS_EARTHQUAKES)
+            .expect("the large view");
+        let row = win.app.front_door_rows()[0].rect;
+        for (what, rect) in [
+            ("Open a file", win.app.front_door_open_file_rect()),
+            ("New Protocol", win.app.front_door_new_protocol_rect()),
+            ("Keys", win.app.front_door_help_rect()),
+            ("the first row", Some(row)),
+        ] {
+            let rect = rect.unwrap_or_else(|| panic!("{size:?}: the door drew no {what}"));
+            assert!(
+                win.screen.contains_rect(rect) && rect.max.x < lead.min.x,
+                "{size:?}: {what} is at {rect:?}"
+            );
+        }
+    }
+}
+
+/// The large view's words are what the file it draws holds: how many
+/// earthquakes, and the least magnitude among them.
+#[test]
+fn the_large_views_words_are_what_its_file_holds() {
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the earthquakes start");
+    let (_, bytes) = start
+        .protocol
+        .as_ref()
+        .expect("it ships a Protocol")
+        .files
+        .iter()
+        .find(|(path, _)| *path == "data/earthquakes_2025.parquet")
+        .expect("it ships its earthquakes");
+    let file = scratch("door-earthquakes").with_extension("parquet");
+    std::fs::write(&file, bytes).expect("write the earthquakes");
+    let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+    let (rows, least): (i64, f64) = conn
+        .query_row(
+            "SELECT count(*), min(mag)::DOUBLE FROM read_parquet(?)",
+            [file.display().to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the earthquakes");
+    let said = start.door_words().line;
+    let count = format!("{},{:03} of them", rows / 1000, rows % 1000);
+    assert!(said.contains(&count), "{said:?} does not say {count:?}");
+    assert!(
+        said.contains(&format!("magnitude {least} and over")),
+        "{said:?} does not say the least magnitude, {least}"
     );
-    let (first_id, first) = cards[0];
-    for (id, rect) in &cards[1..] {
-        assert!(
-            (rect.min.y - first.min.y).abs() < 1.0,
-            "the {id} card drew at y {} and the {first_id} card at y {} — the \
-             gallery wrapped to a second row, which is a Datasets set wider \
-             than the column derived for it",
-            rect.min.y,
-            first.min.y
-        );
-    }
-    for (id, rect) in &cards {
-        assert!(
-            win.screen.contains_rect(*rect),
-            "the {id} card drew at {rect:?}, outside a {:?} window",
-            win.screen.size()
-        );
-    }
-    for pair in cards.windows(2) {
-        assert!(
-            pair[1].1.left() > pair[0].1.right(),
-            "the {} card overlaps the {} card beside it",
-            pair[1].0,
-            pair[0].0
-        );
-    }
 }
 
 /// A start that opens a run-less Protocol manifest says so on its own button.
@@ -1479,9 +1539,9 @@ fn every_shipped_thumbnail_is_the_committed_file() {
 // Reaching it, and what the second click does
 // ---------------------------------------------------------------------------
 
-/// A launch that named nothing opens the front door, and the Datasets section
-/// on it is a card for each start that declares itself for the door and no
-/// card for one that does not. Nothing about it is a dismissal to find,
+/// A launch that named nothing opens the front door, with a chart
+/// to click for each start that declares itself for the door and none for one
+/// that does not. Nothing about it is a dismissal to find,
 /// because there is nothing to dismiss.
 ///
 /// The claim is the **partition**, not a count. Both halves are walked here,
@@ -1524,10 +1584,10 @@ fn the_door_offers_only_starts_that_declare_themselves_for_it() {
     // on the whole shipped set, or on none of it, makes one of them vacuous
     // and the partition unasserted.
     assert!(
-        starts::on_door_count() > 0 && starts::on_door_count() < starts::STARTS.len(),
+        starts::on_door().count() > 0 && starts::on_door().count() < starts::STARTS.len(),
         "{} of {} shipped starts declare themselves for the door, so one of \
          the two loops below walks an empty set and asserts nothing",
-        starts::on_door_count(),
+        starts::on_door().count(),
         starts::STARTS.len()
     );
     // The partition first, in both directions, before anything about where
@@ -1684,7 +1744,7 @@ fn the_pane_way_in_is_the_doors_card_for_the_start_that_fills_it() {
 /// switch is `open_start`'s ordinary behaviour, not a special case.
 ///
 /// The three second-click assertions at the end belonged to the dashboard
-/// card's test until the generated starts left the Datasets section and that
+/// card's test until the generated starts left the front door and that
 /// card stopped existing. They are the same three claims over the one card a
 /// hermetic run can still take: the door's card records are dropped over
 /// content, the pane that gained the document records no way in, and what
@@ -1825,101 +1885,65 @@ fn a_launch_with_something_to_restore_shows_no_front_door() {
     );
 }
 
-/// The door heads exactly two sections — Datasets and Protocols — and says
-/// neither of the two names they replaced anywhere on the screen.
-///
-/// *Explore* and *Continue* were this door's earlier names for these two
-/// zones, and the sections now hold the product's own primitives. The reason
-/// this is asserted over the **rendered text** rather than over the door's own
-/// list of section names: a zone name is not only a heading, and a build that
-/// renamed the heading while leaving the old word in a body line would pass a
-/// headings-only check and still put the retired vocabulary in front of a
-/// stranger.
-///
-/// Watched redden, two mutations, one for each half. Passing `"Explore"` to
-/// `door_section_heading` in `datasets_section` instead of `DATASETS_SECTION`
-/// fails at the section-order assertion (`["Explore", "Protocols"]`). Putting
-/// the retired word in a body line instead — `DATASETS_NOTE` rewritten as
-/// *"the Explore gallery, curated and shipped with this build"* — leaves that
-/// assertion green and fails at "still says Explore", which is the half a
-/// headings-only check would not have.
+/// The door says none of the words it was relieved of: its earlier section
+/// names, its slogan, and the line each card repeated at its foot. It says its
+/// one line about files once.
 #[test]
-fn the_door_heads_two_sections_and_says_neither_of_the_names_it_replaced() {
+fn the_door_says_its_one_line_and_none_of_the_words_it_dropped() {
     let mut win = Window::open(Boot::empty());
     win.settle();
-    assert!(win.app.front_door_is_live());
-
-    assert_eq!(
-        section_names(&win),
-        vec![DATASETS_SECTION, PROTOCOLS_SECTION],
-        "the door's sections are not the two the ruling names, or not in the \
-         order a first run draws them"
-    );
-
     let text = win.drawn_text();
-    for retired in ["Explore", "Continue", "Learn"] {
+    for retired in [
+        "Explore",
+        "Continue",
+        "Learn",
+        "Watch insight assemble",
+        "opens on a rendered result",
+        "curated for this build",
+    ] {
         assert!(
             !text.iter().any(|drawn| drawn.contains(retired)),
-            "a headless render of the first-run door still says {retired}: {text:?}"
+            "the first-run door still says {retired:?}: {text:?}"
         );
     }
-    for kept in [DATASETS_SECTION, PROTOCOLS_SECTION] {
-        assert!(
-            text.iter().any(|drawn| drawn.contains(kept)),
-            "a headless render of the first-run door never says {kept}: {text:?}"
-        );
+    let said = text.iter().filter(|drawn| *drawn == DROP_LINE).count();
+    assert_eq!(said, 1, "the door says its line about files {said} times");
+}
+
+/// A tile whose start opens over the network says so on the tile, and no other
+/// tile does.
+#[test]
+fn a_tile_that_opens_over_the_network_says_so() {
+    for size in DOOR_SIZES {
+        let win = door_window(brightfield_shell::startup::default_layout(), size);
+        for start in starts::on_door() {
+            assert_eq!(
+                win.app.front_door_card_foot(start.id),
+                start.remote.then_some(starts::REMOTE_MARK),
+                "{size:?}: {}",
+                start.id
+            );
+        }
     }
 }
 
-/// A first run: Datasets is present **and populated**, and Protocols is
-/// present **and says what will fill it**.
+/// A first run: a tile for every start the door offers, and in the place of the
+/// analyst's own Protocols, on screen, what will fill it.
 ///
-/// This is the blank-page state the front door exists to prevent, in the one
-/// arrangement every install passes through exactly once. The two halves fail
-/// differently and are asserted separately: a Datasets section with no cards
-/// is a catalogue that shipped empty, and an absent Protocols heading is a
-/// section that appears from nowhere on the second launch, which teaches a
-/// stranger nothing about what the product saves.
-///
-/// Watched redden, one mutation: returning early from `protocols_section`
-/// before `door_section_heading` when `recents.is_empty()` — the shape of
-/// "draw the section once it has content and not before" — fails here at "the
-/// Protocols heading is absent on a first run".
-///
-/// The on-screen assertion below was watched fail on real code rather than on
-/// a mutation. The door offered five cards then, `DOOR_COLUMN_WIDTH` was
-/// written as four of them, and the fifth wrapped the gallery to a second row
-/// so that this heading drew at y ≈ 900 in an 820-point window. The section is
-/// now the starts that declare themselves for the door, and the constant is
-/// derived from how many those are, so a hand-written width can no longer be
-/// short by one. The assertion stays because the width the set needs is a
-/// decision about the door: a set that outgrows one row of the default window
-/// comes up for that decision here rather than wrapping quietly.
+/// This is the blank page the front door exists to prevent, in the one
+/// arrangement every install passes through exactly once. A place that appears
+/// from nowhere on the second launch teaches a stranger nothing about what the
+/// product saves.
 #[test]
-fn a_first_run_populates_datasets_and_states_what_protocols_will_hold() {
+fn a_first_run_shows_every_start_and_says_what_protocols_will_hold() {
     let mut win = Window::open(Boot::empty());
     win.settle();
 
-    assert!(
-        win.app
-            .front_door_sections()
-            .iter()
-            .any(|(name, _)| *name == DATASETS_SECTION),
-        "the Datasets heading is absent on a first run"
-    );
-    assert!(
-        win.app
-            .front_door_sections()
-            .iter()
-            .any(|(name, _)| *name == PROTOCOLS_SECTION),
-        "the Protocols heading is absent on a first run — the section appears \
-         from nowhere on the second launch"
-    );
+    assert_eq!(section_names(&win), vec![PROTOCOLS_SECTION_EMPTY]);
     for start in starts::on_door() {
         assert!(
             win.app.front_door_card_rect(start.id).is_some(),
-            "the Datasets section drew no card for {} — a catalogue that \
-             shipped empty",
+            "the door drew nothing for {}",
             start.id
         );
     }
@@ -1929,25 +1953,10 @@ fn a_first_run_populates_datasets_and_states_what_protocols_will_hold() {
          nothing"
     );
 
-    // Present in the frame's records is not the same as present on the
-    // screen, and the difference is the whole defect: with the gallery
-    // wrapping to a second row this section drew, recorded its heading, and
-    // landed past the bottom of the default window — so the first-run
-    // baseline could not see it and neither could a first-run user. A window
-    // that cannot hold the door's two sections at its default size is a
-    // decision about the door, and this is where it comes up for one.
-    let (_, heading) = win
-        .app
-        .front_door_sections()
-        .iter()
-        .find(|(name, _)| *name == PROTOCOLS_SECTION)
-        .copied()
-        .expect("the Protocols heading is drawn on a first run");
+    let (_, heading) = win.app.front_door_sections()[0];
     assert!(
         win.screen.contains_rect(heading),
-        "the Protocols heading drew at {heading:?}, past the bottom of a \
-         {:?} window — the empty section nobody ever sees",
-        win.screen.size()
+        "the heading over the empty list drew at {heading:?}, off the window"
     );
 
     let text = win.drawn_text();
@@ -1957,51 +1966,23 @@ fn a_first_run_populates_datasets_and_states_what_protocols_will_hold() {
             "the empty Protocols section never says {said:?}: {text:?}"
         );
     }
-    assert!(
-        text.iter().any(|drawn| drawn.contains(DOOR_ENTRY_PROMISE)),
-        "no entry on the first-run door carries the promise {DOOR_ENTRY_PROMISE:?}: {text:?}"
-    );
 }
 
-/// **The longest run state and the longest time both fit a Protocols row.**
-///
-/// The door's column is a `const`, read before any frame exists, so the room a
-/// row's three fields need is *stated* in `DOOR_ROW_STATE_WIDTH` and
-/// `DOOR_ROW_WHEN_WIDTH` rather than measured — at the point the width is
-/// read there is no painter to measure with. A stated figure is a claim, and
-/// this is what turns a wrong one red instead of leaving it to someone looking
-/// at the screen.
-///
-/// The states below are typed out, and that is the weakness to know about:
-/// `RunState` derives no iterator, so a sixth variant would be drawn by the
-/// door and would escape this measurement — which is what
-/// `every_run_state_is_measured_by_the_row_fit` closes, by matching on a value
-/// exhaustively, so the enum growing is a compile error in this file rather
-/// than a silent gap.
-///
-/// The times are `relative_time`'s three shapes, taken off the fixture the
-/// returning door is photographed with.
-///
-/// What it asserts is the geometry the row is laid out from: the name's fixed
-/// measure, then the state's galley, then the time's, inside the column, with
-/// the state's end left of where the time begins. That is the collision the
-/// figures exist to prevent, and it is read off drawn galleys — a row that
-/// truncated its state to fit would pass a width comparison against the
-/// constants and fail here.
-/// **The list above is the whole enum**, enforced by the compiler rather than
-/// by a reader remembering.
-///
-/// A hand-typed array of variants does not grow when the enum does, so the
-/// row-fit measurement would silently stop covering a state the door draws.
-/// This matches exhaustively over a value: adding a variant to `RunState`
-/// stops this file compiling. A compile error is what reddens for a change
-/// made in another crate, where a runtime assertion here would not run at all.
+/// Every `RunState` a row can say.
+const ROW_STATES: [RunState; 6] = [
+    RunState::NeverRun,
+    RunState::Fresh,
+    RunState::StaleOwnEdit,
+    RunState::StaleUpstream,
+    RunState::Failed,
+    RunState::Previewed,
+];
+
+/// The array above is the whole enum: a new variant has no arm here and stops
+/// this file compiling.
 #[test]
-fn every_run_state_is_measured_by_the_row_fit() {
-    for state in ROW_FIT_STATES {
-        // The compiler's exhaustiveness check is the assertion. A new variant
-        // has no arm and this stops building; an arm added here without the
-        // variant reaching ROW_FIT_STATES fails the count below.
+fn every_run_state_is_in_the_rows_states() {
+    for state in ROW_STATES {
         match state {
             RunState::NeverRun
             | RunState::Fresh
@@ -2011,90 +1992,60 @@ fn every_run_state_is_measured_by_the_row_fit() {
             | RunState::Previewed => {}
         }
     }
+    assert_eq!(ROW_STATES.len(), 6);
+}
+
+/// **A row says how its Protocol stands in full at every size, and its name
+/// has the room that leaves.** A short name is on one line, and a long one is
+/// wrapped only when it is wider than the row, not at a fixed measure.
+#[test]
+fn a_row_says_its_state_in_full_and_its_name_takes_the_rest() {
+    let long = "Notable AI models and the compute that trained them";
+    for size in DOOR_SIZES {
+        for run in ROW_STATES {
+            let win = door_window(
+                layout_remembering(&[(starts::CROSSWALK, long, run, 4 * 86_400)]),
+                size,
+            );
+            let row = &win.app.front_door_rows()[0];
+            // Read back off the drawn glyphs, so words cut short differ here.
+            assert_eq!(
+                row.state,
+                row_words(run, None, Some(0), 4 * 86_400),
+                "{size:?}"
+            );
+            assert_eq!(row.spine, vec![run], "{size:?}");
+            // A wrapped galley drops the space it broke at.
+            assert_eq!(
+                row.name.replace(' ', ""),
+                long.replace(' ', ""),
+                "{size:?}: {run:?}"
+            );
+            assert!(win.screen.contains_rect(row.rect), "{size:?}: {run:?}");
+        }
+    }
+    // Wider than the measure every name was once held to, in a row with room.
+    let one_line = "Notable AI models and what they cost to train";
+    let win = door_window(
+        layout_remembering(&[(starts::CROSSWALK, one_line, RunState::Fresh, 150)]),
+        (1440.0, 909.0),
+    );
+    let row = &win.app.front_door_rows()[0];
     assert_eq!(
-        ROW_FIT_STATES.len(),
-        6,
-        "a variant reached the match above without reaching the measured set"
+        row.rect.height(),
+        meridian_design::spacing::ROW_PREVIEW,
+        "a name of {} characters wrapped in a row with room for it",
+        one_line.len()
     );
 }
 
-/// Every `RunState` the row-fit test measures — see
-/// `every_run_state_is_measured_by_the_row_fit` for what holds it complete.
-const ROW_FIT_STATES: [RunState; 6] = [
-    RunState::NeverRun,
-    RunState::Fresh,
-    RunState::StaleOwnEdit,
-    RunState::StaleUpstream,
-    RunState::Failed,
-    RunState::Previewed,
-];
-
-#[test]
-fn the_longest_run_state_and_time_fit_the_doors_row() {
-    let states = ROW_FIT_STATES;
-    // Seconds before now, chosen to reach each shape `relative_time` renders:
-    // minutes, "yesterday", and a day count.
-    let ages = [150u64, 90_000, 4 * 86_400];
-
-    let recents: Vec<(&'static str, &'static str, RunState, u64)> = states
-        .iter()
-        .enumerate()
-        .map(|(i, run)| (starts::CROSSWALK, "edgar-gleif", *run, ages[i % ages.len()]))
-        .collect();
-
-    // One window per row: `remember` keys on the id, so a layout carrying the
-    // same start five times collapses to one row.
-    for (id, name, run, age) in recents {
-        let mut win = Window {
-            app: MeridianApp::headless_with_layout(
-                Boot::empty(),
-                layout_remembering(&[(id, name, run, age)]),
-                Mode::Light,
-            ),
-            ctx: egui::Context::default(),
-            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
-        };
-        win.settle();
-
-        let rows = win.app.front_door_rows();
-        assert_eq!(rows.len(), 1, "the seeded layout drew {} rows", rows.len());
-        let row = &rows[0];
-        assert_eq!(
-            row.state,
-            run.label(),
-            "{run:?}'s row does not carry the state the layout recorded — a \
-             truncated galley would show here as a shortened string"
-        );
-        assert!(
-            win.screen.contains_rect(row.rect),
-            "{run:?}'s row drew at {:?}, outside the window",
-            row.rect
-        );
-    }
-}
-
 /// A door whose layout remembers three Protocols draws **three rows**, most
-/// recent first, each carrying its name and its run state — and Protocols
-/// leads, above the catalogue.
-///
-/// The count is the assertion the old Continue zone could not pass: it was
-/// built from `SavedLayout::opened`, one id, so a layout that remembered three
-/// sessions drew one control and the other two were unreachable from the one
-/// screen whose whole job is to put you back in them.
+/// recent first, each with its name and how it stands.
 ///
 /// The run states are three different ones on purpose. Two of them are states
-/// this build's own starts cannot reach, because `open_start` records what
-/// `ProtocolModel::recorded_run_state` folds and a shipped start carries no
-/// run contract for it to fold. Seeding them is what proves the row *draws
-/// what was recorded* rather than a constant that happens to be right for
-/// `RunState::NeverRun`.
-///
-/// Watched redden, two mutations. Having `door_row` build its label from
-/// `RunState::NeverRun.label()` instead of `recent.run.label()` fails at
-/// "signals-dashboard's row does not carry the run state the layout recorded"
-/// (`"never run"` against `"fresh"`). Drawing `recents.iter().take(1)` — which
-/// is as much as the `SavedLayout::opened` door could do — fails at "the door
-/// drew 1 row(s) for 3 remembered Protocols".
+/// this build's own starts cannot reach, so seeding them is what proves the row
+/// draws what was recorded rather than a constant that happens to be right for
+/// [`RunState::NeverRun`].
 #[test]
 fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
     let recents = returning_recents();
@@ -2112,8 +2063,8 @@ fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
     assert!(win.app.front_door_is_live(), "nothing open, so the door");
     assert_eq!(
         section_names(&win),
-        vec![PROTOCOLS_SECTION, DATASETS_SECTION],
-        "a returning analyst's own work does not lead the door"
+        vec![PROTOCOLS_SECTION],
+        "a returning analyst's own work has no heading"
     );
 
     let drawn = win.app.front_door_rows().to_vec();
@@ -2124,7 +2075,7 @@ fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
         drawn.len(),
         recents.len()
     );
-    for (row, (id, name, run, _)) in drawn.iter().zip(recents.iter()) {
+    for (row, (id, name, run, ago)) in drawn.iter().zip(recents.iter()) {
         assert_eq!(row.id, *id, "the rows are not in most-recent-first order");
         assert_eq!(
             row.name, *name,
@@ -2132,7 +2083,7 @@ fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
         );
         assert_eq!(
             row.state,
-            run.label(),
+            row_words(*run, None, Some(0), *ago),
             "{id}'s row does not carry the run state the layout recorded"
         );
         assert!(
@@ -2141,12 +2092,6 @@ fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
             row.rect
         );
     }
-    assert_eq!(
-        drawn.iter().map(|r| r.when.as_str()).collect::<Vec<_>>(),
-        vec!["2m ago", "yesterday", "4 days ago"],
-        "the rows do not say how long ago each was opened"
-    );
-
     // And a row is a way back in, not a label: clicking the third one — the
     // one an `opened`-shaped door could never have offered — reopens it.
     win.take_the_row(starts::DISTRIBUTION);
@@ -2160,7 +2105,7 @@ fn a_door_with_recents_lists_every_one_of_them_most_recent_first() {
 
 /// Either route to the same subject leaves the window in the same state.
 ///
-/// The door owns no route of its own: a Protocols row and the Datasets card
+/// The door owns no route of its own: a Protocols row and the door's card
 /// beside it raise the same `Request::Open` into the same `open_start`, which
 /// leaves the two no room to disagree.
 ///
@@ -2275,7 +2220,7 @@ fn either_route_to_the_same_subject_leaves_the_same_window() {
     // filter compared against itself agrees whatever it yields.
     assert_eq!(
         walked, 3,
-        "{walked} start(s) were compared, where the Datasets section offers \
+        "{walked} start(s) were compared, where the front door offers \
          three a hermetic run can take by both routes — a walk of nothing here \
          would leave both routes unasserted and this test green, and a walk of \
          a different number means the section changed without this one being \
@@ -2291,8 +2236,8 @@ fn either_route_to_the_same_subject_leaves_the_same_window() {
 /// beautifully and never wrote one would pass it and ship a Protocols section
 /// that is empty forever.
 ///
-/// The list it is joining is **seeded** rather than opened. The Datasets
-/// section offers one card a hermetic run can take, so a second open would be
+/// The list it is joining is **seeded** rather than opened. The door
+/// offers one card a hermetic run can take, so a second open would be
 /// the same card again — and `SavedLayout::remember` moves a repeat to the
 /// head rather than adding a second row, which is a different claim with a
 /// test of its own. Seeding is also the stricter fixture: it is a record this
@@ -2383,9 +2328,9 @@ fn opening_a_start_remembers_it_and_keeps_what_was_remembered_before() {
 /// each has one caller, which is this write.
 ///
 /// Both kinds of start are walked, and by both of the door's routes. The
-/// crosswalk run opens a graph off its Datasets card; the dashboard opens a chart
+/// crosswalk run opens a graph off its card; the dashboard opens a chart
 /// off a Protocols row, which is where it is reached from now that the
-/// generated starts are off the Datasets section. The two documents name
+/// generated starts are off the front door. The two documents name
 /// themselves differently, so a name read off the wrong one is a difference
 /// here too, and the two windows are separate so that neither open is asked to
 /// find its way in under the other one's records.
@@ -2443,7 +2388,7 @@ fn what_open_start_records_is_what_the_opened_document_says() {
     );
 
     // The Charts arm, in a window of its own, reached by the row route: the
-    // dashboard has no Datasets card to take. Both seeded fields are wrong on
+    // dashboard has no card on the door to take. Both seeded fields are wrong on
     // purpose — see the header.
     const SEEDED_NAME: &str = "not what the dashboard calls itself";
     const SEEDED_RUN: RunState = RunState::StaleUpstream;
@@ -2526,8 +2471,8 @@ fn what_open_start_records_is_what_the_opened_document_says() {
              was opened"
         );
         assert_eq!(
-            rows[0].state,
-            state.label(),
+            rows[0].spine,
+            vec![state],
             "the row states a run other than the one the opened document \
              recorded"
         );
@@ -2584,7 +2529,7 @@ fn opening_a_data_file_over_an_open_protocol_retitles_for_the_file() {
 ///
 /// The user-visible half of one tree, and Hugh's 2026-08-19 re-homing. The
 /// door heads a section *Protocols* and lists a row per opened start; four of
-/// the five shipped starts open a chart document, whether or not the Datasets
+/// the five shipped starts open a chart document, whether or not the door's
 /// section offers them a card. The heading was true of the concept and false
 /// of the rows, because a chart start recorded
 /// `RunState::NeverRun` by construction — a per-view answer, chosen by which
@@ -2607,7 +2552,7 @@ fn opening_a_data_file_over_an_open_protocol_retitles_for_the_file() {
 /// claim is about what the analyst reads under that heading.
 ///
 /// The chart start is reached by its **Protocols row**, seeded into the
-/// fixture, because the Datasets section no longer offers it a card. That is
+/// fixture, because the front door no longer offers it a card. That is
 /// the same door and the same `open_start`; what it costs is a seeded row that
 /// this window then rewrites, so the seed carries a third run state — one that
 /// is neither what the window folds to nor what the old per-view rule gave —
@@ -2678,8 +2623,8 @@ fn a_recent_carries_the_windows_own_run_state_whatever_opened_it() {
     let rows = win.app.front_door_rows();
     assert_eq!(rows.len(), 1, "one start was taken, so one row");
     assert_eq!(
-        rows[0].state,
-        run.label(),
+        rows[0].spine,
+        vec![run],
         "the row under Protocols reports a run state the window does not \
          have — it was read off the kind of start that opened it rather than \
          off the Protocol the window is"
@@ -3219,6 +3164,12 @@ fn statlib_still_serves_the_housing_archive_the_fixture_is() {
 /// machine in any time zone.
 const THUMBNAIL_CLOCK: &str = "2026-07-28T12:00:00Z";
 
+/// Where in its canvas the graph a door tile shows is cut from, in points.
+const GRAPH_AT: (f32, f32) = (20.0, 106.0);
+
+/// How much of the canvas that graph takes, across and down, in points.
+const GRAPH_SIZE: (u32, u32) = (860, 240);
+
 /// Render each start at the window it asks for, thumbnail it, and diff against
 /// the committed PNG for `mode` — `{id}.png` for [`Mode::Light`], `{id}-dark.png`
 /// for [`Mode::Dark`], so the two halves of the set stay apart by name.
@@ -3259,16 +3210,46 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
                 }
             }
         }
+        // A tile on the door shows the start's first chart alone, twice the size it is drawn at.
+        let first_chart = if start.id == starts::USGS_EARTHQUAKES {
+            use brightfield_shell::door_map::{compose, BLEED};
+            let map = compose(480, 300, mode)
+                .and_then(|map| brightfield_shell::capture::render_composed(&map, 1.0))
+                .unwrap_or_else(|e| panic!("{}: {e}", start.id));
+            Some(image::imageops::crop_imm(&map, BLEED, BLEED, 480, 300).to_image())
+        } else if start.on_door && start.protocol.is_some() {
+            let dir = starts::protocol_path(start.protocol.as_ref().expect("a Protocol"));
+            let viewport = brightfield_spec::layout::Rect::new(0.0, 0.0, 480.0, 300.0);
+            let panels = brightfield_shell::protocol_panels::load(&dir, viewport)
+                .unwrap_or_else(|e| panic!("{}'s charts: {e:?}", start.id));
+            let (mut live, _) = panels
+                .live_tile(0)
+                .unwrap_or_else(|e| panic!("{}'s first chart: {e}", start.id));
+            Some(
+                brightfield_shell::capture::render_first_chart(&mut live, (320, 200), 1.5, mode)
+                    .unwrap_or_else(|e| panic!("{}'s first chart: {e}", start.id)),
+            )
+        } else {
+            None
+        };
+        let mut canvas = None;
         // The window the start itself asks for — its content's own natural
-        // size, the same answer the live click gives.
-        let size = boot.window_size();
+        // size, the same answer the live click gives. The graph a tile shows
+        // is photographed running across, the shape a tile is, in a window
+        // with room for all of it.
+        let size = if start.on_door && start.protocol.is_none() {
+            boot.flow = Flow::Horizontal;
+            (2000.0, 900.0)
+        } else {
+            boot.window_size()
+        };
         // The title band says when the Protocol last ran, and how long ago, so the capture reads
         // both from a clock that stands still: the crosswalk's recorded run reads three days old,
         // and a run the start takes as it opens reads as finishing at the clock.
         let run_clock =
             chrono::DateTime::parse_from_rfc3339(THUMBNAIL_CLOCK).expect("the thumbnails' clock");
         let out = scratch(&format!("thumb-{}-{mode:?}", start.id));
-        let (w, h) = brightfield_shell::capture::capture_png_prepared(
+        let (w, h) = brightfield_shell::capture::capture_png_awaiting(
             WindowCapture {
                 boot,
                 layout: brightfield_shell::startup::default_layout(),
@@ -3279,10 +3260,33 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
                 script: Vec::new(),
             },
             |app| app.set_run_clock(run_clock),
+            |app| {
+                canvas = app.region_rect(brightfield_workbench::arrangement::CANVAS);
+                true
+            },
         )
         .unwrap_or_else(|e| panic!("{} no longer renders: {e}", start.id));
         assert!(w > 0 && h > 0, "{}: empty capture", start.id);
-        let thumb = thumbnail(&read_rgba(&out), 480, 300);
+        let window = read_rgba(&out);
+        let thumb = match first_chart {
+            Some(chart) => chart,
+            // The door's one start with no chart is a Protocol's graph: the
+            // part of its canvas the graph is drawn in, without the filters
+            // over it or the window round it.
+            None if start.on_door => {
+                let canvas = canvas.expect("the window drew a canvas");
+                let at = canvas.min + egui::vec2(GRAPH_AT.0, GRAPH_AT.1);
+                let (x, y) = (at.x as u32, at.y as u32);
+                let (across, down) = GRAPH_SIZE;
+                let graph = image::imageops::crop_imm(&window, x, y, across, down).to_image();
+                let mut whole =
+                    image::RgbaImage::from_pixel(across, across * 5 / 8, *graph.get_pixel(0, 0));
+                let top = i64::from((whole.height() - down) / 2);
+                image::imageops::replace(&mut whole, &graph, 0, top);
+                thumbnail(&whole, 480, 300)
+            }
+            None => thumbnail(&window, 480, 300),
+        };
         let name = match mode {
             Mode::Light => start.id.to_string(),
             Mode::Dark => format!("{}-dark", start.id),

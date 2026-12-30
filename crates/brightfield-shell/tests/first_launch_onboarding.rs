@@ -1655,9 +1655,9 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
             }
             let protocols_heading = texts
                 .iter()
-                .find(|(text, _, _, _)| text == brightfield_shell::window::PROTOCOLS_SECTION)
+                .find(|(text, _, _, _)| text == brightfield_shell::window::PROTOCOLS_SECTION_EMPTY)
                 .unwrap_or_else(|| {
-                    panic!("{mode:?} @ {size:?}: Protocols heading not found in painted shapes")
+                    panic!("{mode:?} @ {size:?}: the heading over the Protocols not found in painted shapes")
                 });
             let (_, _, heading_rect, heading_clip) = *protocols_heading;
             assert!(
@@ -1683,7 +1683,7 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
             );
             app.shutdown_telemetry();
 
-            // Case 2: Returning Welcome with both telemetry card and a 3-line recent Protocol.
+            // Case 2: Returning Welcome with both telemetry card and a long recent Protocol.
             let mut layout = brightfield_shell::startup::default_layout();
             layout.recents.push(brightfield_workbench::Recent {
                 id: brightfield_shell::starts::CROSSWALK.to_string(),
@@ -1722,7 +1722,7 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
                 .iter()
                 .find(|(text, _, _, _)| text == long_title)
                 .unwrap_or_else(|| {
-                    panic!("{mode:?} @ {size:?}: 3-line recent Protocol title not found in painted shapes")
+                    panic!("{mode:?} @ {size:?}: long recent Protocol title not found in painted shapes")
                 });
             assert!(
                 recent_galley.1 >= 3,
@@ -1732,13 +1732,13 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
             assert!(
                 recent_galley.2.min.y >= recent_galley.3.min.y - 0.5
                     && recent_galley.2.max.y <= recent_galley.3.max.y + 0.5,
-                "{mode:?} @ {size:?}: 3-line recent Protocol title {:?} clipped vertically by row clip rect {:?}",
+                "{mode:?} @ {size:?}: long recent Protocol title {:?} clipped vertically by row clip rect {:?}",
                 recent_galley.2,
                 recent_galley.3
             );
             assert!(
                 recent_galley.2.min.y >= screen.min.y && recent_galley.2.max.y <= screen.max.y,
-                "{mode:?} @ {size:?}: 3-line recent Protocol title {:?} extends outside {screen:?}",
+                "{mode:?} @ {size:?}: long recent Protocol title {:?} extends outside {screen:?}",
                 recent_galley.2
             );
             // Every painted Welcome text galley must stay vertically and horizontally unclipped
@@ -1764,10 +1764,8 @@ fn welcome_screen_with_telemetry_card_and_three_line_recent_has_zero_vertical_cl
             returning.shutdown_telemetry();
         }
 
-        // Also check a mid-width viewport (1120x820, where the front-door column fills the
-        // ScrollArea width between TELEMETRY_BESIDE_MIN_WIDTH and DOOR_COLUMN_WIDTH) so the
-        // side-by-side telemetry card and its right-aligned "See what's sent ›" link stay
-        // aligned inside the column with zero horizontal clipping.
+        // Also check a narrower window, where the usage card stands in a narrower column: its
+        // right-aligned "See what's sent ›" link stays inside the column.
         let config = scratch().join("config");
         let _ = std::fs::remove_file(config.join(protocols_dir::PREFERENCES_FILE));
         let _ = std::fs::remove_dir_all(config.join("telemetry"));

@@ -138,17 +138,17 @@ Things the audit saw and left alone:
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |
-| `door_tree_light` | `door_tree.rs::door_tree_light_surface` | keep | The door over a Protocols folder: nested groups with folder glyphs, indentation, each run-state word in its colour. |
+| `door_tree_light` | `door_tree.rs::door_tree_light_surface` | keep | The door over a Protocols folder: nested groups with folder glyphs, indentation, each Protocol with its small spine. |
 | `door_tree_recents_dark` | `door_tree.rs::door_tree_recents_dark_surface` | keep | The same in dark. |
-| `door_tree_recents_light` | `door_tree.rs::door_tree_recents_light_surface` | keep | The same door with two recents, so both halves and their "Recent" and "In the Protocols folder" headings are drawn. |
+| `door_tree_recents_light` | `door_tree.rs::door_tree_recents_light_surface` | keep | The same door with two recents, so both lists and their headings are drawn. |
 | `editor_dark` | `editor_snapshot.rs::editor_dark_snapshot` | keep | The same in dark. |
 | `editor_light` | `editor_snapshot.rs::editor_light_snapshot` | keep | The code surface's syntax ink per token kind, gutter numbers and foot, editable. |
 | `editor_readonly_dark` | `editor_snapshot.rs::editor_readonly_dark_snapshot` | keep | The same in dark. |
 | `editor_readonly_light` | `editor_snapshot.rs::editor_readonly_light_snapshot` | keep | The read-only treatment: the fill change and the "read-only" foot note. |
 | `front_door_dark` | `front_door.rs::front_door_dark_surface` | keep | The same in dark, with the dark thumbnails. |
-| `front_door_light` | `front_door.rs::front_door_light_surface` | keep | The first-run front door: Start buttons, the Datasets card row with thumbnails, the empty Protocols box. |
+| `front_door_light` | `front_door.rs::front_door_light_surface` | keep | The first-run front door: the buttons with Open a file filled, the map drawn live over its row of tiles, and what will stand under `Your Protocols`. |
 | `front_door_return_dark` | `front_door.rs::front_door_return_dark_surface` | keep | The same in dark. |
-| `front_door_return_light` | `front_door.rs::front_door_return_light_surface` | keep | The returning door: three recents with name, run-state word in its colour and time in aligned columns, above Datasets. |
+| `front_door_return_light` | `front_door.rs::front_door_return_light_surface` | keep | The returning door: three recents, each with its small spine, its name and how it stands, beside the map and its tiles. |
 | `gallery_activity_switcher_dark` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The activity switcher specimen in this theme. (judged as class, PNG not opened) |
 | `gallery_activity_switcher_light` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The activity switcher specimen in this theme. (judged as class, PNG not opened) |
 | `gallery_distribution_bar_dark` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | Histogram and category bars with missing and rest segments, captions under each. (other theme viewed) |

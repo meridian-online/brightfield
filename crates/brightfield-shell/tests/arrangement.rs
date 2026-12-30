@@ -567,78 +567,21 @@ fn the_navigator_rail_collapses_from_its_strip_and_reopens() {
     );
 }
 
-/// **The same round trip on the front door**, where the rail draws over no
-/// document at all.
-///
-/// The rail above is one a document filled. This one stands on the door to say
-/// what a Protocol will hold before there is one, and it is drawn by a
-/// different branch of `MeridianApp::draw` — a branch that reads the collapsed
-/// set to decide which panel id and which size to draw under, and applies a
-/// toggle after its closure has returned rather than through the `picks`
-/// machinery the other branch uses. Two branches, one behaviour, and until
-/// this only one of them was driven.
-///
-/// Watched redden, one mutation: applying the door branch's toggle *inside*
-/// the panel closure instead of after it fails at the collapsed measure,
-/// because the set the panel was drawn under and the set the frame ends with
-/// disagree for that frame.
+/// The front door draws the title band and the canvas and no other region: with
+/// nothing open, a rail has nothing to list.
 #[test]
-fn the_doors_navigator_rail_collapses_from_its_strip_and_reopens() {
-    let navigator = arrangement::default_arrangement().expect_region(arrangement::NAVIGATOR_RAIL);
-    // The door's rail opens at a width of its own, narrower than a document's,
-    // which leaves the door's row of cards its room.
-    let declared = brightfield_shell::window::DOOR_NAVIGATOR_WIDTH;
-    assert!(
-        declared
-            <= navigator
-                .default_extent()
-                .expect("the navigator rail opens at a declared width"),
-        "the door's rail is wider than a document's"
-    );
-    let collapsed = navigator
-        .collapsed_extent()
-        .expect("the arrangement declares the navigator rail collapsible");
-
+fn the_front_door_draws_no_rail() {
     let mut win = Live::over(Boot::empty());
     win.settle();
-    assert!(
-        win.app.front_door_is_live(),
-        "an empty boot did not land on the front door, so this is not the \
-         branch under test"
-    );
-
-    let open = win.extent(arrangement::NAVIGATOR_RAIL);
-    assert!(
-        (open - declared).abs() < 1e-3,
-        "the door's navigator rail opened at {open}pt against the {declared}pt \
-         declared"
-    );
-
-    win.click_collapse(arrangement::NAVIGATOR_RAIL);
-    let drawn = win.extent(arrangement::NAVIGATOR_RAIL);
-    assert!(
-        (drawn - collapsed).abs() < 1e-3,
-        "the door's collapsed navigator rail drew at {drawn}pt against the \
-         {collapsed}pt the arrangement declares it collapses to"
-    );
-    // The door's stub names the rail with the word its open strip reads.
-    assert_eq!(
-        win.stub_words(arrangement::NAVIGATOR_RAIL),
-        (
-            vec![brightfield_shell::window::NAVIGATOR_DOOR_NAME.to_string()],
-            true,
-            false
-        ),
-        "the door's collapsed navigator stub does not name its rail"
-    );
-
-    win.click_collapse(arrangement::NAVIGATOR_RAIL);
-    let reopened = win.extent(arrangement::NAVIGATOR_RAIL);
-    assert!(
-        (reopened - open).abs() < 1e-3,
-        "the door's navigator rail reopened at {reopened}pt rather than the \
-         {open}pt it was at"
-    );
+    assert!(win.app.front_door_is_live());
+    for id in [
+        arrangement::NAVIGATOR_RAIL,
+        arrangement::INSPECTOR_RAIL,
+        arrangement::LEDGER_RAIL,
+    ] {
+        assert_eq!(win.app.region_rect(id), None, "the door drew the {id}");
+    }
+    assert!(win.app.region_rect(arrangement::CANVAS).is_some());
 }
 
 /// Each rail's size in points, in the one place the numbers are spelled, measured off the drawn
