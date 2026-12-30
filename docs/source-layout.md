@@ -66,6 +66,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `dashboard_add_sheet.rs` | Add to dashboard: the list of dashboards over the saved chart on the canvas, and adding the chart to the one taken or to a new one. |
+| `dashboard_page.rs` | What a dashboard's pane says around its page: the author's claim at its head and the foot that invites a drag. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |

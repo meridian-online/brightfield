@@ -92,6 +92,7 @@ mod crosswalk_chart;
 mod cte_measure;
 mod dashboard_layout_bounds;
 mod dashboard_names_charts;
+mod dashboard_screen;
 mod data_file;
 mod database_session;
 mod databases;

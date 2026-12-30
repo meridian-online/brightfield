@@ -1,0 +1,8 @@
+### Changed
+
+- A dashboard now leads with its own title and the line under it, from `title` and `description` under `meta:` in its file, in large type at the top of the page.
+- A dashboard whose charts filter one another says so at its foot: `Drag across any chart to filter. Everything else follows.`
+
+### Fixed
+
+- Row counts in the status bar's sampled note, a join's orphan rows, the Add layer list, the Excel row limit and report checks now have thousands separators.

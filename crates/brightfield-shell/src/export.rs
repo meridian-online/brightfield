@@ -1181,7 +1181,7 @@ pub fn guard_status_text(guard: &GuardNotice) -> String {
         if rows == 1 {
             "1 row".to_string()
         } else {
-            format!("{rows} rows")
+            format!("{} rows", crate::column_header::thousands(rows))
         }
     } else {
         "failed".to_string()

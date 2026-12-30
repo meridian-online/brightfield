@@ -1429,6 +1429,9 @@ pub struct MeridianApp {
     crumb_link_rect: Option<egui::Rect>,
     /// What the canvas's pane header drew on the last frame.
     pane_header: Option<chrome::HeaderDrawn>,
+    /// What the canvas's foot said on the last frame. See
+    /// [`Self::drag_invite`].
+    drag_invite: Option<dashboard_page::InviteDrawn>,
     /// Whether a widget held the keyboard at the end of the last frame drawn:
     /// what tells an Esc that leaves a field from one that leaves a panel.
     keyboard_held: bool,
@@ -2227,6 +2230,7 @@ impl MeridianApp {
             casual_file_drop,
             crumb_link_rect: None,
             pane_header: None,
+            drag_invite: None,
             keyboard_held: false,
             keys_answered: Vec::new(),
             verbs_applied: Vec::new(),
@@ -3084,6 +3088,10 @@ impl MeridianApp {
         }
         if self.graph_on_canvas() {
             format!("Protocol · {}", self.protocol.doc.model.protocol)
+        } else if !self.protocol.doc.model.protocol.is_empty() && self.page_leads_with_a_claim() {
+            // The dashboard's own title is the claim its pane leads with, so the window is named
+            // for the Protocol and the claim is said once.
+            self.protocol.doc.model.protocol.clone()
         } else {
             self.charts.doc.title().to_string()
         }
@@ -4080,6 +4088,7 @@ mod command_host;
 mod credentials_state;
 mod cte_measure;
 mod dashboard_add_sheet;
+mod dashboard_page;
 mod destination;
 mod paste_sheet;
 mod protocol_versions;
@@ -4159,6 +4168,7 @@ pub use closing::{
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
 use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
+pub use dashboard_page::InviteDrawn;
 pub use destination::RUN_NEEDS_FOLDER;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,

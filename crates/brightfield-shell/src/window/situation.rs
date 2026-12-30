@@ -508,7 +508,10 @@ impl MeridianApp {
             let table = protocol.node_label(node);
             instead.push((
                 brightfield_keys::Need::Condition(Condition::RowsFitASheet),
-                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+                format!(
+                    "{table} has {} rows, more than an Excel sheet holds; save it as CSV.",
+                    crate::column_header::thousands(rows)
+                ),
             ));
         }
 
