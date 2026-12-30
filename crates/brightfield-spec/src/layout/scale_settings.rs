@@ -144,8 +144,7 @@ impl ScaleSettings {
     }
 }
 
-/// The endings of the settings only this module reads, which
-/// [`scale_setting_needs`] judges.
+/// The endings of the settings [`scale_setting_needs`] judges.
 const SETTINGS: [&str; 11] = [
     "Range",
     "Clamp",
@@ -196,8 +195,8 @@ fn pair(value: &SpecValue) -> Option<(f64, f64)> {
 /// read. It is the one judge: the settings are read through it and a refused
 /// value is named from it.
 ///
-/// `Fixed` at a range is read: it keeps the range the plot already has, which
-/// here is what a plot that writes none does. A `null` is the key left out.
+/// `Fixed` at a range is read: it keeps the range the plot already has, as
+/// leaving the key out does. A `null` is the key left out.
 #[must_use]
 pub fn scale_setting_needs(setting: &str, value: &SpecValue) -> Option<&'static str> {
     if matches!(value, SpecValue::Null) {

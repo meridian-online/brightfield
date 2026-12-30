@@ -289,8 +289,8 @@ impl Scale {
         }
     }
 
-    /// The transform of a scale over numbers, `None` for a scale over anything
-    /// else (dates, names, colours).
+    /// The transform of a scale over numbers, `None` for a scale over
+    /// dates, names or colours.
     #[must_use]
     pub fn number_type(&self) -> Option<ScaleType> {
         match self {
