@@ -9,8 +9,9 @@
 //! fail in two columns.
 //!
 //! Nothing here reads a database. The counts come from the run's record, and,
-//! for a step that fits columns to a layout, from the query [`LayoutCasts`]
-//! writes, which the window runs on a worker (`window/step_loss.rs`).
+//! for a step that fits columns to a layout or a filter whose table a later
+//! step changes, from a query the window runs on a worker
+//! (`window/step_loss.rs`).
 
 use std::collections::BTreeMap;
 
@@ -208,7 +209,8 @@ impl LayoutCast {
     }
 }
 
-/// How the count of a layout step's values stands.
+/// How a count made by a query stands: a layout step's values, or the rows a
+/// filter left out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValueCount {
     /// Counted.
@@ -232,7 +234,8 @@ pub struct Held {
 pub struct StepReadings {
     /// What each SQL step does. A step not read yet is absent.
     pub kinds: BTreeMap<String, StepKind>,
-    /// Each layout step's count for the run on screen. One being counted is
+    /// Each count a query made for the run on screen: a layout step's, and a
+    /// filter's where a later step changes its table. One being counted is
     /// absent.
     pub counts: BTreeMap<String, ValueCount>,
     /// Why no query is started, while none is.
@@ -249,11 +252,11 @@ pub enum Loss {
     RowsLeftOut(u64),
     /// Values that did not convert.
     ValuesNotConverted(u64),
-    /// Values that are still being counted.
+    /// Still being counted.
     NotCounted,
-    /// Values that could not be counted, for this reason.
+    /// Could not be counted, for this reason.
     Uncounted(String),
-    /// Values that are not counted because no query is started.
+    /// Not counted because no query is started.
     Held(Held),
 }
 
@@ -266,6 +269,8 @@ pub struct StepLoss {
     pub rows_out: Option<u64>,
     /// What it lost.
     pub loss: Loss,
+    /// Whether it is a filter, so what it lost is rows and not values.
+    pub filters: bool,
     /// Whether the counts are of a run the step, or something above it, has
     /// changed since, or of no run. None of them are then said.
     pub needs_run: bool,

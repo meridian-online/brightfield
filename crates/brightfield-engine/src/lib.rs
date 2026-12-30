@@ -106,8 +106,8 @@ pub use sql_gate::{
     read_only_statement, statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
-    local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
-    ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
+    local_reader_file_stamps, with_run_params, PrefixStatement, ProtocolDbGate,
+    ProtocolPreviewOpen, ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
 };
 
 use crate::error::EngineError;

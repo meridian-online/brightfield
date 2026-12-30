@@ -662,6 +662,16 @@ impl ProtocolModel {
         Some(param_text(value))
     }
 
+    /// The values the last recorded run used, by each parameter's name in
+    /// capitals, as a step's SQL reads them.
+    pub(crate) fn last_run_params(&self) -> std::collections::BTreeMap<String, String> {
+        let params = self.run().map(|run| run.params.as_slice());
+        let params = params.unwrap_or_default().iter();
+        params
+            .map(|(name, value)| (name.to_uppercase(), param_text(value)))
+            .collect()
+    }
+
     /// **The parameters the last run used**, each with its value and where the
     /// value came from, for the line under the Run log's heading. It is read
     /// from the run's record, so it is what arc ran with, and a value arc keeps

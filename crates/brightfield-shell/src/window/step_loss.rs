@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use brightfield_engine::{PreviewStop, ProtocolDbGate};
+use brightfield_engine::{with_run_params, PreviewStop, ProtocolDbGate};
 use brightfield_protocol::silver::{retype_fit_sql, retype_preview_sql, FinetypeTransforms};
 use meridian_egui::{Severity, Toast};
 
@@ -87,13 +87,13 @@ struct Asked {
     in_grid: bool,
 }
 
-/// A SQL step on screen: its text, whether the run's counts of it stand, and
-/// whether another step changes a table it makes or reads.
+/// A SQL step on screen: its text, whether the run's tables can still say what
+/// it lost, and whether a later step changes the table it makes.
 struct SqlStep {
     name: String,
     sql: String,
     stands: bool,
-    others_change_its_tables: bool,
+    output_changed_later: bool,
 }
 
 /// A step's count and the text of the step it was made for.
@@ -426,15 +426,16 @@ impl MeridianApp {
             .map(|(step, sql)| SqlStep {
                 name: step.into(),
                 sql: sql.into(),
-                stands: model.step_counts_stand(step),
-                others_change_its_tables: model.others_change_its_tables(step),
+                stands: model.step_counts_stand(step) && !model.input_changed_later(step),
+                output_changed_later: model.output_changed_later(step),
             })
             .collect();
         let run = model.run().map(|run| (dir, run.run_id.clone()));
+        let params = model.last_run_params();
         self.step_loss.awaits_spine = false;
         self.take_step_kinds(ctx, &steps);
         if let Some(run) = &run {
-            self.take_counts(ctx, run, &steps, held.is_some());
+            self.take_counts(ctx, run, &steps, &params, held.is_some());
         }
         let host = &self.step_loss;
         let counted = host
@@ -518,7 +519,14 @@ impl MeridianApp {
     /// Count the values each layout step of `run` could not convert, and the
     /// rows a filter left out where the run's record cannot say, once for the
     /// run, whoever started it.
-    fn take_counts(&mut self, ctx: &egui::Context, run: &RunKey, steps: &[SqlStep], held: bool) {
+    fn take_counts(
+        &mut self,
+        ctx: &egui::Context,
+        run: &RunKey,
+        steps: &[SqlStep],
+        params: &BTreeMap<String, String>,
+        held: bool,
+    ) {
         let host = &mut self.step_loss;
         if host.counts.as_ref().is_none_or(|(of, _)| of != run) {
             host.counts = Some((run.clone(), Counts::new()));
@@ -552,7 +560,8 @@ impl MeridianApp {
             let (step, sql) = (&held.name, &held.sql);
             let count = match host.kinds.get(sql)? {
                 StepKind::Layout(casts) => casts.count_sql(),
-                StepKind::Filter { left_out, .. } if held.others_change_its_tables => {
+                StepKind::Filter { left_out, .. } if held.output_changed_later => {
+                    let left_out = with_run_params(left_out, params);
                     format!("SELECT count(*) FROM ({left_out})")
                 }
                 _ => return None,
@@ -748,7 +757,11 @@ impl MeridianApp {
             return;
         };
         let sql = match model.step_readings().kinds.get(step) {
-            Some(StepKind::Filter { left_out, .. }) => left_out.clone(),
+            // The rows are of the run on screen, so the values are that run's
+            // and not those typed since.
+            Some(StepKind::Filter { left_out, .. }) => {
+                with_run_params(left_out, &model.last_run_params())
+            }
             Some(StepKind::Layout(casts)) => casts.values_sql(),
             _ => return,
         };

@@ -1993,11 +1993,11 @@ impl ProtocolDoc {
         {
             // Carry forward in-memory edit markers that `mark_stale_edits` does
             // not re-derive from disk SQL (saved operator steps whose adopted
-            // record has no `sql_text`, and reloads with no table held).
+            // record has no `sql_text`, and reloads of a run's record alone).
             // Applied before
             // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
             // sheet as well as the Spine and Inspector.
-            let recomputes_sql = inputs.source.is_some();
+            let recomputes_sql = inputs.source.is_some() || inputs.reading.is_some();
             for step in prev_edited {
                 let recorded = inputs.steps.get(&step).is_some_and(|view| {
                     run_state_recorded(Some(view.state), view.skip_reason_kind())
@@ -3108,7 +3108,7 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 2. Reload with no table held preserves SQL + operator edits and updates StepsSheet.
+        // 2. Reload from a run's record alone preserves SQL + operator edits and updates StepsSheet.
         doc.open_for_reload(load(None), false);
         assert_eq!(
             doc.model.step_run_state("build_orders"),

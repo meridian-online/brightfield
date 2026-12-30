@@ -82,21 +82,31 @@ impl ProtocolModel {
         !self.is_typed(step) && self.step_ran(step) && self.step_stale_state(step).is_none()
     }
 
-    /// Whether another step changes the rows of a table `step` makes or reads.
-    /// The run counts each table's rows as it ends, so the difference between
-    /// two of them is then not what `step` left out.
-    #[must_use]
-    pub(crate) fn others_change_its_tables(&self, step: &str) -> bool {
-        let edges = &self.graph_full.edges;
-        let changed = |table: &AssetId| {
-            edges.iter().any(|edge| {
-                edge.from == *table && edge.to == *table && edge.via.as_deref() != Some(step)
-            })
+    /// Whether a step after `step` changes `table`. The run counts each table's
+    /// rows as it ends, so its count of `table` is then not of the rows `step`
+    /// read or made.
+    fn changed_after(&self, step: &str, table: &AssetId) -> bool {
+        let seams = &self.graph_full.seams;
+        let Some(at) = seams.get(step).map(|seam| seam.index) else {
+            return false;
         };
-        self.table_made_by(step).is_some_and(changed)
-            || edges
-                .iter()
-                .any(|edge| edge.via.as_deref() == Some(step) && changed(&edge.from))
+        self.graph_full.edges.iter().any(|edge| {
+            let via = edge.via.as_deref().and_then(|via| seams.get(via));
+            edge.to == *table && via.is_some_and(|later| later.index > at)
+        })
+    }
+
+    /// Whether a later step changes the table `step` makes.
+    pub(crate) fn output_changed_later(&self, step: &str) -> bool {
+        let made = self.table_made_by(step);
+        made.is_some_and(|made| self.changed_after(step, made))
+    }
+
+    /// Whether a later step changes a table `step` reads, so no query over the
+    /// run's tables can say what `step` lost.
+    pub(crate) fn input_changed_later(&self, step: &str) -> bool {
+        let mut edges = self.graph_full.edges.iter();
+        edges.any(|edge| edge.via.as_deref() == Some(step) && self.changed_after(step, &edge.from))
     }
 
     /// What a query over the run's tables counted `step` as having lost, as
@@ -112,11 +122,12 @@ impl ProtocolModel {
         }
     }
 
-    /// The tables `step` reads, with the rows the run counted in each.
+    /// The tables `step` reads, with the rows the run counted in each. One a
+    /// later step changes is left out, as the count is not of what `step` read.
     fn rows_read_by(&self, step: &str) -> Vec<(String, u64)> {
         let mut read: Vec<(String, u64)> = Vec::new();
         for edge in &self.graph_full.edges {
-            if edge.via.as_deref() != Some(step) {
+            if edge.via.as_deref() != Some(step) || self.changed_after(step, &edge.from) {
                 continue;
             }
             let Some(node) = self.graph_full.nodes.get(&edge.from) else {
@@ -147,11 +158,13 @@ impl ProtocolModel {
         let typed_source = self.typed_source_of(step);
         let says_what_came_in = typed_source.is_some()
             || !matches!(kind, None | Some(StepKind::Other | StepKind::TypeChange));
+        let filters = matches!(kind, Some(StepKind::Filter { .. }));
         if !self.step_counts_stand(step) {
             return Some(StepLoss {
                 rows_in: Vec::new(),
                 rows_out: None,
                 loss: Loss::None,
+                filters,
                 needs_run: true,
             });
         }
@@ -168,7 +181,9 @@ impl ProtocolModel {
             match kind {
                 Some(StepKind::Filter { table, .. }) => {
                     rows_in.retain(|(label, _)| label.eq_ignore_ascii_case(table));
-                    if self.others_change_its_tables(step) {
+                    if rows_in.is_empty() {
+                        Loss::None
+                    } else if self.output_changed_later(step) {
                         self.counted_loss(step, Loss::RowsLeftOut)
                     } else {
                         match (rows_in.first(), rows_out) {
@@ -179,6 +194,7 @@ impl ProtocolModel {
                         }
                     }
                 }
+                Some(StepKind::Layout(_)) if self.input_changed_later(step) => Loss::None,
                 Some(StepKind::Layout(_)) => self.counted_loss(step, Loss::ValuesNotConverted),
                 _ => Loss::None,
             }
@@ -187,6 +203,7 @@ impl ProtocolModel {
             rows_in,
             rows_out,
             loss,
+            filters,
             needs_run: false,
         })
     }
@@ -357,34 +374,43 @@ pub(super) fn loss_ui(
     if let Some(made) = loss.rows_out {
         line(ui, &format!("{} out", rows(made)), sem.text.primary);
     }
-    let show = match &loss.loss {
-        Loss::None => None,
-        Loss::RowsLeftOut(n) => {
-            line(ui, &rows_left_out(*n), sem.text.primary);
-            (*n > 0).then_some(SHOW_ROWS_LEFT_OUT)
-        }
-        Loss::ValuesNotConverted(n) => {
-            line(ui, &values_not_converted(*n), sem.text.primary);
-            (*n > 0).then_some(SHOW_VALUES_NOT_CONVERTED)
-        }
-        Loss::NotCounted => {
-            let said = format!("Values not converted: {NOT_COUNTED_YET}.");
-            line(ui, &said, sem.text.muted);
-            None
-        }
-        Loss::Uncounted(why) => {
-            let said = format!(
-                "The values that did not convert could not be counted: {why} They are counted \
-                 again after the next run."
+    let show =
+        match &loss.loss {
+            Loss::None => None,
+            Loss::RowsLeftOut(n) => {
+                line(ui, &rows_left_out(*n), sem.text.primary);
+                (*n > 0).then_some(SHOW_ROWS_LEFT_OUT)
+            }
+            Loss::ValuesNotConverted(n) => {
+                line(ui, &values_not_converted(*n), sem.text.primary);
+                (*n > 0).then_some(SHOW_VALUES_NOT_CONVERTED)
+            }
+            Loss::NotCounted => {
+                let said = format!(
+                    "{}: {NOT_COUNTED_YET}.",
+                    if loss.filters {
+                        "Rows left out"
+                    } else {
+                        "Values not converted"
+                    }
+                );
+                line(ui, &said, sem.text.muted);
+                None
+            }
+            Loss::Uncounted(why) => {
+                let said =
+                    format!(
+                "The {} could not be counted: {why} They are counted again after the next run.",
+                if loss.filters { "rows left out" } else { "values that did not convert" }
             );
-            line(ui, &said, sem.text.muted);
-            None
-        }
-        Loss::Held(held) => {
-            line(ui, &held.said, sem.text.muted);
-            None
-        }
-    };
+                line(ui, &said, sem.text.muted);
+                None
+            }
+            Loss::Held(held) => {
+                line(ui, &held.said, sem.text.muted);
+                None
+            }
+        };
     let show = show?;
     if let Some(held) = held {
         line(ui, &held.said, sem.text.muted);

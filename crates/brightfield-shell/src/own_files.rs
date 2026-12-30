@@ -629,8 +629,9 @@ pub(crate) fn add_sources_named_with_cancel(
                 model = accept_join_if_present(&model, join)?;
             }
             // The types chosen while the Protocol had one table are in its
-            // data package, and are the model file's to keep from here.
-            if !next.dir.join(crate::discovery::MODEL_FILE).is_file() {
+            // data package, whether or not it had a model file (a join to the
+            // country table makes one), and are the model file's from here.
+            if p.sources.tables.len() == 1 {
                 crate::data_file::keep_chosen_types(&next.dir, &mut model);
             }
             crate::discovery::write_model_file(&next.dir, &brightfield_ossie::write(&model))?;

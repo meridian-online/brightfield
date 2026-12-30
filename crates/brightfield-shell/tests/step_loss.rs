@@ -364,6 +364,121 @@ fn a_filter_whose_table_a_later_step_changes_still_says_what_it_left_out() {
     });
 }
 
+/// The rows a step read are gone once a later step changes the table it read,
+/// so nothing is said of what it lost. A change made before it is in the count.
+#[test]
+fn a_step_whose_input_changes_later_is_given_no_count() {
+    let dir = protocol_of(
+        "input_changed",
+        &[
+            STEPS[0],
+            ("raised", "UPDATE orders SET amount = '40' WHERE id = 3;\n"),
+            STEPS[1],
+        ],
+    );
+    let mut win = open(&dir);
+    until(&mut win, "the count, with no query to make it", |w| {
+        output(w, "kept").as_deref() == Some("3 rows, 3 left out")
+    });
+    drop(win);
+    let dir = protocol_of(
+        "input_changed_later",
+        &[
+            STEPS[0],
+            STEPS[1],
+            STEPS[2],
+            (
+                "lowered",
+                "UPDATE orders SET amount = '1', day = '2026-01-01';\n",
+            ),
+            STEPS[4],
+        ],
+    );
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the summary's rows", |w| {
+        output(w, "distinct_orders").as_deref() == Some("5 rows")
+    });
+    pick(&mut win, "kept");
+    win.settle();
+    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows"));
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
+    assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
+}
+
+/// A filter's condition may use a run parameter. The rows it left out are
+/// those of the value the run was given, and not of one typed since.
+#[test]
+fn a_filter_on_a_run_parameter_shows_the_rows_that_run_left_out() {
+    let steps = [
+        STEPS[0],
+        (
+            "picked",
+            "CREATE OR REPLACE TABLE picked AS SELECT id, region FROM orders \
+             WHERE region = getenv('ARC_PARAM_REGION');\n",
+        ),
+        (
+            "added",
+            "CREATE OR REPLACE TABLE added AS SELECT id, region FROM orders \
+             WHERE region = getenv('ARC_PARAM_REGION');\n",
+        ),
+        ("more", "INSERT INTO added SELECT 9, 'south';\n"),
+    ];
+    let dir = protocol_of("parameter", &steps);
+    let manifest = dir.join("arcform.yaml");
+    let text = std::fs::read_to_string(&manifest).expect("the manifest");
+    let params = "params:\n  region:\n    default: north\nsteps:\n";
+    std::fs::write(&manifest, text.replace("steps:\n", params)).expect("it writes");
+    run_outside(&dir);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the filters' counts", |w| {
+        output(w, "picked").as_deref() == Some("3 rows, 3 left out")
+            && output(w, "added").as_deref() == Some("4 rows, 3 left out")
+    });
+    brightfield_shell::run_params::give(&dir, "region", "south");
+    pick(&mut win, "picked");
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows left out", |w| w.app.shows_lost_rows());
+    assert_eq!(
+        grid_page(&win, &["id", "region"]),
+        Some(cells(&[&["3", "south"], &["4", "south"], &["5", "south"]]))
+    );
+    brightfield_shell::run_params::give(&dir, "region", "");
+}
+
+/// A filter converts no value, so a count of it that fails says rows.
+#[test]
+fn a_filter_that_could_not_be_counted_speaks_of_rows() {
+    let dir = protocol_of(
+        "uncounted",
+        &[
+            STEPS[0],
+            (
+                "kept",
+                "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders \
+                 WHERE region <> getenv('BRIGHTFIELD_TEST_NOT_SET');\n",
+            ),
+            (
+                "more",
+                "INSERT INTO kept SELECT * FROM orders WHERE id = 4;\n",
+            ),
+        ],
+    );
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the failed count", |w| {
+        output(w, "kept").is_some_and(|said| said.contains("could not be counted"))
+    });
+    pick(&mut win, "kept");
+    // Opening the table reads the Protocol again, and the count with it.
+    until(&mut win, "the reason in the section", |w| {
+        let said = rail(w).join(" ");
+        assert!(!said.contains("convert"), "{said}");
+        said.contains("The rows left out could not be counted")
+    });
+}
+
 /// A step file changed on disk while the Protocol is open is out of date once
 /// a table is opened, too.
 #[test]
