@@ -945,6 +945,72 @@ height: 300
     );
 }
 
+/// A category called Other that is one of the five keeps its own count, and
+/// the rest are counted under another name.
+#[test]
+fn top_five_other_keeps_a_real_other_apart_from_the_rest() {
+    let names = ["Other", "a", "b", "c", "d", "e", "f"];
+    let mut rows = String::from("cat\n");
+    for (i, name) in names.iter().enumerate() {
+        rows.push_str(&format!("{name}\n").repeat(10 - i));
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let csv = tmp.path().join("tied.csv");
+    std::fs::write(&csv, rows).expect("rows");
+    let text = format!(
+        "data:\n  tied: {{ file: {:?} }}\nplot:\n  - mark: barX\n    data: {{ from: tied }}\n    x: {{ count: }}\n    y: cat\nwidth: 480\nheight: 300\n",
+        csv.display().to_string()
+    );
+    let mut live = LiveDashboard::load_str(&text, None).expect("loads");
+    let composed = live.present().expect("draws");
+    let mut doc = ChartDoc::headless(composed);
+    doc.attach_live(live);
+    let table = doc.layer_table_profiles("tied").expect("profiled").to_vec();
+    let spec = doc.live_spec().expect("live").clone();
+    let path = ComponentPath(doc.composed.plots[0].path.clone());
+    let plot = brightfield_spec::edit::plot_at_path(&spec, &path.0).expect("plot");
+    let channels = ShelfChannels::of_plot(plot).expect("channels");
+    let empty = BTreeSet::new();
+    let outcome = every_outcome(&Facts {
+        spec: &spec,
+        path: &path,
+        layer: 0,
+        channels: &channels,
+        settings: &ChannelSettings::default(),
+        table: &table,
+        protocol_table: None,
+        taken_steps: &empty,
+        protocol_tables: None,
+    })
+    .into_iter()
+    .find(|o| o.id == "top-five-other")
+    .expect("top-five-other offered");
+    let Some(Change::WithStep { step, .. }) = outcome.change() else {
+        panic!("expected Change::WithStep");
+    };
+    let built = step.operation_model().expect("model");
+    let out = tmp.path().join("top_five.parquet");
+    let profiles = brightfield_engine::preview_chart_step_to_parquet(
+        &spec,
+        None,
+        None,
+        &step.step_name,
+        &built.model,
+        &out,
+    )
+    .expect("preview");
+    let counts: std::collections::BTreeMap<String, u64> = profiles
+        .iter()
+        .find(|p| p.name == "cat_top_5")
+        .expect("cat_top_5 profile")
+        .top_values
+        .iter()
+        .map(|v| (v.value.clone(), v.count))
+        .collect();
+    assert_eq!(counts.get("Other"), Some(&10), "{counts:?}");
+    assert_eq!(counts.get("Other (the rest)"), Some(&(5 + 4)), "{counts:?}");
+}
+
 /// Unpivoting clears a generated `yLabel` naming the old y column while
 /// keeping an analyst-typed custom `yLabel`.
 #[test]

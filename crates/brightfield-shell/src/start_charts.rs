@@ -26,6 +26,7 @@ use brightfield_engine::ColumnProfile;
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::Spec;
 use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::registry::{ChartKindId, Field, FieldType};
 
 use crate::chart_kinds::{self, rebind_source_for_columns};
@@ -99,10 +100,20 @@ pub fn more_charts(table: &Table<'_>, first: &[Cell]) -> Vec<Cell> {
     };
 
     let mut list = List {
-        first,
         cells: Vec::new(),
         table: table.name,
-        columns,
+        nested: columns
+            .iter()
+            .filter(|c| c.is_struct_field())
+            .cloned()
+            .collect(),
+        held: first
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Chart { kind, columns, .. } => Some((kind.to_string(), columns.clone())),
+                _ => None,
+            })
+            .collect(),
     };
     if let Some(cell) = lines_for_each_column(table, columns) {
         list.cells.push(cell);
@@ -179,7 +190,14 @@ pub fn more_charts(table: &Table<'_>, first: &[Cell]) -> Vec<Cell> {
     }
 
     let charts = list.cells;
-    let marks = every_mark(table, columns, first.iter().chain(&charts));
+    let likely = [
+        measures.first(),
+        measures.get(1),
+        dates.first(),
+        categories.first(),
+    ]
+    .map(|field| field.filter(|f| plain(f)).map(|f| f.name.as_str()));
+    let marks = every_mark(table, columns, first.iter().chain(&charts), likely);
     charts.into_iter().chain(marks).collect()
 }
 
@@ -195,10 +213,12 @@ fn pairs_of<'a>(fields: &[&'a Field]) -> Vec<(&'a Field, &'a Field)> {
 
 /// The charts as they are listed.
 struct List<'a> {
-    first: &'a [Cell],
     cells: Vec<Cell>,
     table: &'a str,
-    columns: &'a [ColumnProfile],
+    /// The fields inside STRUCT columns, which a channel reads by an expression.
+    nested: Vec<ColumnProfile>,
+    /// The kind and columns of each chart listed already.
+    held: BTreeSet<(String, Vec<String>)>,
 }
 
 impl List<'_> {
@@ -221,18 +241,15 @@ impl List<'_> {
     /// List `spec`, written over [`SOURCE`], unless a chart of its kind over
     /// the same columns is listed already.
     fn chart(&mut self, kind: ChartKindId, names: &[&String], title: String, spec: &str) {
-        let held = self.first.iter().chain(&self.cells).any(|cell| {
-            matches!(cell, Cell::Chart { kind: k, columns, .. }
-                if *k == kind && columns.iter().eq(names.iter().copied()))
-        });
-        if held {
+        let columns: Vec<String> = names.iter().map(|n| (*n).clone()).collect();
+        if !self.held.insert((kind.to_string(), columns.clone())) {
             return;
         }
-        if let Ok(spec) = rebind_source_for_columns(spec, self.table, self.columns) {
+        if let Ok(spec) = rebind_source_for_columns(spec, self.table, &self.nested) {
             self.cells.push(Cell::Chart {
                 kind,
                 title,
-                columns: names.iter().map(|n| (*n).clone()).collect(),
+                columns,
                 spec,
             });
         }
@@ -412,12 +429,56 @@ fn plot_path(spec: &Spec) -> Option<ComponentPath> {
     }
 }
 
-/// **Every mark Mosaic has**: those a chart of `cells` can be drawn as, then
-/// the rest with why not, as an empty chart over the table is refused each.
+/// The table's columns on x and y as they stand, with nothing counted or
+/// binned: two measures, a measure over a date, a measure beside a category,
+/// and each of them alone. A mark such as `densityX` works its own figures out
+/// from one column, which no chart of the list holds that way.
+fn plain_channels(
+    [measure, second, date, category]: [Option<&str>; 4],
+) -> Vec<(Option<&str>, Option<&str>)> {
+    let both = [
+        (measure, second),
+        (date, measure),
+        (category, measure),
+        (measure, category),
+    ];
+    let alone = [
+        (measure, None),
+        (None, measure),
+        (category, None),
+        (None, category),
+    ];
+    both.into_iter()
+        .filter(|(x, y)| x.is_some() && y.is_some())
+        .chain(
+            alone
+                .into_iter()
+                .filter(|(x, y)| x.is_some() || y.is_some()),
+        )
+        .collect()
+}
+
+/// A plot of `mark` over `x` and `y` of `table`.
+fn plain_plot(mark: &str, table: &str, x: Option<&str>, y: Option<&str>) -> String {
+    let mut out = String::from("plot:\n");
+    let _ = writeln!(out, "  - mark: {mark}");
+    let _ = writeln!(out, "    data: {{ from: {} }}", quoted(table));
+    for (channel, column) in [("x", x), ("y", y)] {
+        if let Some(column) = column {
+            let _ = writeln!(out, "    {channel}: {}", quoted(column));
+        }
+    }
+    out
+}
+
+/// **Every mark Mosaic has**: those a chart of `cells`, or a plain plot of the
+/// `likely` columns ([`plain_channels`]), can be drawn as, then the rest with
+/// why not, as an empty chart over the table is refused each.
 fn every_mark<'a>(
     table: &Table<'_>,
     columns: &[ColumnProfile],
     cells: impl Iterator<Item = &'a Cell>,
+    likely: [Option<&str>; 4],
 ) -> Vec<Cell> {
     // One chart of each kind says which marks its kind can be drawn as.
     let mut tried: Vec<ChartKindId> = Vec::new();
@@ -451,6 +512,19 @@ fn every_mark<'a>(
         .and_then(|spec| plot_at_path(spec, &plot_path(spec)?.0))
         .map(|plot| offer_marks(plot, columns))
         .unwrap_or_default();
+    let plain: Vec<_> = plain_channels(likely)
+        .into_iter()
+        .filter_map(|(x, y)| {
+            let dots = parsed(&plain_plot("dot", table.name, x, y))?;
+            let plot = plot_at_path(&dots, &plot_path(&dots)?.0)?;
+            let marks: Vec<_> = offer_marks(plot, columns)
+                .into_iter()
+                .filter(|m| m.available())
+                .map(|m| m.kind)
+                .collect();
+            Some((x, y, marks))
+        })
+        .collect();
     let mut offered = Vec::new();
     let mut greyed = Vec::new();
     for mark in refused {
@@ -466,8 +540,38 @@ fn every_mark<'a>(
             words: words.to_string(),
             on,
         };
-        match base {
-            Some((spec, names, _)) => offered.push(cell(Ok(((*spec).clone(), (*names).clone())))),
+        if let Some((spec, names, _)) = base {
+            offered.push(cell(Ok(((*spec).clone(), (*names).clone()))));
+            continue;
+        }
+        // The plot is one of dots, which it says it can be with one channel or
+        // two, and one channel is no chart of dots.
+        let alone = plain.iter().find(|(x, y, marks)| {
+            marks.contains(&mark.kind)
+                && (mark.kind != MarkKind::Dot || (x.is_some() && y.is_some()))
+        });
+        match alone {
+            Some((x, y, _)) => {
+                let names = x.iter().chain(y).map(|n| (*n).to_string()).collect();
+                // Two channels start from dots, so what the mark needs is
+                // written as the shelf writes it. One is the mark's own.
+                let base = if x.is_some() && y.is_some() {
+                    "dot"
+                } else {
+                    mark.kind.wire_name()
+                };
+                offered.push(cell(Ok((plain_plot(base, table.name, *x, *y), names))));
+            }
+            // Shapes are drawn from the table's geometry, with no x or y.
+            None if mark.kind == MarkKind::Geo && mark.available() => {
+                let names = columns
+                    .iter()
+                    .filter(|c| c.name == "geom")
+                    .map(|c| c.name.clone())
+                    .collect();
+                let spec = plain_plot(mark.kind.wire_name(), table.name, None, None);
+                offered.push(cell(Ok((spec, names))));
+            }
             // An empty chart is one of dots, so it has no reason against them.
             None => greyed.push(cell(Err(mark
                 .reason
@@ -568,6 +672,69 @@ pub fn found(wanted: &[String], words: &str) -> usize {
         })
     };
     wanted.iter().filter(|word| is(word)).count()
+}
+
+/// The columns `cell` draws, or reads for its step.
+fn columns_of(cell: &Cell) -> Vec<String> {
+    match cell {
+        Cell::Chart { columns, .. } => columns.clone(),
+        Cell::Step { step, .. } => step
+            .args
+            .iter()
+            .filter(|(name, _)| name == "columns")
+            .filter_map(|(_, value)| value.as_array())
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        Cell::Choropleth { offer } => vec![offer.column.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// What the words box finds an entry by.
+pub struct Sought {
+    words: String,
+    columns: Vec<String>,
+}
+
+/// How well an entry answers a query, the better the greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Answer {
+    /// The words found, a column's name counted twice: "total amount" means the
+    /// column `amount` before it means any total.
+    score: usize,
+    /// The columns drawn that nobody asked for, the fewer the better.
+    unasked: std::cmp::Reverse<usize>,
+}
+
+impl Sought {
+    /// What `cell` is found by.
+    #[must_use]
+    pub fn of(cell: &Cell) -> Self {
+        Self {
+            words: words_of(cell),
+            columns: columns_of(cell),
+        }
+    }
+
+    /// How well the entry answers `wanted`. `None` where it holds fewer than
+    /// `least` of the words.
+    #[must_use]
+    pub fn answers(&self, wanted: &[String], least: usize) -> Option<Answer> {
+        let hits = found(wanted, &self.words);
+        if hits < least.max(1) {
+            return None;
+        }
+        let named = self.columns.iter().filter(|c| {
+            wanted
+                .iter()
+                .any(|word| found(std::slice::from_ref(word), c) > 0)
+        });
+        Some(Answer {
+            score: hits + found(wanted, &self.columns.join(" ")),
+            unasked: std::cmp::Reverse(self.columns.len() - named.count()),
+        })
+    }
 }
 
 #[cfg(test)]

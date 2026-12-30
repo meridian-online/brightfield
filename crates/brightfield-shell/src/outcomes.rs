@@ -1217,10 +1217,16 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
     let new_col = facts.free_column_name(&format!("{cat_col}_top_5"), &[]);
     let q_cat = col_sql(&cat_col);
     let q_on = quote_sql(&on);
+    let top = format!(
+        "SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC, {q_cat} ASC LIMIT 5"
+    );
+    // A category of the table's own may be called Other and be one of the five,
+    // and the rest folded under its name would be counted in its bar.
     let expr = format!(
         "CASE WHEN {q_cat} IS NULL THEN NULL \
-         WHEN {q_cat} IN (SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC, {q_cat} ASC LIMIT 5) \
-         THEN CAST({q_cat} AS VARCHAR) ELSE 'Other' END"
+         WHEN {q_cat} IN ({top}) THEN CAST({q_cat} AS VARCHAR) \
+         WHEN 'Other' IN (SELECT CAST(kept.value AS VARCHAR) FROM ({top}) AS kept(value)) THEN 'Other (the rest)' \
+         ELSE 'Other' END"
     );
     let mut edits = Vec::new();
     let mut colour_moved = matches!(cat_channel, "fill" | "stroke");

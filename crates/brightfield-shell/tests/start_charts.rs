@@ -322,13 +322,28 @@ fn a_mark_is_found_by_its_name_and_a_greyed_one_says_why() {
 fn the_words_box_keeps_its_letters_and_esc_goes_back() {
     let (mut win, _) = new_chart_over("orders", &orders_csv());
     win.key(egui::Key::ArrowUp);
-    for letter in ["x", "y", "c"] {
-        win.type_text(letter);
-    }
+    // A press as the platform sends one: the key and the letter it types. The
+    // bare e gives the shelf the keys, and x then opens its list of columns.
+    let shelf_keys = [
+        (egui::Key::E, "e"),
+        (egui::Key::X, "x"),
+        (egui::Key::C, "c"),
+    ];
+    let typed = |win: &mut Window| {
+        for (key, letter) in shelf_keys {
+            win.run(vec![
+                vec![scenes::press(key), egui::Event::Text(letter.into())],
+                Vec::new(),
+            ]);
+        }
+    };
+    typed(&mut win);
+    assert!(!win.app.shelf_holds_keys(), "the shelf took the keys");
     assert!(
         win.app.protocol_model().column_list().is_none(),
         "a shelf list opened"
     );
+    assert!(win.drawn.iter().any(|(_, text)| text == "exc"), "not typed");
     assert!(win
         .drawn
         .iter()
@@ -345,6 +360,131 @@ fn the_words_box_keeps_its_letters_and_esc_goes_back() {
         "the box keeps the keys"
     );
     assert!(win.app.start_list().is_some());
+    // The same keys out of the box do reach the shelf.
+    typed(&mut win);
+    assert!(win.app.shelf_holds_keys() || win.app.protocol_model().column_list().is_some());
+}
+
+/// Asking for more charts over words that found nothing shows the whole list.
+#[test]
+fn more_charts_clears_the_words() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    win.key(egui::Key::ArrowUp);
+    win.type_text("zzz");
+    win.settle();
+    assert!(listed(&win).shown().is_empty());
+    let more = listed(&win).more_drawn().expect("the button");
+    win.click(more.center());
+    let all = listed(&win).cells().count();
+    assert!(all > 4);
+    assert_eq!(listed(&win).shown().len(), all);
+}
+
+/// Enter over a list the wheel has moved picks nothing nobody can see: it goes
+/// back to the ringed entry, and the next Enter picks it.
+#[test]
+fn enter_goes_back_to_an_entry_scrolled_out_of_view() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    let more = listed(&win).more_drawn().expect("the button");
+    let at = win.app.four_square_cell_rect(0).expect("a cell").center();
+    win.click(more.center());
+    win.run(vec![vec![egui::Event::PointerMoved(at)]]);
+    for _ in 0..8 {
+        win.run(vec![vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        }]]);
+        win.settle();
+    }
+    for _ in 0..20 {
+        win.settle();
+    }
+    let cursor = listed(&win).cursor();
+    assert!(
+        win.app.four_square_cell_rect(cursor).is_none(),
+        "still in view"
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.start_list().is_some(), "picked out of view");
+    assert!(
+        win.app.four_square_cell_rect(cursor).is_some(),
+        "not brought back"
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.start_list().is_none(), "Enter does not pick it");
+}
+
+/// The list follows the Protocol: a step's picture is greyed while the folder
+/// cannot be written and live once it can.
+#[cfg(unix)]
+#[test]
+fn a_step_is_greyed_while_the_protocol_is_read_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (mut win, dir) = new_chart_over("products", &products_csv());
+    win.key(egui::Key::ArrowDown);
+    win.key(egui::Key::ArrowDown);
+    let step = entry(&win, |c| matches!(c, Cell::Step { .. }));
+    let refused = |win: &Window| {
+        listed(win)
+            .cell(step)
+            .and_then(Cell::refused)
+            .map(str::to_string)
+    };
+    assert_eq!(refused(&win), None);
+    let manifest = dir.join("arcform.yaml");
+    let set = |mode| {
+        for path in [&manifest, &dir] {
+            let bits = if path.is_dir() { mode | 0o111 } else { mode };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("mode");
+        }
+    };
+    set(0o444);
+    win.settle();
+    let while_read_only = refused(&win);
+    set(0o644);
+    assert!(while_read_only.is_some(), "live over a read-only Protocol");
+    win.settle();
+    assert_eq!(refused(&win), None, "greyed over a writable Protocol");
+    win.key(egui::Key::Enter);
+    win.settle();
+    compares_products(&mut win, &dir);
+}
+
+/// Taking the starting change back from the shelf, with a move over the grid
+/// made since, leaves later changes as moves of their own.
+#[test]
+fn a_change_made_after_the_first_was_undone_steps_back_alone() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    win.key(egui::Key::ArrowUp);
+    win.type_text("areaY");
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.draft().is_some_and(|d| d.started_changed));
+    win.key(egui::Key::E);
+    win.key(egui::Key::U);
+    win.settle();
+    assert_ne!(marks(&win)[0].kind.wire_name(), "areaY", "not undone");
+    assert!(!win.app.draft().expect("the draft").started_changed);
+}
+
+/// The words box gives up the keys when the list leaves the canvas.
+#[test]
+fn leaving_the_list_gives_the_keys_back() {
+    let (mut win, _) = new_chart_over("orders", &orders_csv());
+    win.key(egui::Key::ArrowUp);
+    assert!(win.ctx.memory(|m| m.has_focus(words_id())));
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+    assert!(win.app.start_list().is_none());
+    assert!(
+        !win.ctx.egui_wants_keyboard_input(),
+        "the box keeps the keys"
+    );
 }
 
 /// A picture is drawn when its cell comes into view, and not before.

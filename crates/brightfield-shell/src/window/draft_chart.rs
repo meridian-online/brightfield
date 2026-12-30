@@ -289,9 +289,7 @@ impl MeridianApp {
         let (kind, suffix) = match chosen {
             Cell::Chart { kind, .. } => (DraftKind::Chart, kind.to_string()),
             Cell::Step { kind, outcome, .. } => {
-                // Asked for again, since the list was made when the draft opened.
-                let refusal = self.step_outcome_refusal();
-                if let Some(why) = refusal.or_else(|| chosen.refused().map(str::to_string)) {
+                if let Some(why) = self.step_outcome_refusal() {
                     self.toasts.push(Toast::new(Severity::Info, why));
                     ctx.request_repaint();
                     return false;
@@ -394,6 +392,27 @@ impl MeridianApp {
             }
             self.rebind_shelf();
         }
+    }
+
+    /// Forget the change the draft started with once it is gone, taken back from
+    /// the shelf or never drawn, so a later change over the same chart is a move
+    /// of its own.
+    pub(super) fn settle_started_change(&mut self) {
+        use crate::app::ExploratoryMove as Move;
+        if self.charts.doc.has_shelf_keep_in_flight() {
+            return;
+        }
+        let Some(draft) = self.charts.draft.as_mut().filter(|d| d.started_changed) else {
+            return;
+        };
+        draft.started_changed = self
+            .charts
+            .doc
+            .exploratory_moves()
+            .iter()
+            .rev()
+            .take_while(|mv| !matches!(mv, Move::DraftPicked { .. }))
+            .any(|mv| matches!(mv, Move::ChartTweak { .. } | Move::ChartWithStep { .. }));
     }
 
     /// Whether the move just stepped back is the change the draft started with,
@@ -968,7 +987,11 @@ impl MeridianApp {
             && self.split_focus == NodeActivity::Chart
             && !self.charts.shelf.holds
             && self.protocol.doc.model.column_list().is_none();
+        let step_refusal = self
+            .four_square_shown()
+            .and_then(|_| self.step_outcome_refusal());
         if let Some(square) = self.charts.four_square.as_mut() {
+            square.set_step_refusal(step_refusal);
             square.set_focused(has_keys);
         }
         if !has_keys || self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
@@ -1002,10 +1025,19 @@ impl MeridianApp {
         }
     }
 
-    /// The words box's keys, ahead of the shelf's and the frame's, while the
+    /// What the last frame left of the change a draft started with, and the
+    /// words box's keys, ahead of the shelf's and the frame's, while the
     /// list shows.
     pub(super) fn start_words_keys(&mut self, ctx: &egui::Context) {
-        if self.overlay.is_some() || self.four_square_shown().is_none() {
+        self.settle_started_change();
+        // The canvas draws the chart in the list's place while the shelf
+        // previews a column. egui leaves the keys with a box no longer drawn,
+        // and the window's own keys wait for it.
+        if self.four_square_shown().is_none() || self.charts.doc.shelf_preview().is_some() {
+            ctx.memory_mut(|m| m.surrender_focus(crate::four_square::words_id()));
+            return;
+        }
+        if self.overlay.is_some() {
             return;
         }
         if let Some(square) = self.charts.four_square.as_mut() {

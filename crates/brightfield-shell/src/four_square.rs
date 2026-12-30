@@ -714,7 +714,7 @@ fn cell_viewport(cell: &Cell, body: egui::Vec2) -> brightfield_spec::layout::Rec
 struct Entry {
     cell: Cell,
     /// What the words box finds it by.
-    words: String,
+    sought: crate::start_charts::Sought,
     picture: Option<Picture>,
     /// Counts the pictures landed, so a raster of an older one is drawn again.
     picture_generation: u64,
@@ -727,7 +727,7 @@ struct Entry {
 impl Entry {
     fn new(cell: Cell) -> Self {
         Self {
-            words: crate::start_charts::words_of(&cell),
+            sought: crate::start_charts::Sought::of(&cell),
             cell,
             picture: None,
             picture_generation: 0,
@@ -944,20 +944,38 @@ impl FourSquare {
         self.entries.extend(more.into_iter().map(Entry::new));
     }
 
-    /// Show the whole list, or its first four again.
-    pub fn set_open(&mut self, open: bool) {
-        self.open = open;
-        if open {
-            self.make_more();
-        } else {
-            self.query.clear();
-            self.keep_cursor_shown();
+    /// Say why no step can be added here, when none can, so the entries that
+    /// add one are greyed or live as the Protocol stands now.
+    pub fn set_step_refusal(&mut self, refusal: Option<String>) {
+        if let Some(from) = self.more_from.as_mut() {
+            from.step_refusal = refusal;
+            return;
+        }
+        for entry in &mut self.entries {
+            if let Cell::Step { greyed, .. } = &mut entry.cell {
+                if *greyed != refusal {
+                    greyed.clone_from(&refusal);
+                    // It has a picture to draw now, or none any more.
+                    entry.picture = None;
+                    entry.tried_at = 0;
+                }
+            }
         }
     }
 
+    /// Show the whole list, or its first four again. Either way the words are
+    /// cleared: they would hold back some of what was asked for.
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+        self.query.clear();
+        if open {
+            self.make_more();
+        }
+        self.keep_cursor_shown();
+    }
+
     /// **The entries that show, in the order they are listed**: the first four;
-    /// the whole list; or what the words find, those that answer more of the
-    /// words first. A mark is found by all of the words, since a mark's name is
+    /// the whole list; or what the words find, the best answer first. A mark is found by all of the words, since a mark's name is
     /// what is typed for one, and stands after the charts.
     #[must_use]
     pub fn shown(&self) -> Vec<usize> {
@@ -970,17 +988,16 @@ impl FourSquare {
             };
             return (0..count).collect();
         }
-        let mut hits: Vec<(usize, usize)> = self
+        let mut hits: Vec<_> = self
             .entries
             .iter()
             .enumerate()
-            .map(|(i, entry)| (i, crate::start_charts::found(&wanted, &entry.words)))
-            .filter(|(i, hits)| {
-                let least = if self.is_mark(*i) { wanted.len() } else { 1 };
-                *hits >= least
+            .filter_map(|(i, entry)| {
+                let least = if self.is_mark(i) { wanted.len() } else { 1 };
+                Some((i, entry.sought.answers(&wanted, least)?))
             })
             .collect();
-        hits.sort_by_key(|(i, hits)| (self.is_mark(*i), std::cmp::Reverse(*hits)));
+        hits.sort_by_key(|(i, answer)| (self.is_mark(*i), std::cmp::Reverse(*answer)));
         hits.into_iter().map(|(i, _)| i).collect()
     }
 
@@ -1367,7 +1384,8 @@ pub fn draw(
     for entry in &mut cells.entries {
         entry.drawn = egui::Rect::NOTHING;
     }
-    let mut picked = std::mem::take(&mut cells.entered).then_some(cells.cursor);
+    let entered = std::mem::take(&mut cells.entered);
+    let mut picked = entered.then_some(cells.cursor);
     let bring = std::mem::take(&mut cells.bring_cursor);
     let size = cell_rects(below)[0].size();
     if !cells.scrolls() {
@@ -1414,7 +1432,11 @@ pub fn draw(
             let in_order: Vec<usize> = charts.iter().chain(&marks).copied().collect();
             if bring {
                 if let Some(at) = in_order.iter().position(|i| *i == cells.cursor) {
-                    ui.scroll_to_rect(place(at), None);
+                    ui.scroll_to_rect_animation(
+                        place(at),
+                        None,
+                        egui::style::ScrollAnimation::none(),
+                    );
                 }
             }
             let in_view: Vec<(usize, egui::Rect)> = in_order
@@ -1423,6 +1445,13 @@ pub fn draw(
                 .map(|(position, index)| (*index, place(position)))
                 .filter(|(_, rect)| rect.intersects(clip))
                 .collect();
+            // Enter picks what its ring is seen on. Where the wheel has moved
+            // the list away from it, Enter goes back to it.
+            if entered && !bring && !in_view.iter().any(|(i, _)| *i == cells.cursor) {
+                picked = None;
+                cells.bring_cursor = true;
+                ui.ctx().request_repaint();
+            }
             let (rows, pictured): (Vec<_>, Vec<_>) =
                 in_view.into_iter().partition(|(i, _)| cells.is_mark(*i));
             let clicked = draw_cells(ui, &pictured, cells, worker, host.take(), mode);

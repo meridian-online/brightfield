@@ -64,14 +64,109 @@ fn wide() -> Vec<ColumnProfile> {
 /// The entry `query` finds first, as the words box ranks them.
 fn first_for<'a>(cells: &'a [Cell], query: &str) -> &'a Cell {
     let words = wanted(query);
-    let mut best = (0, &cells[0]);
-    for cell in cells.iter().filter(|c| !matches!(c, Cell::Mark { .. })) {
-        let hits = found(&words, &words_of(cell));
-        if hits > best.0 {
-            best = (hits, cell);
+    let mut hits: Vec<_> = cells
+        .iter()
+        .filter(|c| !matches!(c, Cell::Mark { .. }))
+        .filter_map(|c| Some((c, Sought::of(c).answers(&words, 1)?)))
+        .collect();
+    hits.sort_by_key(|(_, answer)| std::cmp::Reverse(*answer));
+    hits.first().expect("something is found").0
+}
+
+/// A column named in the query beats a word that means the same as a kind, and
+/// a chart with no column nobody asked for beats one that has.
+#[test]
+fn a_columns_name_counts_for_more_than_a_word_for_the_kind() {
+    let cells = list(
+        &[
+            column("quantity", "BIGINT", 12),
+            column("amount", "DOUBLE", 90),
+            column("region", "VARCHAR", 4),
+        ],
+        None,
+    );
+    let Cell::Chart { kind, columns, .. } = first_for(&cells, "total amount by region") else {
+        panic!("no chart");
+    };
+    assert_eq!(*kind, TOTAL_BARS);
+    assert_eq!(*columns, ["region", "amount"]);
+
+    let cells = list(
+        &[
+            column("region", "VARCHAR", 4),
+            column("product", "VARCHAR", 6),
+        ],
+        None,
+    );
+    let Cell::Chart { kind, columns, .. } = first_for(&cells, "how many in each region") else {
+        panic!("no chart");
+    };
+    assert_eq!(*kind, crate::ranked_bars::KIND_ID);
+    assert_eq!(*columns, ["region"]);
+}
+
+/// Each mark listed as one that can be drawn loads and draws over real rows,
+/// from the chart it is said to start from.
+#[test]
+fn each_mark_offered_draws() {
+    let dir = tempfile::tempdir().expect("a folder");
+    for (stem, header, row) in [
+        ("orders", "sold,region,amount,quantity", 0),
+        ("one", "amount", 1),
+        ("words", "region", 2),
+    ] {
+        let mut text = format!("{header}\n");
+        for i in 0..40 {
+            let region = ["north", "south", "east", "west"][i % 4];
+            text.push_str(&match row {
+                0 => format!(
+                    "2026-01-{:02},{region},{},{}\n",
+                    i % 28 + 1,
+                    i * 7 % 50,
+                    i % 9
+                ),
+                1 => format!("{}.5\n", i * 7 % 50),
+                _ => format!("{region}\n"),
+            });
         }
+        let file = dir.path().join(format!("{stem}.csv"));
+        std::fs::write(&file, text).expect("rows");
+        let columns = match row {
+            0 => vec![
+                column("sold", "DATE", 28),
+                column("region", "VARCHAR", 4),
+                column("amount", "BIGINT", 40),
+                column("quantity", "BIGINT", 9),
+            ],
+            1 => vec![column("amount", "DOUBLE", 40)],
+            _ => vec![column("region", "VARCHAR", 4)],
+        };
+        let mut drawn = Vec::new();
+        for cell in list(&columns, None) {
+            let Cell::Mark {
+                mark,
+                on: Ok((spec, _)),
+                ..
+            } = cell
+            else {
+                continue;
+            };
+            let bound = crate::draft::with_node_rows(&spec, "sales", &file).expect("rows bound");
+            let mut read = parsed(&bound).expect("it parses");
+            let path = plot_path(&read).expect("one plot");
+            crate::shelf_edit::put_mark(&mut read, &path, mark, &columns)
+                .unwrap_or_else(|e| panic!("{stem} {mark:?}: {e}"));
+            crate::pipeline::LiveDashboard::load(read, None)
+                .and_then(|mut live| live.present())
+                .unwrap_or_else(|e| panic!("{stem} {mark:?}: {e}\n{spec}"));
+            drawn.push(mark);
+        }
+        if row == 1 {
+            assert!(drawn.contains(&MarkKind::DensityX), "{drawn:?}");
+            assert!(drawn.contains(&MarkKind::DensityY), "{drawn:?}");
+        }
+        assert!(!drawn.is_empty(), "{stem} offers no mark");
     }
-    best.1
 }
 
 #[test]
@@ -239,6 +334,32 @@ fn the_list_ends_with_every_mark_and_its_reason() {
         every.sort_unstable();
         assert_eq!(listed, every);
     }
+}
+
+/// Shapes need no column on x or y.
+#[test]
+fn a_table_of_shapes_offers_the_map_of_them() {
+    let cells = list(
+        &[
+            column("id", "VARCHAR", 100),
+            column("geom", "GEOMETRY", 100),
+        ],
+        None,
+    );
+    let geo = cells
+        .iter()
+        .find_map(|c| match c {
+            Cell::Mark {
+                mark: MarkKind::Geo,
+                on,
+                ..
+            } => Some(on),
+            _ => None,
+        })
+        .expect("geo is listed");
+    let (spec, columns) = geo.as_ref().expect("geo is offered");
+    assert!(spec.contains("mark: geo"), "{spec}");
+    assert_eq!(*columns, ["geom"]);
 }
 
 /// A table of many columns lists a bounded number of charts of its pairs.
