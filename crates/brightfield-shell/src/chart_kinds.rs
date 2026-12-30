@@ -1327,19 +1327,20 @@ fn ranked_category_bars() -> ChartKind<String> {
 /// The columns of a profiled table as fields a chart kind can be chosen for,
 /// in the order a chooser should offer them.
 ///
-/// Two decisions live here rather than in a slot, because a slot declares
-/// *types* and both of these are about the values in a column:
+/// Three decisions live here rather than in a slot, because a slot declares
+/// *types* and these are about the values in a column:
 ///
 /// - **eligibility.** A column is offered when its name survives both the
 ///   emitted SQL and the synthesised YAML unchanged, when it has a non-null
 ///   value, and when it has more than one distinct value — a constant column
 ///   bins to a single bar and crosses to a single row, which is a true picture
-///   of nothing. A column of the private `is_nested_type` below (a list, a
-///   map, a union, a struct too wide to take apart, a geometry) is offered
-///   nothing, since it has no place on an axis. A category is offered only up to the private
+///   of nothing. A category is offered only up to the private
 ///   `GRID_MAX_DISTINCT` ceiling above; **a date is offered at any width**,
 ///   because a date is not a category and the ceiling is a bound on how many
 ///   categories a reader can tell apart.
+/// - **a place on an axis.** A list, a map, a union, a struct too wide to take
+///   apart and a geometry have none, so the private `is_nested_type` below
+///   leaves them out: `a_column_of_lists_is_in_no_chart`.
 /// - **order.** Measures first, in the table's own order; then dates, in the
 ///   table's own order; then categories, fewest distinct values first.
 ///   [`ChartKind::bind`] is first-fit in slot order, so this is what decides
