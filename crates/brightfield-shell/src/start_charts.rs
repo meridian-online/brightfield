@@ -471,9 +471,10 @@ fn plain_plot(mark: &str, table: &str, x: Option<&str>, y: Option<&str>) -> Stri
     out
 }
 
-/// **Every mark Mosaic has**: those a chart of `cells`, or a plain plot of the
+/// **Mosaic's marks**: those a chart of `cells`, or a plain plot of the
 /// `likely` columns ([`plain_channels`]), can be drawn as, then the rest with
 /// why not, as an empty chart over the table is refused each.
+/// `the_list_ends_with_every_mark_and_its_reason` holds that none is left out.
 fn every_mark<'a>(
     table: &Table<'_>,
     columns: &[ColumnProfile],
