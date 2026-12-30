@@ -631,6 +631,17 @@ pub fn outcomes(facts: &Facts<'_>, part: Part) -> Vec<Outcome> {
     out
 }
 
+/// The outcomes over a chart's marks that a new chart can start with, each
+/// adding a step: what [`outcomes`] gives among the rest, without working the
+/// rest out, since the list of new charts asks once for each wide category.
+#[must_use]
+pub fn starting_outcomes(facts: &Facts<'_>) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    unpivot_columns(facts, &mut out);
+    top_five_other(facts, TopFiveTarget::Band, &mut out);
+    out
+}
+
 /// **Everything that can be done to the chart**, each once: what the search box
 /// looks through whichever part is open.
 #[must_use]
@@ -1217,10 +1228,26 @@ fn top_five_other(facts: &Facts<'_>, mode: TopFiveTarget, out: &mut Vec<Outcome>
     let new_col = facts.free_column_name(&format!("{cat_col}_top_5"), &[]);
     let q_cat = col_sql(&cat_col);
     let q_on = quote_sql(&on);
+    let top = format!(
+        "SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC, {q_cat} ASC LIMIT 5"
+    );
+    // A category of the table's own may be called Other and be one of the five,
+    // and the rest folded under its name would be counted in its bar. Of six
+    // names one is free, since five are kept.
+    let names = ["Other", "Other (the rest)"]
+        .into_iter()
+        .map(str::to_string)
+        .chain((2..=5).map(|n| format!("Other (the rest {n})")))
+        .enumerate()
+        .map(|(i, name)| format!("({i}, '{name}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let expr = format!(
         "CASE WHEN {q_cat} IS NULL THEN NULL \
-         WHEN {q_cat} IN (SELECT {q_cat} FROM {q_on} WHERE {q_cat} IS NOT NULL GROUP BY 1 ORDER BY {rank_expr} DESC, {q_cat} ASC LIMIT 5) \
-         THEN CAST({q_cat} AS VARCHAR) ELSE 'Other' END"
+         WHEN {q_cat} IN ({top}) THEN CAST({q_cat} AS VARCHAR) \
+         ELSE (SELECT free.name FROM (VALUES {names}) AS free(place, name) \
+         WHERE free.name NOT IN (SELECT CAST(kept.value AS VARCHAR) FROM ({top}) AS kept(value)) \
+         ORDER BY free.place LIMIT 1) END"
     );
     let mut edits = Vec::new();
     let mut colour_moved = matches!(cat_channel, "fill" | "stroke");
@@ -1840,7 +1867,7 @@ fn looks(facts: &Facts<'_>, out: &mut Vec<Outcome>) {
 }
 
 /// How a mark is asked for, in plain words, with what else it may be called.
-fn mark_words(kind: MarkKind) -> (String, &'static str) {
+pub(crate) fn mark_words(kind: MarkKind) -> (String, &'static str) {
     let (name, words) = match kind {
         MarkKind::Dot => ("dots", "scatter scatterplot points bubble"),
         MarkKind::Line | MarkKind::LineY => ("a line", "trend time series"),

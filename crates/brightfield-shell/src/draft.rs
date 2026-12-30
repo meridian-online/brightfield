@@ -50,6 +50,10 @@ pub struct ChartDraft {
     /// Whether a cell was picked or a column put on it: an edited draft, which
     /// is unsaved until it is written.
     pub picked: bool,
+    /// Whether the draft started as a chart with a change made to it at once: a
+    /// step it needed, or another mark. The two are one move, which one Step
+    /// back takes back.
+    pub started_changed: bool,
     /// What picking the choropleth wrote into the Protocol in the folder
     /// beside it: the countries and the join the map reads. A Save keeps it
     /// with the chart; a draft left unsaved takes it back, newest first.

@@ -182,7 +182,7 @@ impl MeridianApp {
 
     /// Step and table names already taken in this Protocol (saved, kept, or
     /// waiting), so outcomes that add a step pick a fresh name.
-    fn change_taken_step_names(&self) -> BTreeSet<String> {
+    pub(super) fn change_taken_step_names(&self) -> BTreeSet<String> {
         let mut taken = self.taken_step_names();
         for (_, label, _) in self.protocol.doc.model.tables() {
             taken.insert(label);
@@ -195,7 +195,7 @@ impl MeridianApp {
 
     /// Protocol table names (saved, kept, or waiting) that `arc operation
     /// record --on` can read.
-    fn change_protocol_tables(&self) -> BTreeSet<String> {
+    pub(super) fn change_protocol_tables(&self) -> BTreeSet<String> {
         let mut tables = BTreeSet::new();
         for (_, label, _) in self.protocol.doc.model.tables() {
             tables.insert(label);
@@ -210,7 +210,10 @@ impl MeridianApp {
     }
 
     /// Read `answer` from what the chart is, as it is kept.
-    fn with_change_facts<R>(&mut self, answer: impl FnOnce(&Facts<'_>) -> R) -> Option<R> {
+    pub(super) fn with_change_facts<R>(
+        &mut self,
+        answer: impl FnOnce(&Facts<'_>) -> R,
+    ) -> Option<R> {
         let (table, _) = self.active_layer_profiles();
         let prefs = self
             .active_layer_reads_held_table()
