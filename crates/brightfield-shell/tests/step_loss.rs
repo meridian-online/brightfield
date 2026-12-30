@@ -1,0 +1,596 @@
+//! End-to-end window tests for what a step lost: the count on its row and on a
+//! closed drawer's, the Step section's account with the rows or values one
+//! click away, the repair it offers, and the chart's Reads line as a link to
+//! the step it reads.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use brightfield_shell::inspector::Section;
+use brightfield_shell::protocol::{
+    SpineRole, SpineRow, BACK_TO_TABLE, KEEP_REPAIR, LOSS_NEEDS_RUN, SHOW_ROWS_LEFT_OUT,
+    SHOW_VALUES_NOT_CONVERTED,
+};
+use brightfield_shell::trust;
+use brightfield_shell::window::{Boot, CanvasHolds, RightRailTab};
+
+use crate::support::scenes::{self, press, Window};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// One step of each kind over a table of six orders. Order 2 converts in
+/// neither column the layout asks for, and order 5 has no amount at all.
+const STEPS: &[(&str, &str)] = &[
+    (
+        "orders",
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM (VALUES \
+         (1, '10', '2026-01-05', 'north'), (2, '£20', 'soon', 'north'), \
+         (3, '30', '2026-02-07', 'south'), (4, '40', '2026-03-09', 'south'), \
+         (5, NULL, '2026-04-01', 'south'), (1, '10', '2026-01-05', 'north')) \
+         t(id, amount, day, region);\n",
+    ),
+    (
+        "kept",
+        "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders WHERE amount <> '40';\n",
+    ),
+    (
+        "fitted",
+        "-- generated: map-schema on orders\n\
+         -- operation: {\"arguments\":{\"mapping\":[\
+         {\"from\":\"amount\",\"to\":\"total\",\"type\":\"DOUBLE\"},\
+         {\"from\":\"day\",\"to\":\"day\",\"type\":\"DATE\",\"default\":\"'2026-12-31'\"}],\
+         \"try_cast\":true},\"on\":\"orders\",\"operation\":\"map-schema\"}\n\
+         CREATE OR REPLACE TABLE fitted AS SELECT TRY_CAST(amount AS DOUBLE) AS total, \
+         coalesce(TRY_CAST(day AS DATE), CAST('2026-12-31' AS DATE)) AS day FROM orders;\n",
+    ),
+    (
+        "typed",
+        "-- generated: cast-column on orders\n\
+         -- operation: {\"arguments\":{\"column\":\"id\",\"type\":\"VARCHAR\"},\
+         \"on\":\"orders\",\"operation\":\"cast-column\"}\n\
+         CREATE OR REPLACE TABLE typed AS SELECT * REPLACE (CAST(id AS VARCHAR) AS id) FROM orders;\n",
+    ),
+    (
+        "distinct_orders",
+        "-- generated: dedupe-rows on orders\n\
+         -- operation: {\"arguments\":{},\"on\":\"orders\",\"operation\":\"dedupe-rows\"}\n\
+         CREATE OR REPLACE TABLE distinct_orders AS SELECT DISTINCT * FROM orders;\n",
+    ),
+    (
+        "ranked",
+        "CREATE OR REPLACE TABLE ranked AS SELECT *, row_number() OVER (ORDER BY id) AS place \
+         FROM orders QUALIFY place < 4;\n",
+    ),
+];
+
+/// Write the Protocol of [`STEPS`] in a fresh folder, and run it as a run
+/// outside the window would.
+fn orders_protocol(name: &str) -> PathBuf {
+    let dir = scenes::scratch().join(format!("loss-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).expect("the models folder");
+    let mut manifest = format!("name: {name}\nengine: duckdb\ndb: local.duckdb\nsteps:\n");
+    for (step, sql) in STEPS {
+        manifest.push_str(&format!("  - name: {step}\n    sql: models/{step}.sql\n"));
+        std::fs::write(dir.join(format!("models/{step}.sql")), sql).expect("a step writes");
+    }
+    std::fs::write(dir.join("arcform.yaml"), manifest).expect("the manifest writes");
+    run_outside(&dir);
+    dir
+}
+
+fn run_outside(dir: &Path) {
+    let ran = brightfield_shell::run::Run::begin(&scenes::runner(), dir, || {}).wait();
+    assert!(ran.succeeded, "{}", ran.log);
+}
+
+fn open(dir: &Path) -> Window {
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(&dir.join("arcform.yaml"));
+    win.expand_spine();
+    win
+}
+
+/// A screen the whole Step section stands on, since only what is drawn is read.
+fn tall(win: &mut Window) {
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 2000.0));
+}
+
+fn trusted(name: &str) -> (PathBuf, Window) {
+    let dir = orders_protocol(name);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let win = open(&dir);
+    (dir, win)
+}
+
+fn until(win: &mut Window, what: &str, mut done: impl FnMut(&Window) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        win.settle();
+        if done(win) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: canvas {:?}, rows {:?}, {}",
+            win.app.canvas_holds(),
+            outputs(win),
+            win.said()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn rows(win: &Window) -> Vec<SpineRow> {
+    win.app.protocol_model().spine().into_iter().collect()
+}
+
+fn outputs(win: &Window) -> Vec<(String, Option<String>)> {
+    rows(win).into_iter().map(|r| (r.label, r.output)).collect()
+}
+
+/// What the row of the table `label` says it made.
+fn output(win: &Window, label: &str) -> Option<String> {
+    rows(win)
+        .into_iter()
+        .find(|r| r.label == label && r.role != SpineRole::Step)
+        .and_then(|r| r.output)
+}
+
+/// The words the right rail drew.
+fn rail(win: &Window) -> Vec<&str> {
+    let words = win.drawn.iter().filter(|(at, _)| at.left() > 1000.0);
+    words.map(|(_, t)| t.as_str()).collect()
+}
+
+fn says(win: &Window, text: &str) -> bool {
+    win.drawn.iter().any(|(_, t)| t == text)
+}
+
+/// Click the row of the table `label`, with the Step section in view.
+fn pick(win: &mut Window, label: &str) {
+    let at = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.label == label && r.role != SpineRole::Step)
+        .unwrap_or_else(|| panic!("no row for {label}: {:?}", outputs(win)))
+        .name_rect
+        .center();
+    win.click(at);
+    show_section(win, Section::Step);
+}
+
+fn show_section(win: &mut Window, section: Section) {
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.settle();
+    let sections = win.app.inspector_sections().to_vec();
+    let open: Vec<Section> = sections
+        .iter()
+        .filter(|(s, open)| *open && *s != section)
+        .map(|(s, _)| *s)
+        .collect();
+    for other in open {
+        win.app.toggle_inspector_section(other);
+    }
+    if sections.contains(&(section, false)) {
+        win.app.toggle_inspector_section(section);
+    }
+    win.settle();
+    assert!(
+        win.app.inspector_sections().contains(&(section, true)),
+        "{:?}",
+        win.app.inspector_sections()
+    );
+}
+
+fn click_text(win: &mut Window, text: &str) {
+    let at = win
+        .drawn
+        .iter()
+        .find(|(_, t)| t == text)
+        .unwrap_or_else(|| panic!("no {text:?} is drawn: {:?}", rail(win)))
+        .0;
+    win.click(at.center());
+    win.settle();
+}
+
+/// The page the grid shows in place of a table: its columns, and each row's
+/// text in the columns `wanted`.
+fn grid_page(win: &Window, wanted: &[&str]) -> Option<Vec<Vec<String>>> {
+    let page = win.app.chart_doc().grid_preview()?.page()?;
+    let at: Vec<usize> = wanted
+        .iter()
+        .map(|name| page.columns.iter().position(|c| c.name == *name))
+        .collect::<Option<_>>()?;
+    let mut rows: Vec<Vec<String>> = page
+        .rows
+        .iter()
+        .map(|row| at.iter().map(|i| row[*i].full().to_string()).collect())
+        .collect();
+    rows.sort();
+    Some(rows)
+}
+
+fn cells(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|row| row.iter().map(|c| (*c).to_string()).collect())
+        .collect()
+}
+
+/// Each kind of step says its rows, and only a filter and a layout say that
+/// anything was lost. The Protocol was run outside the window, and the layout's
+/// values are counted all the same, before its section is opened.
+#[test]
+fn each_kind_of_step_says_what_it_lost_and_no_other_does() {
+    let (_, mut win) = trusted("kinds");
+    until(&mut win, "the layout's count", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows, 2 left out"));
+    for (table, said) in [
+        ("orders", "6 rows"),
+        ("typed", "6 rows"),
+        ("distinct_orders", "5 rows"),
+        ("ranked", "3 rows"),
+    ] {
+        assert_eq!(output(&win, table).as_deref(), Some(said), "{table}");
+    }
+
+    // A step that gives other rows than it reads says both counts.
+    pick(&mut win, "distinct_orders");
+    assert!(says(&win, "6 rows in from orders"), "{:?}", rail(&win));
+    assert!(says(&win, "5 rows out"));
+    assert!(!rail(&win).iter().any(|t| t.contains("left out")));
+    // A step read as none of these says what it made and no more.
+    pick(&mut win, "ranked");
+    assert!(says(&win, "3 rows out"));
+    assert!(!rail(&win).iter().any(|t| t.contains(" in from ")));
+}
+
+/// The rows a filter left out are those its condition is false for and those it
+/// is missing for, and the way back is in the same place.
+#[test]
+fn a_filters_left_out_rows_open_in_the_grid_with_the_missing_ones() {
+    let (_, mut win) = trusted("filter");
+    until(&mut win, "the filter's count", |w| {
+        output(w, "kept").as_deref() == Some("4 rows, 2 left out")
+    });
+    pick(&mut win, "kept");
+    assert!(says(&win, "6 rows in from orders"), "{:?}", rail(&win));
+    assert!(says(&win, "4 rows out"));
+    assert!(says(&win, "2 rows left out"));
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows left out", |w| w.app.shows_lost_rows());
+    assert_eq!(
+        grid_page(&win, &["id", "amount"]),
+        Some(cells(&[&["4", "40"], &["5", "NULL"]]))
+    );
+    assert!(
+        says(&win, "kept \u{b7} 2 rows left out"),
+        "{:?}",
+        rail(&win)
+    );
+    click_text(&mut win, BACK_TO_TABLE);
+    assert!(!win.app.shows_lost_rows());
+
+    // Leaving the step's grid lets its rows go.
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows again", |w| w.app.shows_lost_rows());
+    pick(&mut win, "ranked");
+    assert!(!win.app.shows_lost_rows());
+}
+
+/// One row that fails in two columns is two values, and one a default took the
+/// place of is among them, as it was written.
+#[test]
+fn a_layouts_values_open_as_they_were_whatever_replaced_them() {
+    let (_, mut win) = trusted("layout");
+    until(&mut win, "the layout's count", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    pick(&mut win, "fitted");
+    click_text(&mut win, SHOW_VALUES_NOT_CONVERTED);
+    until(&mut win, "the values", |w| w.app.shows_lost_rows());
+    assert_eq!(
+        grid_page(&win, &["column", "value", "id"]),
+        Some(cells(&[&["day", "soon", "2"], &["total", "£20", "2"]]))
+    );
+}
+
+/// An untrusted Protocol's row says why its values are not counted, a filter's
+/// count still comes from the run's record, and no query is started, not by
+/// opening it nor by asking for the rows. Trust counts them.
+#[test]
+fn a_restricted_protocol_starts_no_query() {
+    let dir = orders_protocol("restricted");
+    let mut win = open(&dir);
+    assert!(win.app.restricted().is_some());
+    until(&mut win, "the steps' kinds", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, not counted until this Protocol is trusted")
+    });
+    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows, 2 left out"));
+    pick(&mut win, "kept");
+    assert!(says(&win, "2 rows left out"), "{:?}", rail(&win));
+    assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
+    pick(&mut win, "fitted");
+    for _ in 0..20 {
+        win.settle();
+    }
+    assert_eq!(win.app.step_loss_reads_started(), 0);
+
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the count once trusted", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    assert_eq!(win.app.step_loss_reads_started(), 1, "counted once");
+}
+
+/// A step changed since the run hides its counts and says to run it.
+#[test]
+fn a_step_changed_since_the_run_says_to_run_it() {
+    let (dir, _) = trusted("stale");
+    std::fs::write(
+        dir.join("models/kept.sql"),
+        "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders WHERE amount <> '30';\n",
+    )
+    .expect("the edit writes");
+    let mut win = open(&dir);
+    until(&mut win, "the other counts", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    assert!(!output(&win, "kept").is_some_and(|o| o.contains("left out")));
+    pick(&mut win, "kept");
+    assert!(says(&win, LOSS_NEEDS_RUN), "{:?}", rail(&win));
+}
+
+/// A CSV of a year's orders, with March's days written as the others are not,
+/// and three amounts with a pound sign.
+fn year_of_orders(name: &str) -> PathBuf {
+    let dir = scenes::scratch().join(format!("loss-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the folder");
+    let mut text = String::from("day,amount\n");
+    for month in 1..=12u32 {
+        for day in 1..=20u32 {
+            let written = if month == 3 && day <= 5 {
+                format!("the {day} of March")
+            } else {
+                format!("2025-{month:02}-{day:02}")
+            };
+            let pound = if month == 6 && day <= 3 { "£" } else { "" };
+            text.push_str(&format!("{written},{pound}{}.5\n", 100 + day * month));
+        }
+    }
+    let csv = dir.join("orders.csv");
+    std::fs::write(&csv, text).expect("the file writes");
+    csv
+}
+
+/// Record `types` as those chosen for the columns of the one table in `dir`.
+fn choose_types(dir: &Path, types: &[(&str, &str)]) {
+    use brightfield_shell::column_record::{read_record, write_record};
+    let package = dir.join("packages/orders/datapackage.json");
+    let mut record = read_record(&package, "orders")
+        .expect("the package reads")
+        .expect("it records the table");
+    for (column, finetype) in types {
+        let field = record.fields.entry((*column).to_string()).or_default();
+        field.label = Some((*finetype).to_string());
+        field.nominated = true;
+    }
+    write_record(&package, "orders", &record).expect("the package writes");
+}
+
+/// Open `csv` as a Protocol, with its columns typed as FineType types them:
+/// this build's own reading of a file leaves both as text.
+fn open_csv(csv: &Path) -> Window {
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    win.open_path(csv);
+    let dir = win.app.open_protocol_dir().expect("a Protocol");
+    drop(win);
+    choose_types(
+        &dir,
+        &[
+            ("day", "datetime.date.iso"),
+            ("amount", "representation.numeric.decimal_number"),
+        ],
+    );
+    brightfield_shell::data_file::reload_one_table(&dir, &scenes::runner()).expect("reloads");
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(&dir);
+    win.expand_spine();
+    until(&mut win, "the file's Protocol", |w| {
+        output(w, "orders").is_some_and(|o| o.contains("not converted"))
+    });
+    win
+}
+
+/// Press Tab until the control at `rect` has the keyboard, then Enter.
+fn enter_by_keyboard(win: &mut Window, rect: impl Fn(&Window) -> Option<egui::Rect>) {
+    for _ in 0..400 {
+        win.key(egui::Key::Tab);
+        let focused = win
+            .ctx
+            .memory(egui::Memory::focused)
+            .and_then(|id| win.ctx.read_response(id));
+        if let (Some(focused), Some(rect)) = (focused, rect(win)) {
+            if focused.rect.expand(1.0).contains(rect.center()) && focused.rect.height() < 60.0 {
+                win.frame(egui::Modifiers::NONE, vec![press(egui::Key::Enter)]);
+                win.settle();
+                return;
+            }
+        }
+    }
+    panic!("Tab never reached the control: {:?}", rail(win));
+}
+
+/// **Find a missing month**: from a chart to the table it reads, whose step
+/// says how many values did not convert, to those values, which are March's.
+/// `by_keyboard` drives it with Tab and Enter and no pointer.
+fn find_the_missing_month(by_keyboard: bool) {
+    let csv = year_of_orders(if by_keyboard { "month-keys" } else { "month" });
+    let mut win = open_csv(&csv);
+    assert_eq!(
+        output(&win, "orders").as_deref(),
+        Some("240 rows, 8 values not converted")
+    );
+    assert!(win.app.chart_doc().live_dashboard().is_some());
+    show_section(&mut win, Section::Reads);
+    if by_keyboard {
+        enter_by_keyboard(&mut win, |w| w.app.inspector_reads_link().map(|l| l.1));
+    } else {
+        let (_, rect) = win.app.inspector_reads_link().expect("the line is a link");
+        win.click(rect.center());
+    }
+    show_section(&mut win, Section::Step);
+    assert!(says(&win, "8 values not converted"), "{:?}", rail(&win));
+    if by_keyboard {
+        enter_by_keyboard(&mut win, |w| {
+            let mut drawn = w.drawn.iter();
+            drawn
+                .find(|(_, t)| t == SHOW_VALUES_NOT_CONVERTED)
+                .map(|d| d.0)
+        });
+    } else {
+        click_text(&mut win, SHOW_VALUES_NOT_CONVERTED);
+    }
+    let failed = win
+        .app
+        .protocol_model()
+        .not_converted_table("silver_orders")
+        .cloned();
+    assert!(failed.is_some());
+    assert_eq!(win.app.canvas_holds().node(), failed.as_ref());
+    until(&mut win, "March's days", |w| {
+        w.drawn.iter().any(|(_, t)| t == "the 1 of March")
+    });
+}
+
+#[test]
+fn a_missing_month_is_found_with_the_pointer() {
+    find_the_missing_month(false);
+}
+
+#[test]
+fn a_missing_month_is_found_from_the_keyboard() {
+    find_the_missing_month(true);
+}
+
+/// The amounts with a pound sign are offered as a change of the column's type,
+/// previewed as it would read them, and kept in the model with a run.
+#[test]
+fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
+    let mut win = open_csv(&year_of_orders("pounds"));
+    pick(&mut win, "orders");
+    let offer = "Preview reading them in amount";
+    until(&mut win, "the repair", |w| says(w, offer));
+    click_text(&mut win, offer);
+    until(&mut win, "the preview", |w| w.app.shows_lost_rows());
+    assert_eq!(
+        grid_page(&win, &["value", "read as"]),
+        Some(cells(&[
+            &["£106.5", "106.50"],
+            &["£112.5", "112.50"],
+            &["£118.5", "118.50"]
+        ]))
+    );
+    click_text(&mut win, KEEP_REPAIR);
+    until(&mut win, "the step run again", |w| {
+        output(w, "orders").as_deref() == Some("240 rows, 5 values not converted")
+    });
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    let silver = std::fs::read_to_string(dir.join("models/02_silver_orders.sql"));
+    assert!(silver.expect("the step").contains("DECIMAL(18,2)"));
+    // Reload types the file afresh, and keeps the choice.
+    let runner = scenes::runner();
+    brightfield_shell::data_file::reload_one_table(&dir, &runner).expect("reloads");
+    let silver = std::fs::read_to_string(dir.join("models/02_silver_orders.sql"));
+    assert!(silver.expect("the step").contains("DECIMAL(18,2)"));
+    let canvas = win.app.canvas_holds();
+    assert!(!matches!(canvas, CanvasHolds::Graph), "{canvas:?}");
+}
+
+/// A closed drawer's row says what the steps in it lost, and says no more once
+/// it is open and each step says its own.
+#[test]
+fn a_closed_drawer_says_what_the_steps_in_it_lost() {
+    let dir = orders_protocol("drawer");
+    let manifest = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest");
+    let manifest = manifest.replace(
+        "sql: models/kept.sql\n",
+        "sql: models/kept.sql\n    group: ingest/report\n    tags: [plumbing]\n",
+    )
+        + "  - name: report\n    sql: models/report.sql\n    group: ingest/report\n    \
+         tags: [plumbing]\n";
+    std::fs::write(dir.join("arcform.yaml"), manifest).expect("the manifest writes");
+    std::fs::write(
+        dir.join("models/report.sql"),
+        "CREATE OR REPLACE TABLE report AS SELECT * FROM kept;\n",
+    )
+    .expect("the step writes");
+    run_outside(&dir);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    let lost = |w: &Window| -> Vec<Option<String>> {
+        let drawers = rows(w).into_iter();
+        drawers
+            .filter(|r| r.role == SpineRole::PlumbingDrawer)
+            .map(|r| r.lost)
+            .collect()
+    };
+    until(&mut win, "the drawer's words", |w| {
+        lost(w) == [Some("2 rows left out".to_string())]
+    });
+    win.app.protocol_model_mut().expand_all_folds();
+    assert!(lost(&win).iter().all(Option::is_none), "{:?}", lost(&win));
+    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows, 2 left out"));
+}
+
+/// Over several tables the change is made in the model behind the grid, which
+/// is where the types of its columns are kept.
+#[test]
+fn a_repair_among_several_tables_is_kept_in_the_model() {
+    let csv = year_of_orders("several");
+    let folder = csv.parent().expect("a folder");
+    std::fs::write(folder.join("regions.csv"), "region,manager\n1,Ann\n2,Bo\n").expect("a table");
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(folder);
+    win.expand_spine();
+    let retype =
+        brightfield_shell::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+            dataset: "orders".to_string(),
+            field: "amount".to_string(),
+            finetype: "representation.numeric.decimal_number".to_string(),
+        });
+    win.app
+        .model_pane_mut()
+        .expect("the model opens")
+        .dispatch(retype);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset("orders".into())
+    ));
+    show_section(&mut win, Section::Step);
+    let offer = "Preview reading them in amount";
+    until(&mut win, "the repair", |w| says(w, offer));
+    click_text(&mut win, offer);
+    until(&mut win, "the preview", |w| w.app.shows_lost_rows());
+    click_text(&mut win, KEEP_REPAIR);
+    until(&mut win, "the step run again", |w| {
+        w.app.model_pane().is_some_and(|pane| {
+            let orders = pane.model.datasets.iter().find(|d| d.name == "orders");
+            orders.is_some_and(|d| {
+                d.fields.iter().any(|f| {
+                    f.name == "amount"
+                        && f.meta.finetype.as_deref() == Some("finance.currency.amount")
+                })
+            })
+        })
+    });
+}

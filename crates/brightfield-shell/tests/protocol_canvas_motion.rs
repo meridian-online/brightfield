@@ -116,7 +116,8 @@ fn unfocused_window_stops_protocol_canvas_motion_and_repaints() {
     assert!(app.canvas_motion_requested_repaint());
     assert!(repaint_delay(&focused_out) < std::time::Duration::from_millis(100));
 
-    let unfocused_out = run_frame(&ctx, &mut app, false, 1.0, Vec::new());
+    // A worker that reads the steps asks for one frame as it ends.
+    let unfocused_out = settle_frame(&ctx, &mut app, false, 1.0);
     assert_eq!(
         app.canvas_flow_dots_drawn(),
         0,

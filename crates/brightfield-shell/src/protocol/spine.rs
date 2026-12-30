@@ -225,7 +225,8 @@ pub struct SpineRow {
     pub step: Option<StepId>,
     /// Resolved analytical stage for this row.
     pub stage: Option<ResolvedStage>,
-    /// Trailing amber warning or quarantine badge (for example `"12 failed"` or `"1 warn"`).
+    /// Trailing amber warning or quarantine badge (for example
+    /// `"12 values not converted"` or `"1 warn"`).
     pub badge_text: Option<String>,
     /// Short kind badge label (for example `"Parquet"`, `"CSV"`, `"Splink"`, `"SQL"`).
     pub kind_badge: Option<String>,
@@ -246,6 +247,10 @@ pub struct SpineRow {
     /// summary): a table's row count, or how many tables a multi-output step
     /// made. `None` when unmeasured.
     pub output: Option<String>,
+    /// What the step lost, in the words that follow its row count
+    /// ([`crate::step_loss::Loss::row_words`]), or what the steps of a closed
+    /// drawer lost. `None` when nothing was, or nothing is known.
+    pub lost: Option<String>,
     /// Measured row count on an asset or quarantine row when known.
     pub row_count: Option<u64>,
     /// On a collapsed [`SpineRole::PlumbingDrawer`] or an expanded
@@ -351,6 +356,7 @@ impl SpineRow {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: None,
             lanes: Lanes::default(),
@@ -380,6 +386,14 @@ fn file_row_shown(label: &str, written: &BTreeMap<String, PathBuf>, home: &Path)
     }
     let plain = label.trim_start_matches("./");
     (!plain.is_empty() && plain.len() < label.len()).then(|| plain.to_string())
+}
+
+/// A step's row count with what it lost beside it: `507 rows, 105 left out`.
+fn with_loss(rows: u64, lost: Option<&str>) -> String {
+    match lost {
+        Some(lost) => format!("{}, {lost}", rows_output(rows)),
+        None => rows_output(rows),
+    }
 }
 
 /// `n` rows, written as a spine row's output: `1 row`, `19,028 rows`.
@@ -863,13 +877,11 @@ impl<'a> Warning<'a> {
     }
 }
 
-/// A trailing badge's words: the failed rows, or else how many warnings.
+/// A trailing badge's words: the values that did not convert, or else how many
+/// warnings.
 fn warning_badge(failed_rows: u64, warnings: &BTreeSet<Warning<'_>>) -> Option<String> {
     if failed_rows > 0 {
-        return Some(format!(
-            "{} failed",
-            crate::column_header::thousands(failed_rows)
-        ));
+        return Some(crate::step_loss::values_not_converted(failed_rows));
     }
     (!warnings.is_empty()).then(|| format!("{} warn", warnings.len()))
 }
@@ -1661,6 +1673,11 @@ impl ProtocolModel {
         drawer_row.state = Some(drawer_state);
         drawer_row.kind_badge = kinds_str;
         drawer_row.badge_text = drawer_badge;
+        // Open, each step says its own on its row
+        // (`a_closed_drawer_says_what_the_steps_in_it_lost`).
+        drawer_row.lost = (!drawer_open)
+            .then(|| self.losses_together(&drawer.steps))
+            .flatten();
         drawer_row.hidden_matches = hidden_matches;
         drawer_row.dimmed = dimmed;
         drawer_row.fold = Some(SpineFold {
@@ -1836,10 +1853,7 @@ impl ProtocolModel {
             }
             row.row_count = Some(quarantine_rows);
             row.output = Some(rows_output(quarantine_rows));
-            row.badge_text = Some(format!(
-                "{} failed",
-                crate::column_header::thousands(quarantine_rows)
-            ));
+            row.badge_text = Some(crate::step_loss::values_not_converted(quarantine_rows));
         } else {
             row.badge_text = self.rolled_up_badge(std::slice::from_ref(step_id), &[]);
         }
@@ -2021,7 +2035,8 @@ impl ProtocolModel {
             row.output = if typed.is_some() && (merged_step.is_some() || rows_measured.is_none()) {
                 Some(NOT_RECORDED.to_string())
             } else {
-                rows_measured.map(rows_output)
+                row.lost = producer.and_then(|step| self.loss_words(step));
+                rows_measured.map(|rows| with_loss(rows, row.lost.as_deref()))
             };
         }
 
@@ -2568,7 +2583,14 @@ impl ProtocolModel {
         {
             Some(counted(measure.values.len(), "measure"))
         } else {
-            (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
+            let rows = self
+                .table_made_by(step)
+                .and_then(|table| self.node_row_count(table));
+            step_row.lost = self.loss_words(step).filter(|_| rows.is_some());
+            match (rows, &step_row.lost) {
+                (Some(rows), Some(lost)) => Some(with_loss(rows, Some(lost))),
+                _ => (state == SpineState::Ok && made > 0).then(|| counted(made, "table")),
+            }
         };
         step_row.timing = timings.get(step).cloned();
         step_row
@@ -3662,7 +3684,11 @@ steps:
         };
         // The operator, the issue beside it and the join; then, once the
         // table holds rows, those.
-        for (rows, badge) in [(None, "3 warn"), (Some(0), "3 warn"), (Some(7), "7 failed")] {
+        for (rows, badge) in [
+            (None, "3 warn"),
+            (Some(0), "3 warn"),
+            (Some(7), "7 values not converted"),
+        ] {
             if let Some(rows) = rows {
                 model.assets.insert(id.clone(), failed(rows));
             }

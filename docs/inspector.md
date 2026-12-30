@@ -60,6 +60,28 @@ A click on a part of a chart opens **Change** at the top of the Details tab: wha
 
 `tests/change_part.rs` does each chart-only task by pointer and by keyboard, `tests/change_part_step.rs` covers step-backed outcomes, waiting steps on the spine, Versions, Save, Step back and refusals, and `src/outcomes/tests.rs` applies every outcome to every chart it is offered on: the picture is the chart that is kept, the saved file reads back the same, and one Step back restores the chart.
 
+## What a step lost
+
+A chart carries no message about rows or values that never reached it. The step that lost them says so, on its row in the spine and in the Step section, and the chart's **Reads** line is a link to that step: a click on the table's name puts its grid on the canvas with the step picked.
+
+| Step | Its row in the spine | In the Step section |
+| --- | --- | --- |
+| Filter, arc's or a `WHERE` a person wrote | `507 rows, 105 left out` | Rows in, rows out, rows left out, and **Show the rows left out** |
+| A source typed as it loads | `612 rows, 105 values not converted` | Rows in and out, the values, **Show the values not converted**, and a repair where one is known |
+| Fit columns to a layout, set to clear values that do not convert | `612 rows, 105 values not converted` | The same, whether the value was cleared or a default took its place |
+| Change type (`cast-column`) | `612 rows` | Rows out. The step converts every value or fails, and a failure's reason is shown |
+| Summary, join, unpivot, removal of duplicates | `40 rows` | Rows in and rows out |
+| Any other SQL | `40 rows` | Rows out |
+
+- **"Left out" is said of a filter and of nothing else.** A join or a summary has fewer rows for a reason of its own. A step is a filter when DuckDB's parse tree of it is one table, a condition and plain columns, with no join, grouping, window, `DISTINCT` or `LIMIT` (`brightfield_engine::filter_step`). DuckDB has no function that answers this, so the tree is read by hand.
+- **A missing condition leaves a row out**, as a false one does, so the rows are read with `(condition) IS NOT TRUE`.
+- **What was not converted is counted in values, not rows.** A row that fails in two columns is two. The badge, the grid header's pill, the step's row and the section give one total in the same words (`step_loss::values_not_converted`).
+- **Where the counts come from.** A filter's is rows in less rows out in the run's record, and a typed source's is the rows of its `__failed` table. Neither starts a query. A layout step keeps no such table, so a worker counts it once for each run, whoever started the run, and before the section is opened. Until then the row says `not counted yet`. A count that fails says `could not be counted`, with the reason in the section, and is tried again after the next run or when the Protocol is opened again.
+- **Counts that no longer stand are hidden.** When the step has not run, or it or a step above it has changed since, the section says to run it.
+- **A restricted Protocol starts no query**, nor does one whose trust was taken away while a draft holds it on the canvas. The row gives the restriction's own reason. Only where trust is what is missing does it say the values will be counted once the Protocol is trusted.
+- **The rows open in the grid of the step's own table**, up to a page of 128, under a line that says what they are, with **Back to the step's table** in the section. Those of a typed source are a table already, `<table>__failed`, and open as one. They belong to no step, so the grid's operations, filter and sort do not take them.
+- **A repair is an edit of the step.** Where the values a typed source could not convert are numbers written with a currency sign, or with commas between the thousands, the section offers to read them. **Preview** shows each value beside what it would be read as, and **Keep this change** changes the column's type and runs the step again. The type is kept in the model file, or, for a Protocol of one table, which has none, as the chosen type on the field in its data package (`data_file::retype_one_table`), and Reload keeps it either way. It is offered only when every value the change would convert is written that way and every value read now stays as it is. A percentage is not offered, since that type rescales the values already read. Nothing is offered for a layout step, whose mapping holds no expression to repair with, nor for the columns of a folded dataset, which its own step types.
+
 ## An operator step's values
 
 Selecting a node an operator's step made, on the canvas or in the spine, draws that step's values in the Step section after the node's facts: every value the operator takes, each drawn by its shape, then what the step reads and writes. Read this before changing what the Step section draws for an operator step, how a value is drawn, or when arc is asked.

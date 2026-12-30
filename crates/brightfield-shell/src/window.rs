@@ -1065,6 +1065,8 @@ pub struct MeridianApp {
     destination: Box<destination::DestinationHost>,
     /// Background read-only DuckDB measurement cache and worker for expanded CTEs.
     cte_measure: cte_measure::CteMeasureHost,
+    /// What each step of the Protocol lost, as far as it has been read.
+    step_loss: step_loss::StepLossHost,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -2022,6 +2024,7 @@ impl MeridianApp {
             grant_asker: None,
             destination: Box::default(),
             cte_measure: cte_measure::CteMeasureHost::default(),
+            step_loss: step_loss::StepLossHost::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -2551,6 +2554,7 @@ impl MeridianApp {
         self.charts.change_worker.withdraw();
         self.step_sql_read = None;
         self.cte_measure.reset();
+        self.step_loss.reset();
         self.sink_output_dir_cache = None;
         self.model_summary_cache.clear();
         self.operation.clear_kept_schemas();
@@ -4129,6 +4133,7 @@ mod situation;
 mod sources;
 mod start;
 mod status;
+mod step_loss;
 mod step_pane;
 mod step_settings_host;
 mod title_band;

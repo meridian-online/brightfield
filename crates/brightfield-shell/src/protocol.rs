@@ -51,6 +51,7 @@ mod console_panes;
 mod filter_bar;
 mod inspector_pane;
 mod load;
+mod loss;
 mod nav;
 mod outline_pane;
 mod queries;
@@ -104,6 +105,11 @@ pub use load::{
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
 pub(crate) use load::{embedded_sources, load_manifest_with_typed};
+pub(crate) use loss::LossAsk;
+pub use loss::{
+    repair_label, LossOffer, Repair, Showing, BACK_TO_TABLE, KEEP_REPAIR, LOSS_LABEL,
+    LOSS_NEEDS_RUN, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
+};
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
     PUT_COLUMN_VERBS, REMOVE_STEP,
@@ -203,6 +209,8 @@ pub struct ProtocolModel {
     /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
     /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
     cte_measurements: BTreeMap<AssetId, CteMeasurement>,
+    /// What the window has read of the steps to say what each lost.
+    step_readings: crate::step_loss::StepReadings,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -429,6 +437,7 @@ impl ProtocolModel {
             filter_search_focused: false,
             spine_filter_open: false,
             cte_measurements: BTreeMap::new(),
+            step_readings: crate::step_loss::StepReadings::default(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -823,6 +832,11 @@ pub struct ProtocolDoc {
     /// An asset pill clicked in the Step Inspector (`Reads`/`Writes`), drained
     /// by the window to open Grid for tabular assets or select non-tabular ones.
     asset_jump_ask: Option<AssetId>,
+    /// What a reader asked of the Step section's account of what a step lost,
+    /// taken by the window as [`Self::asset_jump_ask`] is.
+    loss_ask: Option<LossAsk>,
+    /// What the Step section offers beside that account this frame.
+    pub loss_offer: LossOffer,
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
@@ -1707,6 +1721,8 @@ impl ProtocolDoc {
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1783,6 +1799,8 @@ impl ProtocolDoc {
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1865,6 +1883,11 @@ impl ProtocolDoc {
     /// Take the step clicked in the spine this frame, if one was clicked.
     pub fn take_step_pick(&mut self) -> Option<StepId> {
         self.step_pick.take()
+    }
+
+    /// Take what was asked of the Step section's account of what a step lost.
+    pub(crate) fn take_loss_ask(&mut self) -> Option<LossAsk> {
+        self.loss_ask.take()
     }
 
     /// Record an asset pill clicked in the Step Inspector for the window to jump to.

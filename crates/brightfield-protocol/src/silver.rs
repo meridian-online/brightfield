@@ -487,6 +487,70 @@ pub fn failed_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
     )
 }
 
+/// Whether `field` of `dataset` could be read as `finetype` in place of the type it has, over the
+/// raw table: a query of one row with two counts. `converts` is the values that do not convert now
+/// and would. `upset` is what the change would spoil: a value read now that would be read
+/// otherwise or not at all, and a value it would convert that is not written as `written_as`, a
+/// regular expression, says, since a transform can make a number of text that holds none.
+///
+/// `None` for a field the silver table does not cast, or a type that casts nothing.
+#[must_use]
+pub fn retype_fit_sql(
+    model: &Model,
+    dataset: &str,
+    field: &str,
+    (finetype, written_as): (&str, &str),
+    transforms: &FinetypeTransforms,
+) -> Option<String> {
+    let (src, now, then) = retype_parts(model, dataset, field, finetype, transforms)?;
+    let value = quoted(field);
+    Some(format!(
+        "SELECT count(*) FILTER (WHERE now IS NULL AND after IS NOT NULL) AS converts, \
+         count(*) FILTER (WHERE (now IS NOT NULL AND (after IS NULL OR now::DOUBLE <> \
+         after::DOUBLE)) OR (now IS NULL AND after IS NOT NULL AND NOT \
+         regexp_full_match(value, {}))) AS upset \
+         FROM (SELECT {value} AS value, {now} AS now, {then} AS after FROM ({src})) \
+         WHERE value IS NOT NULL",
+        literal(written_as)
+    ))
+}
+
+/// The values of `field` that do not convert now and would as `finetype`, one row each: the
+/// column, the value as it is written and what it would be read as, then where it came from.
+#[must_use]
+pub fn retype_preview_sql(
+    model: &Model,
+    dataset: &str,
+    field: &str,
+    finetype: &str,
+    transforms: &FinetypeTransforms,
+) -> Option<String> {
+    let (src, now, then) = retype_parts(model, dataset, field, finetype, transforms)?;
+    let value = quoted(field);
+    let lineage: Vec<String> = LINEAGE.iter().map(|c| quoted(c)).collect();
+    Some(format!(
+        "SELECT {} AS \"column\", {value} AS \"value\", {then} AS \"read as\", {} FROM ({src}) \
+         WHERE {value} IS NOT NULL AND {now} IS NULL AND {then} IS NOT NULL",
+        literal(field),
+        lineage.join(", ")
+    ))
+}
+
+/// The raw rows of `dataset` read as text, and `field`'s cast to its type now and to `finetype`.
+fn retype_parts(
+    model: &Model,
+    dataset: &str,
+    field: &str,
+    finetype: &str,
+    transforms: &FinetypeTransforms,
+) -> Option<(String, String, String)> {
+    let d = silver_dataset(model, dataset)?;
+    let held = d.fields.iter().find(|f| f.name == field)?;
+    let now = cast_expr(field, held.meta.finetype.as_deref(), transforms)?;
+    let then = cast_expr(field, Some(finetype), transforms)?;
+    Some((source(d, transforms), now, then))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

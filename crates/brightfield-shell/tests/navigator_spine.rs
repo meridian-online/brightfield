@@ -3469,7 +3469,7 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
         .get(orders_idx + 1)
         .filter(|r| r.role == SpineRole::PlumbingDrawer)
         .expect("orders ingest drawer");
-    assert_eq!(drawer.badge_text.as_deref(), Some("2 failed"));
+    assert_eq!(drawer.badge_text.as_deref(), Some("2 values not converted"));
     assert!(rows
         .iter()
         .any(|r| r.role == SpineRole::Asset && r.label == "order_details"));

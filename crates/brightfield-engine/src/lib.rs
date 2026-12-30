@@ -12,6 +12,7 @@ pub mod error;
 pub mod extensions;
 pub mod facts;
 pub mod file_pattern;
+pub mod filter_step;
 pub mod join_profile;
 pub mod nearest;
 pub mod preagg;

@@ -3862,6 +3862,9 @@ pub struct GridPreview {
     /// Whether the rows are the part of a typed statement at the caret
     /// ([`Self::of_a_part`]) rather than the whole statement's.
     of_part: bool,
+    /// The line over the rows a step left out, or the values it could not
+    /// convert ([`Self::of_lost`]): `None` for a preview of a step's own rows.
+    lost_line: Option<String>,
 }
 
 /// What the preview of an operation being made carries beside its page.
@@ -3979,7 +3982,25 @@ impl GridPreview {
             faded: false,
             part_line: None,
             of_part: false,
+            lost_line: None,
         }
+    }
+
+    /// **The rows the saved step `step` left out**, or the values it could not
+    /// convert, under `line`, which says so. They are of no table, so the band
+    /// is read-only and the operations over a table do not take them.
+    pub(crate) fn of_lost(step: String, page: GridPage, line: String) -> Self {
+        let mut preview = Self::of_typed(step, page);
+        preview.typed = false;
+        preview.lost_line = Some(line);
+        preview
+    }
+
+    /// The line over the rows a step left out, or the values it could not
+    /// convert: `None` for any other preview.
+    #[must_use]
+    pub fn lost_line(&self) -> Option<&str> {
+        self.lost_line.as_deref()
     }
 
     /// This typed statement's preview with the column band of its rows.
@@ -4166,7 +4187,12 @@ impl GridPreview {
     /// records offers Save, since Run runs what the folder records.
     #[must_use]
     pub fn offer(&self) -> String {
-        if self.request.writes_file {
+        if self.lost_line.is_some() {
+            format!(
+                "these rows are not in {}; go back to its table to filter or sort it",
+                self.request.step
+            )
+        } else if self.request.writes_file {
             format!(
                 "{} writes a file and makes no table to filter or sort",
                 self.request.step
@@ -4438,6 +4464,7 @@ impl ChartDoc {
             faded: false,
             part_line: None,
             of_part: false,
+            lost_line: None,
         });
     }
 
@@ -4933,9 +4960,12 @@ impl DataGridItem {
             );
         }
         if preview.page().is_some() {
-            let label = match preview.sink_summary() {
-                Some(summary) => format!("Preview of rows to be written \u{b7} {summary}"),
-                None => PREVIEW_LABEL.to_string(),
+            let label = match (preview.lost_line(), preview.sink_summary()) {
+                (Some(line), _) => line.to_string(),
+                (None, Some(summary)) => {
+                    format!("Preview of rows to be written \u{b7} {summary}")
+                }
+                (None, None) => PREVIEW_LABEL.to_string(),
             };
             ui.label(
                 egui::RichText::new(label)
@@ -6422,6 +6452,7 @@ mod tests {
                 faded: false,
                 part_line: None,
                 of_part: false,
+                lost_line: None,
             };
             if preview.reading_label() == Some("Installing fts\u{2026}") {
                 assert_eq!(
@@ -6458,6 +6489,7 @@ mod tests {
                 faded: false,
                 part_line: None,
                 of_part: false,
+                lost_line: None,
             };
             if !preview.is_reading() {
                 final_preview = Some(preview);
@@ -6491,6 +6523,7 @@ mod tests {
                 faded: false,
                 part_line: None,
                 of_part: false,
+                lost_line: None,
             };
             if !preview.is_reading() {
                 second_preview = Some(preview);

@@ -650,6 +650,9 @@ pub fn load_protocol_through_arc_with_typed(
     inputs.attach_report_node(dir);
     inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
     inputs.adopt_newest_run(dir, &manifest.name);
+    // A step file changed since that run no longer made what the record counts
+    // (`a_step_changed_since_the_run_says_to_run_it` in `tests/step_loss.rs`).
+    inputs.mark_stale_edits(&manifest_sql(&sources));
     Ok(inputs)
 }
 

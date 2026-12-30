@@ -631,6 +631,9 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
         }
+        // …and what was asked of the Step section's account of what a step lost.
+        self.take_loss_ask(ctx);
+        self.take_reads_ask(ctx);
         // …and a Reads/Writes pill clicked in the Step Inspector: open Grid for
         // viewable tabular assets, select non-tabular assets or folded family
         // tiles, and skip assets absent from the collapsed graph.

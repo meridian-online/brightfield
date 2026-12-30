@@ -3,7 +3,8 @@
 
 use brightfield_ossie::{read, Model};
 use brightfield_protocol::silver::{
-    cast_projection, cast_rows_sql, failed_sql, silver_sql, FinetypeTransforms,
+    cast_projection, cast_rows_sql, failed_sql, retype_fit_sql, retype_preview_sql, silver_sql,
+    FinetypeTransforms,
 };
 use duckdb::Connection;
 
@@ -452,4 +453,84 @@ fn colliding_folded_names_agree_in_silver_and_failed() {
         )
         .unwrap();
     assert_eq!(column, "look ups_2.seen");
+}
+
+/// How `values`, prices of products typed as plain numbers, would fare as currency amounts: those
+/// the change would convert and those it would spoil.
+fn as_amounts(values: &[&str]) -> (Connection, (u64, u64)) {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE raw_products (sku VARCHAR, name VARCHAR, category_id VARCHAR, \
+         unit_price VARCHAR, __source_file VARCHAR, __source_part VARCHAR, __source_row BIGINT)",
+    )
+    .unwrap();
+    for (row, value) in values.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO raw_products VALUES ('A', 'a', '1', ?, 'products.csv', NULL, ?)",
+            duckdb::params![value, row as i64 + 1],
+        )
+        .unwrap();
+    }
+    let fit = retype_fit_sql(
+        &plain_prices(),
+        "products",
+        "unit_price",
+        ("finance.currency.amount", r"[$£]\d+(\.\d+)?"),
+        &transforms(),
+    )
+    .unwrap();
+    let counts = conn
+        .query_row(&fit, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    (conn, counts)
+}
+
+/// The retail model with the price of a product typed as a plain number.
+fn plain_prices() -> Model {
+    let mut model = retail();
+    let products = model.datasets.iter_mut().find(|d| d.name == "products");
+    let price = products
+        .unwrap()
+        .fields
+        .iter_mut()
+        .find(|f| f.name == "unit_price");
+    price.unwrap().meta.finetype = Some("representation.numeric.decimal_number".into());
+    model
+}
+
+#[test]
+fn a_retype_counts_the_values_it_would_convert_and_shows_each() {
+    let (conn, counts) = as_amounts(&["10.5", "£20", "£30.25", "soon"]);
+    assert_eq!(counts, (2, 0));
+    let sql = retype_preview_sql(
+        &plain_prices(),
+        "products",
+        "unit_price",
+        "finance.currency.amount",
+        &transforms(),
+    )
+    .unwrap();
+    let mut read = conn
+        .prepare(&format!(
+            "SELECT \"column\", \"value\", \"read as\"::VARCHAR, __source_row FROM ({sql}) ORDER BY 4"
+        ))
+        .unwrap();
+    let rows: Vec<(String, String, String, i64)> = read
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let row = |value: &str, after: &str, at| {
+        let text = |t: &str| t.to_string();
+        (text("unit_price"), text(value), text(after), at)
+    };
+    assert_eq!(rows, [row("£20", "20.00", 2), row("£30.25", "30.25", 3)]);
+}
+
+#[test]
+fn a_retype_that_would_change_a_value_or_convert_one_written_another_way_is_said_to_spoil_it() {
+    // Kept to two decimal places, the first would be read as another number.
+    assert_eq!(as_amounts(&["10.123", "£20"]).1, (1, 1));
+    // The last converts, and is not written as the change says.
+    assert_eq!(as_amounts(&["10", "£20", "€1,000"]).1, (2, 1));
 }

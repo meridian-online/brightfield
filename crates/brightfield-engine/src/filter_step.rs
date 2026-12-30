@@ -1,0 +1,228 @@
+//! **Reading a SQL step as a filter**: whether a step's statement keeps some
+//! of one table's rows and drops the rest, and the query that reads the rows
+//! it dropped.
+//!
+//! The statement is read off DuckDB's own parse tree (`json_serialize_sql`),
+//! and the query for the dropped rows is that tree with its select list and
+//! its condition changed, written back by `json_deserialize_sql`. So the
+//! condition is never cut out of the text, and a table alias it uses still
+//! stands.
+
+use duckdb::Connection;
+use serde_json::Value;
+
+/// A step that filters one table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterStep {
+    /// The table it reads, as the statement names it.
+    pub table: String,
+    /// The query that reads the rows it left out: every column of the table,
+    /// for the rows its condition is false or missing for.
+    pub left_out: String,
+}
+
+/// Read `sql`, a step's whole text, as a filter: one statement, whose query
+/// reads one table under a `WHERE` and gives a row for each row it keeps.
+/// `None` for anything else, among it a query that groups, aggregates, limits,
+/// samples or removes duplicates, since the rows missing from its answer are
+/// not the ones its condition dropped.
+///
+/// The text is parsed on an in-memory database and none of it is run.
+#[must_use]
+pub fn filter_step(sql: &str) -> Option<FilterStep> {
+    let conn = Connection::open_in_memory().ok()?;
+    let query = query_of(&conn, sql)?;
+    let mut tree = crate::sql_gate::serialized_sql(&conn, &query).ok()?;
+    let node = tree.pointer("/statements/0/node")?;
+    if !keeps_rows_of_one_table(&conn, node) {
+        return None;
+    }
+    let table = node["from_table"]["table_name"].as_str()?.to_string();
+
+    // `(x) IS NOT TRUE` and `*`, as DuckDB writes them, with the condition put
+    // where `x` stands.
+    let shape =
+        crate::sql_gate::serialized_sql(&conn, "SELECT * FROM t WHERE (x) IS NOT TRUE").ok()?;
+    let shape = shape.pointer("/statements/0/node")?;
+    let mut condition = shape["where_clause"].clone();
+    let node = tree.pointer_mut("/statements/0/node")?;
+    if !put_for_column(&mut condition, "x", &node["where_clause"]) {
+        return None;
+    }
+    node["where_clause"] = condition;
+    node["select_list"] = shape["select_list"].clone();
+    node["modifiers"] = Value::Array(Vec::new());
+    let left_out = conn
+        .query_row(
+            "SELECT json_deserialize_sql(?::JSON)::VARCHAR",
+            [tree.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()?;
+    Some(FilterStep { table, left_out })
+}
+
+/// The query of `sql`'s one statement: the statement itself, or what stands
+/// after `AS` in a `CREATE TABLE` or `CREATE VIEW`.
+fn query_of(conn: &Connection, sql: &str) -> Option<String> {
+    let [statement] = crate::sql_ast::split_statements(sql).try_into().ok()?;
+    // With the cursor on the statement's first word, the analysis is of the
+    // whole query rather than of a part of it.
+    let query = crate::sql_ast::analyse_cursor(conn, sql, statement.start).preview_sql;
+    (!query.trim().is_empty()).then_some(query)
+}
+
+/// Whether nothing stands under `value`.
+fn absent(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(set) => !set,
+        _ => false,
+    }
+}
+
+/// Whether the select `node` gives one row for each row of one table its
+/// `WHERE` keeps.
+fn keeps_rows_of_one_table(conn: &Connection, node: &Value) -> bool {
+    node["type"] == "SELECT_NODE"
+        && absent(&node["cte_map"]["map"])
+        && node["from_table"]["type"] == "BASE_TABLE"
+        && ["sample", "at_clause"]
+            .iter()
+            .all(|key| absent(&node["from_table"][*key]))
+        && !node["where_clause"].is_null()
+        && [
+            "group_expressions",
+            "group_sets",
+            "having",
+            "sample",
+            "qualify",
+        ]
+        .iter()
+        .all(|key| absent(&node[*key]))
+        && node["aggregate_handling"] == "STANDARD_HANDLING"
+        && node["modifiers"]
+            .as_array()
+            .is_none_or(|all| all.iter().all(|m| m["type"] == "ORDER_MODIFIER"))
+        && !changes_the_row_count(conn, &node["select_list"])
+}
+
+/// Whether a function in `list`, outside a subquery, makes the answer's rows
+/// something other than one for each row read: an aggregate, or `unnest`.
+fn changes_the_row_count(conn: &Connection, list: &Value) -> bool {
+    match list {
+        Value::Array(items) => items.iter().any(|item| changes_the_row_count(conn, item)),
+        Value::Object(fields) => {
+            if fields.get("class").is_some_and(|class| class == "SUBQUERY") {
+                return false;
+            }
+            let called = fields
+                .get("function_name")
+                .and_then(Value::as_str)
+                .filter(|_| fields.get("class").is_some_and(|c| c == "FUNCTION"));
+            called.is_some_and(|name| makes_rows_or_aggregates(conn, name))
+                || fields
+                    .values()
+                    .any(|value| changes_the_row_count(conn, value))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the function `name` aggregates or makes rows. One DuckDB does not
+/// answer for is taken to, so a step is not read as a filter on a guess.
+fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
+    if ["unnest", "unlist", "generate_subscripts"].contains(&name.to_lowercase().as_str()) {
+        return true;
+    }
+    conn.query_row(
+        "SELECT count(*) = 0 OR bool_or(function_type = 'aggregate') \
+         FROM duckdb_functions() WHERE lower(function_name) = lower(?)",
+        [name],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(true)
+}
+
+/// Put `with` where the column `name` stands in `tree`. Whether it stood there.
+fn put_for_column(tree: &mut Value, name: &str, with: &Value) -> bool {
+    let is_it = tree["class"] == "COLUMN_REF"
+        && tree["column_names"]
+            .as_array()
+            .is_some_and(|names| names.len() == 1 && names[0] == name);
+    if is_it {
+        *tree = with.clone();
+        return true;
+    }
+    match tree {
+        Value::Array(items) => items
+            .iter_mut()
+            .any(|item| put_for_column(item, name, with)),
+        Value::Object(fields) => fields
+            .iter_mut()
+            .any(|(_, value)| !value.is_null() && put_for_column(value, name, with)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ids of the rows `step` leaves out of a table of five orders, whose
+    /// amounts are 5, 20, missing, 30 and 1.
+    fn left_out(step: &str) -> Option<Vec<i32>> {
+        let read = filter_step(step)?;
+        assert_eq!(read.table, "orders");
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 5), (2, 20), (3, NULL), (4, 30), \
+             (5, 1)) t(id, amount)",
+        )
+        .unwrap();
+        let mut rows = conn
+            .prepare(&format!("SELECT id FROM ({}) ORDER BY id", read.left_out))
+            .unwrap_or_else(|e| panic!("{}: {e}", read.left_out));
+        let ids = rows.query_map([], |r| r.get(0)).unwrap();
+        Some(ids.map(Result::unwrap).collect())
+    }
+
+    #[test]
+    fn the_rows_left_out_are_those_the_condition_is_false_or_missing_for() {
+        for step in [
+            "-- generated: filter-rows on orders\nCREATE OR REPLACE TABLE \"big\" AS\nSELECT *\n\
+             FROM orders\nWHERE amount > 10;\n",
+            "SELECT id, amount * 2 AS twice FROM orders o WHERE o.amount > 10 ORDER BY id",
+            "CREATE VIEW big AS SELECT id, upper('a') FROM orders WHERE amount > 10",
+            "CREATE TABLE big AS SELECT id, (SELECT max(amount) FROM orders) m FROM orders \
+             WHERE amount > 10",
+        ] {
+            assert_eq!(left_out(step), Some(vec![1, 3, 5]), "{step}");
+        }
+        let either = "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 OR id = 1";
+        assert_eq!(left_out(either), Some(vec![3, 5]));
+    }
+
+    #[test]
+    fn a_step_that_does_more_than_filter_is_not_read_as_a_filter() {
+        for step in [
+            "CREATE TABLE a AS SELECT * FROM orders",
+            "CREATE TABLE a AS SELECT count(*) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT id, sum(amount) FROM orders WHERE amount > 10 GROUP BY id",
+            "CREATE TABLE a AS SELECT DISTINCT amount FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 LIMIT 1",
+            "CREATE TABLE a AS SELECT unnest([1, 2]) FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT * FROM orders JOIN b USING (id) WHERE amount > 10",
+            "CREATE TABLE a AS WITH o AS (SELECT 1 AS n) SELECT * FROM o WHERE n > 1",
+            "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 UNION SELECT * FROM orders",
+            "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10; DROP TABLE orders",
+            "COPY orders TO 'x.csv'",
+            "not sql",
+            "",
+        ] {
+            assert_eq!(filter_step(step), None, "{step}");
+        }
+    }
+}

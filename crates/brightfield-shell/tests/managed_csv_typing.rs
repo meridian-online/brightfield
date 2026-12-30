@@ -308,7 +308,7 @@ fn opening_a_csv_populates_semantic_column_types_and_surfaces_failed_cast_rows()
         .expect("the airports table has a drawer of ingest steps");
     assert_eq!(
         drawer.badge_text.as_deref(),
-        Some("2 failed"),
+        Some("2 values not converted"),
         "the closed drawer counts the rows that failed to cast"
     );
     app.protocol_model_mut().expand_all_folds();

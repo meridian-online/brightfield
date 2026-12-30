@@ -1918,6 +1918,18 @@ fn plumbing_drawer_row(
         )
         .0;
     }
+    if let Some(lost) = &row.lost {
+        // Rows a filter left out are its work and no warning, so they are
+        // written in the row's own ink.
+        let ink = tint(chrome::colour(sem.text.muted));
+        let galley = painter.layout_no_wrap(lost.clone(), caption_font(), ink);
+        let left = right_x - galley.size().x;
+        if left >= x + spacing::SPACE_6 {
+            painter.galley(egui::pos2(left, cy - galley.size().y / 2.0), galley, ink);
+            right_x = left - spacing::SPACE_2;
+        }
+        let _ = response.clone().on_hover_text(lost);
+    }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
         right_x = paint_trailing_pill(
@@ -2442,6 +2454,11 @@ fn spine_row(
 /// (`merged_step_table_row_shows_row_count_and_step_mark`).
 fn spine_row_hover_text(row: &SpineRow) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    // A narrow rail has no room for what the step lost beside its name, so the
+    // pointer reads it here.
+    if row.lost.is_some() {
+        parts.extend(row.output.clone());
+    }
     if let Some(timing) = &row.timing {
         if !timing.duration.is_empty() {
             parts.push(format!("Duration: {}", timing.duration));
@@ -3410,6 +3427,7 @@ mod tests {
                 output: None,
                 row_count: None,
                 quarantine_step: None,
+                lost: None,
                 timing: None,
                 fold: None,
                 lanes: crate::spine::Lanes::default(),
@@ -3527,6 +3545,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: Some(SpineFold {
                 family: "asset.demo.orders".to_string(),
@@ -3645,6 +3664,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: None,
             lanes: crate::spine::Lanes {

@@ -303,6 +303,7 @@ impl MeridianApp {
         self.poll_step_preview(&ctx);
         // Background read-only DuckDB DESCRIBE/EXPLAIN measurements for expanded CTEs.
         self.poll_cte_measurements(&ctx);
+        self.poll_step_loss(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -1745,7 +1746,15 @@ impl MeridianApp {
             // **A statement on the statement form shows its rows instead**,
             // once a read of it has found some, under the name it would be
             // kept as.
-            let typed = self.typed_grid_step();
+            // The rows a step left out, asked for in the Step section, are shown
+            // the same way, and give way to a statement or an operation.
+            let typed = match self.typed_grid_step() {
+                Some(step) => {
+                    self.close_lost_rows();
+                    Some(step)
+                }
+                None => self.lost_rows_grid_step(),
+            };
             let preview = if typed.is_some() {
                 None
             } else {
@@ -3697,7 +3706,7 @@ impl MeridianApp {
         pending
     }
 
-    /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
+    /// Derive the Grid pane header's quarantine pill (`<N> values not converted`) or
     /// back link (`← Back to <table>`) for the currently viewed table node.
     fn quarantine_header_control(
         &self,
