@@ -1283,7 +1283,7 @@ impl FourSquare {
     }
 
     /// The slot to raster the entry at `index` into: its own, or one that holds
-    /// nothing in `view`. `None` when every slot does.
+    /// nothing in `view`. `None` when there is no such slot.
     fn slot_for(&self, index: usize, view: &[usize]) -> Option<usize> {
         let held = |of: &Option<Raster>| of.as_ref().map(|r| r.entry);
         self.rasters

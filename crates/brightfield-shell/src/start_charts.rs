@@ -10,9 +10,9 @@
 //!   several columns. It holds the chart the step starts from and the outcome
 //!   ([`crate::outcomes`]) that adds the step, so there is one way to write
 //!   each step, and the window picks it as the Change section keeps it.
-//! - **A mark** ([`Cell::Mark`]). The list ends with every mark Mosaic has, in
-//!   the order [`offer_marks`] gives them. One a chart of this list can be
-//!   drawn as starts from that chart. Any other says why not.
+//! - **A mark** ([`Cell::Mark`]). Mosaic's marks end the list, in the order
+//!   [`offer_marks`] gives them. One a chart of this list can be drawn as
+//!   starts from that chart. Any other says why not.
 //!
 //! [`words_of`] and [`found`] are the words box: what an entry is searched by,
 //! and how well a query finds it.
