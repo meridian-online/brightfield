@@ -2,16 +2,14 @@
 //!
 //! Mosaic names a scale's settings by a prefix, so `xClamp` and `yClamp` are
 //! one setting on two scales. [`read_scale_settings`] takes the prefix and
-//! reads the family, and a reader asks for what it draws.
+//! reads the family, and a reader asks for what it draws. An axis's domain,
+//! `zero`, `nice` and `reverse` are read in `axis.rs`.
 
 use indexmap::IndexMap;
 
 use crate::ast::{ParamNode, PlotNode, SpecValue};
 
-use super::{
-    axis_end_switch, axis_reverse_switch, literal_attribute, read_domains_in, AxisEnd,
-    DomainReading, PlotAxis, ScaleReading, ScaleType,
-};
+use super::{literal_attribute, read_domains_in, DomainReading, PlotAxis, ScaleReading, ScaleType};
 
 /// The numbers and shape of the transform a continuous scale applies.
 ///
@@ -23,8 +21,9 @@ pub struct ScaleCurve {
     pub kind: ScaleType,
     /// The base of a `log` scale, 10 unless the plot writes one.
     pub base: f64,
-    /// The constant of a `symlog` scale, 1 unless the plot writes one. A value
-    /// well below it is placed as a linear scale places it.
+    /// The constant of a `symlog` scale over the data's numbers, 1 unless the
+    /// plot writes one. A value well below it is placed as a linear scale places
+    /// it.
     pub constant: f64,
     /// The exponent of a `pow` scale, 1 unless the plot writes one; one half on
     /// a `sqrt` scale whatever the plot writes, as in Observable Plot.
@@ -82,13 +81,6 @@ impl PlotCurves {
 pub struct ScaleSettings {
     /// `{prefix}Scale`.
     pub scale: ScaleReading,
-    /// `{prefix}Domain`, and `xyDomain` for x and y, in the numbers the file
-    /// wrote. Read for x and y; absent for any other prefix.
-    pub domain: DomainReading,
-    /// `{prefix}Zero` and `{prefix}Nice`.
-    pub ends: AxisEnd,
-    /// `{prefix}Reverse`.
-    pub reverse: bool,
     /// `{prefix}Range` as two numbers, in the order written.
     pub range: Option<(f64, f64)>,
     /// `{prefix}Clamp`.
@@ -114,14 +106,19 @@ pub struct ScaleSettings {
 }
 
 impl ScaleSettings {
-    /// The transform with the numbers written for it.
+    /// The transform with the numbers written for it, over the data's numbers.
+    ///
+    /// A symlog constant is written for the numbers the axis shows, which are a
+    /// hundred times the data's on a percent axis, so there it is a hundredth of
+    /// what is written. A base and an exponent bend either set of numbers alike.
     #[must_use]
     pub fn curve(&self) -> ScaleCurve {
         let plain = ScaleCurve::of(self.scale.scale());
+        let shown = if self.percent { 100.0 } else { 1.0 };
         ScaleCurve {
             kind: plain.kind,
             base: self.base.unwrap_or(plain.base),
-            constant: self.constant.unwrap_or(plain.constant),
+            constant: self.constant.unwrap_or(plain.constant) / shown,
             exponent: match plain.kind {
                 ScaleType::Sqrt => plain.exponent,
                 _ => self.exponent.unwrap_or(plain.exponent),
@@ -236,22 +233,11 @@ pub fn read_scale_settings(
     let of_plot = |key: &str| literal_attribute(plot, params, key).and_then(number);
     let on = |setting: &str| matches!(read(setting), Some(SpecValue::Bool(true)));
     let of = |setting: &str| read(setting).and_then(number);
-    let ends = |ending: &str| written(ending).and_then(axis_end_switch) == Some(true);
     ScaleSettings {
         scale: match written("Scale") {
             Some(SpecValue::String(name)) => ScaleReading::of_name(name),
             _ => ScaleReading::Default,
         },
-        domain: match prefix {
-            "x" => read_domains_in(plot, params).x,
-            "y" => read_domains_in(plot, params).y,
-            _ => DomainReading::Absent,
-        },
-        ends: AxisEnd {
-            zero: ends("Zero"),
-            nice: ends("Nice"),
-        },
-        reverse: written("Reverse").and_then(axis_reverse_switch) == Some(true),
         range: read("Range").and_then(pair),
         clamp: on("Clamp"),
         round: on("Round"),
@@ -277,6 +263,8 @@ pub fn resolve_plot_curves_in(plot: &PlotNode, params: &IndexMap<String, ParamNo
 
 /// [`read_domains_in`] in the data's own numbers. A percent axis is written in
 /// percent, so `[0, 50]` beside `xPercent: true` runs over the data's 0 to 0.5.
+/// The two categories of a band of numbers are not in percent and are read from
+/// [`read_domains_in`].
 #[must_use]
 pub fn data_domains_in(
     plot: &PlotNode,
@@ -315,22 +303,12 @@ mod tests {
 
     #[test]
     fn each_setting_is_read_for_the_scale_its_prefix_names() {
-        let attrs = "xScale: pow\nxDomain: [1, 9]\nxZero: true\nxNice: true\nxReverse: true\nxRange: [300, 40]\nxClamp: true\nxRound: true\nxPercent: true\nxBase: 2\nxConstant: 5\nxExponent: 3\nxPadding: 0.2\nxPaddingInner: 0.3\nxPaddingOuter: 0.4\nxAlign: 0\n";
+        let attrs = "xScale: pow\nxRange: [300, 40]\nxClamp: true\nxRound: true\nxPercent: true\nxBase: 2\nxConstant: 5\nxExponent: 3\nxPadding: 0.2\nxPaddingInner: 0.3\nxPaddingOuter: 0.4\nxAlign: 0\n";
         let x = read(attrs, "x");
         assert_eq!(
             x,
             ScaleSettings {
                 scale: ScaleReading::Set(ScaleType::Pow),
-                domain: DomainReading::Ends {
-                    key: "xDomain",
-                    lo: 1.0,
-                    hi: 9.0
-                },
-                ends: AxisEnd {
-                    zero: true,
-                    nice: true
-                },
-                reverse: true,
                 range: Some((300.0, 40.0)),
                 clamp: true,
                 round: true,
@@ -368,6 +346,18 @@ mod tests {
         );
         assert_eq!(read("xScale: pow\n", "x").curve().exponent, 1.0);
         assert_eq!(read("xScale: log\n", "x").curve().base, 10.0);
+    }
+
+    /// The constant is written for the numbers the axis shows.
+    #[test]
+    fn a_symlog_constant_is_over_the_datas_numbers_on_a_percent_axis() {
+        let constant = |attrs: &str| read(attrs, "x").curve().constant;
+        assert_eq!(constant("xScale: symlog\nxConstant: 5\n"), 5.0);
+        assert_eq!(
+            constant("xScale: symlog\nxConstant: 5\nxPercent: true\n"),
+            0.05
+        );
+        assert_eq!(constant("xScale: symlog\nxPercent: true\n"), 0.01);
     }
 
     #[test]

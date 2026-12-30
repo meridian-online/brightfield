@@ -140,12 +140,12 @@ pub struct PinnedDomains {
     pub x: Option<PinnedDomain>,
     /// The y axis's pin, once captured, or the ends the file wrote.
     pub y: Option<PinnedDomain>,
-    /// The x pin is the two numbers the file wrote for it
-    /// ([`PinnedDomains::with_written_ends`]), and not a domain held from the
-    /// first composition.
-    pub x_written: bool,
-    /// The y pin is the two numbers the file wrote for it.
-    pub y_written: bool,
+    /// The two numbers the file wrote for the x axis, as it wrote them
+    /// ([`PinnedDomains::with_written_ends`]). `None` where the x pin is a domain
+    /// held from the first composition.
+    pub x_written: Option<(f64, f64)>,
+    /// The two numbers the file wrote for the y axis, as it wrote them.
+    pub y_written: Option<(f64, f64)>,
     /// The fill's colour scale's pin, once captured.
     pub colour: Option<ColourPin>,
     /// The stroke's colour scale's pin, once captured.
@@ -333,15 +333,20 @@ impl PinnedDomains {
     /// and not stored with the pins a plot holds between compositions, so a
     /// `$param` that holds the ends is read as it stands now. An axis the file
     /// wrote no ends for is left as it was.
+    ///
+    /// `readings` holds the numbers as the file wrote them, and `data` the same
+    /// ends in the data's own numbers
+    /// ([`brightfield_spec::layout::data_domains_in`]), which are what a scale
+    /// over numbers is pinned to.
     #[must_use]
-    pub fn with_written_ends(mut self, readings: &DomainReadings) -> Self {
-        for (reading, pin, written) in [
-            (&readings.x, &mut self.x, &mut self.x_written),
-            (&readings.y, &mut self.y, &mut self.y_written),
+    pub fn with_written_ends(mut self, readings: &DomainReadings, data: &DomainReadings) -> Self {
+        for (reading, data, pin, written) in [
+            (&readings.x, &data.x, &mut self.x, &mut self.x_written),
+            (&readings.y, &data.y, &mut self.y, &mut self.y_written),
         ] {
-            if let Some((lo, hi)) = reading.ends() {
+            if let (Some(ends), Some((lo, hi))) = (reading.ends(), data.ends()) {
                 *pin = Some(PinnedDomain::Linear(lo, hi));
-                *written = true;
+                *written = Some(ends);
             } else if let DomainReading::Categories { values, .. } = reading {
                 *pin = Some(PinnedDomain::Band(values.clone()));
             }
@@ -438,14 +443,14 @@ pub fn written_domain_applies(reading: &DomainReading, scale: &Scale) -> bool {
     }
 }
 
-/// `scale` re-domained onto `pin`, which the file `written` as two numbers
-/// when it is set. Two numbers written on a band of numbers are its two
+/// `scale` re-domained onto `pin`, which the file wrote as the two numbers
+/// `written` when it is set. Two numbers written on a band of numbers are its two
 /// categories, low first, named as the band names a number; any other pin
 /// lands through [`PinnedDomain::applied_to`].
-fn pinned_onto(pin: &PinnedDomain, written: bool, scale: &Scale) -> Option<Scale> {
-    match (pin, scale) {
+fn pinned_onto(pin: &PinnedDomain, written: Option<(f64, f64)>, scale: &Scale) -> Option<Scale> {
+    match (written, scale) {
         (
-            PinnedDomain::Linear(lo, hi),
+            Some((lo, hi)),
             Scale::Band {
                 range_start,
                 range_end,
@@ -453,7 +458,7 @@ fn pinned_onto(pin: &PinnedDomain, written: bool, scale: &Scale) -> Option<Scale
                 spacing,
                 ..
             },
-        ) if written && is_number_band(scale) => Some(Scale::Band {
+        ) if is_number_band(scale) => Some(Scale::Band {
             categories: vec![lo.to_string(), hi.to_string()],
             range_start: *range_start,
             range_end: *range_end,
@@ -1030,49 +1035,60 @@ mod tests {
     #[test]
     fn written_ends_are_laid_over_the_held_pins_per_axis() {
         use brightfield_spec::layout::DomainReading;
+        let laid = |pins: PinnedDomains, ends: DomainReadings| pins.with_written_ends(&ends, &ends);
         let held = PinnedDomains {
             x: Some(PinnedDomain::Linear(10.0, 20.0)),
             y: Some(PinnedDomain::Linear(30.0, 40.0)),
             ..PinnedDomains::default()
         };
 
-        let x_written = held.clone().with_written_ends(&DomainReadings {
-            x: DomainReading::Ends {
-                key: "xDomain",
-                lo: 0.0,
-                hi: 100.0,
+        let x_written = laid(
+            held.clone(),
+            DomainReadings {
+                x: DomainReading::Ends {
+                    key: "xDomain",
+                    lo: 0.0,
+                    hi: 100.0,
+                },
+                y: DomainReading::Absent,
             },
-            y: DomainReading::Absent,
-        });
+        );
         assert_eq!(x_written.x, Some(PinnedDomain::Linear(0.0, 100.0)));
-        assert!(x_written.x_written);
+        assert_eq!(x_written.x_written, Some((0.0, 100.0)));
         assert_eq!(
             x_written.y,
             Some(PinnedDomain::Linear(30.0, 40.0)),
             "y keeps the pin it held"
         );
-        assert!(!x_written.y_written);
+        assert_eq!(x_written.y_written, None);
 
-        let refused = held.clone().with_written_ends(&DomainReadings {
-            x: DomainReading::Refused {
-                key: "xDomain",
-                value: "[100, 0]".to_string(),
+        let refused = laid(
+            held.clone(),
+            DomainReadings {
+                x: DomainReading::Refused {
+                    key: "xDomain",
+                    value: "[100, 0]".to_string(),
+                },
+                y: DomainReading::Absent,
             },
-            y: DomainReading::Absent,
-        });
+        );
         assert_eq!(refused, held, "a refused value changes no pin");
 
-        let from_nothing = PinnedDomains::default().with_written_ends(&DomainReadings {
-            x: DomainReading::Absent,
-            y: DomainReading::Ends {
-                key: "yDomain",
-                lo: -1.0,
-                hi: 1.0,
+        let from_nothing = laid(
+            PinnedDomains::default(),
+            DomainReadings {
+                x: DomainReading::Absent,
+                y: DomainReading::Ends {
+                    key: "yDomain",
+                    lo: -1.0,
+                    hi: 1.0,
+                },
             },
-        });
+        );
         assert_eq!(from_nothing.x, None);
         assert_eq!(from_nothing.y, Some(PinnedDomain::Linear(-1.0, 1.0)));
-        assert!(from_nothing.y_written && !from_nothing.x_written);
+        assert_eq!(from_nothing.y_written, Some((-1.0, 1.0)));
+        assert_eq!(from_nothing.x_written, None);
     }
 
     /// **Nothing pinned, nothing written.** The default path through

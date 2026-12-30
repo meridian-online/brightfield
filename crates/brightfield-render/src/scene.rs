@@ -1119,7 +1119,7 @@ fn count_for_scales(
     pins: &PinnedDomains,
     scales: &ScaleSet,
 ) -> PastEnds {
-    if (!pins.x_written && !pins.y_written) || !counts_rows.contains(&true) {
+    if (pins.x_written.is_none() && pins.y_written.is_none()) || !counts_rows.contains(&true) {
         return PastEnds::default();
     }
     let counted: Vec<&ChartData<'_>> = entries
@@ -1569,12 +1569,12 @@ fn ends_left_to_written_pins(ends: AxisEnds, pins: &PinnedDomains, scales: &Scal
         written && scales.get(channel).is_some_and(written_ends_apply)
     };
     AxisEnds {
-        x: if held(pins.x_written, Channel::X) {
+        x: if held(pins.x_written.is_some(), Channel::X) {
             AxisEnd::default()
         } else {
             ends.x
         },
-        y: if held(pins.y_written, Channel::Y) {
+        y: if held(pins.y_written.is_some(), Channel::Y) {
             AxisEnd::default()
         } else {
             ends.y
@@ -1613,8 +1613,8 @@ pub fn written_ends_held(
             })
     };
     crate::past_ends::FixedEnds {
-        x: held(pins.x_written, &pins.x, Channel::X),
-        y: held(pins.y_written, &pins.y, Channel::Y),
+        x: held(pins.x_written.is_some(), &pins.x, Channel::X),
+        y: held(pins.y_written.is_some(), &pins.y, Channel::Y),
     }
 }
 
@@ -1631,8 +1631,8 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
     PinnedDomains {
         x: extent.x.is_none().then(|| pins.x.clone()).flatten(),
         y: extent.y.is_none().then(|| pins.y.clone()).flatten(),
-        x_written: extent.x.is_none() && pins.x_written,
-        y_written: extent.y.is_none() && pins.y_written,
+        x_written: pins.x_written.filter(|_| extent.x.is_none()),
+        y_written: pins.y_written.filter(|_| extent.y.is_none()),
         colour: pins.colour.clone(),
         colour_names: pins.colour_names.clone(),
         stroke: pins.stroke.clone(),
@@ -4544,11 +4544,11 @@ mod tests {
             sample: None,
             beyond_frame: false,
         };
-        let pins =
-            PinnedDomains::default().with_written_ends(&brightfield_spec::layout::DomainReadings {
-                x,
-                y: brightfield_spec::layout::DomainReading::Absent,
-            });
+        let ends = brightfield_spec::layout::DomainReadings {
+            x,
+            y: brightfield_spec::layout::DomainReading::Absent,
+        };
+        let pins = PinnedDomains::default().with_written_ends(&ends, &ends);
         build_multi_mark_scene_pinned(
             &[&data],
             &PlotOptions {
@@ -5694,7 +5694,7 @@ mod tests {
             };
             let pins = PinnedDomains {
                 x: Some(PinnedDomain::Time(0, 86_400_000_000)),
-                x_written: true,
+                x_written: Some((0.0, 100.0)),
                 ..PinnedDomains::default()
             };
             let mut scales = ScaleSet::new();
@@ -5737,8 +5737,8 @@ mod tests {
         let pins = PinnedDomains {
             x: Some(PinnedDomain::Linear(0.0, 100.0)),
             y: Some(PinnedDomain::Linear(0.0, 50.0)),
-            x_written: true,
-            y_written: true,
+            x_written: Some((0.0, 100.0)),
+            y_written: Some((0.0, 50.0)),
             ..PinnedDomains::default()
         };
         let mut scales = ScaleSet::new();
@@ -5759,8 +5759,8 @@ mod tests {
         let band_pins = PinnedDomains {
             x: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
             y: Some(PinnedDomain::Band(vec!["foo".into(), "bar".into()])),
-            x_written: true,
-            y_written: true,
+            x_written: Some((0.0, 100.0)),
+            y_written: Some((0.0, 50.0)),
             ..PinnedDomains::default()
         };
         let mut bogus_band = ScaleSet::new();

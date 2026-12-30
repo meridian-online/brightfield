@@ -679,7 +679,11 @@ fn log_tick_values(lo: f64, hi: f64) -> Vec<f64> {
 /// The ticks of a log axis whose base the plot writes: the whole powers of
 /// `base` inside `[lo, hi]`, stepped as d3-scale steps them when there are more
 /// than `count`. A domain that holds fewer than two powers takes the whole
-/// multiples of each power instead, as a base-ten axis takes its 2 and 5.
+/// multiples of each power instead, as a base-ten axis takes its 2 and 5. A
+/// large base has more multiples there than the axis has room for, so past
+/// `count` of them the ticks are a base-ten axis's, or round numbers where the
+/// domain is too short for two of those
+/// (`a_large_base_draws_a_few_ticks_at_once` in `tests/scale_settings.rs`).
 fn base_tick_values(lo: f64, hi: f64, base: f64, count: usize) -> Vec<f64> {
     let lo = if lo > 0.0 { lo } else { f64::MIN_POSITIVE };
     if hi <= lo || count == 0 {
@@ -705,17 +709,38 @@ fn base_tick_values(lo: f64, hi: f64, base: f64, count: usize) -> Vec<f64> {
     if powers.len() >= 2 {
         return powers.into_iter().map(|e| base.powf(e)).collect();
     }
-    let mut out = Vec::new();
-    for e in first.floor() as i32..=last.ceil() as i32 {
-        for multiple in 1..(base.ceil() as i32).max(2) {
-            let v = f64::from(multiple) * base.powi(e);
-            if v >= lo && v <= hi {
-                out.push(v);
-            }
-        }
+    // Counted off lazily, so the walk stops just past `count` whatever the
+    // base. The spare two are the ends of the domain, where rounding can put a
+    // multiple outside it.
+    let largest = (base.ceil() - 1.0).max(1.0);
+    let mut multiples: Vec<f64> = (first.floor() as i32..=last.ceil() as i32)
+        .flat_map(|e| {
+            let power = base.powi(e);
+            let from = (lo / power).ceil().max(1.0);
+            let to = (hi / power).floor().min(largest);
+            std::iter::successors(Some(from), |k| Some(k + 1.0))
+                .take_while(move |k| *k <= to)
+                .take(count + 3)
+                .map(move |k| k * power)
+        })
+        .filter(|v| *v >= lo && *v <= hi)
+        .take(count + 1)
+        .collect();
+    if multiples.len() <= count {
+        multiples.sort_by(f64::total_cmp);
+        return multiples;
     }
-    out.sort_by(f64::total_cmp);
-    out
+    let decades = log_tick_values(lo, hi);
+    if decades.len() >= 2 {
+        let every = decades.len().div_ceil(count);
+        return decades.into_iter().step_by(every).collect();
+    }
+    let step = nice_step(hi - lo, count);
+    let from = (lo / step).ceil();
+    (0..=2 * count)
+        .map(|i| (from + i as f64) * step)
+        .take_while(|v| *v <= hi)
+        .collect()
 }
 
 /// The whole multiples of `step` inside `[lo, hi]`.

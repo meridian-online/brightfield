@@ -1090,14 +1090,16 @@ pub(super) fn compose_from_results(
                 .find(|(p, _)| *p == plot.path)
                 .map(|(_, node)| read_domains_in(node, &spec.params))
                 .unwrap_or_default();
-            // The pins are in the data's own numbers, and a percent axis is
-            // written in percent.
+            // A scale over numbers is pinned in the data's own, and a percent
+            // axis is written in percent.
             let data_ends = plot_nodes
                 .iter()
                 .find(|(p, _)| *p == plot.path)
                 .map(|(_, node)| data_domains_in(node, &spec.params))
                 .unwrap_or_default();
-            let plot_pins = held_pins.clone().with_written_ends(&data_ends);
+            let plot_pins = held_pins
+                .clone()
+                .with_written_ends(&written_ends, &data_ends);
 
             // Which of this plot's marks count their rows past an end the file
             // fixed, index for index with `chart_data`: a dot whose plan returns
@@ -1201,8 +1203,8 @@ pub(super) fn compose_from_results(
             // directly because `base_layout` does not move.
             let untitled_fixed = !is_mini
                 && counts_rows.contains(&true)
-                && ((titles.x.is_none() && plot_pins.x_written)
-                    || (titles.y.is_none() && plot_pins.y_written));
+                && ((titles.x.is_none() && plot_pins.x_written.is_some())
+                    || (titles.y.is_none() && plot_pins.y_written.is_some()));
             let (margins, pre_pinned) = if untitled_fixed {
                 let (scales, past) = {
                     let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();

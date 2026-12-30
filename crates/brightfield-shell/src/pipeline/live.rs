@@ -899,10 +899,10 @@ impl LiveDashboard {
         // and active crossfilter selections intact.
         if let Some(pin) = self.pins.get_mut(path) {
             if bins_y {
-                if !pin.x_written {
+                if pin.x_written.is_none() {
                     pin.x = None;
                 }
-            } else if !pin.y_written {
+            } else if pin.y_written.is_none() {
                 pin.y = None;
             }
         }

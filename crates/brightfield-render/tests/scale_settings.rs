@@ -9,19 +9,22 @@ use arrow::record_batch::RecordBatch;
 use brightfield_engine::Engine;
 use brightfield_render::axis::compute_ticks_formatted;
 use brightfield_render::channel::{Channel, ChannelMap};
+use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::layout::ChartLayout;
-use brightfield_render::mark::{default_renderers, find_renderer};
+use brightfield_render::mark::{default_renderers, elements, find_renderer, row_points_for};
+use brightfield_render::pick::Outline;
 use brightfield_render::scale::{ColourOverride, PinnedDomains, Scale, ScaleSet};
 use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
 use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::Component;
 use brightfield_spec::layout::{
-    collect_plot_nodes, data_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in,
-    resolve_tick_counts_in, GridLines, TickFormats,
+    collect_plot_nodes, data_domains_in, read_domains_in, resolve_axis_ends_in,
+    resolve_axis_reverse_in, resolve_tick_counts_in, GridLines, TickFormats,
 };
 use brightfield_spec::{parse_spec, Format};
+use kurbo::{Point, Rect, Shape};
 use serde_json::Value;
 
 /// What one chart file drew.
@@ -29,6 +32,12 @@ struct Drawn {
     scales: ScaleSet,
     ink: String,
     titles: ResolvedTitles,
+    /// What the first mark drew for each row, bounded.
+    shapes: Vec<Rect>,
+    /// Where the first mark's rows are found by a nearest pick.
+    points: Vec<Option<Point>>,
+    /// The first panel of a split plot.
+    panel: Option<Rect>,
 }
 
 /// The chart `items` and `settings` write, drawn `size` across and down.
@@ -65,6 +74,11 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
         .iter()
         .map(|mark| ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params))
         .collect();
+    let layout = ChartLayout::new(size.0, size.1);
+    let columns = batches.iter().zip(&maps).map(|(b, map)| (b, map.facets()));
+    let grid = FacetValues::of(columns, &MeasuredFacets::default())
+        .map(|values| FacetGrid::new(values, layout));
+    let panel = grid.as_ref().map(|grid| grid.panel_layout(0, 0));
     let entries: Vec<ChartData> = marks
         .iter()
         .zip(&maps)
@@ -73,7 +87,7 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
             batch,
             channel_map,
             renderer: find_renderer(&registry, mark.kind).expect("the mark draws"),
-            layout: ChartLayout::new(size.0, size.1),
+            layout: panel.unwrap_or(layout),
             view_extent: None,
             highlight: None,
             sample: None,
@@ -87,7 +101,10 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
             draw_inline_legend: false,
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
-            pins: &PinnedDomains::default().with_written_ends(&data_domains_in(plot, &spec.params)),
+            pins: &PinnedDomains::default().with_written_ends(
+                &read_domains_in(plot, &spec.params),
+                &data_domains_in(plot, &spec.params),
+            ),
             tick_counts: resolve_tick_counts_in(plot, &spec.params),
             tick_formats: &TickFormats::default(),
             grid: GridLines::default(),
@@ -97,7 +114,7 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
             colour_reverse: false,
             ink: ChartInk::default(),
             strip_chrome: false,
-            facets: None,
+            facets: grid.as_ref(),
         },
     );
     let encoding = drawn.scene.encoding();
@@ -112,6 +129,16 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
             "{:?} {:?} {glyphs:?}",
             encoding.path_data, encoding.transforms
         ),
+        shapes: elements(marks[0].kind, &batches[0], &maps[0], &drawn.scales)
+            .into_iter()
+            .map(|element| match element.outline {
+                Outline::Circle(circle) => circle.bounding_box(),
+                Outline::Box(rect) => rect,
+                Outline::Stroke { path, .. } | Outline::Filled(path) => path.bounding_box(),
+            })
+            .collect(),
+        points: row_points_for(marks[0].kind, &batches[0], &maps[0], &drawn.scales),
+        panel: grid.as_ref().map(|grid| grid.panel_rect(0, 0)),
         scales: drawn.scales,
         titles,
     }
@@ -280,15 +307,136 @@ fn a_written_range_grows_with_the_plot() {
     assert_eq!((x.map_f64(0.0), x.map_f64(10.0)), (120.0, 420.0));
 }
 
-/// A range moves values and not the frame, so a rule across the plot still
-/// spans it.
+/// The dots that give a plot both its axes, under a mark that names one.
+const DOTS_UNDER: &str = "\n- { mark: dot, data: { from: t }, x: n, y: m }";
+
+/// A range moves values and not the frame, so a rule across the plot is drawn
+/// from one side of it to the other.
 #[test]
 fn a_rule_spans_the_plot_whatever_range_is_written() {
-    let rule = "- { mark: ruleY, data: { from: t }, y: m }\n- { mark: dot, data: { from: t }, x: n, y: m }";
-    let drawn = draw(rule, "xRange: [100, 150]\n");
-    assert_eq!(drawn.scales.axis_run(Channel::X), Some((40.0, 280.0)));
-    let narrow = draw(rule, "xRange: [100, 151]\n");
-    assert_eq!(narrow.scales.axis_run(Channel::X), Some((40.0, 280.0)));
+    let across = format!("- {{ mark: ruleY, data: {{ from: t }}, y: m }}{DOTS_UNDER}");
+    let drawn = draw(&across, "xRange: [100, 150]\n");
+    assert_eq!(drawn.shapes.len(), 5);
+    for rule in &drawn.shapes {
+        assert_eq!((rule.x0, rule.x1), (40.0, 280.0));
+    }
+    let down = format!("- {{ mark: ruleX, data: {{ from: t }}, x: n }}{DOTS_UNDER}");
+    let plain = draw(&down, "");
+    let drawn = draw(&down, "yRange: [100, 60]\n");
+    assert_eq!(drawn.shapes.len(), 5);
+    assert!(plain.shapes[0].height() > 100.0);
+    assert_eq!(drawn.shapes, plain.shapes);
+}
+
+/// The middle of the plot across, where a mark with no x stands whatever range
+/// is written for x.
+const MIDDLE: f64 = 160.0;
+
+fn under_a_range(mark: &str) -> Drawn {
+    let items = format!("- {{ mark: {mark}, data: {{ from: t }}, y: m }}{DOTS_UNDER}");
+    draw(&items, "xRange: [50, 90]\n")
+}
+
+#[test]
+fn an_error_bar_with_no_cross_axis_stands_at_the_middle_of_the_plot() {
+    let drawn = under_a_range("errorbarY");
+    assert!(!drawn.shapes.is_empty());
+    for bar in &drawn.shapes {
+        assert_eq!((bar.x0, bar.x1), (MIDDLE, MIDDLE));
+    }
+}
+
+#[test]
+fn a_vector_with_no_x_stands_at_the_middle_of_the_plot() {
+    let drawn = under_a_range("vectorY");
+    assert_eq!(drawn.shapes.len(), 5);
+    for vector in &drawn.shapes {
+        assert!((vector.center().x - MIDDLE).abs() < 1e-9, "{vector:?}");
+    }
+}
+
+/// The point a nearest pick measures a row from.
+#[test]
+fn a_rule_is_picked_from_the_middle_of_the_plot() {
+    let drawn = under_a_range("ruleY");
+    assert_eq!(drawn.points.len(), 5);
+    for point in &drawn.points {
+        assert_eq!(point.expect("the row has a place").x, MIDDLE);
+    }
+}
+
+/// A split plot's range is in the plot's own pixels and places the first
+/// panel, which each of the others repeats, as in Observable Plot. It grows
+/// with the whole plot, and a rule still spans its panel.
+#[test]
+fn a_written_range_on_a_split_plot_places_the_first_panel() {
+    let items = "- { mark: ruleY, data: { from: t }, y: m, fx: k }\n\
+                 - { mark: dot, data: { from: t }, x: n, y: m, fx: k }";
+    let settings = "xDomain: [0, 10]\nxRange: [50, 65]\n";
+    for size in [(300.0, 200.0), (600.0, 200.0)] {
+        let drawn = draw_at(items, settings, size);
+        let grown = size.0 / 300.0;
+        let x = drawn.scales.get(Channel::X).expect("x");
+        assert_eq!(
+            (x.map_f64(0.0), x.map_f64(10.0)),
+            (50.0 * grown, 65.0 * grown)
+        );
+        let panel = drawn.panel.expect("the plot is split");
+        assert!(panel.width() < size.0 / 4.0, "{panel:?}");
+        for rule in &drawn.shapes {
+            assert_eq!((rule.x0, rule.x1), (panel.x0, panel.x1));
+        }
+    }
+}
+
+/// A domain too short to hold two powers of the base has a few round ticks,
+/// however large the base is.
+#[test]
+fn a_large_base_draws_a_few_ticks_at_once() {
+    let labels = |drawn: &Drawn| -> Vec<String> {
+        let x = drawn.scales.get(Channel::X).expect("x");
+        let ticks = compute_ticks_formatted(x, 5, None);
+        ticks.into_iter().map(|tick| tick.label).collect()
+    };
+    for (domain, base) in [
+        ("[1, 900]", "1000"),
+        ("[1, 9]", "1000000000"),
+        ("[500, 520]", "1000"),
+        ("[1000000, 1000001]", "1000000000"),
+        ("[1, 1.0e+30]", "1.0e+40"),
+    ] {
+        let began = std::time::Instant::now();
+        let drawn = draw(
+            DOTS,
+            &format!("xScale: log\nxBase: {base}\nxDomain: {domain}\n"),
+        );
+        let ticks = labels(&drawn);
+        assert!(
+            (2..=8).contains(&ticks.len()),
+            "{domain} at base {base} has {} ticks",
+            ticks.len()
+        );
+        assert!(began.elapsed().as_secs() < 5, "{domain} at base {base}");
+    }
+    let decades = draw(DOTS, "xScale: log\nxBase: 1000\nxDomain: [1, 900]\n");
+    assert_eq!(labels(&decades), ["1", "10", "100"]);
+}
+
+/// Two numbers written on an axis of numbers with bands are its categories as
+/// the file wrote them. The axis cannot be in percent, so `xPercent` moves
+/// neither.
+#[test]
+fn the_ends_of_a_band_of_numbers_are_not_read_in_percent() {
+    let bars = "- { mark: barY, data: { from: t }, x: n, y: m }";
+    let plain = draw(bars, "xDomain: [1, 4]\n");
+    let percent = draw(bars, "xDomain: [1, 4]\nxPercent: true\n");
+    for drawn in [&plain, &percent] {
+        let Some(Scale::Band { categories, .. }) = drawn.scales.get(Channel::X) else {
+            panic!("the bars stand on bands");
+        };
+        assert_eq!(categories, &["1", "4"]);
+    }
+    assert_eq!(plain.ink, percent.ink);
 }
 
 /// The bins of a histogram are cut in the space the axis is drawn in, so on a
@@ -301,6 +449,9 @@ fn a_histogram_on_a_tuned_axis_has_bars_of_one_width() {
         "xScale: pow\nxExponent: 2\n",
         "xScale: symlog\nxConstant: 4\n",
         "xScale: sqrt\n",
+        "xScale: symlog\nxPercent: true\n",
+        "xScale: symlog\nxConstant: 300\nxPercent: true\n",
+        "xScale: pow\nxExponent: 2\nxPercent: true\n",
     ] {
         let spec = format!("{settings}xZero: false\n");
         let drawn = draw(bars, &spec);

@@ -14,7 +14,8 @@ pub struct Tuning {
     /// The base a log scale's ticks step by. It moves no value: a log scale
     /// divides by its own domain, so every base places alike.
     pub base: f64,
-    /// The constant of a symlog scale: `sign(v) * ln(1 + |v| / constant)`.
+    /// The constant of a symlog scale, over the data's numbers:
+    /// `sign(v) * ln(1 + |v| / constant)`.
     pub constant: f64,
     /// The exponent of a power scale: `sign(v) * |v|^exponent`.
     pub exponent: f64,
@@ -40,26 +41,16 @@ impl Tuning {
         percent: false,
     };
 
-    /// The constant over the data's numbers. It is written for the numbers the
-    /// axis shows, which are a hundred times the data's on a percent axis.
-    fn data_constant(self) -> f64 {
-        if self.percent {
-            self.constant / 100.0
-        } else {
-            self.constant
-        }
-    }
-
     /// d3's symlog transform.
     pub(super) fn symlog(self, value: f64) -> f64 {
         let sign = if value < 0.0 { -1.0 } else { 1.0 };
-        sign * (1.0 + value.abs() / self.data_constant()).ln()
+        sign * (1.0 + value.abs() / self.constant).ln()
     }
 
     /// The inverse of [`Tuning::symlog`].
     pub(super) fn symlog_inverse(self, t: f64) -> f64 {
         let sign = if t < 0.0 { -1.0 } else { 1.0 };
-        sign * self.data_constant() * (t.abs().exp() - 1.0)
+        sign * self.constant * (t.abs().exp() - 1.0)
     }
 
     /// d3's power transform, which keeps the sign.

@@ -60,8 +60,9 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 - **A click on an earlier mark that draws the same columns chooses its value**, where Mosaic clears (DEV-0023). A bar drawn behind its own filtered part is one bar to a reader, and the part that shows is where they click.
 - **Linked plots follow a pan or zoom when it settles**, not during it (DEV-0024). The plot under the pointer moves with every step while DuckDB queries once at settle.
 - **A plot that declares no pan or zoom can still be panned and zoomed** (DEV-0025). Brightfield offers local view navigation on every continuous chart and publishes nothing for it.
+- **A brush starts anywhere inside the plot's frame** (DEV-0033), where Mosaic keeps it to the ranges the file writes (`xRange`, `yRange`). A side past the end of the axis reads the value the scale gives that pixel, so the brush keeps the rows drawn there. On a clamped axis it reads the end's value, and rows past the end are left out.
 
-All four are in `DEVIATIONS.md`.
+All five are in `DEVIATIONS.md`.
 
 The selection options `empty`, `cross` and `include` are not applied yet when a selection's clauses are combined. That is work still to do and not a ruling, and the recorded differences cite it as a gap (`docs/mosaic-side-by-side.md`).
 

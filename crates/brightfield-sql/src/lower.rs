@@ -2387,7 +2387,9 @@ pub(crate) fn bin_edge(
 /// exactly that and the two have to agree for a bar to stand on its edge.
 ///
 /// A plot that writes the scale's base, constant or exponent has its bins cut in
-/// that space, as Mosaic's are: with base 2 a step of 1 is one doubling.
+/// that space, as Mosaic's are: with base 2 a step of 1 is one doubling. On a
+/// percent axis [`ScaleCurve::constant`] is already over the column's numbers,
+/// where Mosaic cuts with the number written (`deviations.yaml` DEV-0006).
 pub(crate) fn bin_space_expr(value: &str, curve: ScaleCurve) -> String {
     match curve.kind {
         ScaleType::Linear => value.to_string(),

@@ -132,11 +132,11 @@ fn render_spec_inner(
         let domains = brightfield_spec::layout::read_domains_in(p, &parsed.spec.params);
         if let DomainReading::Ends { lo, hi, .. } = domains.x {
             pins.x = Some(PinnedDomain::Linear(lo, hi));
-            pins.x_written = true;
+            pins.x_written = Some((lo, hi));
         }
         if let DomainReading::Ends { lo, hi, .. } = domains.y {
             pins.y = Some(PinnedDomain::Linear(lo, hi));
-            pins.y_written = true;
+            pins.y_written = Some((lo, hi));
         }
     }
 

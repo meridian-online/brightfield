@@ -56,6 +56,26 @@ fn a_brush_on_a_tuned_axis_keeps_the_rows_under_it() {
     }
 }
 
+/// Where a written range leaves room beside the axis, a brush starts anywhere on
+/// the plot. A side past the end of the axis stands on the value the scale gives
+/// that pixel, so the brush keeps the rows drawn there. Under `xClamp` it stands
+/// on the end of the domain, and the rows past it are left out.
+#[test]
+fn a_brush_beside_a_narrow_range_reads_past_the_end_of_the_axis() {
+    for (clamp, kept) in [("", 3), ("\n  xClamp: true", 1)] {
+        let keys = format!("- width: 400\n  xRange: [200, 280]\n  xDomain: [2.5, 9]{clamp}\n");
+        let mut stage = Stage::open(&SPEC.replacen("- width: 400\n", &keys, 1));
+        let low = stage.at(0, On::Number(2.5), On::Number(5.0));
+        let unit = stage.at(0, On::Number(3.5), On::Number(5.0)) - low;
+        // Two units left of the axis's low end, where a value of 0.5 would be.
+        let from = low - 2.0 * unit;
+        stage.drag(from, low + unit);
+        let held = stage.held("brush");
+        assert_eq!(held.len(), 1, "{clamp}");
+        assert_eq!(stage.rows(1), kept, "{clamp}: {held:?}");
+    }
+}
+
 /// A brush over the second of two layers reads that layer's column, and still
 /// stands as a rectangle a press can move.
 #[test]

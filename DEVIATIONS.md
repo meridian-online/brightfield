@@ -188,6 +188,11 @@ two have to agree for a bar to stand on its edge.
 A base the file writes (`xBase: 2`) is the base the bins are cut in,
 as it is in Mosaic. Only the unwritten base differs.
 
+On a `symlog` axis in percent (`xPercent: true`) the constant is over
+the numbers the axis shows, for the axis and for the bins alike. Mosaic
+cuts the bins with the constant over the column's numbers and draws the
+axis with it over a hundred times those, so its bars differ in width.
+
 
 **Rationale.** The log scale normalises by its own domain span, so `ln` and `log10`
 place identically.
@@ -721,5 +726,16 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Rationale.** A selection keeps what it is drawn over, on an axis in percent as on any other.
+
+
+## DEV-0033 — selections: where a brush can be drawn on a plot that writes a range (`xRange`, `yRange`)
+
+**Mosaic behaviour.** Mosaic keeps a brush inside the ranges of the plot's x and y scales, so a brush cannot start in the room a narrow range leaves beside the axis.
+
+
+**Brightfield behaviour.** A brush can start and end anywhere inside the plot's frame. A side past the end of the axis stands on the value the scale gives that pixel, or on the end of the domain where the axis is clamped.
+
+
+**Rationale.** Rows past the ends of a written domain are drawn in that room, and a brush drawn over them keeps them.
 
 
