@@ -1231,7 +1231,7 @@ fn caret_from_idle_click(click_x: f32, segments: &[IdleSegment], total_chars: us
     total_chars
 }
 
-/// How a sort of a column of `storage` reads in plain words: ` newest first`
+/// How a sort of a column of `storage` reads in plain words: `newest first`
 /// for a date, and `None` for a type with no such words.
 pub(crate) fn sort_direction_words(descending: bool, storage: &str) -> Option<&'static str> {
     let way = if descending { "desc" } else { "asc" };

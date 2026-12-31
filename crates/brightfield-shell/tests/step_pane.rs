@@ -1929,6 +1929,12 @@ fn an_empty_cte_inside_a_check_does_not_read_as_the_check_passing() {
         "{}",
         typed.status_lead
     );
+    win.frame(Vec::new());
+    assert!(
+        win.has_drawn_containing("What candidates makes"),
+        "{}",
+        win.said()
+    );
     assert!(!win.has_drawn_containing("check passes"), "{}", win.said());
 }
 
