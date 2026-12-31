@@ -107,7 +107,7 @@ pub enum Flow {
 /// **Derived, not chosen.** A lane declares exactly one measure — its width —
 /// and taking the same along the flow makes a lane-only rank exactly as thick as
 /// the lanes crossing it are wide. Checked against the ink the renderer puts on
-/// a lane hop: `asset_scene::orthogonal_path` draws each hop as a dogleg out to
+/// a lane hop: `asset_scene::rounded_path` draws each hop as a dogleg out to
 /// the hop's midpoint and back, so the run either side of the crossbar is half
 /// the lane-point separation — `(LANE_EXTENT + col_gap) / 2` = 21 points between
 /// two lane-only ranks — against the 9 points the seam chevron occupies along
@@ -168,7 +168,7 @@ impl Default for LayoutConfig {
     /// being followable. Both terms bottom out on the ink the renderer draws:
     ///
     /// - `col_gap` sets the separation between consecutive lane points, and
-    ///   `asset_scene::orthogonal_path` puts half of it either side of each
+    ///   `asset_scene::rounded_path` puts half of it either side of each
     ///   dogleg's crossbar. At 32 that run is at least 16 points — comfortably
     ///   past the 9-point seam chevron and the 5-point arrowhead that sit on it.
     ///   At [`spacing::SPACE_7`] (24) it would be 12, three points of clearance,
@@ -1173,7 +1173,7 @@ steps:
     /// it would still carry the seam glyph the renderer draws on it.
     ///
     /// The clearance is the point of the number, and it is checked
-    /// arithmetically rather than photographed: `orthogonal_path` puts half the
+    /// arithmetically rather than photographed: `rounded_path` puts half the
     /// lane-point separation either side of each dogleg's crossbar, and
     /// `draw_chevron` occupies 9 points along the flow.
     #[test]

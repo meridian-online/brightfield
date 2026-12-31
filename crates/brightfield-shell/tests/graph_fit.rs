@@ -213,3 +213,25 @@ fn a_click_on_a_stage_goes_to_full_size_at_that_stage() {
         "{picked:?} is not in the stage clicked"
     );
 }
+
+/// The pane past the end of a graph smaller than it is ground as much as the
+/// gaps between the cards.
+#[test]
+fn a_click_on_the_pane_beyond_a_small_graph_lets_go_of_the_choice() {
+    let mut win = Live::open(Flow::Horizontal, LAPTOP);
+    win.press(egui::Key::F);
+    let model = win.app.protocol_model();
+    let node = model.layout().positions.keys().next().cloned();
+    win.app
+        .protocol_model_mut()
+        .select_id(node.expect("a node is drawn"));
+    win.run(vec![Vec::new(); 2]);
+    assert!(win.app.protocol_model().has_choice());
+
+    let (layout, scale) = (win.app.protocol_model().layout(), win.app.graph_scale());
+    let foot = win.pane().top() + layout.height as f32 * scale;
+    let below = egui::pos2(win.pane().center().x, win.pane().bottom() - 20.0);
+    assert!(below.y > foot + 20.0, "the graph fills its pane");
+    win.run(vec![click_at(below), Vec::new()]);
+    assert!(!win.app.protocol_model().has_choice());
+}

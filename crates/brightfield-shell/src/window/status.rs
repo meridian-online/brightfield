@@ -723,8 +723,8 @@ impl MeridianApp {
     }
 
     /// The status band, the window's foot: at the left the count, then where
-    /// the window is and what it holds; an optional key grammar or teaching
-    /// message in the centre; at the right the run's status, then where the
+    /// the window is and what it holds; an optional teaching message in the
+    /// centre; at the right the run's status, then where the
     /// keys are listed.
     ///
     /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via

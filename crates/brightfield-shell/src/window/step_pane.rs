@@ -1643,7 +1643,7 @@ impl MeridianApp {
             self.step_pane.pending_trust_restore = None;
         }
         if self.protocol.doc.model.picked_step().is_some() {
-            self.protocol.doc.model.restore_pick(None);
+            self.protocol.doc.model.restore_pick((None, false));
         }
         self.step_pane.last_protocol_dir = incoming_dir;
     }
@@ -2336,6 +2336,7 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
+            let chosen = self.protocol.doc.model.has_choice();
             self.protocol.doc.open_for_reload(inputs, false);
             self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
@@ -2351,6 +2352,7 @@ impl MeridianApp {
             }
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
+            self.protocol.doc.model.keep_choice(chosen);
             self.refresh_clean_step_buffers();
             self.reconcile_canvas_holds();
             self.wire_chart_columns();

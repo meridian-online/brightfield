@@ -167,6 +167,20 @@ impl Item<ProtocolDoc> for CanvasPane {
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // The pane beyond a graph smaller than it is ground too. Sensed
+                // first, so the graph's own rectangle lies over it.
+                let beyond = ui.interact(
+                    viewport.intersect(ui.clip_rect()),
+                    ui.id().with("graph-ground"),
+                    egui::Sense::click_and_drag(),
+                );
+                if beyond.clicked() {
+                    // The second click of a double click that opened a fold was
+                    // aimed at the tile, which the new layout moved.
+                    let aimed_at_a_tile = std::mem::take(&mut doc.fold_toggle_consumed_click)
+                        && beyond.double_clicked();
+                    clicked_ground = !aimed_at_a_tile;
+                }
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
                 if let Some(texture) = texture {
@@ -324,9 +338,11 @@ impl Item<ProtocolDoc> for CanvasPane {
         doc.last_motion_requested_repaint =
             motion_running && (doc.ambient_field || has_animated_edges);
         // A stage's shape has no node of its own to select, so a click on it
-        // goes in: full size, at the stage's first node.
+        // goes in: full size, at the stage's first node, which the reader did
+        // not choose.
         if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {
             doc.model.select_id(first);
+            doc.model.let_go_of_choice();
             doc.model.dispatch(FIT_GRAPH, None);
             // The second click of a double click lands on the full-size graph,
             // which it was not aimed at.

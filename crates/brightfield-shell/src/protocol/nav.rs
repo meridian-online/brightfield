@@ -321,7 +321,7 @@ impl ProtocolModel {
         }
 
         let next_cursor = prev_cursor.as_ref().and_then(&project);
-        let next_selected = prev_selected.map(|sel| project(&sel));
+        let next_selected = prev_selected.as_ref().map(&project);
 
         self.recompute_filter_matches();
 
@@ -330,6 +330,22 @@ impl ProtocolModel {
         if let Some(cur) = next_cursor {
             self.nav.focus(&cur);
         }
+        // A tile that opened hands its selection to a member the reader did not
+        // choose. A node that folded away, or a CTE that closed, is still the
+        // one they chose.
+        let same_choice = match (
+            &prev_selected,
+            next_selected.as_ref().and_then(Option::as_ref),
+        ) {
+            (Some(was), Some(now)) => {
+                was == now
+                    || self.folded.full_to_visible.get(was) == Some(now)
+                    || prev_cte_steps.contains_key(was)
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        self.chosen &= same_choice;
         if let Some(projected_sel) = next_selected {
             let next = projected_sel.or_else(|| self.nav.cursor().cloned());
             self.pick = next.map(super::Pick::Asset);
@@ -450,6 +466,7 @@ impl ProtocolModel {
         self.filter_search_focused = false;
         self.spine_filter_open = false;
         self.fit_graph = false;
+        self.chosen = false;
         self.reset_compact();
     }
 
@@ -577,7 +594,8 @@ impl ProtocolModel {
     /// 4. Let go of the choice the graph is drawn round.
     ///
     /// The last is no part of [`Self::has_escape_target`]: it changes the graph
-    /// alone, so an outer handler that asks there first still takes the key.
+    /// alone, so only a handler over the graph asks after it, with
+    /// [`Self::has_choice`].
     ///
     /// Returns `false` when none of them had anything to unwind, allowing outer
     /// window handlers (overlays, panel tiles) to handle `Escape`

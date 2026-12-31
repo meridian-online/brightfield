@@ -2333,7 +2333,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the status band's centre key line and
+    /// chip: the bare-key grammar feed, the status band's
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,

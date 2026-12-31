@@ -1032,9 +1032,11 @@ impl ProtocolModel {
             .collect()
     }
 
-    /// Restore an earlier exclusive pick when a canvas switch is declined.
-    pub(crate) fn restore_pick(&mut self, pick: Option<super::Pick>) {
+    /// Restore an earlier exclusive pick, and whether the reader chose it
+    /// ([`Self::held_pick`]), when a canvas switch is declined.
+    pub(crate) fn restore_pick(&mut self, (pick, chosen): (Option<super::Pick>, bool)) {
         self.pick = pick;
+        self.keep_choice(chosen);
     }
 
     /// The node of the table the step `name` makes, found by its label in the

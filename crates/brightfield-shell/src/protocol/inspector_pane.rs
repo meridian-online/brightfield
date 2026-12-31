@@ -171,12 +171,10 @@ impl Item<ProtocolDoc> for InspectorPane {
         } else {
             let facts = doc.model.inspector(doc.canvas_holds.node());
             asset_facts_present = facts.present;
-            // The status band carries the graph's key grammar while the graph is on
-            // the canvas, and the key feed runs under that condition plus no
-            // overlay open. With an overlay open the status band still reads
-            // `y yank` and this clause is still drawn while the key goes to the
-            // overlay: the same exposure for both, kept deliberately so the two say
-            // the same thing. `CanvasHolds::Graph` is the latched form of the
+            // The graph's keys are fed while the graph is on the canvas and no
+            // overlay is open. With an overlay open this clause is still drawn
+            // while the key goes to the overlay, so the hint does not come and
+            // go with a sheet. `CanvasHolds::Graph` is the latched form of the
             // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
             // at the head of a frame and then mirrors it onto this document, and
             // the mirror is the assignment beside that call rather than something

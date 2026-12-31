@@ -50,16 +50,23 @@ impl GraphPath {
     }
 
     /// The path through `step`: what it reads and what it makes, and on from
-    /// each. A step the graph draws neither as an edge nor as a node's maker
-    /// chooses nothing.
+    /// each. A step folded into a drawer runs through the node the drawer hangs
+    /// from, and a check through the node it guards. A step the graph draws in
+    /// none of these ways chooses no path.
     #[must_use]
     pub fn through_step(mut self, graph: &AssetGraph, step: &str) -> Self {
         let mut made: BTreeSet<AssetId> = graph
             .nodes
             .values()
-            .filter(|n| n.step.as_deref() == Some(step) || n.tile_steps.iter().any(|s| s == step))
+            .filter(|n| {
+                let drawer = n.plumbing_drawer.iter().flat_map(|d| &d.steps);
+                n.step.as_deref() == Some(step)
+                    || n.tile_steps.iter().chain(drawer).any(|s| s == step)
+            })
             .map(|n| n.id.clone())
             .collect();
+        let guards = graph.seams.get(step).and_then(|s| s.gate_target.as_ref());
+        made.extend(guards.filter(|id| graph.nodes.contains_key(*id)).cloned());
         let mut touched = BTreeSet::new();
         for edge in &graph.edges {
             if edge.via.as_deref() == Some(step) {
@@ -220,6 +227,31 @@ steps:
         );
         assert!(!by_step.leaves_out_edge(&table("quakes"), &table("strong")));
         assert!(by_step.leaves_out_edge(&table("quakes"), &table("joined")));
+    }
+
+    /// A step with no node of its own still has a path: a drawer's step runs
+    /// through the node the drawer hangs from, and a check through its target.
+    #[test]
+    fn a_step_in_a_drawer_and_a_check_run_through_the_node_they_belong_to() {
+        let mut graph = graph();
+        let through = GraphPath::default().through_node(&graph, &table("joined"));
+        let drawer = crate::stage::PlumbingDrawer {
+            anchor: table("joined"),
+            kind: crate::stage::PlumbingKind::Ingest,
+            label: "1 ingest step".to_string(),
+            steps: vec!["tidy".to_string()],
+            hidden_nodes: Vec::new(),
+            kinds: Vec::new(),
+        };
+        let mut check = graph.seams["join"].clone();
+        check.gate_target = Some(table("joined"));
+        graph.seams.insert("check".to_string(), check);
+        let joined = graph.nodes.get_mut(&table("joined")).expect("joined");
+        joined.plumbing_drawer = Some(drawer);
+        for step in ["tidy", "check"] {
+            let path = GraphPath::default().through_step(&graph, step);
+            assert_eq!(path, through, "{step}");
+        }
     }
 
     #[test]

@@ -567,6 +567,8 @@ impl MeridianApp {
             &step_name
         };
         model.select_step_table(target);
+        // The open made this selection, not the reader.
+        model.keep_choice(false);
         if let Some(node) = model.node_of_step_table(target).cloned() {
             self.canvas_holds = CanvasHolds::View {
                 node,

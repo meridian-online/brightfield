@@ -731,6 +731,25 @@ impl ProtocolModel {
         }
     }
 
+    /// Whether the graph is drawn round something the reader chose.
+    #[must_use]
+    pub fn has_choice(&self) -> bool {
+        self.chosen
+    }
+
+    /// The selection and whether the reader made it, to put back with
+    /// [`Self::restore_pick`].
+    pub(crate) fn held_pick(&self) -> (Option<Pick>, bool) {
+        (self.pick.clone(), self.chosen)
+    }
+
+    /// Say whether the selection just put back in code was the reader's choice
+    /// before, since [`Self::select_id`] and [`Self::select_step`] take each
+    /// selection for one.
+    pub(crate) fn keep_choice(&mut self, chosen: bool) {
+        self.chosen = chosen && self.pick.is_some();
+    }
+
     /// Let go of the reader's choice, so the graph stands in full ink again.
     /// What is selected stays selected. Returns whether there was one.
     pub fn let_go_of_choice(&mut self) -> bool {
@@ -2911,6 +2930,52 @@ mod tests {
         assert_eq!(off_path(&model), Vec::<AssetId>::new());
         assert_eq!(model.selection_site(), Some(selected));
         assert!(!model.escape_step(), "a second Escape is not kept");
+    }
+
+    /// A selection put back in code stands as it did: chosen if the reader
+    /// chose it, and in full ink if they had let go of it.
+    #[test]
+    fn a_selection_put_back_is_a_choice_only_if_it_was_one() {
+        let mut model = model();
+        model.expand_all_folds();
+        let selected = model.selection_site().expect("a node is selected");
+        for chosen in [false, true] {
+            model.select_id(selected.clone());
+            model.keep_choice(chosen);
+            let held = model.held_pick();
+            let step = model.graph_full.edges.iter().find_map(|e| e.via.clone());
+            model.select_step(step.expect("a step with an edge"));
+            model.restore_pick(held);
+            assert_eq!(model.selection_site(), Some(selected.clone()));
+            assert_eq!(off_path(&model).is_empty(), !chosen);
+        }
+    }
+
+    /// Opening a tile selects its first member, which the reader did not
+    /// choose, so the graph stands in full ink. Folding a chosen node away
+    /// keeps the choice.
+    #[test]
+    fn opening_a_tile_lets_go_of_the_choice_and_folding_a_node_keeps_it() {
+        let mut model = model();
+        let tile = model
+            .displayed_graph()
+            .nodes
+            .values()
+            .find(|n| n.kind == AssetKind::StageTile)
+            .map(|n| n.id.clone())
+            .expect("a folded stage");
+        model.select_id(tile.clone());
+        assert!(model.has_choice());
+        model.toggle_stage_fold(&tile);
+        assert!(!model.displayed_graph().nodes.contains_key(&tile));
+        assert!(model.selection_site().is_some());
+        assert_eq!(off_path(&model), Vec::<AssetId>::new());
+
+        let member = model.selection_site().expect("a member is selected");
+        model.select_id(member);
+        model.toggle_stage_fold(&tile);
+        assert_eq!(model.selection_site(), Some(tile));
+        assert!(model.has_choice(), "folding the chosen node let go of it");
     }
 
     #[test]

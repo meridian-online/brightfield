@@ -297,8 +297,8 @@ impl MeridianApp {
     /// **Esc goes back from a panel open from its tile, a Report preview, a
     /// standalone table Grid, or a Graph over panel tiles with no open escape
     /// target** (no focused filter search, no active filter or lineage focus,
-    /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`),
-    /// as the next rung of the Esc ladder: an overlay, a field holding the
+    /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`)
+    /// and no choice the graph is drawn round, as the next rung of the Esc ladder: an overlay, a field holding the
     /// keyboard, the shelf and a selection each take the key first.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
@@ -308,7 +308,8 @@ impl MeridianApp {
             self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::View { .. });
         let on_graph_over_tiles = self.tiles.is_some()
             && matches!(self.canvas_holds, super::CanvasHolds::Graph)
-            && !self.protocol.doc.model.has_escape_target();
+            && !self.protocol.doc.model.has_escape_target()
+            && !self.protocol.doc.model.has_choice();
         let open = in_grid
             || on_report_over_tiles
             || on_grid_over_tiles

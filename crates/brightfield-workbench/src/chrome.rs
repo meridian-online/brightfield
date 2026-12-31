@@ -2355,8 +2355,7 @@ fn live_status_entries<'a>(
 }
 
 /// The status band: leading entries at the left, an optional centre line
-/// (a surface's key grammar or a taught command key), and trailing entries at
-/// the right.
+/// (a taught command key), and trailing entries at the right.
 ///
 /// Drawn inside a fixed bottom `Panel` framed with [`band_frame`]. Enforces
 /// [`HideAffordance::Transient`] by dropping entries whose lifetime has

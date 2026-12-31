@@ -1983,6 +1983,35 @@ fn opening_a_panel_tile_on_a_worker_loads_async_and_unchanged_return_skips_reloa
     );
 }
 
+/// With the graph over the tiles, the first `Escape` lets go of the choice it
+/// is drawn round, and the next goes back to the tiles.
+#[test]
+fn escape_lets_go_of_the_graphs_choice_before_it_goes_back_to_the_tiles() {
+    use brightfield_shell::window::CanvasHolds;
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    win.settle();
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let rows = win.app.spine_rows();
+    let chip = rows.first().and_then(|head| head.chip);
+    win.click(chip.expect("the graph chip").rect.center());
+    win.settle();
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    let model = win.app.protocol_model_mut();
+    let node = model.layout().positions.keys().next().cloned();
+    model.select_id(node.expect("a node is drawn"));
+    win.settle();
+
+    win.key(egui::Key::Escape);
+    assert!(!win.app.protocol_model().has_choice());
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    win.key(egui::Key::Escape);
+    assert_ne!(win.app.canvas_holds(), &CanvasHolds::Graph);
+}
+
 /// **Switching the canvas off the gallery while a panel tile is opening on a
 /// worker cancels the pending open** so a late worker result never pulls the
 /// user back off the Graph.
