@@ -1759,8 +1759,10 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
     // Whether the libtest binary being read has begun to list its failures.
     let mut listed = false;
     for line in log.lines() {
-        if let Some(word) = nextest_status(line) {
-            listing = false;
+        // Once a libtest binary has a failure, a line of this shape is some
+        // test's own output, such as a `WARN [...]`, until the binary ends.
+        let in_libtest = listed || found.len() > binary;
+        if let Some(word) = nextest_status(line).filter(|_| !in_libtest) {
             inside = nextest_failed(word)
                 .then(|| nextest_name(line))
                 .flatten()
@@ -2481,6 +2483,19 @@ error: doctest failed, to rerun pass `-p three --doc`
             ["tests::same (-p one --lib)", "tests::same (-p two --lib)"]
         );
         assert_eq!(failed_for_real(failed, &[]), ["tests::same (-p two --lib)"]);
+    }
+
+    #[test]
+    fn a_failed_tests_own_output_does_not_split_it() {
+        let log = format!(
+            "test a::b ... FAILED\n  FAIL [   0.1s] (1/9) not::nextest\n\nfailures:\n\n\
+             ---- a::b stdout ----\nWARN [gpu] slow\n{}\n\nfailures:\n    a::b\n\n\
+             error: test failed, to rerun pass `-p one --lib`\n",
+            screen_lock::LOCKED_MARKER
+        );
+        let failed = failed_tests(&log);
+        assert_eq!(names_of(&failed), ["a::b (-p one --lib)"]);
+        assert!(failed_for_real(failed, &[]).is_empty());
     }
 
     #[test]
