@@ -608,7 +608,7 @@ if [ "$ARC_TESTS" -eq 1 ]; then
   arc_tests() {
     say "arc's tests: cargo test $*"
     PATH="${managed_bin_dir}:${PATH}" ARC_DUCKDB_BIN="$managed_real" ARC_DUCKDB_RECORD_BIN="$managed_real" \
-      arc_cargo_managed test --locked "$@" \
+      arc_cargo_managed test --locked --no-fail-fast "$@" \
       || { echo "FAIL arc's tests on Meridian's command line and library: cargo test $*"; failed=1; }
   }
   arc_tests --test engine_contract --test engine_change_notice

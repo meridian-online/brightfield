@@ -278,8 +278,6 @@ const TEE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How a monitored command's output is observed for screen-lock classification.
 #[derive(Clone, Copy)]
 enum OutputCapture<'a> {
-    /// Inherit stdio directly with no pipe or output inspection.
-    Inherit,
     /// Tee child output live to stdout while retaining its tail in memory.
     Tee,
     /// The caller redirected child output to this log file; inspect the bytes
@@ -465,10 +463,10 @@ fn output_failed_only_by_screen_lock(log: &str) -> bool {
 /// descendants if it exceeds `timeout` or if `is_locked` stays true
 /// continuously for `locked_grace`.
 ///
-/// Output handling follows `capture`: [`OutputCapture::Inherit`] leaves stdio
-/// untouched, [`OutputCapture::Tee`] tees live to stdout with a bounded
-/// post-exit drain so an orphaned pipe holder cannot hang the step, and
-/// [`OutputCapture::LogFile`] reads the bytes appended during this command.
+/// Output handling follows `capture`: [`OutputCapture::Tee`] tees live to
+/// stdout with a bounded post-exit drain so an orphaned pipe holder cannot hang
+/// the step, and [`OutputCapture::LogFile`] reads the bytes appended during
+/// this command.
 #[allow(clippy::too_many_arguments)]
 fn run_monitored_with(
     mut command: Command,
@@ -483,14 +481,14 @@ fn run_monitored_with(
 ) -> Result<(), String> {
     let tee = match capture {
         OutputCapture::Tee => Some(TeeCapture::attach(&mut command, shown)?),
-        OutputCapture::Inherit | OutputCapture::LogFile(_) => None,
+        OutputCapture::LogFile(_) => None,
     };
     let log_info = match capture {
         OutputCapture::LogFile(path) => {
             let start = fs::metadata(path).map_or(0, |m| m.len());
             Some((path, start))
         }
-        OutputCapture::Inherit | OutputCapture::Tee => None,
+        OutputCapture::Tee => None,
     };
     let mut child = command
         .spawn()
@@ -503,6 +501,8 @@ fn run_monitored_with(
     let mut locked_since: Option<Instant> = None;
     // The tests that had failed for another reason when the screen locked.
     let mut failed_before_lock: Vec<String> = Vec::new();
+    // The tests that had failed when the screen was last seen unlocked.
+    let mut failed_unlocked: Vec<FailedTest> = Vec::new();
     let logged = || {
         log_info
             .and_then(|(path, start)| read_from_offset(path, start).ok())
@@ -547,14 +547,12 @@ fn run_monitored_with(
                 }
                 if last_lock_check.is_none_or(|t| t.elapsed() >= lock_poll) {
                     last_lock_check = Some(Instant::now());
+                    // Read first, so these all failed before the answer.
+                    let failed_so_far =
+                        failed_tests(&tee.as_ref().map_or_else(logged, |t| t.so_far()));
                     if is_locked() {
                         if locked_since.is_none() {
-                            let output = tee.as_ref().map_or_else(logged, |t| t.so_far());
-                            failed_before_lock = failed_tests(&output)
-                                .into_iter()
-                                .filter(|test| !test.screen_locked)
-                                .map(|test| test.name)
-                                .collect();
+                            failed_before_lock = failed_for_real(failed_so_far, &failed_unlocked);
                         }
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
@@ -585,6 +583,7 @@ fn run_monitored_with(
                         }
                     } else {
                         locked_since = None;
+                        failed_unlocked = failed_so_far;
                     }
                 }
                 std::thread::sleep(poll);
@@ -626,12 +625,12 @@ fn run_monitored(
 }
 
 /// Run a non-windowed test `command` with the step's wall-clock limit only
-/// (no screen-lock watchdog or output pipe).
+/// (no screen-lock watchdog), reading its output for the tests that failed.
 fn run_with_timeout(command: Command, shown: &str, timeout: Duration) -> Result<(), String> {
     run_monitored_with(
         command,
         shown,
-        OutputCapture::Inherit,
+        OutputCapture::Tee,
         timeout,
         LOCKED_SCREEN_GRACE,
         MONITOR_POLL,
@@ -1041,52 +1040,7 @@ pub static STEPS: &[Step] = &[
             "it links the library the duckdb-managed step builds; the nightly runs it \
              after that step, and --step runs it here once the library is built",
         ),
-        run: |c| {
-            // None of these DuckDB-link targets opens a window or GPU device,
-            // so they keep the wall-clock limit without the screen-lock guard.
-            let engine_args = [
-                "test",
-                "--locked",
-                "-p",
-                "brightfield-engine",
-                "--features",
-                "managed-duckdb",
-                "--test",
-                "managed_duckdb",
-                "--test",
-                "built_in_extensions",
-            ];
-            run_with_timeout(
-                c.cargo(&engine_args),
-                &format!("cargo {}", engine_args.join(" ")),
-                CARGO_TEST_TIMEOUT,
-            )?;
-            // cargo-nextest, since it fails when the filter matches no test:
-            // these tests are compiled only with this feature and run only
-            // here, and `cargo test` with a filter that matched nothing, after
-            // the file was renamed, would pass.
-            require_nextest(c)?;
-            let shell_args = [
-                "nextest",
-                "run",
-                "--locked",
-                "--no-tests",
-                "fail",
-                "-p",
-                "brightfield-shell",
-                "--features",
-                "managed-duckdb",
-                "--test",
-                "managed",
-                "-E",
-                "test(/^managed_duckdb_link::/)",
-            ];
-            run_with_timeout(
-                c.cargo(&shell_args),
-                &format!("cargo {}", shell_args.join(" ")),
-                CARGO_TEST_TIMEOUT,
-            )
-        },
+        run: managed_duckdb_test,
     },
     Step {
         name: "duckdb-parity",
@@ -1140,6 +1094,62 @@ fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
         duckdb_stamp::record_build(&dir, &hash)?;
     }
     ctx.script("scripts/build-duckdb-selftest.sh", &[])
+}
+
+/// The arguments of `managed-duckdb-test`'s two commands: the engine's tests
+/// under cargo test, then the shell's under cargo-nextest, since it fails when
+/// the filter matches no test. Those tests are compiled only with this feature
+/// and run only here, and `cargo test` with a filter that matched nothing,
+/// after the file was renamed, would pass.
+fn managed_duckdb_args(whole_suite: bool) -> [Vec<&'static str>; 2] {
+    let mut engine = vec!["test", "--locked"];
+    engine.extend(past_failures(whole_suite));
+    engine.extend([
+        "-p",
+        "brightfield-engine",
+        "--features",
+        "managed-duckdb",
+        "--test",
+        "managed_duckdb",
+        "--test",
+        "built_in_extensions",
+    ]);
+    let mut shell = vec!["nextest", "run", "--locked"];
+    shell.extend(past_failures(whole_suite));
+    shell.extend([
+        "--no-tests",
+        "fail",
+        "-p",
+        "brightfield-shell",
+        "--features",
+        "managed-duckdb",
+        "--test",
+        "managed",
+        "-E",
+        "test(/^managed_duckdb_link::/)",
+    ]);
+    [engine, shell]
+}
+
+/// The tests that link the managed DuckDB library. None opens a window or a
+/// GPU device, so they keep the wall-clock limit without the screen-lock guard.
+fn managed_duckdb_test(ctx: &Ctx) -> Result<(), String> {
+    let [engine, shell] = managed_duckdb_args(ctx.whole_suite);
+    let run = |args: &[&str]| {
+        run_with_timeout(
+            ctx.cargo(args),
+            &format!("cargo {}", args.join(" ")),
+            CARGO_TEST_TIMEOUT,
+        )
+    };
+    both_halves(
+        ctx.whole_suite,
+        || run(&engine),
+        || {
+            require_nextest(ctx)?;
+            run(&shell)
+        },
+    )
 }
 
 /// Compile what the test shards compile, so the job ahead of them can save
@@ -1675,78 +1685,126 @@ struct FailedTest {
     name: String,
     /// True when the test's own output carries [`screen_lock::LOCKED_MARKER`].
     screen_locked: bool,
+    /// False while the log holds only libtest's `test <name> ... FAILED`,
+    /// which comes before the output that says why.
+    cause_shown: bool,
 }
 
 fn names_of(tests: &[FailedTest]) -> Vec<String> {
     tests.iter().map(|test| test.name.clone()).collect()
 }
 
-/// Every failed test `log` names, once each, in the order first seen. nextest
-/// gives a failed test a status line as it fails, so a run stopped part way
-/// names its failures too; libtest lists its failures as each test binary
-/// ends. A binary that died before listing any is named by the arguments cargo
-/// says rerun it.
+/// The test libtest says failed as it ran, in `test a::b ... FAILED`. A doctest
+/// or a `should_panic` test has a mode after its name, which the closing list
+/// leaves out.
+fn libtest_failed_now(line: &str) -> Option<&str> {
+    let name = line.strip_prefix("test ")?.strip_suffix(" ... FAILED")?;
+    let modes = [" - should panic", " - compile fail", " - compile"];
+    Some(
+        modes
+            .iter()
+            .find_map(|mode| name.strip_suffix(mode))
+            .unwrap_or(name),
+    )
+}
+
+/// Every failed test `log` names, once each, in the order first seen. Both
+/// runners print a line as a test fails, so a run stopped part way names its
+/// failures too. A nextest line names the test's binary; a libtest name is
+/// given the arguments cargo says rerun its binary, printed as that binary
+/// ends, since two crates can have a test of one name. A binary that ended
+/// before listing its failures crashed, and is named by those arguments.
 fn failed_tests(log: &str) -> Vec<FailedTest> {
-    fn note(found: &mut Vec<FailedTest>, name: &str) -> usize {
-        if let Some(at) = found.iter().position(|test| test.name == name) {
-            return at;
+    // Where `name` is in `found` from `from` on, added when it is not there.
+    fn note(found: &mut Vec<FailedTest>, from: usize, name: &str) -> usize {
+        if let Some(at) = found[from..].iter().position(|test| test.name == name) {
+            return from + at;
         }
         found.push(FailedTest {
             name: name.to_owned(),
             screen_locked: false,
+            cause_shown: false,
         });
         found.len() - 1
     }
     let mut found: Vec<FailedTest> = Vec::new();
+    // Where the failures of the libtest binary being read begin.
+    let mut binary = 0;
     // The failed test whose output the lines belong to.
     let mut inside: Option<usize> = None;
     // Inside libtest's closing list of names.
     let mut listing = false;
-    // Whether the test binary being read has named a failure.
-    let mut named = false;
+    // Whether the libtest binary being read has begun to list its failures.
+    let mut listed = false;
     for line in log.lines() {
         if let Some(word) = nextest_status(line) {
             listing = false;
             inside = nextest_failed(word)
                 .then(|| nextest_name(line))
                 .flatten()
-                .map(|name| note(&mut found, name));
+                .map(|name| note(&mut found, 0, name));
+            if let Some(at) = inside {
+                found[at].cause_shown = true;
+            }
+            binary = found.len();
         } else if let Some(name) = line
             .strip_prefix("---- ")
             .and_then(|rest| rest.strip_suffix(" stdout ----"))
         {
-            inside = Some(note(&mut found, name));
-            named = true;
+            let at = note(&mut found, binary, name);
+            found[at].cause_shown = true;
+            inside = Some(at);
+            (listing, listed) = (false, true);
         } else if line == "failures:" {
             inside = None;
-            listing = true;
+            (listing, listed) = (true, true);
         } else if let Some((_, rerun)) = line
             .strip_prefix("error: ")
             .and_then(|rest| rest.split_once("test failed, to rerun pass `"))
         {
-            if !named {
-                let target = rerun.trim_end_matches('`');
-                note(
-                    &mut found,
-                    &format!("a test binary that crashed ({target})"),
-                );
+            let target = rerun.trim_end_matches('`');
+            for test in &mut found[binary..] {
+                test.name = format!("{} ({target})", test.name);
+                test.cause_shown = true;
             }
-            (inside, listing, named) = (None, false, false);
-        } else if listing {
-            match line.strip_prefix("    ").filter(|name| !name.is_empty()) {
-                Some(name) => {
-                    note(&mut found, name);
-                    named = true;
-                }
-                None => listing = false,
+            if !listed {
+                let crashed = format!("a test binary that crashed ({target})");
+                let at = note(&mut found, binary, &crashed);
+                found[at].cause_shown = true;
             }
-        } else if line.contains(screen_lock::LOCKED_MARKER) {
-            if let Some(at) = inside {
-                found[at].screen_locked = true;
-            }
+            binary = found.len();
+            (inside, listing, listed) = (None, false, false);
+        } else if listing && line.starts_with("    ") {
+            // A test in the closing list with no output of its own says
+            // nothing of a locked screen, so its cause is as shown as it gets.
+            let at = note(&mut found, binary, line.trim());
+            found[at].cause_shown = true;
+        } else if listing && !line.is_empty() {
+            listing = false;
+        } else if let Some(at) = inside {
+            found[at].screen_locked |= line.contains(screen_lock::LOCKED_MARKER);
+        } else if let Some(name) = libtest_failed_now(line) {
+            note(&mut found, binary, name);
         }
     }
     found
+}
+
+/// The tests in `now`, read when the screen was first seen locked, that failed
+/// for another reason than the lock. One whose cause is not printed yet counts
+/// when it was already in `unlocked`, read while the screen was last seen
+/// unlocked: the lock can come a few seconds before it is seen.
+fn failed_for_real(now: Vec<FailedTest>, unlocked: &[FailedTest]) -> Vec<String> {
+    now.into_iter()
+        .filter(|test| {
+            if test.cause_shown {
+                !test.screen_locked
+            } else {
+                unlocked.iter().any(|before| before.name == test.name)
+            }
+        })
+        .map(|test| test.name)
+        .collect()
 }
 
 /// The binary and test a nextest status line names, as in
@@ -2144,12 +2202,22 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
     if let Some((text, _)) = &threads {
         suite.extend(["--test-threads", text]);
     }
-    run_monitored(
-        ctx.cargo(&suite),
-        &format!("cargo {}", suite.join(" ")),
-        None,
-        CARGO_TEST_TIMEOUT,
-    )?;
+    both_halves(
+        ctx.whole_suite,
+        || {
+            run_monitored(
+                ctx.cargo(&suite),
+                &format!("cargo {}", suite.join(" ")),
+                None,
+                CARGO_TEST_TIMEOUT,
+            )
+        },
+        || disk_image_test(ctx, &feature),
+    )
+}
+
+/// The second command of [`managed_edition`], over the targets `feature` names.
+fn disk_image_test(ctx: &Ctx, feature: &[&str]) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         println!("the grant store's disk-image test attaches a disk image with hdiutil, so it is built and run on macOS only");
         return Ok(());
@@ -2166,7 +2234,7 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
     // here too; it has none.
     let ignored: Vec<&str> = ["test"]
         .into_iter()
-        .chain(feature)
+        .chain(feature.iter().copied())
         .chain(["--", "--ignored", "--test-threads=1", "grants::"])
         .collect();
     let mut ignored_cmd = ctx.cargo(&ignored);
@@ -2347,12 +2415,61 @@ error: doctest failed, to rerun pass `-p three --doc`
         assert_eq!(
             names_of(&failed_tests(libtest)),
             [
-                "one::loud",
-                "one::silent",
+                "one::loud (-p one --lib)",
+                "one::silent (-p one --lib)",
                 "a test binary that crashed (-p two --lib)",
-                "src/lib.rs - three (line 4)"
+                "src/lib.rs - three (line 4) (-p three --doc)"
             ]
         );
+    }
+
+    #[test]
+    fn a_test_name_two_crates_share_is_two_failures() {
+        let binary = |package: &str, why: &str| {
+            format!(
+                "test tests::same - should panic ... FAILED\n\nfailures:\n\n\
+                 ---- tests::same stdout ----\n{why}\n\n\nfailures:\n    tests::same\n\n\
+                 test result: FAILED. 0 passed; 1 failed; 0 ignored\n\n\
+                 error: test failed, to rerun pass `-p {package} --lib`\n"
+            )
+        };
+        let log = binary("one", screen_lock::LOCKED_MARKER) + &binary("two", "assertion failed");
+        let failed = failed_tests(&log);
+        assert_eq!(
+            names_of(&failed),
+            ["tests::same (-p one --lib)", "tests::same (-p two --lib)"]
+        );
+        assert_eq!(failed_for_real(failed, &[]), ["tests::same (-p two --lib)"]);
+    }
+
+    #[test]
+    fn a_binary_that_crashes_after_a_failure_is_named_beside_it() {
+        let log = "test a::b ... FAILED\nerror: test failed, to rerun pass `-p one --lib`\n";
+        assert_eq!(
+            names_of(&failed_tests(log)),
+            [
+                "a::b (-p one --lib)",
+                "a test binary that crashed (-p one --lib)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_first_seen_with_the_lock_counts_once_its_cause_is_known() {
+        let early = failed_tests("test a::b ... FAILED\n");
+        let both = || failed_tests("test a::b ... FAILED\ntest a::c ... FAILED\n");
+        assert_eq!(failed_for_real(both(), &early), ["a::b"]);
+        assert!(failed_for_real(both(), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_managed_duckdb_tests_run_past_a_failure_at_night_only() {
+        for args in managed_duckdb_args(true) {
+            assert!(args.contains(&"--no-fail-fast"), "{args:?}");
+        }
+        for args in managed_duckdb_args(false) {
+            assert!(!args.contains(&"--no-fail-fast"), "{args:?}");
+        }
     }
 
     #[test]
@@ -2374,7 +2491,7 @@ error: doctest failed, to rerun pass `-p three --doc`
                 Duration::from_millis(200),
                 || {
                     polls += 1;
-                    polls > 1
+                    polls > 2
                 },
             )
             .unwrap_err()
@@ -2382,6 +2499,10 @@ error: doctest failed, to rerun pass `-p three --doc`
         let real = stopped("        FAIL [   0.1s] (1/9) app::gpu a::broken\\n    assertion\\n");
         assert!(!screen_lock::reason_is_screen_locked(&real), "{real}");
         assert!(real.contains("app::gpu a::broken"), "{real}");
+        // libtest's own line comes before the output that says why.
+        let running = stopped("test a::early ... FAILED\\n");
+        assert!(!screen_lock::reason_is_screen_locked(&running), "{running}");
+        assert!(running.contains("a::early"), "{running}");
         let lock = stopped(&format!(
             "        FAIL [   0.1s] (1/9) app::gpu a::window\\n    {}\\n",
             marker

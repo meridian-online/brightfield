@@ -385,14 +385,14 @@ fn key_of(digit: &str) -> String {
     digit.repeat(64)
 }
 
-/// Prune until `gone` has no entry, for up to ten seconds. Tests beside this
+/// Prune until no key in `gone` has an entry, for up to ten seconds. Tests beside this
 /// one start child processes, and a child holds a copy of every open lock file
 /// between its fork and its exec, so a lock just dropped can stay taken for a
 /// moment. A prune leaves a locked entry for the next one to remove.
-fn prune_until_gone(root: &Path, keep: &str, gone: &str, now: SystemTime) {
+fn prune_until_gone(root: &Path, keep: &str, gone: &[&String], now: SystemTime) {
     let deadline = Instant::now() + Duration::from_secs(10);
     prune(root, keep, MAX_AGE, now);
-    while root.join(gone).exists() && Instant::now() < deadline {
+    while gone.iter().any(|key| root.join(key).exists()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
         prune(root, keep, MAX_AGE, now);
     }
@@ -435,7 +435,7 @@ fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
     used.set_modified(later).unwrap();
     // A build is looking another one up at this moment.
     let held = lock(&root, &old_held).unwrap();
-    prune_until_gone(&root, &old_kept, &old, later);
+    prune_until_gone(&root, &old_kept, &[&new, &old], later);
     assert_eq!(names(&root), [linked_since.as_str(), &old_held, &old_kept]);
     // A lock file is left, so a build waiting on one is still excluded.
     assert!(root.join(format!("{old}.lock")).is_file());
@@ -447,7 +447,7 @@ fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
         .open(root.join(&old_held).join(".used"))
         .unwrap();
     used.set_modified(now).unwrap();
-    prune_until_gone(&root, &old_kept, &old_held, later);
+    prune_until_gone(&root, &old_kept, &[&old_held], later);
     assert_eq!(names(&root), [linked_since.as_str(), &old_kept]);
     fs::remove_dir_all(&base).unwrap();
 }
