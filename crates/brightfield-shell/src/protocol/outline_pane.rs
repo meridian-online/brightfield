@@ -365,8 +365,10 @@ impl Item<ProtocolDoc> for OutlinePane {
             holds_graph,
             chip_live,
             new_chart: new_chart_offer.as_deref(),
-            filter: show_spine_filter
-                .then(|| doc.model.spine_filter_open || doc.model.has_active_filter()),
+            filter: show_spine_filter.then(|| ListFilter {
+                open: doc.model.spine_filter_open,
+                active: doc.model.has_active_filter(),
+            }),
             shows: &|row| match &overridden {
                 Some(o) => on_canvas(o, row),
                 None => holds.shows(row),
@@ -732,6 +734,16 @@ pub struct SpineListDrawn {
     pub filter_picked: bool,
 }
 
+/// How a list's filter stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListFilter {
+    /// Its controls are open, which **Filter steps** opens and shuts.
+    pub open: bool,
+    /// It holds something, so a plain list keeps its `Filter · on` and `Clear`
+    /// chips in view while the controls are shut.
+    pub active: bool,
+}
+
 /// How one spine list is dressed: its caption and chip, and which rows carry
 /// the on-canvas bar and which are controls.
 pub struct SpineListStyle<'a> {
@@ -742,8 +754,8 @@ pub struct SpineListStyle<'a> {
     /// What hovering the head row's New chart chip says, when the chip is
     /// drawn: only where `new-chart` can act.
     pub new_chart: Option<&'a str>,
-    /// Whether the list's filter is open; absent on a list without a filter.
-    pub filter: Option<bool>,
+    /// How the list's filter stands; absent on a list without a filter.
+    pub filter: Option<ListFilter>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -886,7 +898,7 @@ fn spine_list_ui_with_filter(
                 picked(ListChoice::ExpandAll),
             )
         };
-    if !spine.plain || style.filter == Some(true) {
+    if !spine.plain || style.filter.is_some_and(|f| f.open || f.active) {
         draw_filter(ui);
     }
     let (new_chart_chip, new_chart_picked) = match style.new_chart {
@@ -1126,7 +1138,9 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
         egui::Vec2::splat(side),
     );
     let mut chosen = None;
-    if offers_menu {
+    // Scrolled out of view, the button is neither pressed nor named.
+    let menu = (offers_menu && ui.clip_rect().contains_rect(menu_rect)).then_some(menu_rect);
+    if menu.is_some() {
         let button = ui
             .interact(menu_rect, ui.id().with("list-menu"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1153,8 +1167,8 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
                     ui.close();
                 }
             };
-            if let Some(open) = style.filter {
-                item(ui, FILTER_STEPS, open, ListChoice::Filter);
+            if let Some(filter) = style.filter {
+                item(ui, FILTER_STEPS, filter.open, ListChoice::Filter);
             }
             if style.folds {
                 item(ui, COMPACT_CHIP, false, ListChoice::Compact);
@@ -1273,7 +1287,7 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
             dimmed: false,
         },
         graph_picked: link.clicked(),
-        menu: offers_menu.then_some(menu_rect),
+        menu,
         chosen,
     }
 }
@@ -3698,6 +3712,73 @@ mod tests {
             has_rule_across(&struck_rec, &struck_shapes),
             "struck drawer step row must paint a horizontal strikethrough rule across its name"
         );
+    }
+
+    /// A two-step Protocol's list as it is drawn `scrolled` points down, with a
+    /// filter standing as `filter` says.
+    fn draw_short_list(filter: ListFilter, scrolled: f32) -> (SpineListDrawn, bool) {
+        let inputs = crate::protocol::load_protocol_str(
+            "name: short\nsteps:\n  - name: make_a\n    sql: models/a.sql\n  - name: make_b\n    sql: models/b.sql\n",
+            &[
+                ("models/a.sql", "CREATE TABLE a AS SELECT 1 AS n;"),
+                ("models/b.sql", "CREATE TABLE b AS SELECT * FROM a;"),
+            ],
+        )
+        .expect("parse the short Protocol");
+        let model = crate::protocol::ProtocolModel::new(
+            inputs,
+            brightfield_protocol::layout::Flow::Vertical,
+        );
+        let spine = model.spine_with_joins();
+        assert!(spine.plain);
+        let caption = model.spine_caption();
+        let style = SpineListStyle {
+            caption: &caption,
+            holds_graph: false,
+            chip_live: true,
+            new_chart: None,
+            filter: Some(filter),
+            shows: &|_| false,
+            senses_click: &default_senses_click,
+            muted: &|_| false,
+            folds: true,
+            step_menu: &|_| None,
+        };
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut strip = false;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(248.0, 300.0));
+            let list = view.translate(egui::vec2(0.0, -scrolled));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+            child.set_clip_rect(view);
+            out = Some(spine_list_ui_with_filter(
+                &mut child,
+                &spine,
+                &style,
+                Mode::Light,
+                |_| strip = true,
+            ));
+        });
+        (out.expect("the list draws"), strip)
+    }
+
+    #[test]
+    fn a_plain_lists_menu_is_recorded_only_while_its_row_is_in_view() {
+        let shut = ListFilter {
+            open: false,
+            active: false,
+        };
+        assert!(draw_short_list(shut, 0.0).0.list_menu.is_some());
+        assert_eq!(draw_short_list(shut, 60.0).0.list_menu, None);
+    }
+
+    #[test]
+    fn a_plain_list_keeps_a_shut_filter_in_view_while_it_holds_something() {
+        let strip = |open, active| draw_short_list(ListFilter { open, active }, 0.0).1;
+        assert!(!strip(false, false));
+        assert!(strip(false, true));
+        assert!(strip(true, false));
     }
 
     #[test]

@@ -836,14 +836,19 @@ fn sink_output_ui(
     summary: &SinkOutputSummary,
     mode: Mode,
 ) -> Option<SinkOutputAction> {
+    row(ui, mode, "Output", "", |ui| {
+        sink_target_ui(ui, &summary.target, mode)
+    })
+}
+
+/// Where a sink's output went, and its **Reveal in Finder** or **Copy URI**.
+fn sink_target_ui(
+    ui: &mut egui::Ui,
+    target: &SinkOutputTarget,
+    mode: Mode,
+) -> Option<SinkOutputAction> {
     let sem = semantic(mode.is_dark());
-    ui.add_space(spacing::SPACE_4);
-    ui.label(
-        egui::RichText::new("OUTPUT")
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
-    match &summary.target {
+    match target {
         SinkOutputTarget::File {
             destination,
             full_path,
@@ -2153,7 +2158,7 @@ mod tests {
             }),
             "offline asset draws truthful pre-run notice: {offline_painted:?}"
         );
-        for heading in ["ROWS", "SIZE", "CONTENT HASH", "MATERIALIZED"] {
+        for heading in ["Rows", "Size", "Content hash", "Materialized"] {
             assert!(
                 !offline_painted.iter().any(|t| t == heading),
                 "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"

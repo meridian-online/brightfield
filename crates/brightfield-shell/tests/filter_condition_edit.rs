@@ -846,6 +846,26 @@ fn changing_a_filters_words_or_its_sql_changes_the_other() {
     assert_eq!(read(&dir.join("models/big.sql")), BIG, "nothing is written");
 }
 
+/// **A sort arc did not record itself is saved as SQL, and the window says so.**
+#[test]
+fn a_sort_arc_cannot_update_is_saved_as_sql_with_a_notice() {
+    let unrecorded: String = SORTED
+        .lines()
+        .filter(|line| !line.starts_with("-- operation:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let (dir, mut win) = on_big("order-unrecorded", &unrecorded);
+    assert!(win.drew(SORTS_LABEL), "{:?}", win.texts);
+
+    win.click_text("high to low");
+    win.click_text("low to high");
+    win.chord(egui::Key::S);
+    let saved = read(&dir.join("models/big.sql"));
+    assert!(saved.contains("ORDER BY amount ASC"), "{saved}");
+    assert!(!saved.contains("-- operation:"), "{saved}");
+    assert!(win.drew("big was saved as SQL"), "{:?}", win.texts);
+}
+
 /// **A sort's words and its SQL are one order**, saved in place as a sort, and
 /// SQL that is no longer the sort arc wrote is SQL alone.
 #[test]

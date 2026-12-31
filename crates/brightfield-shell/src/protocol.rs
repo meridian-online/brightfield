@@ -114,9 +114,9 @@ pub(crate) use outline_pane::{
     apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
 };
 pub use outline_pane::{
-    places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
-    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, FILTER_STEPS, GRAPH_CHIP_HINT, LIST_MENU,
-    PLACES_MAX_SHARE,
+    places_ui, spine_state_mark, spine_thin_ui, ListFilter, PlaceAsk, PlaceDrawn, PlaceTab,
+    SpineListDrawn, SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, FILTER_STEPS, GRAPH_CHIP_HINT,
+    LIST_MENU, PLACES_MAX_SHARE,
 };
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub use queries::{

@@ -809,6 +809,9 @@ struct SpineEmitCtx<'a> {
     reveal_targets: &'a [&'a str],
     timings: &'a BTreeMap<String, Timing>,
     filter_signals: FilterSignals<'a>,
+    /// How deep a row inside a group stands: one level under its group's
+    /// heading, or level with the rest on a plain list, which has none.
+    grouped_depth: u8,
     emitted_nodes: BTreeSet<AssetId>,
     emitted_steps: BTreeSet<StepId>,
     rows: Vec<SpineRow>,
@@ -1171,6 +1174,7 @@ impl ProtocolModel {
             reveal_targets,
             timings: &timings,
             filter_signals,
+            grouped_depth: if plain { 1 } else { 2 },
             emitted_nodes: BTreeSet::new(),
             emitted_steps: BTreeSet::new(),
             rows: Vec::new(),
@@ -1560,7 +1564,7 @@ impl ProtocolModel {
             if ctx.open_drawer_hidden.contains(nid) || ctx.emitted_nodes.contains(nid) {
                 continue;
             }
-            self.emit_node_unit(nid, &band.stage, 2, step_outputs, ctx);
+            self.emit_node_unit(nid, &band.stage, ctx.grouped_depth, step_outputs, ctx);
         }
 
         for step_id in &group.step_ids {
@@ -1576,7 +1580,7 @@ impl ProtocolModel {
                 continue;
             }
             ctx.emitted_steps.insert(step_id.clone());
-            let row = self.build_standalone_step_row(step_id, &band.stage, 2, ctx);
+            let row = self.build_standalone_step_row(step_id, &band.stage, ctx.grouped_depth, ctx);
             ctx.rows.push(row);
         }
         self.dim_open_header(header_at, ctx);
@@ -3912,6 +3916,32 @@ mod tests {
                 pair[1].label
             );
         }
+    }
+
+    #[test]
+    fn a_grouped_row_on_a_plain_list_stands_level_with_the_rest() {
+        let yaml = "name: grouped\nsteps:\n  - name: load\n    sql: models/load.sql\n    stage: shape\n  - name: tidy\n    sql: models/tidy.sql\n    stage: shape\n    group: prep\n";
+        let models = [
+            (
+                "models/load.sql",
+                "CREATE TABLE a AS SELECT 1 AS n; CREATE TABLE b AS SELECT 2 AS n;",
+            ),
+            ("models/tidy.sql", "CREATE TABLE c AS SELECT * FROM a;"),
+        ];
+        let depth = |spine: &Spine, name: &str| {
+            spine
+                .rows
+                .iter()
+                .find(|r| r.label == name)
+                .unwrap_or_else(|| panic!("no row {name:?}"))
+                .depth
+        };
+        let inputs = load_protocol_str(yaml, &models).expect("parse the grouped Protocol");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let plain = model.spine_with_joins();
+        assert!(plain.plain);
+        assert_eq!(depth(&plain, "c"), depth(&plain, "load"));
+        assert_eq!(depth(&plain, "a"), depth(&plain, "load") + 1);
     }
 
     #[test]

@@ -68,6 +68,9 @@ const PREVIEW_FILE_LIMIT: u64 = 128 * 1024 * 1024;
 /// Notification id for step SQL save / conflict errors.
 const STEP_SQL_BANNER: &str = "step-sql-save";
 
+/// The banner that says a sort was saved as SQL alone.
+const SORT_KEPT_AS_SQL: &str = "sort-kept-as-sql";
+
 /// Editable in-memory buffer for one step's SQL file or pending `TypedStep`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepSqlBuffer {
@@ -2215,6 +2218,8 @@ impl MeridianApp {
 
         let mut saved_steps = Vec::new();
         let mut failed_step: Option<(String, bool, String)> = None;
+        // The sorts arc would not write as sorts, and why.
+        let mut kept_as_sql: Vec<(String, String)> = Vec::new();
         for step in dirty_steps {
             let Some(buf) = self.step_pane.buffers.get(&step).cloned() else {
                 continue;
@@ -2259,10 +2264,18 @@ impl MeridianApp {
                     });
                 let written = match sorted {
                     Some(Ok(done)) => Ok(done.said),
-                    // An order arc's sort cannot hold is kept as SQL.
-                    Some(Err(_)) | None => {
-                        crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current)
+                    // arc refuses an order its sort cannot hold, and a sort another
+                    // arc version wrote. The edit is kept as SQL, and the banner
+                    // below says so.
+                    Some(Err(why)) => {
+                        let kept =
+                            crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current);
+                        if kept.is_ok() {
+                            kept_as_sql.push((step.clone(), why));
+                        }
+                        kept
                     }
+                    None => crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current),
                 };
                 match written {
                     Ok(_) => {
@@ -2313,6 +2326,23 @@ impl MeridianApp {
             self.bump_step_values_revision();
             self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
             self.reload_manifest_after_step_sql_save(&saved_steps);
+        }
+
+        if !saved_steps.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
+        }
+        if let Some((step, why)) = kept_as_sql.first() {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(SORT_KEPT_AS_SQL),
+                    Severity::Info,
+                    format!("{step} was saved as SQL"),
+                )
+                .body(format!(
+                    "Your new order is saved, but the step is no longer a sort: {why}"
+                )),
+            );
         }
 
         if let Some((step, is_conflict, msg)) = failed_step {

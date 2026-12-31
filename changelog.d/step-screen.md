@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- Saving an edited sort keeps it a sort, instead of turning it into a SQL step.
+- Saving an edited sort keeps it a sort, instead of turning it into a SQL step. If it has to be saved as SQL, the window says so and why.
 - A generated step's read-only SQL is labelled SQL, not YAML.
 - The "columns start with" headings in the join and address forms are no longer cut off.
 - A step's name stays in its header on a narrow window.

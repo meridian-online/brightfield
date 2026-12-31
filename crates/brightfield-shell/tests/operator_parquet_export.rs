@@ -70,7 +70,7 @@ fn parquet_export_production_slot_browses_saves_runs_and_edits_in_place() {
         let anchor = win
             .text_rects
             .iter()
-            .find(|(t, _)| t == "Writes")
+            .find(|(t, _)| t == "WRITES")
             .or_else(|| win.text_rects.iter().find(|(t, _)| t == "Step name"))
             .map(|(_, r)| r.center())
             .expect("operator form drew its scrollable body");
