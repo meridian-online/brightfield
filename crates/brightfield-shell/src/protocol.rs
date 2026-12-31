@@ -63,7 +63,7 @@ use std::path::PathBuf;
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
-use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::{
@@ -637,6 +637,11 @@ impl ProtocolModel {
         .into_iter()
         .flatten()
         .find(|graph| graph.nodes.contains_key(id))
+    }
+
+    /// The node `id` names, in the graph [`Self::graph_holding`] finds it in.
+    fn node_held(&self, id: &AssetId) -> Option<&AssetNode> {
+        self.graph_holding(id)?.nodes.get(id)
     }
 
     /// Whether `step` is known to this Protocol's full graph or typed unsaved

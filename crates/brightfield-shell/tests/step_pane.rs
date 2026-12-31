@@ -1917,6 +1917,18 @@ fn an_empty_cte_inside_a_check_does_not_read_as_the_check_passing() {
     let snap = win.app.step_pane_snapshot();
     assert_eq!(snap.check_pass_line, None);
     assert!(!snap.status_lead.contains("passes"), "{}", snap.status_lead);
+
+    // Typing over the SQL leaves the CTE's rows up until the next preview.
+    let sql = snap.buffer.expect("the check's SQL").current;
+    win.app
+        .set_step_sql_text(&win.ctx, "chk", &format!("{sql}-- typed\n"));
+    let typed = win.app.step_pane_snapshot();
+    assert_eq!(typed.check_pass_line, None);
+    assert!(
+        !typed.status_lead.contains("passes"),
+        "{}",
+        typed.status_lead
+    );
     assert!(!win.has_drawn_containing("check passes"), "{}", win.said());
 }
 

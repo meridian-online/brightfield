@@ -858,21 +858,27 @@ fn a_column_an_earlier_edit_named_is_not_offered() {
     assert_eq!(columns(&win), ["amount"]);
 
     let projected = BIG.replace("SELECT *", "SELECT amount AS temporary_name");
-    win.app.set_step_sql_text(&win.ctx, "big", &projected);
-    win.until("the projection's rows", |w| {
-        w.app.step_pane_snapshot().preview_columns == ["temporary_name"]
-    });
+    let second = format!("{BIG}SELECT amount AS temporary_name FROM orders;\n");
+    for edited in [projected, second] {
+        win.app.set_step_sql_text(&win.ctx, "big", &edited);
+        let inside = edited.find("temporary_name").expect("the name");
+        win.app.set_step_cursor_byte(&win.ctx, "big", inside);
+        win.until("the renamed column's rows", |w| {
+            w.app.step_pane_snapshot().preview_columns == ["temporary_name"]
+        });
 
-    let unknown = BIG.replace("amount > 15;", "nothing_here > 15;");
-    win.app.set_step_sql_text(&win.ctx, "big", &unknown);
-    win.until("the refused preview", |w| {
-        matches!(
-            w.app.step_pane_snapshot().status,
-            StepPreviewStatus::ErrorStaleRows(_)
-        )
-    });
-    win.settle();
-    assert!(!columns(&win).contains(&"temporary_name".to_owned()));
+        let unknown = BIG.replace("amount > 15;", "nothing_here > 15;");
+        win.app.set_step_sql_text(&win.ctx, "big", &unknown);
+        win.app.set_step_cursor_byte(&win.ctx, "big", 0);
+        win.until("the refused preview", |w| {
+            matches!(
+                w.app.step_pane_snapshot().status,
+                StepPreviewStatus::ErrorStaleRows(_)
+            )
+        });
+        win.settle();
+        assert!(!columns(&win).contains(&"temporary_name".to_owned()));
+    }
 }
 
 /// **A sort arc did not record itself is saved as SQL, and the window says so.**
@@ -893,6 +899,18 @@ fn a_sort_arc_cannot_update_is_saved_as_sql_with_a_notice() {
     assert!(saved.contains("ORDER BY amount ASC"), "{saved}");
     assert!(!saved.contains("-- operation:"), "{saved}");
     assert!(win.drew("big was saved as SQL"), "{:?}", win.texts);
+
+    // The notice is this Protocol's, and closes with it. Home is cmd-shift-h.
+    win.run(vec![egui::Event::Key {
+        key: egui::Key::H,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    }]);
+    win.settle();
+    assert!(win.app.front_door_is_live());
+    assert!(!win.drew("big was saved as SQL"), "{:?}", win.texts);
 }
 
 /// **A sort's words and its SQL are one order**, saved in place as a sort, and

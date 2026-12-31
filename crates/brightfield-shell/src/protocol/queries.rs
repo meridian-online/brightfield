@@ -229,12 +229,7 @@ impl ProtocolModel {
     #[must_use]
     pub fn table_label(&self) -> Option<&str> {
         let table = self.table.as_ref()?;
-        self.folded
-            .graph
-            .nodes
-            .get(table)
-            .or_else(|| self.graph_full.nodes.get(table))
-            .map(|node| node.label.as_str())
+        self.node_held(table).map(|node| node.label.as_str())
     }
 
     /// The asset id of the table this Protocol produces.
@@ -350,12 +345,7 @@ impl ProtocolModel {
     /// The kind the graph gives `node`, when it has it.
     #[must_use]
     pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
-        self.folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))
-            .map(|n| n.kind)
+        self.node_held(node).map(|n| n.kind)
     }
 
     /// Whether `node` is a chart or dashboard node of the graph.
@@ -548,12 +538,7 @@ impl ProtocolModel {
     /// The label the graph gives `node`, when it has one.
     #[must_use]
     pub fn label_of(&self, node: &AssetId) -> Option<&str> {
-        self.folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))
-            .map(|n| n.label.as_str())
+        self.node_held(node).map(|n| n.label.as_str())
     }
 
     /// The label `node` carries in the full graph when it is a tabular node:
@@ -992,12 +977,7 @@ impl ProtocolModel {
     /// The stale run state for the step producing `node`, if any.
     #[must_use]
     pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
-        let graph = self
-            .folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))?;
+        let graph = self.node_held(node)?;
         let step = graph.step.as_ref()?;
         self.step_stale_state(step)
     }
@@ -1103,12 +1083,7 @@ impl ProtocolModel {
     /// The step that produces `id` (excluding external `Source` nodes), if any.
     #[must_use]
     pub fn node_step(&self, id: &AssetId) -> Option<&str> {
-        let node = self
-            .folded
-            .graph
-            .nodes
-            .get(id)
-            .or_else(|| self.graph_full.nodes.get(id))?;
+        let node = self.node_held(id)?;
         (node.kind != AssetKind::Source)
             .then_some(node.step.as_deref())
             .flatten()
@@ -1134,12 +1109,7 @@ impl ProtocolModel {
         match self.pick.as_ref()? {
             super::Pick::Step(step) => Some(step),
             super::Pick::Asset(id) => {
-                let node = self
-                    .folded
-                    .graph
-                    .nodes
-                    .get(id)
-                    .or_else(|| self.graph_full.nodes.get(id))?;
+                let node = self.node_held(id)?;
                 if node.kind == AssetKind::Source {
                     return None;
                 }
@@ -1712,7 +1682,7 @@ impl ProtocolModel {
             Some(super::Pick::Asset(id)) => id,
             None => canvas_node?,
         };
-        self.graph_holding(node)?.nodes.get(node)?.step.as_deref()
+        self.node_held(node)?.step.as_deref()
     }
 
     /// The step the Step section describes when it is an operator step
@@ -1818,11 +1788,7 @@ impl ProtocolModel {
     /// The display label of `node`, falling back to its raw id when absent.
     #[must_use]
     pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
-        self.folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))
+        self.node_held(node)
             .map_or(node.as_str(), |n| n.label.as_str())
     }
 
@@ -1850,12 +1816,7 @@ impl ProtocolModel {
     /// Whether `node` is a tabular asset (table or view).
     #[must_use]
     pub fn is_tabular_node(&self, node: &AssetId) -> bool {
-        self.folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))
-            .is_some_and(|n| n.kind.is_tabular())
+        self.node_held(node).is_some_and(|n| n.kind.is_tabular())
     }
 
     /// The companion failed-rows quarantine table (`<table>__failed`) for
@@ -1913,13 +1874,7 @@ impl ProtocolModel {
         if self.run_is_preview() {
             return false;
         }
-        let Some(asset) = self
-            .folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))
-        else {
+        let Some(asset) = self.node_held(node) else {
             return false;
         };
         if !asset.kind.is_tabular() {
@@ -1965,12 +1920,7 @@ impl ProtocolModel {
     /// row count is known.
     #[must_use]
     pub fn size_note(&self, node: &AssetId, held_rows: Option<u64>) -> Option<String> {
-        let asset = self
-            .folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))?;
+        let asset = self.node_held(node)?;
         let kind = brightfield_protocol::panel::kind_label(asset.kind);
         Some(match self.row_count_of(node, held_rows) {
             Some(rows) => rows_output(rows),

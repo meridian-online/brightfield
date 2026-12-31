@@ -3983,8 +3983,14 @@ mod tests {
             !model.displayed_graph().nodes.contains_key(&cte),
             "the graph draws the CTE, so its stage is not folded"
         );
-        model.select_id(cte);
+        model.select_id(cte.clone());
         assert!(model.has_selection(None));
+        assert_eq!(
+            model.selected_step().map(String::as_str),
+            Some("join_orders")
+        );
+        assert_eq!(model.node_step(&cte), Some("join_orders"));
+        assert!(model.label_of(&cte).is_some());
         assert_eq!(model.inspected_step(None), Some("join_orders"));
         assert!(model.inspector(None).present);
     }

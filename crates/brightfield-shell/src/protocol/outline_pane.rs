@@ -1197,7 +1197,8 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
         egui::vec2(graph.size().x + 2.0 * spacing::SPACE_1, side),
     );
     let graph_in_view = ui.clip_rect().contains_rect(graph_rect);
-    let sense = if style.chip_live && graph_in_view {
+    let live = style.chip_live && graph_in_view;
+    let sense = if live {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
@@ -1205,7 +1206,7 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
     let link = ui
         .interact(graph_rect, ui.id().with("plain-graph"), sense)
         .on_hover_text(GRAPH_CHIP_HINT);
-    let link = if style.chip_live {
+    let link = if live {
         link.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         link
@@ -1213,12 +1214,12 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
     link.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
-            style.chip_live,
+            live,
             style.holds_graph,
             PLAIN_GRAPH,
         )
     });
-    let ink = if style.holds_graph || (style.chip_live && (link.hovered() || link.has_focus())) {
+    let ink = if style.holds_graph || (live && (link.hovered() || link.has_focus())) {
         chrome::colour(sem.text.primary)
     } else {
         muted

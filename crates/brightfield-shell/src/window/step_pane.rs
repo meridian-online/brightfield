@@ -161,8 +161,11 @@ struct LastValidPreview {
     band_facts: Option<ColumnBandFacts>,
     measure_value: Option<f64>,
     previous_measure: Option<f64>,
-    /// The step's SQL these rows were read from.
-    sql: String,
+    /// The CTE these rows are of, or `None` for the step's own query.
+    active_cte: Option<String>,
+    /// Whether they were read from the filter or sort arc wrote with only its
+    /// clause changed, which keeps every column the step reads.
+    keeps_columns: bool,
 }
 
 /// Minimal `RowSource` over a [`LastValidPreview`] snapshot for `data_grid`.
@@ -1293,10 +1296,11 @@ impl StepPaneState {
             .and_then(|valid| valid.band_facts.as_ref())
     }
 
-    /// The SQL the rows last previewed for `step` were read from.
-    pub(super) fn previewed_sql(&self, step: &str) -> Option<&str> {
-        let valid = self.last_valid.as_ref().filter(|v| v.step == step)?;
-        Some(&valid.sql)
+    /// The column facts of the rows last previewed for `step`, where its SQL
+    /// kept every column the step reads.
+    pub(super) fn kept_facts(&self, step: &str) -> Option<&ColumnBandFacts> {
+        let keeps = self.last_valid.as_ref().is_some_and(|v| v.keeps_columns);
+        self.previewed_facts(step).filter(|_| keeps)
     }
 
     /// Signal the background DuckDB preview worker to stop without waiting yet.
@@ -1679,6 +1683,8 @@ impl MeridianApp {
         if self.protocol.doc.model.picked_step().is_some() {
             self.protocol.doc.model.restore_pick(None);
         }
+        self.notifications
+            .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
         self.step_pane.last_protocol_dir = incoming_dir;
     }
 
@@ -2013,6 +2019,7 @@ impl MeridianApp {
             }
             let target_table = reply.analysis.target_table.clone();
             let preview_sql = reply.analysis.preview_sql.clone();
+            let active_cte = reply.analysis.active_cte.clone();
             self.step_pane.last_analysis = Some((
                 reply.step.clone(),
                 reply.sql.clone(),
@@ -2050,6 +2057,8 @@ impl MeridianApp {
                 } => {
                     let previous_measure =
                         self.protocol.doc.model.step_previous_measure(&reply.step);
+                    let keeps_columns =
+                        active_cte.is_none() && self.reads_as_clause(&reply.step, &reply.sql);
                     self.step_pane.last_valid = Some(LastValidPreview {
                         step: reply.step.clone(),
                         columns,
@@ -2058,7 +2067,8 @@ impl MeridianApp {
                         band_facts,
                         measure_value,
                         previous_measure,
-                        sql: reply.sql,
+                        active_cte,
+                        keeps_columns,
                     });
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
@@ -2608,18 +2618,20 @@ impl MeridianApp {
         let preview_is_stale_faded =
             matches!(status, StepPreviewStatus::ErrorStaleRows(_)) && valid.is_some();
         let has_statistics_band = valid.is_some_and(|v| v.band_facts.is_some());
-        let answers_check = is_check_step && active_cte.is_none();
+        // The rows' own scope: the SQL may have been typed over since.
+        let ran_scope = valid.map_or(active_cte.as_deref(), |v| v.active_cte.as_deref());
+        let answers_check = is_check_step && ran_scope.is_none();
         let check_pass_line =
             (answers_check && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
                 .then(|| "0 failing rows \u{b7} check passes".to_owned());
         let is_measure_step = matches!(seam_kind, Some(SeamKind::Measure { .. }));
         let of = step
             .as_deref()
-            .filter(|_| active_cte.is_none())
+            .filter(|_| ran_scope.is_none())
             .and_then(|step| self.step_source_rows(step));
         let status_lead = format!(
             "{} {}",
-            result_heading(active_cte.as_deref(), is_check_step, is_measure_step),
+            result_heading(ran_scope, is_check_step, is_measure_step),
             result_note(&status, preview_rows, of, answers_check)
         );
         let editor = step.as_deref().and_then(|s| self.step_pane.editor.get(s));
@@ -3138,13 +3150,15 @@ impl MeridianApp {
             .filter(|(s, sql, _, _)| s == step && current_sql == Some(sql.as_str()))
             .map(|(_, _, _, a)| a.clone());
         let active_cte = analysis.as_ref().and_then(|a| a.active_cte.clone());
-        let total_rows = self
+        let valid = self
             .step_pane
             .last_valid
             .as_ref()
-            .filter(|v| v.step == step)
-            .map_or(0, |v| v.total_rows);
-        let ran_scope = active_cte.as_deref();
+            .filter(|v| v.step == step);
+        let total_rows = valid.map_or(0, |v| v.total_rows);
+        // The rows' own scope: the SQL may have been typed over since.
+        let ran_scope = valid.map_or(active_cte, |v| v.active_cte.clone());
+        let ran_scope = ran_scope.as_deref();
         let heading = result_heading(ran_scope, is_check, is_measure);
         let of = self.step_source_rows(step).filter(|_| ran_scope.is_none());
         // Only the check's own query says whether it passes. A CTE inside it with
