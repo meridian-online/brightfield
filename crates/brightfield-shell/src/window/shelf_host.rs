@@ -311,8 +311,8 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
 
 /// Add the column `value` puts on its axis to `on`, in lower case: the column
 /// itself, the one a bin cuts or a summary reads, or the one a transform or a
-/// SQL expression is of. An expression of several columns adds its own text,
-/// since its axis pictures none of them.
+/// SQL expression is of. A transform of several columns adds none of them,
+/// since its axis pictures none, and a bin of several adds its own text.
 fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
     match value {
         SpecValue::String(column)
@@ -325,12 +325,19 @@ fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
         SpecValue::Bin { operand, .. } => {
             on.insert(bin_source_column(operand).to_ascii_lowercase());
         }
-        SpecValue::Transform(computed) => computed_columns(&computed.expr, on),
+        SpecValue::Transform(computed) => {
+            let mut read = BTreeSet::new();
+            computed_columns(&computed.expr, &mut read);
+            if read.len() == 1 {
+                on.append(&mut read);
+            }
+        }
         _ => {}
     }
 }
 
-/// [`axis_columns`] inside a computed channel, through the transforms it nests.
+/// The columns a computed channel is of, in lower case, through the transforms
+/// it nests, with a SQL expression of several columns as its own text.
 /// The columns a window is ordered or split by are not on the axis.
 fn computed_columns(expr: &ChannelExpr, on: &mut BTreeSet<String>) {
     match expr {
@@ -827,10 +834,11 @@ impl MeridianApp {
                     .is_some_and(|(t, held)| doc.waiting_step_reads_table(t, held))
         };
         let named = layers.iter().any(reads_held);
-        let first = layers.first().and_then(|layer| layer.table.clone());
+        let lower = |layer: &ShelfLayer| layer.table.as_deref().map(str::to_ascii_lowercase);
+        let first = layers.first().and_then(lower);
         let marks = crate::shelf_edit::marks_of(plot);
         for layer in &layers {
-            if !(reads_held(layer) || !named && layer.table == first) {
+            if !(reads_held(layer) || !named && lower(layer) == first) {
                 continue;
             }
             for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
@@ -2162,14 +2170,22 @@ mod tests {
             ("{ median: price }", "price"),
             ("{ sql: '\"price\" / 1e3' }", "price"),
             ("{ sum: price, orderby: sold }", "price"),
+            ("{ quantile: [price, 0.9] }", "price"),
+            ("{ sql: 'price / $scale' }", "price"),
         ] {
             assert_eq!(columns_on_x(x), [column], "{x}");
         }
-        let ratio = columns_on_x("{ sql: 'price / beds' }");
-        assert!(
-            !ratio.iter().any(|c| c == "price" || c == "beds"),
-            "a ratio pictures neither column: {ratio:?}"
-        );
+        for x in [
+            "{ sql: 'price / beds' }",
+            "{ covariance: [price, beds] }",
+            "{ argmax: [price, beds] }",
+        ] {
+            let on = columns_on_x(x);
+            assert!(
+                !on.iter().any(|c| c == "price" || c == "beds"),
+                "{x} pictures neither column: {on:?}"
+            );
+        }
     }
 
     #[test]

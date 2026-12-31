@@ -4,7 +4,7 @@ The right rail is one pane with two tabs, `Columns (N)` and `Details`. The Detai
 
 ## Its tabs
 
-`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Details tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a chart alone, a dashboard, the graph or a report.
+`docs/column-explorer.md` says which tab is shown when, what moves it and what puts it back, and what the Columns tab draws. The Details tab takes the rail while a foot field, an operation form, `add-check`, by-example or Retype asks, and over a canvas with no grid: a dashboard of several charts, the graph, a report, or a chart file opened on its own, whose rows have no profiles to list. A chart over its rows and the suggestions for a new chart show Columns.
 
 ## Its sections
 
