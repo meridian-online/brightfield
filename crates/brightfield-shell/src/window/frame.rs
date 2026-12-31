@@ -1431,7 +1431,6 @@ impl MeridianApp {
             self.close_stale_retype();
             self.declare_format_offer();
             let held_ref_joins = self.declare_column_reference_joins(&ctx);
-            let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
@@ -1626,17 +1625,14 @@ impl MeridianApp {
                     .selected_column()
                     .map(|column| column.column.clone()),
             };
-            // What the canvas is showing, which is the leaf of the crumb line
-            // rather than the pane's own kind: each pane of the group below
-            // already carries its own title in its own header band, so a head
-            // band repeating one of them would name a part and not the whole.
+            // What the graph's head says: what the Protocol does, or the Steps
+            // sheet while that is shown. Each pane of the group below already
+            // carries its own title in its own header band, so a head band
+            // repeating one of them would name a part and not the whole.
             let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
                 self.pane_title_of(STEPS)
             } else {
-                crumbs
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| self.pane_title_of(graph))
+                self.protocol.doc.model.graph_title()
             };
             // What a view of a node is named after: the **table**, not the
             // crumb line's leaf. That names the document — the file that

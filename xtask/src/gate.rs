@@ -192,9 +192,9 @@ pub fn run(pr: u64) -> ExitCode {
         &scratch,
         &tree,
     );
-    // A stopped or panicked run leaves its DuckDB build unvouched for (no end
-    // time in `libduckdb-sys.times`) and skips pruning, which the next run
-    // does by name anyway.
+    // A stopped or panicked run does not vouch for any DuckDB it compiled (it
+    // writes no end time to `libduckdb-sys.times`; one a reusing run found
+    // there stays) and skips pruning, which the next run does by name anyway.
     let interrupted = matches!(
         &verdict,
         Err(Stop::Fail(failure))

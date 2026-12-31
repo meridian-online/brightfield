@@ -103,18 +103,7 @@ impl MeridianApp {
             && self.protocol.doc.model.source().is_none_or(|source| {
                 crate::one_step::OneStepProtocol::manifest_path_in(&source.dir).is_file()
             });
-        let owed = |mark: &StepMark| matches!(mark, StepMark::NotRun | StepMark::Stale);
-        // While the window holds the model pane, on the canvas or waiting behind a table's
-        // rows, the navigator draws the pane's spine, and the Protocol's own document holds
-        // no steps or one table's. So the marks read are that spine's, refreshed before the
-        // title band draws.
-        let step_to_run = saved
-            && match &self.model {
-                Some(model) => model
-                    .spine_marks()
-                    .is_some_and(|marks| marks.values().any(owed)),
-                None => self.protocol.doc.model.step_marks().values().any(owed),
-            };
+        let step_to_run = saved && self.steps_owed() > 0;
         let run_finished = self.run_changes().is_some() && !self.run_changes_left_out;
         Screen {
             front_door: false,
@@ -126,6 +115,26 @@ impl MeridianApp {
             can_run: step_to_run && can(RUN_PROTOCOL),
             run_finished,
             can_share: run_finished && can(crate::share_menu::SHARE),
+        }
+    }
+
+    /// How many steps have not run or have changed since they ran, which is
+    /// what Run says while it is the filled button.
+    #[must_use]
+    pub fn steps_owed(&self) -> usize {
+        let owed = |mark: &&StepMark| matches!(mark, StepMark::NotRun | StepMark::Stale);
+        // While the window holds the model pane, on the canvas or waiting behind a table's
+        // rows, the navigator draws the pane's spine, and the Protocol's own document holds
+        // no steps or one table's. So the marks read are that spine's, refreshed before the
+        // title band draws.
+        match &self.model {
+            Some(model) => model
+                .spine_marks()
+                .map_or(0, |marks| marks.values().filter(owed).count()),
+            None => {
+                let marks = self.protocol.doc.model.step_marks();
+                marks.values().filter(owed).count()
+            }
         }
     }
 

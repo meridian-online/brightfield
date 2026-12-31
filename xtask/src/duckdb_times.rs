@@ -14,15 +14,22 @@
 //! Otherwise the files get the current time, cargo rebuilds, and that time
 //! and id are recorded.
 //!
-//! What keeps it correct: a run reuses only when the last run ended, wrote
-//! its end, and no DuckDB build in the lane is newer than that end. The start
-//! is recorded before the run builds anything and the end is cleared, so
+//! What keeps it correct: a run reuses only when the record holds an end and
+//! no DuckDB build in the lane is newer than that end. A run that does not
+//! reuse records its start, with no end, before it builds anything, so
 //! every DuckDB build made between the recorded start and end came from the
 //! files the recorded id names. A build older than the start is from other
 //! files, and cargo rebuilds it, since the files are newer. A build newer
 //! than the end was made by something that keeps no record, such as a gate
 //! started from a checkout without this module, so the run does not reuse.
-//! A run that was killed wrote no end, so the next run does not reuse either.
+//! A run that was compiling DuckDB afresh and was killed wrote no end, so the
+//! next run does not reuse either. A run that reuses keeps the end it found
+//! until [`finish`] moves it on, so stopping it leaves the build to the next
+//! run (`a_reusing_run_that_was_stopped_leaves_the_build_to_the_next`).
+//! If it had begun to build libduckdb-sys again, for a new feature set say,
+//! cargo had already written to the unit's fingerprint when it was stopped, or
+//! had left the unit without one: the first is newer than the end, so the next
+//! run does not reuse, and the second cargo builds again itself.
 //! The prune keeps the crate's artifacts so there is something to reuse:
 //! see `prune::REUSED`.
 
@@ -63,7 +70,8 @@ impl Settled {
 }
 
 /// The lane's record: the folder's id, the time its files were given, the
-/// process that gave it, and when that run ended, if it did.
+/// process that last settled it, and the time up to which the lane's DuckDB
+/// builds are known to come from those files, if any run got that far.
 #[derive(Debug, PartialEq)]
 struct Record {
     id: String,
@@ -94,12 +102,13 @@ fn settle_inner(tree: &Path, record: &Path, target: &Path) -> Result<Settled, St
                 .end
                 .is_some_and(|end| newest_build(target).is_none_or(|newest| newest <= end))
     });
-    let (start, settled) = match reusable {
-        Some(found) => (found.start, Settled::Reused),
-        None => (SystemTime::now(), Settled::Changed),
+    // A run that compiles DuckDB names no end while it is under way, so one
+    // killed part way leaves none for the next to trust. A run that reuses
+    // keeps the end, which still vouches for the build it found.
+    let (start, end, settled) = match reusable {
+        Some(found) => (found.start, found.end, Settled::Reused),
+        None => (SystemTime::now(), None, Settled::Changed),
     };
-    // The record names no end while the run is under way, so a run killed
-    // part way leaves none for the next to trust.
     remove_record(record)?;
     set_times(&folder, start)?;
     write_record(
@@ -108,7 +117,7 @@ fn settle_inner(tree: &Path, record: &Path, target: &Path) -> Result<Settled, St
             id,
             start,
             owner: std::process::id(),
-            end: None,
+            end,
         },
     )?;
     Ok(settled)
@@ -117,14 +126,14 @@ fn settle_inner(tree: &Path, record: &Path, target: &Path) -> Result<Settled, St
 /// Record that the run this process began in `lane_dir` with [`settle`] has
 /// ended, so the next run may reuse its build. Call it once the run's builds
 /// have stopped, still holding the lane, and before the prune. A record this
-/// process did not begin, or one already ended, is left as it is, so a run
-/// that stopped before it settled never vouches for another run's build.
+/// process did not begin is left as it is, so a run that stopped before it
+/// settled never vouches for another run's build.
 pub fn finish(lane_dir: &Path) -> Result<(), String> {
     let record = lane_dir.join(RECORD);
     let Some(found) = read_record(&record) else {
         return Ok(());
     };
-    if found.owner != std::process::id() || found.end.is_some() {
+    if found.owner != std::process::id() {
         return Ok(());
     }
     write_record(
@@ -381,14 +390,60 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_never_finished_leaves_nothing_to_reuse() {
+    fn a_compiling_run_that_never_finished_leaves_nothing_to_reuse() {
         let (first, second, lane) = trees("killed");
         assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
         pause();
         assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    }
+
+    /// The lane's fingerprint file for one libduckdb-sys unit, written now.
+    fn build(lane: &Path, unit: &str) {
+        let unit = lane.join(format!("target/debug/.fingerprint/libduckdb-sys-{unit}"));
+        fs::create_dir_all(&unit).unwrap();
+        fs::write(unit.join("lib-libduckdb_sys"), "built").unwrap();
+    }
+
+    #[test]
+    fn a_reusing_run_that_was_stopped_leaves_the_build_to_the_next() {
+        let (first, second, lane) = trees("stopped");
+        assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
+        let recorded = modified(&first.join(VENDORED).join("build.rs"));
+        build(&lane, "0123456789abcdef");
+        pause();
         assert_eq!(finish(&lane), Ok(()));
-        // A reusing run clears the end again until it finishes.
+
+        // Two runs in turn reuse the build and are stopped before they finish.
+        for tree in [&second, &first] {
+            pause();
+            assert_eq!(settle(tree, &lane), Ok(Settled::Reused));
+        }
+        pause();
+        assert_eq!(settle(&second, &lane), Ok(Settled::Reused));
+        assert_eq!(modified(&second.join(VENDORED).join("build.rs")), recorded);
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_reusing_run_vouches_for_what_it_built_only_once_it_finishes() {
+        let (first, second, lane) = trees("rebuilding");
+        assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
+        build(&lane, "0123456789abcdef");
+        pause();
+        assert_eq!(finish(&lane), Ok(()));
+
+        // It builds another unit and finishes, which moves the end past it.
+        pause();
+        assert_eq!(settle(&second, &lane), Ok(Settled::Reused));
+        build(&lane, "fedcba9876543210");
+        pause();
+        assert_eq!(finish(&lane), Ok(()));
         assert_eq!(settle(&first, &lane), Ok(Settled::Reused));
+
+        // Stopped after it began to build, it leaves a build nothing vouches for.
+        pause();
+        build(&lane, "0123456789abcdef");
         assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
         fs::remove_dir_all(first.parent().unwrap()).unwrap();
     }

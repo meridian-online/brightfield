@@ -5824,13 +5824,18 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let held = model.selected().cloned();
         let picked = model.picked_step().cloned();
+        let chosen = model.has_choice();
         self.adopt_saved_protocol();
         let model = &mut self.protocol.doc.model;
+        let mut put_back = true;
         if let Some(step) = picked.filter(|step| model.knows_step(step)) {
             model.select_step(step);
-        } else if let Some(id) = held.filter(|id| model.displayed_graph().nodes.contains_key(id)) {
+        } else if let Some(id) = held.filter(|id| model.label_of(id).is_some()) {
             model.select_id(id);
+        } else {
+            put_back = false;
         }
+        model.keep_choice(chosen && put_back);
     }
 
     /// Drive the open operator form each frame: complete any pending

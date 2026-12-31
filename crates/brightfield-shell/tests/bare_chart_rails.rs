@@ -13,8 +13,8 @@ use brightfield_workbench::arrangement::LEDGER_RAIL;
 /// What the rails say to a Protocol's author over a Protocol with nothing in
 /// it, none of which is true of a chart.
 const PROTOCOL_WORDS: [&str; 5] = [
-    "No assets yet",
-    "This protocol declares no assets",
+    brightfield_shell::protocol::NO_TABLES,
+    "no tables or steps yet",
     "manifest",
     "Not run",
     "once the Protocol runs",

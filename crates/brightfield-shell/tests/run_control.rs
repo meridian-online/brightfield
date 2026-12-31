@@ -1391,8 +1391,8 @@ fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
     );
     let words = run_words(&mut win);
     assert!(
-        words.iter().any(|w| w == RUN_LABEL) && words.contains(&key),
-        "the filled Run shows no {key}: {words:?}"
+        words.iter().any(|w| w == "Run 1 step") && words.contains(&key),
+        "the filled Run says no count or shows no {key}: {words:?}"
     );
 
     // A view of the rows not yet saved is a step the person made.

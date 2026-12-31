@@ -63,7 +63,7 @@ usage:
   cargo xtask ci --step <name> [--nightly]
                                  run one step by name; this is how CI's jobs call the command. A test step leaves out
                                  brightfield-shell's own targets, as a pull request's gate does, unless --nightly is given
-                                 or the run is on GitHub's runners
+                                 or the run is on GitHub's runners, and doc leaves out private items by the same rule
   cargo xtask ci --list          name every step, in order, with what it runs
   cargo xtask gate <pr>          run the full gate on a pull request merged with main, and post its verdict as the local-gate status
   cargo xtask gate --prune       take each gate lane in turn and prune the workspace's own artifacts from its target directory, as every run does for its lane when it ends
@@ -80,7 +80,8 @@ enum Invocation {
         summary: Option<PathBuf>,
         nightly: bool,
     },
-    /// One step by name; `nightly` runs a test step over the whole suite.
+    /// One step by name; `nightly` runs a test step over the whole suite, and
+    /// `doc` over private items too.
     One {
         name: String,
         nightly: bool,
@@ -163,7 +164,7 @@ fn main() -> ExitCode {
         }
     };
     // A pull request's gate leaves brightfield-shell's own test targets to
-    // the nightly. A hosted run, which only a person or a release tag starts,
+    // the nightly, and its `doc` step leaves out private items. A hosted run, which only a person or a release tag starts,
     // runs the whole suite, as the nightly does.
     let whole_suite = match &invocation {
         Invocation::All { nightly, .. } | Invocation::One { nightly, .. } => {

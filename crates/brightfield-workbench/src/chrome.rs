@@ -2261,8 +2261,6 @@ pub enum StatusCentre<'a> {
     /// Nothing in the middle.
     #[default]
     None,
-    /// A surface's key grammar, such as the asset graph's motion keys.
-    Grammar(&'a str),
     /// A command's key, taught after a pointer use.
     Teaching {
         /// The command's label.
@@ -2357,8 +2355,7 @@ fn live_status_entries<'a>(
 }
 
 /// The status band: leading entries at the left, an optional centre line
-/// (a surface's key grammar or a taught command key), and trailing entries at
-/// the right.
+/// (a taught command key), and trailing entries at the right.
 ///
 /// Drawn inside a fixed bottom `Panel` framed with [`band_frame`]. Enforces
 /// [`HideAffordance::Transient`] by dropping entries whose lifetime has
@@ -2447,7 +2444,7 @@ pub fn status_band(
         rect.right()
     };
     if avail_right > avail_left {
-        draw_status_centre(ui, rect, avail_left, avail_right, centre, mode);
+        draw_status_centre(ui, rect, avail_left, avail_right, centre);
     }
 
     out
@@ -2466,47 +2463,10 @@ fn draw_status_centre(
     avail_left: f32,
     avail_right: f32,
     centre: StatusCentre<'_>,
-    mode: Mode,
 ) {
-    let sem = semantic(mode.is_dark());
-    let (text, font, color) = match centre {
-        StatusCentre::None => return,
-        StatusCentre::Grammar(line) => (
-            line.to_string(),
-            egui::TextStyle::Small.resolve(ui.style()),
-            colour(sem.text.muted),
-        ),
-        StatusCentre::Teaching { command, keystroke } => {
-            draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
-            return;
-        }
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), color);
-    let width = galley.size().x;
-    let avail_width = avail_right - avail_left;
-    let left = if width <= avail_width {
-        let ideal = band.center().x - width * 0.5;
-        ideal.clamp(avail_left, avail_right - width)
-    } else {
-        avail_left
-    };
-    let slot = egui::Rect::from_min_max(
-        egui::pos2(left, band.top()),
-        egui::pos2((left + width).min(avail_right), band.bottom()),
-    );
-    let clip = egui::Rect::from_min_max(
-        egui::pos2(avail_left, band.top()),
-        egui::pos2(avail_right, band.bottom()),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(slot)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.shrink_clip_rect(clip);
-    child.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate());
+    if let StatusCentre::Teaching { command, keystroke } = centre {
+        draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
+    }
 }
 
 /// Draw [`meridian_egui::teaching_message`] centred on `band` within

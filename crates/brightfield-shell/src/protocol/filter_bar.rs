@@ -64,7 +64,7 @@ pub struct FilterBarDrawn {
     pub lineage_strip_shown: bool,
     /// Selected (or lineage-anchored) node label shown in the lineage strip.
     pub lineage_target_label: Option<String>,
-    /// Lineage focus buttons in draw order: `Upstream`, `Downstream`, `Both`, `Show all`.
+    /// Lineage focus buttons in draw order: `Upstream`, `Downstream`, `Both`, `Show full Protocol`.
     pub lineage_buttons: Vec<(Option<LineageDirection>, String, egui::Rect)>,
     /// Clear button rect, when drawn.
     pub clear_button: Option<egui::Rect>,
@@ -509,7 +509,7 @@ pub(crate) fn draw_graph_filter_header(
         controls: Vec::new(),
     };
 
-    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    // The controls stand straight on the graph's sheet: no ground, no rule.
     let mut y = max_rect.top() + pad_y;
 
     // ---- Row 1: Search input + Stage quick chips + Warnings / failures chip ----
@@ -666,7 +666,7 @@ pub(crate) fn draw_graph_filter_header(
                     label: &warn_label,
                     style: warning_chip_style(warnings_only, warn_count > 0, mode),
                     hover:
-                        "Show only steps and assets with warnings, failures, or quarantined rows",
+                        "Show only tables and steps with warnings, failures, or quarantined rows",
                 },
                 &mut drawn.controls,
             ) {
@@ -742,7 +742,7 @@ pub(crate) fn draw_graph_filter_header(
                         rect,
                         label: "All kinds",
                         style: neutral_chip_style(active_kind.is_none(), mode),
-                        hover: "Show all asset and operator kinds",
+                        hover: "Show tables and steps of every kind",
                     },
                     &mut drawn.controls,
                 ) {
@@ -759,7 +759,7 @@ pub(crate) fn draw_graph_filter_header(
                         egui::vec2(*w, row_h),
                     );
                     let active = active_kind == Some(*kind);
-                    let hover = format!("Filter to {label} steps and assets");
+                    let hover = format!("Show only {label} tables and steps");
                     if let Some((hit, clicked)) = paint_chip(
                         ui,
                         ChipSpec {
@@ -809,8 +809,8 @@ pub(crate) fn draw_graph_filter_header(
             ),
             (
                 None,
-                "Show all",
-                "Clear lineage focus while keeping other filters",
+                "Show full Protocol",
+                "Draw every table and step in full, keeping other filters",
             ),
         ];
         let btn_items: Vec<(Option<LineageDirection>, &str, &str, f32)> = buttons
@@ -878,7 +878,7 @@ pub(crate) fn draw_graph_filter_header(
                             anchored_here
                                 && matches!(lineage_dir, Some(LineageDirection::Both) | None)
                         }
-                        None => lineage_anchor_none,
+                        None => lineage_anchor_none && !doc.model.chosen,
                     };
                     if let Some((hit, clicked)) = paint_chip(
                         ui,
@@ -949,14 +949,6 @@ pub(crate) fn draw_graph_filter_header(
 
     let total_h = (y + pad_y - max_rect.top()).max(0.0);
     let band_rect = egui::Rect::from_min_size(max_rect.min, egui::vec2(max_rect.width(), total_h));
-    ui.painter().set(
-        bg_idx,
-        egui::Shape::rect_filled(band_rect, radius::NONE, chrome::colour(sem.surfaces.header)),
-    );
-    ui.painter().line_segment(
-        [band_rect.left_bottom(), band_rect.right_bottom()],
-        egui::Stroke::new(control::HAIRLINE, chrome::colour(sem.borders.subtle)),
-    );
     drawn.rect = band_rect;
 
     // Apply interactions after painting.
@@ -974,6 +966,9 @@ pub(crate) fn draw_graph_filter_header(
         changed = true;
     }
     if let Some((anchor, dir)) = next_lineage {
+        if anchor.is_none() {
+            doc.model.let_go_of_choice();
+        }
         doc.model.set_lineage_focus(anchor, dir);
         changed = true;
     }
@@ -1238,7 +1233,7 @@ pub(crate) fn draw_spine_filter_strip(
                     label: &warn_label,
                     style: warning_chip_style(active, warn_count > 0, mode),
                     hover:
-                        "Show only steps and assets with warnings, failures, or quarantined rows",
+                        "Show only tables and steps with warnings, failures, or quarantined rows",
                 },
                 &mut drawn.controls,
             ) {
@@ -1260,7 +1255,7 @@ pub(crate) fn draw_spine_filter_strip(
                 let w = chrome::chip_width(ui, label, font.clone());
                 if let Some(rect) = kind_placer.next_rect(w) {
                     let active = doc.model.filter.kind == Some(*kind);
-                    let hover = format!("Filter Spine to {label} steps and assets");
+                    let hover = format!("Show only {label} tables and steps in the list");
                     if let Some((hit, clicked)) = paint_chip(
                         ui,
                         ChipSpec {
