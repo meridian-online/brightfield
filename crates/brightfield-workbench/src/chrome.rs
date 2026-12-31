@@ -1462,7 +1462,8 @@ impl HeaderDrawn {
 /// The font a pane's screen title is drawn in: [`typography::TITLE_SIZE`]
 /// (`18` pt) in Inter SemiBold, falling back to the proportional family when
 /// the design system's fonts are not installed.
-fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
+#[must_use]
+pub fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
     let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
     let family = if ui.fonts(|f| f.families().contains(&semibold)) {
         semibold

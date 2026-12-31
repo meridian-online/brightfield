@@ -1,0 +1,226 @@
+//! A finished run heads the canvas with what it changed in the data.
+//!
+//! Each run here is a real one: the window is given the `brightfield-shell` binary cargo built
+//! as its runner, and what the sheet says is read back from the records `arc` wrote.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::support::scenes::{runner, Window};
+use brightfield_shell::window::{Boot, Filled};
+use brightfield_workbench::arrangement::LEDGER_RAIL;
+
+/// How long a run may take before the test calls it hung.
+const PATIENCE: Duration = Duration::from_secs(180);
+
+/// A CSV of `rows` rows in `dir`.
+fn write_csv(dir: &Path, rows: usize) -> PathBuf {
+    let path = dir.join("quakes.csv");
+    let mut text = String::from("id,place,mag\n");
+    for i in 0..rows {
+        text.push_str(&format!("{i},place {i},{}.5\n", i % 7));
+    }
+    std::fs::write(&path, text).expect("the CSV writes");
+    path
+}
+
+fn window_over(path: &Path) -> Window {
+    let boot = Boot::data_file(&path.to_string_lossy()).expect("the CSV opens");
+    let mut win = Window::open_with_runner(boot, Some(runner()));
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+    win
+}
+
+/// Take Run from the title band, and draw frames until the run has landed.
+fn run(win: &mut Window) {
+    let at = win.app.run_control_rect().expect("the band drew Run");
+    win.click(at.center());
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+}
+
+/// The words the last frame drew inside `rect`.
+fn words_in(win: &Window, rect: egui::Rect) -> Vec<String> {
+    win.drawn
+        .iter()
+        .filter(|(at, _)| rect.expand(1.0).contains_rect(*at))
+        .map(|(_, text)| text.clone())
+        .collect()
+}
+
+/// The words of the sheet, which must be drawn.
+fn sheet(win: &Window) -> Vec<String> {
+    let drawn = win
+        .app
+        .run_changes_drawn()
+        .unwrap_or_else(|| panic!("no sheet was drawn: {}", win.said()));
+    words_in(win, drawn.rect)
+}
+
+/// The first run says it is the first and gives the count alone. The next says how many rows
+/// more the table has than after the run before. Both fill Share, with its key beside it, and
+/// leave the console put away.
+#[test]
+fn a_finished_run_heads_the_canvas_with_the_rows_it_added() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    assert_eq!(
+        win.app.run_changes(),
+        None,
+        "a file just opened has not run"
+    );
+
+    run(&mut win);
+    let words = sheet(&win);
+    assert!(words.iter().any(|w| w == "First run"), "{words:?}");
+    assert!(words.iter().any(|w| w == "40 rows"), "{words:?}");
+    assert_eq!(win.app.filled_button(), Filled::Share);
+
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let words = sheet(&win);
+    assert!(
+        words.iter().any(|w| w.starts_with("25 more rows in ")),
+        "{words:?}"
+    );
+    assert!(
+        words.iter().any(|w| w.starts_with("since the run at ")),
+        "{words:?}"
+    );
+    assert!(words.iter().any(|w| w == "40 to 65"), "{words:?}");
+    assert!(words.iter().any(|w| w == "+25"), "{words:?}");
+
+    assert_eq!(win.app.filled_button(), Filled::Share);
+    let share = win.app.share_control_rect().expect("the band drew Share");
+    let key = brightfield_keys::keys_label("cmd-alt-s", brightfield_keys::KeyPlatform::host());
+    let words = words_in(&win, share);
+    assert!(
+        words.contains(&key),
+        "the filled Share shows no {key}: {words:?}"
+    );
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the run opened its log"
+    );
+}
+
+/// The table stands under the sheet, whole, at the smallest window too. Close puts the sheet
+/// away, gives the canvas back and leaves no button filled.
+#[test]
+fn the_rows_stand_under_the_sheet_and_close_gives_the_canvas_back() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    let grid_top = |win: &Window| {
+        win.app
+            .canvas_panes()
+            .pane("grid")
+            .expect("the grid is on the canvas")
+            .rect
+    };
+    let before = grid_top(&win);
+    run(&mut win);
+
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(960.0, 640.0)] {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        win.settle();
+        win.settle();
+        let drawn = win.app.run_changes_drawn().expect("the sheet").clone();
+        let grid = grid_top(&win);
+        assert!(
+            grid.top() > drawn.rect.bottom() && grid.height() >= 200.0,
+            "at {size:?} the grid {grid:?} does not stand under the sheet {:?}",
+            drawn.rect
+        );
+        assert!(
+            drawn.rect.contains_rect(drawn.close),
+            "at {size:?} Close {:?} is off the sheet {:?}",
+            drawn.close,
+            drawn.rect
+        );
+        assert!(
+            win.app
+                .chart_doc()
+                .grid_drawn()
+                .is_some_and(|g| g.on_screen() > 0),
+            "at {size:?} no rows are drawn"
+        );
+    }
+
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+    win.settle();
+    let close = win.app.run_changes_drawn().expect("the sheet").close;
+    win.click(close.center());
+    assert_eq!(win.app.run_changes(), None);
+    assert_eq!(win.app.run_changes_drawn(), None);
+    assert_eq!(grid_top(&win), before, "Close did not give the canvas back");
+    assert_eq!(win.app.filled_button(), Filled::None);
+}
+
+/// A Protocol of several steps opens with its Run log standing. A run that finishes well puts it
+/// away, and leaves it once the reader has opened it.
+#[test]
+fn a_finished_run_puts_away_a_log_nobody_asked_for() {
+    let dir = crate::support::hand_written::fixture("create_then_upsert");
+    brightfield_shell::trust::Store::current()
+        .trust(dir.path())
+        .expect("the folder is trusted");
+    let spec = dir.path().join("arcform.yaml");
+    let boot = Boot::open_in_mode(
+        &spec.to_string_lossy(),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+        brightfield_shell::design::Mode::Light,
+    )
+    .expect("the Protocol opens");
+    let mut win = Window::open_with_runner(boot, Some(runner()));
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "this Protocol opens with its log put away, so the test shows nothing"
+    );
+
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+    assert!(
+        win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the log nobody opened still stands"
+    );
+
+    win.choose("open-run-log");
+    assert!(!win.app.rail_is_collapsed(LEDGER_RAIL));
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "the run closed a log the reader opened"
+    );
+}
+
+/// Another document opening takes the sheet with it.
+#[test]
+fn another_file_opening_puts_the_sheet_away() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let other = tempfile::tempdir().expect("another folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some());
+
+    let next = other.path().join("other.csv");
+    std::fs::write(&next, "a,b\n1,2\n3,4\n").expect("the CSV writes");
+    win.open_path(&next);
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_changes_drawn().is_some() && Instant::now() < deadline {
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(win.app.run_changes(), None);
+    assert_eq!(win.app.run_changes_drawn(), None);
+}

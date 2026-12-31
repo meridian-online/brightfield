@@ -565,6 +565,9 @@ pub struct MeridianApp {
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
     ledger_closed_by_user: bool,
+    /// Whether the user opened the console in the current document. A finished run puts away a
+    /// Run log the document opened with, and leaves one that was asked for.
+    ledger_opened_by_user: bool,
     /// **Which pane of the split has focus**: the chart's or the grid's. The
     /// canvas's latch holds the dashboard either way, so that what reads the
     /// latch (the spine's mark, the Outline's chips, the inspector) reads the
@@ -847,6 +850,12 @@ pub struct MeridianApp {
     /// Where the pane header's New chart and Step back buttons drew on the
     /// last frame. Cleared at the head of each frame.
     header_buttons_drawn: HeaderButtonsDrawn,
+    /// What the last run this window took changed in the data, until the sheet that says it is
+    /// closed, the Protocol runs again or another document opens
+    /// ([`MeridianApp::run_changes`]).
+    run_changes: Option<crate::run_changes::RunChanges>,
+    /// Where the last frame drew that sheet; `None` when it drew none.
+    run_changes_drawn: Option<crate::run_changes::RunChangesDrawn>,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1877,6 +1886,7 @@ impl MeridianApp {
             split_open: true,
             split_user_choice: None,
             ledger_closed_by_user: false,
+            ledger_opened_by_user: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
             grid_sort,
@@ -1951,6 +1961,8 @@ impl MeridianApp {
             reference_joins: Box::new(reference_joins::ReferenceJoinsHost::default()),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
+            run_changes: None,
+            run_changes_drawn: None,
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
@@ -2712,8 +2724,10 @@ impl MeridianApp {
         // until Split is asked for; other Protocols start with split ready. An
         // in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.run_changes = None;
             self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
             self.protocol.doc.model.filter_search_focused = false;
@@ -3770,6 +3784,12 @@ impl MeridianApp {
             if badge.rect.is_positive() {
                 controls.push(chrome::NamedControl::labelled(badge.rect, &badge.label));
             }
+        }
+        if let Some(changes) = &self.run_changes_drawn {
+            controls.push(chrome::NamedControl::labelled(
+                changes.close,
+                crate::run_changes::CLOSE_LABEL,
+            ));
         }
         for button in self.header_buttons_drawn.iter() {
             if button.rect.is_positive() {

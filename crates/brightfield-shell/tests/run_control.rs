@@ -1355,7 +1355,7 @@ fn the_last_run_follows_the_folders_runs_whichever_document_is_open() {
 /// opening a file makes does not count, so nothing is filled and Run draws no key. Saved, the
 /// Protocol holds a saved step that has not run: Run is filled and draws its key. A change not
 /// yet saved comes before a run, so Run is quiet again while one stands. And once the run lands
-/// nothing is owed, so nothing is filled.
+/// no run is owed, so Run is quiet and Share is filled.
 #[test]
 fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
     let dir = TempDir::new("filled");
@@ -1432,8 +1432,8 @@ fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
     assert_eq!(last.state, brightfield_workbench::RunState::Fresh);
     assert_eq!(
         win.app.filled_button(),
-        Filled::None,
-        "a button is filled after the run"
+        Filled::Share,
+        "a finished run does not fill Share"
     );
     let words = run_words(&mut win);
     assert!(

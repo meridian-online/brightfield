@@ -4,7 +4,7 @@ use meridian_egui::StepMark;
 
 use super::{MeridianApp, KEEP_SELECTION_AS_FILTER, RUN_PROTOCOL, SAVE_PROTOCOL};
 
-/// What the window holds, as far as the filled button depends on it. Each of the three moves is
+/// What the window holds, as far as the filled button depends on it. Each of the four moves is
 /// two facts: whether there is something for it to take, and whether the window can offer it now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
@@ -21,6 +21,10 @@ pub struct Screen {
     pub step_to_run: bool,
     /// Run can act.
     pub can_run: bool,
+    /// The canvas is headed by what the last run changed.
+    pub run_finished: bool,
+    /// Share can act.
+    pub can_share: bool,
 }
 
 /// The button a screen fills.
@@ -32,6 +36,8 @@ pub enum Filled {
     Save,
     /// Run.
     Run,
+    /// Share.
+    Share,
     /// No button is filled.
     None,
 }
@@ -42,7 +48,8 @@ pub enum Filled {
 /// 2. A step or change the person has made and not saved fills Save. The step made by opening a
 ///    file does not count, so a file just opened fills nothing.
 /// 3. A saved step that has not run, or has changed since it ran, fills Run.
-/// 4. Otherwise no button is filled.
+/// 4. A run that has finished, while the canvas says what it changed, fills Share.
+/// 5. Otherwise no button is filled.
 ///
 /// A line whose button the window cannot offer now does not apply, and the next line is read.
 #[must_use]
@@ -53,6 +60,8 @@ pub const fn filled(screen: Screen) -> Filled {
         Filled::Save
     } else if screen.step_to_run && screen.can_run {
         Filled::Run
+    } else if screen.run_finished && screen.can_share {
+        Filled::Share
     } else {
         Filled::None
     }
@@ -94,6 +103,7 @@ impl MeridianApp {
                     .is_some_and(|marks| marks.values().any(owed)),
                 None => self.protocol.doc.model.step_marks().values().any(owed),
             };
+        let run_finished = self.run_changes().is_some();
         Screen {
             filter_not_kept,
             can_keep: filter_not_kept && can(KEEP_SELECTION_AS_FILTER),
@@ -101,6 +111,8 @@ impl MeridianApp {
             can_save: unsaved_work && can(SAVE_PROTOCOL),
             step_to_run,
             can_run: step_to_run && can(RUN_PROTOCOL),
+            run_finished,
+            can_share: run_finished && can(crate::share_menu::SHARE),
         }
     }
 
@@ -123,6 +135,8 @@ mod tests {
         can_save: true,
         step_to_run: true,
         can_run: true,
+        run_finished: true,
+        can_share: true,
     };
 
     #[test]
@@ -163,6 +177,7 @@ mod tests {
             can_keep: true,
             can_save: true,
             can_run: true,
+            can_share: true,
             ..Screen::default()
         };
         assert_eq!(filled(able), Filled::None);
@@ -185,7 +200,12 @@ mod tests {
             step_to_run: false,
             ..saved
         };
-        assert_eq!(filled(ran), Filled::None);
+        assert_eq!(filled(ran), Filled::Share);
+        let closed = Screen {
+            run_finished: false,
+            ..ran
+        };
+        assert_eq!(filled(closed), Filled::None);
     }
 
     #[test]
@@ -204,6 +224,11 @@ mod tests {
             can_run: false,
             ..no_save
         };
-        assert_eq!(filled(no_run), Filled::None);
+        assert_eq!(filled(no_run), Filled::Share);
+        let no_share = Screen {
+            can_share: false,
+            ..no_run
+        };
+        assert_eq!(filled(no_share), Filled::None);
     }
 }

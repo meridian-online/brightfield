@@ -503,6 +503,7 @@ impl MeridianApp {
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
         self.header_buttons_drawn = HeaderButtonsDrawn::default();
+        self.run_changes_drawn = None;
 
         // A native folder-grant or Protocols-folder sheet is strictly window-modal: while one is
         // active, suppress pointer and keyboard input before any hover read, shortcut handler, or
@@ -1136,6 +1137,11 @@ impl MeridianApp {
         };
         let mut restricted_result = InlineRestrictedResult::default();
         let mut missing_packs_action: Option<crate::asset_confirm::BannerAction> = None;
+        let run_changes = self
+            .run_changes()
+            .cloned()
+            .map(|changes| (self.run_changes_note(&changes), changes));
+        let mut run_changes_drawn = None;
         self.trust_folder_menu_anchor = None;
 
         if door {
@@ -2521,6 +2527,24 @@ impl MeridianApp {
                         &mut restricted_result,
                         &mut missing_packs_action,
                         |ui| {
+                            // What the last run changed stands over whatever the
+                            // canvas holds, which takes the room under it.
+                            let mut under_changes;
+                            let ui = match run_changes.as_ref().and_then(|(note, changes)| {
+                                crate::run_changes::draw(ui, ui.max_rect(), changes, note, mode)
+                            }) {
+                                Some((drawn, rest)) => {
+                                    run_changes_drawn = Some(drawn);
+                                    under_changes = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .id_salt("under-run-changes")
+                                            .max_rect(rest),
+                                    );
+                                    under_changes.shrink_clip_rect(rest);
+                                    &mut under_changes
+                                }
+                                None => ui,
+                            };
                             // **The chart canvas draws no band of its own.** Each pane
                             // of the group below carries its own header band, which
                             // names its node — so a head band here would say it a
@@ -2976,6 +3000,11 @@ impl MeridianApp {
                     );
                 });
             regions.push((canvas.id, drawn.response.rect));
+            if run_changes_drawn.as_ref().is_some_and(|drawn| drawn.closed) {
+                self.run_changes = None;
+                ctx.request_repaint();
+            }
+            self.run_changes_drawn = run_changes_drawn.take();
             let header_drawn = head.drawn;
             self.crumb_link_rect = header_drawn
                 .as_ref()
@@ -3060,6 +3089,7 @@ impl MeridianApp {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
                 self.ledger_closed_by_user = false;
+                self.ledger_opened_by_user = true;
             }
             if let Some(picked) = picks.inspector {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);

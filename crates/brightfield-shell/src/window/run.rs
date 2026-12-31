@@ -568,6 +568,7 @@ impl MeridianApp {
                 self.landing_reload = None;
             }
             self.protocol.doc.model.begin_run_log();
+            self.run_changes = None;
         }
         let Some(runner) = self.runner.as_ref() else {
             return;
@@ -1022,6 +1023,32 @@ impl MeridianApp {
         self.describe_run_at(at)
     }
 
+    /// What the last run of this Protocol changed in the data, while the canvas is headed by it:
+    /// from a run this window took landing well until its sheet is closed, the Protocol runs
+    /// again or another document opens. `None` over the front door and the model pane, which
+    /// draw no such sheet.
+    #[must_use]
+    pub fn run_changes(&self) -> Option<&crate::run_changes::RunChanges> {
+        self.run_changes
+            .as_ref()
+            .filter(|_| self.draws_the_rails())
+            .filter(|changes| self.held_protocol_dir().as_ref() == Some(&changes.dir))
+    }
+
+    /// Where the last frame drew the sheet that says it.
+    #[must_use]
+    pub const fn run_changes_drawn(&self) -> Option<&crate::run_changes::RunChangesDrawn> {
+        self.run_changes_drawn.as_ref()
+    }
+
+    /// The quiet line beside that sheet's title, worded from the window's clock.
+    pub(super) fn run_changes_note(&self, changes: &crate::run_changes::RunChanges) -> String {
+        match &self.run_clock {
+            Some(clock) => changes.note(clock),
+            None => changes.note(&chrono::Local::now()),
+        }
+    }
+
     /// When the Protocol this window holds last ran, and how that run went; `None` when it has
     /// no run to report.
     ///
@@ -1139,7 +1166,22 @@ impl MeridianApp {
                     follow_stream(&mut pending);
                     let run_dir = pending.run.dir().to_path_buf();
                     let run_succeeded = finished.succeeded && finished.record.is_some();
+                    // A shipped start's own run opens its first panel, and was not asked for.
+                    let asked_for =
+                        !pending.shipped && self.landing.as_ref().is_none_or(|l| l.dir != run_dir);
+                    let changes = finished
+                        .record
+                        .as_deref()
+                        .filter(|_| run_succeeded && asked_for)
+                        .and_then(|record| crate::run_changes::RunChanges::read(&run_dir, record));
+                    let ran = pending.protocol.clone();
                     self.land_run(ctx, pending, finished);
+                    if self.holds_protocol(&run_dir, &ran) {
+                        if changes.is_some() {
+                            self.put_the_log_away();
+                        }
+                        self.run_changes = changes;
+                    }
                     if run_succeeded {
                         let mut pruned_steps = Vec::new();
                         self.recorded_step_parquets.retain(|e| {

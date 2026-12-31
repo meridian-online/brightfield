@@ -109,11 +109,12 @@ At most one button on a screen is filled, and it is the next move. `window/fille
 1. A filter not yet kept fills the button that keeps it as a step.
 2. A step or change the analyst has made and not saved fills Save. The step made by opening a file does not count, so a file just opened fills nothing.
 3. A saved step that has not run, or has changed since it ran, fills Run.
-4. Otherwise no button is filled.
+4. A run that has finished, while the canvas is headed by what it changed ("What a finished run changed", below), fills Share.
+5. Otherwise no button is filled.
 
 A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws.
 
-Run and `Keep as a step` (in the Column Explorer filter bar) are drawn filled by this rule. Save is not yet drawn as a filled button in the title band, and the rule is built with all four lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. Opening a file fills no button. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
+Run, Share and `Keep as a step` (in the Column Explorer filter bar) are drawn filled by this rule. Save is not yet drawn as a filled button in the title band, and the rule is built with every line so that Run and Share never fill while an earlier line applies: a brush not yet kept, or unsaved work, leaves both quiet. Opening a file fills no button. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
 
 ### The ribbon's command row
 
@@ -145,6 +146,22 @@ A band of its own under the title band, for the selected tab, the only band that
 - **The header's controls draw no key at rest.** A key is shown in the menus, the palette, the hover on a control, the ribbon's row when it is dropped or open, and the Keys sheet, and beside the window's filled button. The reason is in "The window's two tones and its quiet frame" under the rulings: a key on every control made the frame louder than the content, and an analyst looks for a key in those places.
 - **The split, ⌘\ (`split-canvas`),** puts a chart and the rows it reads side by side, each pane with its own header and switcher. A press in a pane gives it focus, the activity keys act on the pane with focus, and ⌘\ again closes the pane without focus. Where it would change nothing, Split is greyed and says what it needs.
 - The panel tiles draw no pane header. The Workflow Graph draws no standard pane header, and instead mounts a bounded quick-chip filter header inside the top band of the Graph canvas (`Find step or table...`, stage chips, contextual kind chips, `Warnings` toggle, and one-click `Upstream` / `Downstream` / `Both` / `Show all` / `Clear` lineage strip) whenever the Graph itself is visible (hidden while the Steps sheet or an empty-Protocol placeholder is shown). `/` focuses search when the header is visible, `Escape` unwinds search focus then active filters then the Steps sheet before yielding to outer window handlers, and ultra-narrow viewports suppress clipped inputs or chips rather than registering off-screen hit rects (`docs/protocol-grouping-and-filtering.md`).
+
+### What a finished run changed
+
+When a run this window took finishes well, a sheet stands at the top of the canvas, a region's gap above whatever the canvas holds (`run_changes.rs`). It is what the screen is about at that moment, so it leads, and the rows stand under it.
+
+- **Its title is the largest change in a row count,** the first of equals: `1,205 more rows in earthquakes_2024`, or `42 fewer rows in lost`. With none it says `1 new table` or `No row counts changed`.
+- **Beside the title it names the run it is compared with, and how the checks fared:** `since the run on 1 December. All 3 checks passed.` A run earlier today is named by its time. The line goes under the title where the two do not fit side by side.
+- **The largest change is the first row,** then smaller ones, new tables, and tables whose count stood still.
+- **Each table the run made or found current has a row:** its name, a bar, its count before and after, and the difference. A gain is the dark end of the bar and a loss is an outline. A table whose count has not moved reads quietly, as `same count`. Under 480 points of width the bars are left out.
+- **The run before is the newest earlier run that finished well,** by its record. A preview Brightfield started itself is not one, and neither is a failed run, whose tables may be half made. With no such run the title is `First run` (`First run to finish` after failures alone), and the rows give the counts with no bar and no difference.
+- **It does not say which rows are new.** A run's record holds how many rows a table had and not which, so Brightfield cannot tell the new ones apart: the sheet says `more rows` and `same count`, never `new rows` or `no change`, and the grid under it shows the whole table.
+- **It takes at most two fifths of the canvas,** and a longer list of tables scrolls inside it. It is not drawn where it would leave under 200 points for what the canvas holds.
+- **It stays until it is closed** by its `Close`, the Protocol runs again, or another document opens. Moving to another table or view keeps it.
+- **A failed run draws no sheet.** The banner, the run status and Problems tell of it as before.
+- **The log is put away.** Where the console stood open on the Run log only because the Protocol opened with it, a run that finishes well closes it, and the run status opens it again. A console the reader opened, or one on another tab, stays (`a_finished_run_puts_away_a_log_nobody_asked_for`).
+- **The model pane does not draw it,** since that screen's layout is being designed separately.
 
 ### The right rail
 
