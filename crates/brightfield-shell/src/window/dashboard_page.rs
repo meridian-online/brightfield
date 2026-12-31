@@ -38,7 +38,7 @@ fn one_line(text: Option<&str>) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// `text`'s letters and digits in lower case, which is what a table's name keeps of its file's.
+/// `text`'s letters and digits in lower case, so names compare however they are spaced or cased.
 fn bare(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
@@ -50,8 +50,9 @@ fn bare(text: &str) -> String {
 ///
 /// A dashboard Brightfield generated is titled with its file's name, which is a name and no claim:
 /// a title that is one of `names`, however its words are spaced or cased and with or without a
-/// file's extension, leaves the header as it is for any other node. A line with no title stands
-/// under the document's own name, the first of `names`.
+/// file's extension, or that is the file one of them was made from, leaves the header as it is for
+/// any other node. A line with no title stands under the document's own name, the first of
+/// `names`.
 fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> Option<Claim> {
     let line = one_line(description);
     let title = one_line(title).filter(|title| {
@@ -61,7 +62,8 @@ fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> O
             .filter(|(_, end)| (1..=10).contains(&end.len()))
             .filter(|(_, end)| end.chars().all(|c| c.is_ascii_alphanumeric()))
             .map_or(title.as_str(), |(stem, _)| stem);
-        let own = [bare(title), bare(stem)];
+        let table = crate::one_step::stem_name(stem);
+        let own = [bare(title), bare(stem), bare(&table)];
         !names.iter().any(|name| own.contains(&bare(name)))
     });
     let title = match title {
@@ -292,6 +294,13 @@ mod tests {
         for title in ["big_quakes", "big_quakes.csv", "Big Quakes.csv", "", "  "] {
             let claim = claim_of(Some(title), None, &["big_quakes"]);
             assert_eq!(claim, None, "{title:?}");
+        }
+        // The table of a file whose name needs more than its punctuation changed.
+        for (title, table) in [
+            ("2026 readings-final.csv", "t_2026_readings_final"),
+            ("Caf\u{e9}.csv", "Caf_"),
+        ] {
+            assert_eq!(claim_of(Some(title), None, &[table]), None, "{title:?}");
         }
     }
 
