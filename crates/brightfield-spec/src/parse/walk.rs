@@ -739,6 +739,11 @@ impl Walker {
         for key in attributes.keys() {
             self.note_setting_left_out(key);
         }
+        let own_margins: Vec<String> = attributes
+            .keys()
+            .filter(|key| key.starts_with("margin"))
+            .cloned()
+            .collect();
         // `plotDefaults:` fills in whatever this plot left unset — key-agnostic,
         // the whole bag, not a chosen few — so a value already on the plot
         // always wins over the same key's default.
@@ -746,6 +751,13 @@ impl Walker {
             attributes
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
+        }
+        // A margin has two spellings, and the later in one block stands. The
+        // inherited ones go before the plot's own, whose sides then stand.
+        for (key, value) in self.plot_defaults.iter().rev() {
+            if key.starts_with("margin") && !own_margins.contains(key) {
+                attributes.shift_insert(0, key.clone(), value.clone());
+            }
         }
         let node = PlotNode {
             items: plot_items,
