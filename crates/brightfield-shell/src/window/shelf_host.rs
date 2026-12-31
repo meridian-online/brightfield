@@ -1656,7 +1656,7 @@ impl MeridianApp {
                 parts.push("on this chart".to_string());
             }
             if let Some(rows) = model.node_row_count(&id) {
-                parts.push(format!("{rows} rows"));
+                parts.push(format!("{} rows", crate::column_header::thousands(rows)));
             } else if !is_held && !on_chart && !model.node_has_run(&id) {
                 parts.push("not run yet".to_string());
             }

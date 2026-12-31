@@ -498,6 +498,7 @@ impl MeridianApp {
         // …and the canvas's pane header, which a frame with the front door,
         // the graph or the tiles on the canvas does not draw.
         self.pane_header = None;
+        self.drag_invite = None;
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
         self.header_buttons_drawn = HeaderButtonsDrawn::default();
@@ -1837,6 +1838,7 @@ impl MeridianApp {
             let mut head = CanvasHeader {
                 header: &node_header,
                 drawn: None,
+                invite: None,
             };
             // **The split's two panes, each under its own node header**: the
             // chart's half and the grid's, whichever of them has focus. The
@@ -2722,10 +2724,12 @@ impl MeridianApp {
                                                 CanvasHeader {
                                                     header: chart,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                                 CanvasHeader {
                                                     header: grid,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                             )
                                         });
@@ -2756,6 +2760,7 @@ impl MeridianApp {
                                     );
                                     buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
+                                        head.invite.clone_from(&chart.invite);
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
                                             .flatten()
@@ -2873,6 +2878,7 @@ impl MeridianApp {
                     );
                 });
             regions.push((canvas.id, drawn.response.rect));
+            self.drag_invite = head.invite;
             let header_drawn = head.drawn;
             self.crumb_link_rect = header_drawn
                 .as_ref()

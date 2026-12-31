@@ -373,3 +373,84 @@ fn state_note_keeps_its_reserved_room_when_size_note_cannot_fit_beside_it() {
         "sweep never hit a tight width where size_note dropped while state_note stayed"
     );
 }
+
+const CLAIM: &str = "Nine in ten of the deepest earthquakes struck in one corner of the Pacific, \
+                     and the shallow ones ring the rest of it from Chile round to New Zealand";
+
+/// A header that leads with a claim too long to draw whole, with a line under it as wide as the
+/// pane.
+fn claimed_subject() -> Subject {
+    let mut subject = node_subject(None);
+    // Room for one button beside the switcher, as New chart takes.
+    subject.trailing_reserve = 110;
+    subject.claim = Some(brightfield_workbench::subject::Claim {
+        title: CLAIM.to_owned(),
+        line: Some("Every earthquake of 2024 at magnitude 4 and over. ".repeat(6)),
+    });
+    subject
+}
+
+/// How often the claim is said with the pointer at rest at `at` for a second and a half, on a
+/// pane `width` wide: once in the header, and again in the card that says a cut claim whole.
+fn claims_said_over(width: f32, at: egui::Pos2) -> usize {
+    let subject = claimed_subject();
+    let ctx = egui::Context::default();
+    let mut said = 0;
+    for i in 0..90 {
+        let events = if i == 0 {
+            vec![egui::Event::PointerMoved(at)]
+        } else {
+            Vec::new()
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(screen(width)),
+            time: Some(f64::from(i) / 60.0),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            let _ = chrome::pane_frame_drawn(ui, &subject, true, Mode::Light);
+        });
+        let mut text = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut text);
+        }
+        said = text.iter().filter(|text| *text == CLAIM).count();
+    }
+    said
+}
+
+#[test]
+fn a_cut_claim_is_said_whole_over_its_own_words_and_not_over_the_switcher() {
+    let header = &frames(600.0, &claimed_subject(), vec![vec![]])[0];
+    let claim = header.claim.as_ref().expect("the claim drew");
+    assert!(claim.cut, "the claim fits, so there is no card to test");
+    let title = header.title.expect("a title");
+    let line = claim.line.expect("a line");
+    let switcher = header.switcher.expect("a switcher");
+    assert!(line.right() > switcher.left(), "the line runs under it");
+    assert_eq!(claims_said_over(600.0, title.center()), 2, "over the title");
+    assert_eq!(claims_said_over(600.0, line.center()), 2, "over the line");
+    assert_eq!(
+        claims_said_over(600.0, switcher.center()),
+        1,
+        "over the switcher"
+    );
+}
+
+#[test]
+fn a_claim_stays_clear_of_the_switcher_however_narrow_the_pane() {
+    for width in [160.0, 200.0, 260.0, 340.0, 420.0, 600.0] {
+        let header = &frames(width, &claimed_subject(), vec![vec![]])[0];
+        let title = header.title.expect("a title");
+        let switcher = header.switcher.expect("a switcher");
+        assert!(
+            title.top() >= switcher.bottom() || title.right() <= switcher.left() - 110.0,
+            "{width}: {title:?} is over the controls that end with {switcher:?}"
+        );
+        assert!(
+            title.width() > 0.0 && title.right() <= width,
+            "{width}: {title:?}"
+        );
+    }
+}
