@@ -3456,7 +3456,7 @@ fn missing_upstream_message(missing: &[String]) -> String {
 }
 
 /// What the banner says of the sorts saved as SQL, each step with why arc
-/// would not update it, or `None` where there are none.
+/// would not update it. An empty list has no banner.
 fn kept_as_sql_words(kept: &[(String, String)]) -> Option<(String, String)> {
     match kept {
         [] => None,
