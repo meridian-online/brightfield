@@ -96,7 +96,7 @@ pub enum Cell {
     /// ([`crate::chart_kinds::choose_choropleth`]).
     Choropleth { offer: chart_kinds::ChoroplethOffer },
     /// A chart cell no kind could fill: what the next kind would have drawn and
-    /// what it lacked. It is listed only where words find nothing that draws
+    /// what it lacked. It is listed where words find nothing that draws
     /// ([`FourSquare::shown`]).
     Reason { line: String },
 }

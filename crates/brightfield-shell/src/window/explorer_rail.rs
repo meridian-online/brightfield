@@ -961,11 +961,40 @@ impl MeridianApp {
             }
             ExplorerAction::ExpandMiniMap => {
                 let dispatch = self.dispatch_context();
-                if self.perform_activity(ctx, brightfield_keys::activity::SHOW_CHART) {
+                if self.open_the_previewed_chart(ctx) {
                     self.teach_for_verb(ctx, brightfield_keys::activity::SHOW_CHART, dispatch);
                 }
             }
         }
+    }
+
+    /// Open the chart the mini-map card pictures, whatever others read its
+    /// table (`the_mini_map_opens_the_chart_it_pictures_among_several` in
+    /// `tests/column_explorer.rs`). Where no saved or generated chart is held,
+    /// this is the Chart command. Answers whether a chart was opened.
+    fn open_the_previewed_chart(&mut self, ctx: &egui::Context) -> bool {
+        use brightfield_keys::activity::SHOW_CHART;
+        let model = &self.protocol.doc.model;
+        let pictured = match (model.held_chart(), model.table()) {
+            (Some(node), Some(table)) if self.charts.draft.is_none() => {
+                crate::node_activity::FocusedNode::Chart {
+                    node: node.clone(),
+                    table: table.clone(),
+                }
+            }
+            _ => return self.perform_activity(ctx, SHOW_CHART),
+        };
+        if !matches!(
+            self.availability_of(SHOW_CHART),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        let opened = self.show_chart_over(ctx, &pictured);
+        if opened {
+            self.versions_hold = false;
+        }
+        opened
     }
 }
 

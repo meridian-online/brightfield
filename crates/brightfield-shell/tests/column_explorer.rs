@@ -3155,6 +3155,41 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
     );
 }
 
+/// The mini-map opens the chart it pictures at full width where another chart
+/// reads the table too, while the Chart command asks which one is meant.
+#[test]
+fn the_mini_map_opens_the_chart_it_pictures_among_several() {
+    let saved = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
+    let mut win = scenes::two_tables("minimap-several", &[("charts/a.yaml", saved)]);
+    win.press("cmd-alt-g");
+    win.settle();
+    win.press("cmd-alt-c");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("which-chart"),
+        "one chart alone reads the table: {}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    let held = win.app.protocol_model().held_chart().cloned();
+    let preview = win
+        .app
+        .mini_map_card_drawn()
+        .and_then(|c| c.preview_rect)
+        .expect("no mini-map stands over the grid's columns");
+    win.click(preview.center());
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    match win.app.canvas_holds() {
+        brightfield_shell::window::CanvasHolds::Dashboard { node, .. } => {
+            assert_eq!(Some(node), held.as_ref(), "another chart opened");
+        }
+        other => panic!("the canvas holds {other:?}"),
+    }
+    assert!(win.app.split_partner().is_none());
+}
+
 /// **Clicking the mini-map preview or `Expand ↗` opens the Chart view with the
 /// hero chart at full width over its rows, and hides the card; returning to
 /// Grid brings the card back as it was, open or collapsed.**
