@@ -2802,14 +2802,15 @@ impl MeridianApp {
                                 } else {
                                     None
                                 };
-                                // Beneath the hero the grid is half the canvas, and
-                                // the single-pane path draws no grid at all. Both are
+                                // Beside or beneath the hero the grid's band is compact,
+                                // and the single-pane path draws no grid at all. Both are
                                 // written every frame rather than once,
                                 // so a document that moves from one to the other
                                 // cannot draw the band the previous shape wanted.
                                 //
-                                // And with the split closed, the hero has the canvas
-                                // to itself.
+                                // With the split closed, a chart drawn as one picture has
+                                // a few of its rows beneath it, and any other page has the
+                                // canvas to itself.
                                 let grid_here = canvas_draws_grid;
                                 if grid_here {
                                     charts.doc.grid_density =
