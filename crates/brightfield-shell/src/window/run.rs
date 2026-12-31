@@ -568,6 +568,8 @@ impl MeridianApp {
                 self.landing_reload = None;
             }
             self.protocol.doc.model.begin_run_log();
+        }
+        if self.heads_with_changes_of(&dir, &protocol) {
             self.run_changes = None;
         }
         let Some(runner) = self.runner.as_ref() else {
@@ -1105,17 +1107,16 @@ impl MeridianApp {
     }
 
     /// Whether the document open now is the Protocol named `protocol` whose
-    /// spec lives in `dir`.
+    /// spec lives in `dir`. A table opened from a model carries its own name,
+    /// so there the folder alone says so: moving from one of its tables to
+    /// another during a run leaves the run the window's.
     fn holds_protocol(&self, dir: &std::path::Path, protocol: &str) -> bool {
-        self.protocol
-            .doc
-            .model
-            .source()
-            .is_some_and(|source| source.dir == dir && source.name == protocol)
-            || self
-                .tiles
-                .as_ref()
-                .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
+        self.protocol.doc.model.source().is_some_and(|source| {
+            source.dir == dir && (source.name == protocol || self.model_behind_grid())
+        }) || self
+            .tiles
+            .as_ref()
+            .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
             || (!self.front_door_is_live()
                 && self.tiles.is_none()
                 && self.model.is_none()
@@ -1123,6 +1124,17 @@ impl MeridianApp {
                 && self.protocol.doc.model.reading().is_some()
                 && self.protocol.doc.model.manifest_dir() == Some(dir)
                 && self.protocol.doc.model.protocol == protocol)
+    }
+
+    /// Whether what a run of the Protocol `protocol` in `dir` changed is this
+    /// window's to say: it holds that Protocol, or its Model screen, which
+    /// draws no sheet and whose tables do once opened.
+    fn heads_with_changes_of(&self, dir: &std::path::Path, protocol: &str) -> bool {
+        self.holds_protocol(dir, protocol)
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.doc.protocol.dir == dir)
     }
 
     /// Land each run that has finished.
@@ -1180,8 +1192,8 @@ impl MeridianApp {
                         .and_then(|record| crate::run_changes::RunChanges::read(&run_dir, record));
                     let ran = pending.protocol.clone();
                     self.land_run(ctx, pending, finished);
-                    if self.holds_protocol(&run_dir, &ran) {
-                        if changes.is_some() {
+                    if self.heads_with_changes_of(&run_dir, &ran) {
+                        if changes.is_some() && self.holds_protocol(&run_dir, &ran) {
                             self.put_the_log_away();
                         }
                         self.run_changes = changes;
@@ -1270,6 +1282,7 @@ impl MeridianApp {
         // before it landed, as were any moved-to rows whose reread does not replace them below.
         if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
             model.grid_before_run = model.in_grid.is_some();
+            model.invalidate_spine();
         }
         if self
             .protocol
@@ -1403,6 +1416,9 @@ impl MeridianApp {
                         (parked.as_ref() == Some(&wanted)).then_some(wanted)
                     })
                     .flatten();
+                if finished.succeeded {
+                    self.read_own_rows_again(&dir);
+                }
                 self.hold_moved_node(true);
                 if let Some(node) = hold_for_unsaved {
                     self.put_the_canvas_back(&node);

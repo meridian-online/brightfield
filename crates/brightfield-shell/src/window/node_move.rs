@@ -405,6 +405,96 @@ impl MeridianApp {
         }
     }
 
+    /// **Read the held table of a Protocol made from the analyst's own files again** after a run
+    /// of the one in `dir` landed: its grid copy is written from what the run made and its page
+    /// opened again, the canvas and the rails left as they are. Another table the grid moved to
+    /// is read again by [`Self::hold_moved_node`], and one behind a step when the step is left
+    /// ([`Self::settle_canvas_behind_step`]).
+    ///
+    /// Unsaved edits, a draft and an operation being made are kept, over the rows from before the
+    /// run, and a banner says so.
+    pub(super) fn read_own_rows_again(&mut self, dir: &std::path::Path) {
+        use brightfield_render::model_scene::Selection;
+        let held = self.protocol.doc.model.source();
+        if self.tiles.is_some() || !held.is_some_and(|s| !s.through_arc && s.dir == dir) {
+            return;
+        }
+        let behind_a_step = matches!(self.canvas_holds, CanvasHolds::Step { .. });
+        let kept = self.moved.is_none()
+            && (self.has_evictable_chart_or_editor_work()
+                || self.charts.draft.is_some()
+                || self.grid_draws_own_rows());
+        let (table, copied) = if let Some(model) = self.model.as_ref() {
+            let Some(table) = self.model_grid_table().map(str::to_string) else {
+                return;
+            };
+            if behind_a_step {
+                return;
+            }
+            if kept {
+                self.say_rows_before_run(&table, true);
+                return;
+            }
+            let copied = model.doc.grid_snapshot(&Selection::Dataset(table.clone()));
+            (table, copied)
+        } else {
+            let Some(source) = held else {
+                return;
+            };
+            let (table, file) = (source.name.clone(), source.data.clone());
+            if kept {
+                self.say_rows_before_run(&table, false);
+                return;
+            }
+            // A file opened flat is what its page reads, so there is no copy to write.
+            let copied = match self
+                .own_protocol
+                .as_ref()
+                .map(|own| (own, &own.sources.tables[..]))
+            {
+                Some((own, [only])) => crate::own_files::grid_copy(own, &only.name),
+                _ => Ok(file),
+            };
+            (table, copied)
+        };
+        let read = copied.and_then(|_| {
+            if self.moved.is_some() {
+                return Ok(());
+            }
+            let model = &self.protocol.doc.model;
+            let saved = (self.charts.doc.drawn_over.is_some())
+                .then(|| model.held_chart().cloned().zip(model.table().cloned()))
+                .flatten();
+            match saved {
+                Some((chart, table)) => self.open_chart_file(&chart, &table),
+                None => self.restore_opened_table_page(),
+            }
+        });
+        let banner = NotificationId::new(super::model_pane::GRID_BEFORE_RUN);
+        match read {
+            Ok(()) => {
+                self.notifications.dismiss(banner);
+                if let Some(model) = self.model.as_mut() {
+                    model.grid_before_run = false;
+                }
+            }
+            Err(e) => {
+                eprintln!("the rows of {table} could not be read again: {e}");
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Error,
+                        format!("Could not read the rows of {table}"),
+                    )
+                    .body(format!(
+                        "The grid still shows the rows from the previous run. {}",
+                        crate::app::banner_error(&e)
+                    )),
+                );
+            }
+        }
+    }
+
     /// Whether the grid is currently owned by an active operation form
     /// (`making`), an operation/check/by-example grid preview
     /// (`making_grid_step`), a table preview request, or the Statement overlay,

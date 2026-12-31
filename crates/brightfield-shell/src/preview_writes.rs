@@ -320,7 +320,7 @@ pub(crate) fn started_in(dir: &Path) -> u64 {
 }
 
 /// Count a preview of the Protocol in `dir`, about to make its tables.
-fn count_started(dir: &Path) {
+pub(crate) fn count_started(dir: &Path) {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     *started.entry(dir).or_default() += 1;

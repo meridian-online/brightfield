@@ -1080,6 +1080,9 @@ impl MeridianApp {
         record_open: bool,
     ) {
         self.restricted = None;
+        // A pane read afresh, as after a step back, may hold other tables than the last run made,
+        // and no preview may have run to say so.
+        self.run_changes = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
         doc.set_before_run_reference(self.reference_joins.drain_handle());
@@ -1943,6 +1946,28 @@ impl MeridianApp {
         true
     }
 
+    /// Say that `table` keeps its unsaved edits over rows from before the last run, and how to
+    /// see the new ones: from the Model where the Protocol has one (`from_the_model`), and by
+    /// Reload data otherwise.
+    pub(super) fn say_rows_before_run(&mut self, table: &str, from_the_model: bool) {
+        let how = if from_the_model {
+            "open the table again from the Model"
+        } else {
+            "choose Reload data"
+        };
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRID_BEFORE_RUN),
+                Severity::Warning,
+                format!("{table} shows rows from before the last run"),
+            )
+            .body(format!(
+                "It holds unsaved edits, so its rows were not read again. Save or undo the \
+                 edits, then {how} to see the new rows."
+            )),
+        );
+    }
+
     /// **Settle what a step was left for**, once a frame and before the canvas is followed, so it
     /// holds for each way out of a step: its row, its place, its close, and its header's Grid and
     /// Chart.
@@ -2001,17 +2026,7 @@ impl MeridianApp {
             return;
         };
         if held && self.has_evictable_chart_or_editor_work() {
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(GRID_BEFORE_RUN),
-                    Severity::Warning,
-                    format!("{table} shows rows from before the last run"),
-                )
-                .body(
-                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
-                     edits, then open the table again from the Model to see the new rows.",
-                ),
-            );
+            self.say_rows_before_run(&table, true);
             return;
         }
         if !self.back_to_model() {

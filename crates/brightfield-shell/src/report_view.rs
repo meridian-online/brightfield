@@ -789,8 +789,8 @@ pub struct ReportCanvasContext<'a> {
     pub can_run: bool,
     /// Reason *Run Protocol* cannot currently run, when unavailable.
     pub run_unavailable_reason: Option<String>,
-    /// Whether the window already has a filled move on this frame (`Filled::Run`, `Filled::Save`,
-    /// or `Filled::KeepAsStep`). The panel's *Run Protocol* is then drawn at the default weight
+    /// Whether the window already has a filled move on this frame (any
+    /// `Filled` but `Filled::None`). The panel's *Run Protocol* is then drawn at the default weight
     /// without a resting keycap, so the screen shows at most one filled button and respects the
     /// filled-button priority order.
     pub screen_has_filled: bool,

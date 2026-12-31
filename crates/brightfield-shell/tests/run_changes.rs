@@ -379,3 +379,199 @@ fn saving_the_model_puts_the_sheet_away() {
     assert_eq!(win.app.run_changes(), None, "{}", win.said());
     assert_eq!(win.app.filled_button(), Filled::None);
 }
+
+/// How many rows the grid on the canvas holds.
+fn grid_rows(win: &Window) -> u64 {
+    let drawn = win.app.chart_doc().grid_drawn();
+    drawn
+        .unwrap_or_else(|| panic!("no grid: {}", win.said()))
+        .rows
+}
+
+/// The rows under the sheet are the ones its counts speak for.
+#[test]
+fn the_grid_under_the_sheet_holds_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 40);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert!(
+        sheet(&win).iter().any(|w| w == "40 to 65"),
+        "{:?}",
+        sheet(&win)
+    );
+    assert_eq!(grid_rows(&win), 65, "{}", win.said());
+}
+
+/// So it is over a Protocol of several tables, for the table the run was started from.
+#[test]
+fn a_models_grid_under_the_sheet_holds_the_rows_the_run_made() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = crate::support::scenes::own_files();
+    let ctx = win.ctx.clone();
+    let customers = source_of(&win, "customers");
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".to_string())));
+    win.settle();
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 3);
+    std::fs::write(&customers, "id,name\n1,Ada\n2,Bo\n3,Cy\n4,Di\n5,Ed\n").expect("the CSV");
+    run(&mut win);
+    assert!(
+        sheet(&win).iter().any(|w| w == "3 to 5"),
+        "{:?}",
+        sheet(&win)
+    );
+    assert_eq!(grid_rows(&win), 5, "{}", win.said());
+}
+
+/// A run belongs to the Protocol and not to the table it was started from, so moving to another
+/// before it lands still ends in its sheet, over rows it made.
+#[test]
+fn moving_to_another_table_during_a_run_still_ends_in_its_sheet() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = crate::support::scenes::own_files();
+    let ctx = win.ctx.clone();
+    let orders = source_of(&win, "orders");
+    let open = |win: &mut Window, table: &str| {
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset(table.to_string())));
+    };
+    open(&mut win, "customers");
+    win.settle();
+    run(&mut win);
+    std::fs::write(&orders, "id,customer_id\n10,1\n11,2\n12,3\n").expect("the CSV");
+
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    assert!(win.app.back_to_model());
+    open(&mut win, "orders");
+    assert!(win.app.run_outstanding(), "the run landed before the move");
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+    assert!(
+        sheet(&win).iter().any(|w| w == "2 to 3"),
+        "{:?}",
+        sheet(&win)
+    );
+    assert_eq!(grid_rows(&win), 3, "{}", win.said());
+}
+
+/// The file the model's table `name` is loaded from.
+fn source_of(win: &Window, name: &str) -> PathBuf {
+    let pane = win.app.model_pane().expect("the folder opens on its model");
+    let mut tables = pane.protocol.sources.tables.iter();
+    let table = tables.find(|t| t.name == name).expect("the table's source");
+    table.file.clone()
+}
+
+/// Edits made while the run was under way are kept over the rows they were made on, and a banner
+/// says those are not the run's.
+#[test]
+fn unsaved_edits_keep_the_earlier_rows_and_a_banner_says_so() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    write_csv(dir.path(), 65);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("1 = 1".to_string()),
+            order: None,
+        });
+    assert!(win.app.run_outstanding(), "the run landed before the edit");
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work(), "the edits went");
+    assert_eq!(grid_rows(&win), 40);
+    let said = win.said();
+    assert!(
+        said.contains("shows rows from before the last run"),
+        "{said}"
+    );
+}
+
+/// A window that opened `path` as the front door does, which makes a Protocol of it whose grid
+/// reads a copy of the rows.
+fn window_that_opened(path: &Path) -> Window {
+    let first = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(first.path(), 1));
+    let before = win.app.held_protocol_dir();
+    win.open_path(path);
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.held_protocol_dir() == before || win.app.chart_doc().grid_drawn().is_none() {
+        assert!(Instant::now() < deadline, "the file did not open");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+    win
+}
+
+/// The rows are the run's where the grid reads the Protocol's own copy of them too.
+#[test]
+fn an_opened_files_grid_under_the_sheet_holds_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_that_opened(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 40);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert!(
+        sheet(&win).iter().any(|w| w == "40 to 65"),
+        "{:?}",
+        sheet(&win)
+    );
+    assert_eq!(grid_rows(&win), 65, "{}", win.said());
+}
+
+/// A Protocol with a step that reads a secret is not run as a preview, and a reload loads its
+/// files again all the same.
+#[test]
+fn reloading_beside_a_step_that_reads_a_secret_puts_the_sheet_away() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_that_opened(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+
+    let folder = win.app.held_protocol_dir().expect("the file's Protocol");
+    std::fs::write(
+        folder.join("models/enrich.sql"),
+        "CREATE OR REPLACE TABLE enriched AS SELECT 1 AS id;\n",
+    )
+    .expect("the step's SQL");
+    let manifest = folder.join("arcform.yaml");
+    let text = std::fs::read_to_string(&manifest).expect("the manifest");
+    let mut spec: serde_yaml::Value = serde_yaml::from_str(&text).expect("it parses");
+    spec["secrets"] = serde_yaml::from_str(
+        "api:\n  type: http\n  scope: \"http://127.0.0.1:9/\"\n  env:\n    bearer_token: BF_SHEET_TOKEN\n",
+    )
+    .expect("the secret");
+    spec["steps"].as_sequence_mut().expect("its steps").push(
+        serde_yaml::from_str("name: enrich\nsql: models/enrich.sql\nsecrets: [api]\n")
+            .expect("the step"),
+    );
+    std::fs::write(&manifest, serde_yaml::to_string(&spec).expect("it writes"))
+        .expect("the manifest");
+
+    write_csv(dir.path(), 65);
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.settle();
+    assert_eq!(win.app.run_changes(), None, "{}", win.said());
+}
