@@ -114,7 +114,7 @@ fn show_step_section(win: &mut OpWindow) {
         win.settle();
     }
     if !win.texts.iter().any(|t| t == "Address") && win.texts.iter().any(|t| t == "Step") {
-        win.click_text("Step");
+        win.click_heading("Step");
         win.settle();
     }
 }

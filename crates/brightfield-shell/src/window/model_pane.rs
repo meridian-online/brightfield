@@ -690,6 +690,7 @@ pub(super) fn draw_model_navigator_rail(
                             holds_graph: false,
                             chip_live: false,
                             new_chart: None,
+                            filter: None,
                             shows: &|row| row.role == SpineRole::Model,
                             senses_click: &|row| {
                                 row.role != SpineRole::Model
@@ -701,6 +702,7 @@ pub(super) fn draw_model_navigator_rail(
                         };
                         let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
                         protocol_doc.spine_drawn = listed.rows;
+                        protocol_doc.list_menu = listed.list_menu;
                         protocol_doc.compact_chip = listed.compact_chip;
                         protocol_doc.expand_all_chip = listed.expand_all_chip;
                         compact_picked = listed.compact_picked;

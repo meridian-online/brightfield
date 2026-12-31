@@ -344,6 +344,22 @@ impl Window {
         self.settle();
     }
 
+    /// Open a short list's menu and click the item reading `words`.
+    pub fn choose_from_list_menu(&mut self, words: &str) {
+        let menu = self.app.list_menu().expect("a short list has a menu");
+        self.click(menu.center());
+        self.settle();
+        let at = self
+            .drawn
+            .iter()
+            .rev()
+            .find(|(_, said)| said == words)
+            .unwrap_or_else(|| panic!("the menu offers no {words:?}"))
+            .0;
+        self.click(at.center());
+        self.settle();
+    }
+
     /// Expand the navigator spine from Thin to List so its full rows and graph
     /// chip are drawn.
     pub fn expand_spine(&mut self) {

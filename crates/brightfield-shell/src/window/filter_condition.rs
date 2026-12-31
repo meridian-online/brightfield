@@ -11,6 +11,7 @@
 //! filter through `arc sql rewrite`, a sort through `arc operation update`.
 
 use super::{CanvasHolds, MeridianApp};
+use crate::column_header::ColumnBandFacts;
 use crate::column_mark::ColumnMark;
 use crate::generated::{parse_generated, GeneratedStep, KnownOperation, StepEffect};
 use crate::operation::StepRequest;
@@ -281,20 +282,31 @@ impl MeridianApp {
     }
 
     /// The columns a condition or order of `step` can name: those of the rows
-    /// last previewed for it, in its pane or in the grid, since a filter and a
-    /// sort keep every column.
+    /// last previewed for it, in its pane or in the grid, or of its table where
+    /// a run made that and the grid holds it, since a filter and a sort keep
+    /// every column.
     fn clause_columns(&self, step: &str) -> Vec<ClauseColumn> {
-        if let Some(facts) = self.step_pane.previewed_facts(step) {
-            return facts
+        let known = |facts: &ColumnBandFacts| -> Vec<ClauseColumn> {
+            facts
                 .columns()
                 .map(|facts| ClauseColumn {
                     mark: ColumnMark::from_facts_bare(facts),
                     storage: facts.storage.clone(),
                 })
-                .collect();
+                .collect()
+        };
+        if let Some(facts) = self.step_pane.previewed_facts(step) {
+            return known(facts);
         }
         let preview = self.charts.doc.grid_preview();
         let page = preview.filter(|p| p.step() == step).and_then(|p| p.page());
+        if page.is_none() {
+            let model = &self.protocol.doc.model;
+            let made = model.step_tabular_outputs(step);
+            if model.table().is_some_and(|held| made.contains(held)) {
+                return known(&self.charts.doc.column_facts());
+            }
+        }
         page.map(|page| {
             let named = page.columns.iter().filter_map(|column| {
                 let storage = column.storage.clone()?;

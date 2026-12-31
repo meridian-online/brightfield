@@ -71,6 +71,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.spine_drawn.clear();
             doc.new_chart_chip = None;
             doc.compact_chip = None;
+            doc.list_menu = None;
             doc.expand_all_chip = None;
             doc.spine_filter_drawn = None;
             doc.thin_marks.clear();
@@ -364,6 +365,8 @@ impl Item<ProtocolDoc> for OutlinePane {
             holds_graph,
             chip_live,
             new_chart: new_chart_offer.as_deref(),
+            filter: show_spine_filter
+                .then(|| doc.model.spine_filter_open || doc.model.has_active_filter()),
             shows: &|row| match &overridden {
                 Some(o) => on_canvas(o, row),
                 None => holds.shows(row),
@@ -416,6 +419,7 @@ impl Item<ProtocolDoc> for OutlinePane {
         let graph_picked = listed.graph_picked;
         let compact_picked = listed.compact_picked;
         let expand_all_picked = listed.expand_all_picked;
+        let (list_menu, filter_picked) = (listed.list_menu, listed.filter_picked);
         let compact_chip = listed.compact_chip;
         let expand_all_chip = listed.expand_all_chip;
         let menu_asked = listed.menu_asked.and_then(|(i, ask)| {
@@ -489,6 +493,11 @@ impl Item<ProtocolDoc> for OutlinePane {
             cx.request_repaint();
         }
         doc.spine_drawn = drawn;
+        doc.list_menu = list_menu;
+        if filter_picked {
+            doc.model.spine_filter_open = !doc.model.spine_filter_open;
+            cx.request_repaint();
+        }
         doc.compact_chip = compact_chip;
         doc.expand_all_chip = expand_all_chip;
         if row_clicked {
@@ -717,6 +726,10 @@ pub struct SpineListDrawn {
     pub new_chart_chip: Option<egui::Rect>,
     /// The head row's New chart chip was clicked.
     pub new_chart_picked: bool,
+    /// Where a plain list's [`LIST_MENU`] button was drawn, when it was.
+    pub list_menu: Option<egui::Rect>,
+    /// **Filter steps** was chosen from a plain list's menu.
+    pub filter_picked: bool,
 }
 
 /// How one spine list is dressed: its caption and chip, and which rows carry
@@ -729,6 +742,8 @@ pub struct SpineListStyle<'a> {
     /// What hovering the head row's New chart chip says, when the chip is
     /// drawn: only where `new-chart` can act.
     pub new_chart: Option<&'a str>,
+    /// Whether the list's filter is open, or `None` where it has none.
+    pub filter: Option<bool>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -848,18 +863,36 @@ fn spine_list_ui_with_filter(
             SpineRole::Step | SpineRole::Model | SpineRole::Asset
         ) && row.timing.is_some()
     });
-    let (record, graph_picked) =
-        spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
-    rows.push(record);
-    let (compact_chip, expand_all_chip, compact_picked, expand_all_picked) = if style.folds {
-        fold_controls_row(ui, mode)
+    let mut chosen = None;
+    let mut list_menu = None;
+    let (record, graph_picked) = if spine.plain {
+        let head = plain_head_row(ui, style, mode);
+        chosen = head.chosen;
+        list_menu = head.menu;
+        (head.record, head.graph_picked)
     } else {
-        (None, None, false, false)
+        spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode)
     };
-    draw_filter(ui);
-    let (new_chart_chip, new_chart_picked) = style
-        .new_chart
-        .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
+    rows.push(record);
+    let (compact_chip, expand_all_chip, compact_picked, expand_all_picked) =
+        if style.folds && !spine.plain {
+            fold_controls_row(ui, mode)
+        } else {
+            let picked = |choice| chosen == Some(choice);
+            (
+                None,
+                None,
+                picked(ListChoice::Compact),
+                picked(ListChoice::ExpandAll),
+            )
+        };
+    if !spine.plain || style.filter == Some(true) {
+        draw_filter(ui);
+    }
+    let (new_chart_chip, new_chart_picked) = match style.new_chart {
+        Some(hint) if !spine.plain => new_chart_row(ui, hint, mode),
+        _ => (None, chosen == Some(ListChoice::NewChart)),
+    };
 
     let mut in_group = false;
     let mut open_drawer_depth: Option<u8> = None;
@@ -1038,6 +1071,210 @@ fn spine_list_ui_with_filter(
         menu_asked,
         new_chart_chip,
         new_chart_picked,
+        list_menu,
+        filter_picked: chosen == Some(ListChoice::Filter),
+    }
+}
+
+/// What the button at the end of a plain list's head row is called.
+pub const LIST_MENU: &str = "List options";
+
+/// **Filter steps**, in a plain list's menu.
+pub const FILTER_STEPS: &str = "Filter steps";
+
+/// **New chart**, in a plain list's menu.
+const NEW_CHART_ITEM: &str = "New chart";
+
+/// How wide a plain list's menu is.
+const LIST_MENU_WIDTH: f32 = 160.0;
+
+/// What a plain list's menu offers: what a longer list has a chip for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListChoice {
+    Filter,
+    Compact,
+    ExpandAll,
+    NewChart,
+}
+
+/// A plain list's head row as it was drawn.
+struct PlainHead {
+    record: SpineRowDrawn,
+    graph_picked: bool,
+    menu: Option<egui::Rect>,
+    chosen: Option<ListChoice>,
+}
+
+/// The head row of a plain list: how many steps it holds, **Graph**, and the
+/// menu of what a longer list shows as chips, all in the quiet ink.
+fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> PlainHead {
+    let sem = semantic(mode.is_dark());
+    let row = control::binding(spacing::ROW_DENSE).row;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), row), egui::Sense::hover());
+    let font = egui::FontId::proportional(meridian_design::typography::UI_SIZE);
+    let muted = chrome::colour(sem.text.muted);
+
+    // The menu button at the row's end.
+    let side = control::HEIGHT_XS;
+    let offers_menu = style.folds || style.filter.is_some() || style.new_chart.is_some();
+    let menu_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - spacing::SPACE_2 - side / 2.0,
+            rect.center().y,
+        ),
+        egui::Vec2::splat(side),
+    );
+    let mut chosen = None;
+    if offers_menu {
+        let button = ui
+            .interact(menu_rect, ui.id().with("list-menu"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(LIST_MENU);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, LIST_MENU));
+        let ink = if button.hovered() || button.has_focus() {
+            chrome::colour(sem.text.primary)
+        } else {
+            muted
+        };
+        for step in [-1.0_f32, 0.0, 1.0] {
+            let at = menu_rect.center() + egui::vec2(step * spacing::SPACE_2, 0.0);
+            ui.painter().circle_filled(at, 1.25, ink);
+        }
+        if button.has_focus() {
+            meridian_egui::widgets::focus_ring_for(ui, &button);
+        }
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_width(LIST_MENU_WIDTH);
+            let mut item = |ui: &mut egui::Ui, words: &str, checked: bool, choice| {
+                let entry = meridian_egui::MenuItem::new(words).checked(checked);
+                if meridian_egui::menu_item(ui, entry).response.clicked() {
+                    chosen = Some(choice);
+                    ui.close();
+                }
+            };
+            if let Some(open) = style.filter {
+                item(ui, FILTER_STEPS, open, ListChoice::Filter);
+            }
+            if style.folds {
+                item(ui, COMPACT_CHIP, false, ListChoice::Compact);
+                item(ui, EXPAND_ALL_CHIP, false, ListChoice::ExpandAll);
+            }
+            if style.new_chart.is_some() {
+                item(ui, NEW_CHART_ITEM, false, ListChoice::NewChart);
+            }
+        });
+    }
+
+    // **Graph**, the Protocol's other view.
+    let graph = ui
+        .painter()
+        .layout_no_wrap(PLAIN_GRAPH.to_owned(), font.clone(), muted);
+    let end = if offers_menu {
+        menu_rect.left()
+    } else {
+        rect.right() - spacing::SPACE_4
+    };
+    let graph_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            end - graph.size().x - 2.0 * spacing::SPACE_1,
+            rect.center().y - side / 2.0,
+        ),
+        egui::vec2(graph.size().x + 2.0 * spacing::SPACE_1, side),
+    );
+    let sense = if style.chip_live {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let link = ui
+        .interact(graph_rect, ui.id().with("plain-graph"), sense)
+        .on_hover_text(GRAPH_CHIP_HINT);
+    let link = if style.chip_live {
+        link.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        link
+    };
+    link.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            style.chip_live,
+            style.holds_graph,
+            PLAIN_GRAPH,
+        )
+    });
+    let ink = if style.holds_graph || (style.chip_live && (link.hovered() || link.has_focus())) {
+        chrome::colour(sem.text.primary)
+    } else {
+        muted
+    };
+    let at = graph_rect.center() - graph.size() / 2.0;
+    ui.painter().galley_with_override_text_color(at, graph, ink);
+    if link.has_focus() {
+        meridian_egui::widgets::focus_ring_for(ui, &link);
+    }
+
+    let on_canvas = paint_row_marks(
+        ui.painter(),
+        rect,
+        RowMarks {
+            picked: false,
+            hovered: false,
+            on_canvas: style.holds_graph,
+        },
+        mode,
+    );
+    // The caption without its lead word, which the rail's own tab says.
+    let words = style
+        .caption
+        .strip_prefix(SPINE_CAPTION)
+        .unwrap_or(style.caption)
+        .trim_start_matches([' ', '\u{b7}']);
+    let count = ui.painter().layout_no_wrap(words.to_owned(), font, muted);
+    let name_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + spacing::SPACE_4,
+            rect.center().y - count.size().y / 2.0,
+        ),
+        count.size(),
+    );
+    let room = rect.with_max_x((graph_rect.left() - spacing::SPACE_1).max(rect.left()));
+    ui.painter()
+        .with_clip_rect(room)
+        .galley(name_rect.min, count, muted);
+
+    PlainHead {
+        record: SpineRowDrawn {
+            label: words.to_string(),
+            kind: String::new(),
+            depth: 0,
+            marker: SpineMarker::None,
+            mark: None,
+            duration: None,
+            fold_rect: None,
+            flag: None,
+            role: SpineRole::Caption,
+            rect,
+            name_rect,
+            kind_rect: None,
+            on_canvas,
+            washed: false,
+            chip: Some(GraphChipDrawn {
+                rect: graph_rect,
+                filled: style.holds_graph,
+                live: style.chip_live,
+                hint: GRAPH_CHIP_HINT,
+            }),
+            control: false,
+            struck: false,
+            muted: false,
+            step: None,
+            step_rect: None,
+            dimmed: false,
+        },
+        graph_picked: link.clicked(),
+        menu: offers_menu.then_some(menu_rect),
+        chosen,
     }
 }
 
@@ -2149,6 +2386,12 @@ fn drawer_step_row(
 /// The word on the chip in the spine's head.
 const GRAPH_CHIP: &str = "graph";
 
+/// What a plain list's head row calls the graph.
+const PLAIN_GRAPH: &str = "Graph";
+
+/// The word a spine's caption opens with.
+const SPINE_CAPTION: &str = "SPINE";
+
 /// The word on the Spine header's compact-fold reset chip.
 pub const COMPACT_CHIP: &str = "Compact";
 
@@ -2446,6 +2689,9 @@ fn spine_row_hover_text(row: &SpineRow) -> Option<String> {
         if !timing.duration.is_empty() {
             parts.push(format!("Duration: {}", timing.duration));
         }
+    }
+    if let Some(rows) = row.row_count {
+        parts.push(super::spine::rows_output(rows));
     }
     if !row.marks.is_empty() {
         parts.push(row.marks.join("\n\n"));
@@ -3474,6 +3720,7 @@ mod tests {
             holds_graph: true,
             chip_live: true,
             new_chart: None,
+            filter: None,
             shows: &|_| false,
             senses_click: &default_senses_click,
             muted: &|_| false,
@@ -3686,6 +3933,7 @@ mod tests {
         outcome.lanes.from_above.clear();
         let pick_spine = Spine {
             rows: vec![outcome, open_drawer, revealed_table, consumer],
+            plain: false,
         };
         let mut pick_rows = Vec::new();
         let pick_out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -3756,6 +4004,7 @@ mod tests {
         wide_revealed.lanes.through.clear();
         let wide_spine = Spine {
             rows: vec![forked, wide_outcome, wide_drawer, wide_revealed],
+            plain: false,
         };
         let mut wide_rows = Vec::new();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {

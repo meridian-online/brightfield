@@ -115,7 +115,8 @@ pub(crate) use outline_pane::{
 };
 pub use outline_pane::{
     places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
-    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, PLACES_MAX_SHARE,
+    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, FILTER_STEPS, GRAPH_CHIP_HINT, LIST_MENU,
+    PLACES_MAX_SHARE,
 };
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub use queries::{
@@ -806,6 +807,8 @@ pub struct ProtocolDoc {
     /// and a test that asked [`ProtocolModel::spine`] again would be comparing
     /// the derivation with itself.
     pub spine_drawn: Vec<SpineRowDrawn>,
+    /// Where a plain list's menu button was drawn on the last frame.
+    pub list_menu: Option<egui::Rect>,
     /// Where the Spine header's `Compact` chip was drawn on the last frame.
     pub compact_chip: Option<egui::Rect>,
     /// Where the Spine header's `Expand all` chip was drawn on the last frame.
@@ -1703,6 +1706,7 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
@@ -1779,6 +1783,7 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
@@ -2400,6 +2405,7 @@ impl ProtocolDoc {
         let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
+        self.list_menu = None;
         self.compact_chip = None;
         self.expand_all_chip = None;
         self.new_chart_chip = None;

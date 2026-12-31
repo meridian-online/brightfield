@@ -454,6 +454,11 @@ fn a_ran_filters_condition_previews_in_the_step_pane_and_saves_in_place() {
     win.show_condition("big");
     assert!(matches!(win.app.canvas_holds(), CanvasHolds::View { .. }));
     assert!(win.texts.iter().any(|(_, t)| *t == CONDITION_LABEL));
+    assert_eq!(
+        win.condition().map(|c| c.columns.len()),
+        Some(1),
+        "the grid's rows give the words the columns to choose from"
+    );
 
     win.type_condition("big", "amount > 3");
     assert_eq!(win.app.canvas_holds(), &in_step_pane);

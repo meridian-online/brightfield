@@ -2060,7 +2060,13 @@ impl MeridianApp {
                     // A run asks again as it lands. A reader that held the
                     // database for a moment, such as the Details tab's look for
                     // a model, lands nothing, so the pane asks again itself.
-                    if !self.step_database_runs() {
+                    let shown = matches!(
+                        self.canvas_holds(),
+                        CanvasHolds::Step { step } if *step == reply.step
+                    );
+                    if !shown {
+                        self.step_pane.hold_preview_until_drawn();
+                    } else if !self.step_database_runs() {
                         self.schedule_preview_ask(ctx, &reply.step, BUSY_RETRY, None);
                     }
                 }
@@ -2246,12 +2252,11 @@ impl MeridianApp {
                 }
                 // `arc sql rewrite` reads a filter back from its SQL and not a
                 // sort, which it would keep as SQL alone.
-                let sorted = super::filter_condition::edited_sort(&step, &disk, &buf.current).map(
-                    |request| {
+                let sorted = super::filter_condition::edited_sort(&step, &buf.saved, &buf.current)
+                    .map(|request| {
                         let keep = crate::operation::SecretsUpdate::Keep;
                         crate::operation::update_step(&runner, &dir, &step, &request, keep)
-                    },
-                );
+                    });
                 let written = match sorted {
                     Some(Ok(done)) => Ok(done.said),
                     // An order arc's sort cannot hold is kept as SQL.
@@ -3414,7 +3419,7 @@ fn result_heading(active_cte: Option<&str>, is_check: bool, is_measure: bool) ->
 }
 
 /// What stands beside [`result_heading`]: how many rows, out of the `of` the
-/// step read where that is known, or why there are none to count.
+/// step read where that is known, or why no rows are counted.
 fn result_note(
     status: &StepPreviewStatus,
     total_rows: u64,

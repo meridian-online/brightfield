@@ -2,11 +2,11 @@
 //! can say**, read from DuckDB's own parse tree and written back as SQL.
 //!
 //! [`plain_condition`] reads one column compared with one value, and
-//! [`plain_order`] one column and a direction. Anything else (two conditions,
-//! an expression, a cast, `NULLS FIRST`, a comment) answers `None`, so an edit
-//! of the words can never drop a part of the SQL they did not say.
+//! [`plain_order`] one column and a direction. Two conditions, an expression, a
+//! cast, `NULLS FIRST` or a comment answers `None`, so an edit of the words
+//! does not drop a part of the SQL they did not say.
 
-use crate::sql_ast::quote_ident_if_needed;
+use crate::sql_ast::{lex_sql, quote_ident_if_needed, SqlTokenKind};
 use crate::sql_gate::serialized_sql;
 
 /// How a [`PlainCondition`] compares its column with its value.
@@ -112,7 +112,8 @@ impl PlainOrder {
 /// `sql`'s one select node, or `None` where it is not one or holds a comment,
 /// which a parse tree leaves out.
 fn select_node(sql: &str) -> Option<serde_json::Value> {
-    if sql.contains("--") || sql.contains("/*") {
+    let comment = |kind| matches!(kind, SqlTokenKind::LineComment | SqlTokenKind::BlockComment);
+    if lex_sql(sql).iter().any(|token| comment(token.kind)) {
         return None;
     }
     let conn = duckdb::Connection::open_in_memory().ok()?;
@@ -162,6 +163,9 @@ pub fn plain_condition(condition: &str) -> Option<PlainCondition> {
         .strip_prefix('\'')
         .and_then(|w| w.strip_suffix('\''))
     {
+        // A quote on its own ends the value, with more SQL or a second piece of
+        // the text after it.
+        Some(inner) if inner.replace("''", "").contains('\'') => return None,
         Some(inner) => PlainCondition {
             column,
             comparison,
@@ -252,6 +256,10 @@ mod tests {
                 condition("Mag type", Comparison::Is, "mb", true),
             ),
             (
+                "place = 'a -- b /* c'",
+                condition("place", Comparison::Is, "a -- b /* c", true),
+            ),
+            (
                 "\"select\" <= 4",
                 condition("select", Comparison::AtMost, "4", false),
             ),
@@ -275,6 +283,9 @@ mod tests {
             "mag >= 6 ORDER BY mag",
             "mag >= DATE '2024-01-01'",
             "6 <= mag",
+            "place = 'a' HAVING 'x' = 'x'",
+            "place = 'a' GROUP BY 'x'",
+            "place = 'a'\n'b'",
             "mag >= ",
             "",
         ] {

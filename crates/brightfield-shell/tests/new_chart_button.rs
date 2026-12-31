@@ -1,6 +1,6 @@
 //! **New chart is a visible button**: the canvas pane header carries a
-//! `+ New chart` button beside its switcher, and a `+ new chart` chip sits on
-//! its own row under the spine's head, wherever `new-chart` can act.
+//! `+ New chart` button beside its switcher, and a short list's menu offers
+//! **New chart**, wherever `new-chart` can act.
 //! Each takes the verb ⌥⌘N takes and opens the suggestion four-square over
 //! the table in focus; each goes once the four-square is on the canvas, and
 //! neither is drawn where New chart is greyed.
@@ -95,40 +95,53 @@ fn a_chart_header_carries_new_chart_too() {
 }
 
 #[test]
-fn the_spine_head_carries_a_new_chart_chip() {
+fn a_short_lists_menu_offers_new_chart() {
     let mut win = scenes::data_file();
     let table = win.app.protocol_model().table().cloned().expect("a table");
     win.press("cmd-alt-g");
     win.expand_spine();
     win.settle();
-    let chip = win
-        .app
-        .new_chart_chip()
-        .expect("the spine's head drew no New chart chip");
-    let head = &win.app.spine_rows()[0];
-    let graph = head.chip.expect("the spine's head drew no graph chip");
-    // On its own row under the head, so the caption keeps its step count.
     assert!(
-        chip.top() >= head.rect.bottom() - 0.5,
-        "the chip {chip:?} is not under the head row {:?}",
-        head.rect
+        win.app.new_chart_chip().is_none(),
+        "a short list has no chip of its own for New chart"
     );
-    assert!(
-        head.name_rect.right() <= graph.rect.left(),
-        "the caption {:?} runs under the graph chip {:?}",
-        head.name_rect,
-        graph.rect
-    );
-    // And above the first spine row.
-    if let Some(first) = win.app.spine_rows().get(1) {
-        assert!(chip.bottom() <= first.rect.top() + 0.5);
-    }
-    assert!(drew(&win, "+ new chart"));
-
-    win.click(chip.center());
+    win.choose_from_list_menu("New chart");
     assert_eq!(win.applied, [NEW_CHART], "{}", win.said());
     assert_eq!(win.app.canvas_holds(), &CanvasHolds::Draft { table });
-    assert!(win.app.new_chart_chip().is_none());
+}
+
+/// What a longer list has chips for is in a short list's menu, and the graph
+/// is one click away in its head row.
+#[test]
+fn a_short_list_reaches_what_a_longer_one_has_chips_for() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-g");
+    win.expand_spine();
+    win.settle();
+    assert!(win.app.compact_chip().is_none());
+    assert!(win.app.expand_all_chip().is_none());
+    assert!(win.app.spine_filter_bar().is_none());
+
+    win.choose_from_list_menu("Expand all");
+    let opened = win.app.protocol_model().fold_state.clone();
+    win.choose_from_list_menu("Compact");
+    assert_ne!(
+        win.app.protocol_model().fold_state,
+        opened,
+        "Compact and Expand all left the graph folded alike"
+    );
+
+    win.choose_from_list_menu("Filter steps");
+    assert!(
+        win.app.spine_filter_bar().is_some_and(|bar| bar.expanded),
+        "Filter steps opened no filter"
+    );
+    win.choose_from_list_menu("Filter steps");
+    assert!(win.app.spine_filter_bar().is_none());
+
+    let graph = win.app.spine_rows()[0].chip.expect("the graph's control");
+    win.click(graph.rect.center());
+    assert!(win.app.graph_on_canvas(), "{}", win.said());
 }
 
 #[test]

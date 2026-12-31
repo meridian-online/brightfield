@@ -444,8 +444,8 @@ pub struct FilterCondition {
     pub operation: KnownOperation,
     /// Its condition or order as it stands, saved or not.
     pub text: String,
-    /// [`Self::text`] in the parts plain words can say, or `None` where they
-    /// cannot say all of it.
+    /// [`Self::text`] in the parts plain words can say, or `None` where it holds
+    /// more than they can.
     pub plain: Option<PlainClause>,
     /// The columns the step's rows have, empty until they have been read.
     pub columns: Vec<ClauseColumn>,
@@ -630,39 +630,47 @@ fn words_ui(
             return None;
         }
         let mut next = None;
-        let word = column_word(ui, name, held, mode, true);
-        egui::Popup::menu(&word).show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(COLUMN_MENU_HEIGHT)
-                .show(ui, |ui| {
-                    for column in columns {
-                        let picked = column.mark.column.eq_ignore_ascii_case(name);
-                        if menu_row(ui, &column.mark.column, picked) {
-                            next = Some(with_column(plain, column));
+        // Until the step's columns are known there is nothing to choose from.
+        let offers = !columns.is_empty();
+        let word = column_word(ui, name, held, mode, offers);
+        if offers {
+            egui::Popup::menu(&word).show(|ui| {
+                ui.set_width(WORD_MENU_WIDTH);
+                egui::ScrollArea::vertical()
+                    .max_height(COLUMN_MENU_HEIGHT)
+                    .show(ui, |ui| {
+                        for column in columns {
+                            let picked = column.mark.column.eq_ignore_ascii_case(name);
+                            if menu_row(ui, &column.mark.column, picked) {
+                                next = Some(with_column(plain, column));
+                            }
+                        }
+                    });
+            });
+        }
+        let choice = meridian_egui::button(ui, meridian_egui::Button::new(second).dense());
+        egui::Popup::menu(&choice.response).show(|ui| {
+            ui.set_width(WORD_MENU_WIDTH);
+            match plain {
+                PlainClause::Keeps(condition) => {
+                    for comparison in Comparison::ALL {
+                        let picked = comparison == condition.comparison;
+                        if menu_row(ui, comparison_words(comparison), picked) {
+                            next = Some(PlainClause::Keeps(PlainCondition {
+                                comparison,
+                                ..condition.clone()
+                            }));
                         }
                     }
-                });
-        });
-        let choice = meridian_egui::button(ui, meridian_egui::Button::new(second).dense());
-        egui::Popup::menu(&choice.response).show(|ui| match plain {
-            PlainClause::Keeps(condition) => {
-                for comparison in Comparison::ALL {
-                    let picked = comparison == condition.comparison;
-                    if menu_row(ui, comparison_words(comparison), picked) {
-                        next = Some(PlainClause::Keeps(PlainCondition {
-                            comparison,
-                            ..condition.clone()
-                        }));
-                    }
                 }
-            }
-            PlainClause::Sorts(order) => {
-                for (descending, words) in [false, true].into_iter().zip(ways) {
-                    if menu_row(ui, words, descending == order.descending) {
-                        next = Some(PlainClause::Sorts(PlainOrder {
-                            descending,
-                            ..order.clone()
-                        }));
+                PlainClause::Sorts(order) => {
+                    for (descending, words) in [false, true].into_iter().zip(ways) {
+                        if menu_row(ui, words, descending == order.descending) {
+                            next = Some(PlainClause::Sorts(PlainOrder {
+                                descending,
+                                ..order.clone()
+                            }));
+                        }
                     }
                 }
             }
@@ -682,6 +690,9 @@ fn words_ui(
     })
     .inner
 }
+
+/// How wide a menu of a condition's or order's words is.
+const WORD_MENU_WIDTH: f32 = 180.0;
 
 /// The tallest the menu of a condition's columns grows before it scrolls.
 const COLUMN_MENU_HEIGHT: f32 = 280.0;

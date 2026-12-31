@@ -273,7 +273,7 @@ fn a_sql_steps_section_is_unchanged() {
         texts.iter().any(|t| t == "write_input"),
         "expected SQL step name in Step section: {texts:?}"
     );
-    for forbidden in ["Values", "Values", ASKING_STEP_VALUES] {
+    for forbidden in ["Values", ASKING_STEP_VALUES] {
         assert!(
             !texts.iter().any(|t| t == forbidden),
             "SQL step should not draw {forbidden:?}: {texts:?}"
