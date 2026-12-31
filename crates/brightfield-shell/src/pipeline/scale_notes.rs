@@ -7,7 +7,7 @@ use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
 use brightfield_spec::ast::{Component, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    is_facet_setting, literal_attribute, plot_setting_needs, read_axes_settings,
+    is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs, read_axes_settings,
     read_facet_settings, read_scale_settings, resolve_mark_facets, resolve_plot_clip_in,
     scale_setting_needs, AxisSide, LabelArrow, MarkFacets, PlotClip, ScaleReading, ScaleType,
 };
@@ -97,8 +97,9 @@ pub(super) fn inert_scale_settings(
         }
         spaced.push((band, scale.and_then(axis_scale_word)));
     }
-    // The plot's own `padding` and `align` stand for both axes, so they are
-    // named only where neither has bands.
+    // The plot's own `padding` and `align` stand for both axes and for the
+    // columns and rows of small charts, so they are named where none of those is
+    // a line of bands.
     for (key, setting) in [("padding", "Padding"), ("align", "Align")] {
         let written = literal_attribute(node, &spec.params, key).is_some_and(|value| {
             !matches!(value, SpecValue::Null) && scale_setting_needs(setting, value).is_none()
@@ -111,7 +112,7 @@ pub(super) fn inert_scale_settings(
                 attribute: key.to_string(),
                 plot: plot.map(str::to_string),
             });
-        } else if spaced.iter().all(|(band, _)| !band) {
+        } else if spaced.iter().all(|(band, _)| !band) && !plot_is_split(node) {
             if let Some(word) = spaced.iter().find_map(|(_, word)| *word) {
                 out.push(ParseWarning::AxisAttributeOnWrongAxis {
                     attribute: key.to_string(),
@@ -250,14 +251,14 @@ fn has_mark(node: &PlotNode, kind: MarkKind) -> bool {
     node.items.iter().any(is_kind)
 }
 
-/// The notes for a plot's settings for its small charts that nothing acts on:
-/// each one on a chart with none, those of a side the chart is not split along,
+/// The notes for a plot's settings for its small charts that are not acted on:
+/// one on a chart that is not split, those of a side it is not split along,
 /// those of names an `axisFx` or `axisFy` mark draws, and the place of a title
-/// that is not written. A setting written as `null` or `false` asks for nothing.
+/// that is not written. A setting written as `null` or `false` is passed by.
 ///
-/// A mark's `facetAnchor` on a chart with no small charts is named as well, and
-/// so is what an axis or grid mark says of rows it has none of, or of an
-/// interval its rows take the place of.
+/// A mark's `facetAnchor` on a chart that is not split is named as well, and so
+/// is what an axis or grid mark without a table says of its rows, or one with a
+/// table of an interval.
 pub(super) fn inert_facet_settings(
     plot: Option<&str>,
     node: &PlotNode,
@@ -269,9 +270,11 @@ pub(super) fn inert_facet_settings(
         because,
     };
     let asks = |key: &str| {
-        literal_attribute(node, &spec.params, key)
-            .is_some_and(|value| !matches!(value, SpecValue::Null | SpecValue::Bool(false)))
-            && plot_attribute_support(key) == Support::Read
+        literal_attribute(node, &spec.params, key).is_some_and(|value| {
+            // A value the setting does not take has a note of its own.
+            !matches!(value, SpecValue::Null | SpecValue::Bool(false))
+                && plot_setting_needs(key, value).is_none()
+        }) && plot_attribute_support(key) == Support::Read
     };
     let split = |side: fn(&MarkFacets) -> bool| {
         node.items.iter().any(

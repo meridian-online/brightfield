@@ -175,8 +175,8 @@ pub struct HeldPanels {
 }
 
 impl HeldPanels {
-    /// Hold the panels `values` drew, on each side `fixed` asks for that holds
-    /// none yet.
+    /// Hold the panels `values` drew, on each side `fixed` asks for, unless that
+    /// side holds some already.
     pub fn capture(&mut self, values: &FacetValues, fixed: FixedDomains) {
         let measured = &values.measured;
         for (asked, slot, side) in [

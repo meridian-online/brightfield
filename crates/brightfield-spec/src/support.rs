@@ -83,8 +83,8 @@ const NO_EFFECT: &[&str] = &["fxLine", "fyLine"];
 /// for: a tick is not a line with ends. A grid mark draws rules, which have.
 const NO_EFFECT_ON_AXIS: &[&str] = &["marker", "markerEnd", "markerMid", "markerStart"];
 
-/// The options `gridFx` and `gridFy` draw nothing for: each says which of a
-/// panel's rows is drawn, and any of them is the same line.
+/// The options that change no line of a facet grid mark: each says which of a
+/// panel's rows is drawn, and they all draw the same one.
 const NO_EFFECT_ON_FACET_GRID: &[&str] = &["reverse", "select", "sort", "z"];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's

@@ -208,7 +208,7 @@ impl PositionalMark<'_> {
 }
 
 /// The rows of an axis mark that its `filter:` and `select:` keep, with the texts
-/// of its ticks beside them. `None` when they keep none, so it has no ticks.
+/// of its ticks beside them. `None` when they are all left out.
 fn kept_rows(batch: &RecordBatch, channel_map: &ChannelMap) -> Option<(RecordBatch, ChannelMap)> {
     match filter_rows_for_mark(batch, channel_map) {
         MarkFilterRows::Unfiltered => Some((batch.clone(), channel_map.clone())),
@@ -318,7 +318,7 @@ pub(crate) fn facet_ticks(
 }
 
 /// Whether a mark is drawn in the panel at a column and a row, or `None` for a
-/// mark that says nothing of it, which runs along the whole grid.
+/// mark that runs along the whole grid.
 pub(crate) type PanelChoice<'a> = Option<&'a dyn Fn(usize, usize) -> bool>;
 
 /// The ticks of `ticks`, one a column or one a row, whose panel in the `at`th row
@@ -359,7 +359,9 @@ pub(crate) fn render_facet_axis_mark(
     }
     let edge = resolve_axis_anchor(kind, channel_map);
     let (width, height) = (grid.outer().width, grid.outer().height);
-    let mut draw = |frame: Rect, ticks: &[Tick], title: Option<&str>| {
+    // A title drawn alone is placed outside the labels it is handed and does not
+    // draw.
+    let mut draw = |frame: Rect, ticks: &[Tick], draws_ticks: bool, title: Option<&str>| {
         render_axis_geometry(
             scene,
             &AxisDrawing {
@@ -379,7 +381,7 @@ pub(crate) fn render_facet_axis_mark(
                 owner: AxisOwner::FacetMark,
                 scale: None,
                 ticks,
-                draws_ticks: !ticks.is_empty(),
+                draws_ticks,
                 title,
                 titled: false,
                 title_reserves: (0.0, 0.0),
@@ -390,7 +392,7 @@ pub(crate) fn render_facet_axis_mark(
     };
     let title = mark_title(opts, None);
     if panels.is_none() {
-        draw(whole, &ticks, title);
+        draw(whole, &ticks, !ticks.is_empty(), title);
         return;
     }
     let across = kind == AxisMarkKind::AxisFx;
@@ -405,16 +407,16 @@ pub(crate) fn render_facet_axis_mark(
             [(at, 0), (at, rows - 1)]
         };
         let [start, end] = ends.map(|(column, row)| grid.panel_rect(column, row));
-        draw(start.union(end), &ticks, None);
+        draw(start.union(end), &ticks, true, None);
     }
     if title.is_some() {
-        draw(whole, &[], title);
+        draw(whole, &ticks, false, title);
     }
 }
 
 /// Draw an explicit `gridFx` or `gridFy` mark across a [`FacetGrid`], honouring
 /// `ticks`, `tickSpacing`, `inset*`, `x1`/`x2`/`y1`/`y2`, and `anchor`: one line
-/// through every panel of a column or row, or one in each that `panels` takes.
+/// along a whole column or row, or one in each panel that `panels` takes.
 pub(crate) fn render_facet_grid_mark(
     scene: &mut Scene,
     grid: &FacetGrid,

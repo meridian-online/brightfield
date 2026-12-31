@@ -35,7 +35,7 @@ pub struct FacetSideSettings {
     /// How the panels are spaced.
     pub scale: ScaleSettings,
     /// The panels listed, in the order written; `None` for one for each value
-    /// the rows hold. `Fixed` lists none: `resolve_fixed_domains` reads it.
+    /// the rows hold. `Fixed` is read by `resolve_fixed_domains`.
     pub panels: Option<Vec<FacetValue>>,
     /// Whether they run the other way.
     pub reverse: bool,
@@ -109,7 +109,7 @@ fn number(value: &SpecValue) -> Option<f64> {
     }
 }
 
-/// The panels `value` lists, or `None` for a value that lists none.
+/// The panels `value` lists, or `None` for a value that is not a list of them.
 fn listed_panels(value: &SpecValue) -> Option<Vec<FacetValue>> {
     match value {
         SpecValue::Array(items) if !items.is_empty() => items

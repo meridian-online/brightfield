@@ -207,14 +207,23 @@ impl Side<'_> {
                 ..tick.clone()
             })
             .collect();
-        self.draw(scene, batch, &ticks, None);
+        self.draw(scene, batch, AxisOwner::FacetMark, &ticks, None);
     }
 
     fn draw_title(&self, scene: &mut Scene, batch: &RecordBatch) {
-        self.draw(scene, batch, &[], self.settings.title());
+        // Placed as the title of a plot's own axis is, in the band the margins
+        // keep for it outside the names.
+        self.draw(scene, batch, AxisOwner::Plot, &[], self.settings.title());
     }
 
-    fn draw(&self, scene: &mut Scene, batch: &RecordBatch, ticks: &[Tick], title: Option<&str>) {
+    fn draw(
+        &self,
+        scene: &mut Scene,
+        batch: &RecordBatch,
+        owner: AxisOwner,
+        ticks: &[Tick],
+        title: Option<&str>,
+    ) {
         let options = AxisMarkOptions {
             axis: as_drawn(&self.settings.axis),
             ..AxisMarkOptions::default()
@@ -244,7 +253,7 @@ impl Side<'_> {
                     batch,
                     ink: self.ink,
                 },
-                owner: AxisOwner::FacetMark,
+                owner,
                 scale: None,
                 ticks,
                 draws_ticks: !ticks.is_empty(),

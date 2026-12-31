@@ -328,10 +328,19 @@ fn a_facet_setting_with_nothing_to_act_on_is_named() {
         "fxAxis: bottom\nfxTickRotate: 45\nfxLabel: Region\nfxLabelAnchor: left",
         "facetGrid: true\nfacetMargin: 40\nfxPadding: 0.2\nfxInset: 5\nfxDomain: [south]",
         "fyLabel: null\nfyGrid: false",
+        "padding: 0.3\nalign: 0",
     ] {
         let lines = said(&dots("fx: g", attrs));
         assert!(lines.is_empty(), "`{attrs}`: {lines:?}");
     }
+    // The chart's `padding` still has nothing to space where it is whole, and a
+    // value a setting does not take is named for that alone.
+    assert_eq!(said(&dots("fill: g", "padding: 0.3")).len(), 1);
+    let refused = said(&dots("fill: g", "fxTickSize: big"));
+    assert!(
+        refused.len() == 1 && !refused[0].contains("small charts"),
+        "{refused:?}"
+    );
     let names = "\n  - { mark: axisFx }";
     for (marks, attrs, key, because) in [
         (

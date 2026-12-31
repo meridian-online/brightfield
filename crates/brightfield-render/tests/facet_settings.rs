@@ -64,10 +64,13 @@ fn spec(marks: &str, attrs: &str) -> Spec {
 const ACROSS: &str = "- { mark: dot, data: { from: t }, x: x, y: y, fx: k }\n";
 const DOWN: &str = "- { mark: dot, data: { from: t }, x: x, y: y, fy: k }\n";
 
+/// Where a run of glyphs starts, with the angle it is turned by.
+type Run = (f64, f64, f64);
+
 struct Drawn {
     grid: FacetGrid,
-    /// Where each run of glyphs starts, with the angle it is turned by.
-    runs: Vec<(f64, f64, f64)>,
+    /// Each run of glyphs.
+    runs: Vec<Run>,
     /// Every point of every path.
     points: Vec<(f64, f64)>,
     values: FacetValues,
@@ -75,7 +78,7 @@ struct Drawn {
 
 impl Drawn {
     /// The runs whose start is above the panels, below them, or beside them.
-    fn above(&self) -> Vec<(f64, f64, f64)> {
+    fn above(&self) -> Vec<Run> {
         let top = self.grid.panel_rect(0, 0).y0;
         self.runs.iter().copied().filter(|r| r.1 < top).collect()
     }
@@ -155,10 +158,17 @@ fn draw(marks: &str, attrs: &str, keys: &[&str], held: &HeldPanels) -> Drawn {
         .glyph_runs
         .iter()
         .map(|run| {
-            let [a, b, _, _] = run.transform.matrix;
+            let [a, b, c, d] = run.transform.matrix;
             let [x, y] = run.transform.translation;
+            // The first glyph's own place, on the text's baseline.
+            let first = encoding.resources.glyphs[run.glyphs.clone()].first();
+            let (gx, gy) = first.map_or((0.0, 0.0), |glyph| (glyph.x, glyph.y));
             let turn = f64::from(b).atan2(f64::from(a)).to_degrees();
-            (f64::from(x), f64::from(y), turn)
+            (
+                f64::from(x + a * gx + c * gy),
+                f64::from(y + b * gx + d * gy),
+                turn,
+            )
         })
         .collect();
     let points = encoding
@@ -342,6 +352,32 @@ fn a_mark_is_drawn_in_the_panels_its_anchor_takes() {
     assert_eq!(checked, 14);
 }
 
+/// **An axis mark's own rows fill panels as a dot's do, and a chart with no rows
+/// in any panel has no empty one**, both as Observable Plot has it.
+#[test]
+fn which_panels_are_empty_is_observable_plots() {
+    let corners = |marks: &str, attrs: &str, keys: &[&str]| {
+        let bare = format!("xAxis: null\nyAxis: null\nfxAxis: null\nfyAxis: null\n{attrs}");
+        let marks = format!(
+            "- {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: k, fy: j }}\n{marks}\
+             - {{ mark: frame, inset: 3, facetAnchor: empty }}\n"
+        );
+        let drawn = draw(&marks, &bare, keys, &HeldPanels::default());
+        let panel = drawn.grid.panel_rect(0, 0);
+        let near = |p: &&(f64, f64)| {
+            (p.0 - panel.x0 - 3.0).abs() < 0.01 && (p.1 - panel.y0 - 3.0).abs() < 0.01
+        };
+        drawn.points.iter().filter(near).count()
+    };
+    let keys = ["a", "b", "b", "c"];
+    assert!(corners("", "", &keys) > 0);
+    let axis = "- { mark: axisFx, data: { from: t }, fx: k }\n";
+    assert_eq!(corners(axis, "", &keys), 0);
+    let listed = "fxDomain: [a, b]\nfyDomain: [p, q]\n";
+    assert!(corners("", listed, &["a"]) > 0);
+    assert_eq!(corners("", listed, &[]), 0);
+}
+
 /// **An `axisFx` or `gridFx` mark is anchored by its column and row**: a name
 /// and a line for each panel that is taken.
 #[test]
@@ -370,6 +406,23 @@ fn a_facet_axis_and_grid_are_anchored() {
         with("{ mark: axisFx, facetAnchor: top-left }").runs.len(),
         1
     );
+
+    // Its title is where the title of the same axis along the whole grid is.
+    for mark in ["axisFx", "axisFy"] {
+        let title = |anchor: &str| {
+            let with = |label: &str| {
+                let mark = format!("{{ mark: {mark}{label}, facetAnchor: {anchor} }}");
+                with(&mark.replace(", facetAnchor: unset", "")).runs
+            };
+            let untitled = with("");
+            let mut runs = with(", label: Region");
+            runs.retain(|run| !untitled.contains(run));
+            runs
+        };
+        let whole = title("unset");
+        assert_eq!(whole.len(), 1, "{mark}: {whole:?}");
+        assert_eq!(title("null"), whole, "{mark}");
+    }
 
     let panel = |row| {
         let rect = plain.grid.panel_rect(1, row);
@@ -501,9 +554,24 @@ fn a_title_is_drawn_beside_the_names() {
     assert_eq!(titled.grid.panel_rect(0, 0).y0, 38.0);
     let title = |d: &Drawn| {
         let runs = d.above();
-        let highest = |a: &(f64, f64, f64), b: &(f64, f64, f64)| a.1.total_cmp(&b.1);
+        let highest = |a: &Run, b: &Run| a.1.total_cmp(&b.1);
         runs.into_iter().min_by(highest).expect("a title")
     };
+    // Inside the chart, and over the names.
+    let names = titled.above().iter().map(|r| r.1).fold(0.0, f64::max);
+    let (top, size) = (title(&titled).1, 12.0);
+    assert!(top > size * 0.7 && top < names - 11.0, "{top} {names}");
+    // Beside the rows it stands outside the names too.
+    let down = split(DOWN, "fyLabel: Region\n");
+    let right = down.grid.panel_rect(0, 0).x1;
+    let beside = down.runs.iter().copied().filter(|r| r.0 > right);
+    let (titles, names): (Vec<Run>, Vec<Run>) = beside.partition(|r| r.2.abs() > 80.0);
+    assert_eq!((titles.len(), names.len()), (1, 3), "{titles:?} {names:?}");
+    assert!(titles[0].0 < 400.0, "{titles:?}");
+    assert!(
+        names.iter().all(|name| titles[0].0 - size > name.0 + 6.0),
+        "{titles:?} {names:?}"
+    );
     let left = split(ACROSS, "fxLabel: Region\nfxLabelAnchor: left\n");
     assert!(title(&left).0 < 5.0 && title(&titled).0 > 100.0);
     let near = split(ACROSS, "fxLabel: Region\nfxLabelOffset: 20\n");

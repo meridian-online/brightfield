@@ -262,7 +262,9 @@ enum Layer {
     Split(Vec<(PanelRows, Scene)>),
 }
 
-/// Which panels of a grid hold the rows of a mark split between them.
+/// Which panels of a grid hold the rows of a mark split between them. As in
+/// Observable Plot, an axis or grid mark with rows of its own is such a mark, and
+/// one split only across fills its whole column.
 struct Panels {
     size: (usize, usize),
     filled: Vec<bool>,
@@ -279,10 +281,13 @@ impl Panels {
                 .filter(split)
                 .any(|layer| layer.has_rows_at(column, row))
         };
-        Self {
-            size,
-            filled: (0..columns * rows).map(holds).collect(),
+        let mut filled: Vec<bool> = (0..columns * rows).map(holds).collect();
+        // Observable Plot counts a plot with no row in any panel as one with no
+        // empty panel.
+        if !filled.contains(&true) {
+            filled.fill(true);
         }
+        Self { size, filled }
     }
 
     /// Whether a mark anchored at `anchor` is drawn in the panel there.

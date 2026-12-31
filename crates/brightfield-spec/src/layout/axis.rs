@@ -35,7 +35,7 @@ pub struct FixedDomains {
 }
 
 impl FixedDomains {
-    /// Whether no axis, side of the small charts or colour asks for a pin — the
+    /// Whether no axis, side of the small charts or colour asks for a pin: the
     /// shape of a plot that writes no `Fixed`, and the one a caller may skip work
     /// for.
     #[must_use]

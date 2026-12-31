@@ -1583,6 +1583,8 @@ fn an_axis_marks_rows_are_filtered_picked_and_named() {
         let one = over(", text: l, filter: { sql: x = 7 }");
         let listed = labels(&format!("{{ mark: {mark}, ticks: [7], text: [s] }}"));
         assert_eq!(one, listed, "{mark}: the text of the row that is kept");
+        let unmatched = over(", text: l, ticks: [1, 5]");
+        assert_eq!(unmatched.len() + 5, plain.len(), "{mark}: ticks of no row");
         let bare = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: null }}"));
         assert_eq!(bare.len() + 5, plain.len(), "{mark}: no labels");
         let short = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: [p] }}"));

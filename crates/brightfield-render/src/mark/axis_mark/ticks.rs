@@ -41,14 +41,19 @@ impl TickTexts {
         self.texts.get(row).cloned().flatten().unwrap_or_default()
     }
 
+    /// The text of the `at`th tick of a list, which is no row of a column's.
+    fn of_a_listed_tick(&self, at: usize) -> String {
+        if self.of_rows {
+            String::new()
+        } else {
+            self.at(at)
+        }
+    }
+
     /// Give `ticks`, which are of no row, the texts of a list in its order.
     fn in_order(&self, mut ticks: Vec<Tick>) -> Vec<Tick> {
         for (i, tick) in ticks.iter_mut().enumerate() {
-            tick.label = if self.of_rows {
-                String::new()
-            } else {
-                self.at(i)
-            };
+            tick.label = self.of_a_listed_tick(i);
         }
         ticks
     }
@@ -134,8 +139,8 @@ fn interval_ticks(scale: &Scale, interval: &Interval, axis: &AxisSettings) -> Op
 
 /// Filter and format facet panel ticks according to `ticks`, `data:`,
 /// `interval`, `tickSpacing`, and `tickFormat`, matching the band formatter used
-/// by `compute_band_ticks`. `column` is the one the mark reads its names from,
-/// and `channel_map` the mark's own, which a plot's own names have none of.
+/// by `compute_band_ticks`. `column` is the one a mark reads its names from, and
+/// `channel_map` the mark's own; the names a plot draws itself come with neither.
 ///
 /// Each tick's `value` is its place among `raw_names`.
 pub(super) fn filter_and_format_facet_ticks(
@@ -222,7 +227,7 @@ pub(super) fn filter_and_format_facet_ticks(
                     }
                 })?;
                 if let Some(texts) = &texts {
-                    tick.label = texts.at(matched);
+                    tick.label = texts.of_a_listed_tick(matched);
                 }
                 Some(tick)
             })

@@ -111,7 +111,7 @@ pub fn small_charts(
 }
 
 /// Which axes and gridlines the plot draws itself. `facets` is what it writes
-/// for its small charts, `None` where it has none and so no names to draw.
+/// for its small charts, or `None` for a plot that is not split.
 pub(super) fn implicit_chrome(
     entries: &[&ChartData<'_>],
     axes: &AxesSettings,
