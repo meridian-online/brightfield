@@ -235,6 +235,54 @@ fn placing_a_linked_column_on_an_axis_moves_the_cards_on() {
     assert_eq!(after.len(), 3, "{after:?}");
 }
 
+/// The two tables with `files` beside them, on the chart or dashboard whose
+/// Which chart row reads `row`.
+fn on_saved(stem: &str, files: &[(&str, &str)], row: &str) -> scenes::Window {
+    let mut win = scenes::two_tables(stem, files);
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, FULL);
+    win.settle();
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    let rows = win.app.which_chart_choices().expect("the sheet's rows");
+    let at = rows
+        .iter()
+        .position(|r| r == row)
+        .unwrap_or_else(|| panic!("the sheet offers no {row}: {rows:?}"));
+    for _ in 0..at {
+        win.key(egui::Key::ArrowDown);
+    }
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert!(win.app.rows_beneath(), "no rows beneath: {}", win.said());
+    win
+}
+
+/// A second mark over the same table, and a plot a dashboard names from a
+/// chart file, put their columns on the axes as a chart's one mark does.
+#[test]
+fn a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart() {
+    const ONE: &str =
+        "plot:\n  - mark: dot\n    data: { from: prices }\n    x: beds\n    y: beds\n";
+    const TWO: &str =
+        "plot:\n  - mark: dot\n    data: { from: prices }\n    x: beds\n    y: beds\n  \
+                       - mark: line\n    data: { from: prices }\n    x: beds\n    y: price\n";
+    const PRICE: &str =
+        "plot:\n  - mark: dot\n    data: { from: prices }\n    x: beds\n    y: price\n";
+    let one = on_saved("cards-one", &[("charts/a.yaml", ONE)], "a · chart");
+    assert_eq!(open_cards(&one), ["price"], "price is on no axis here");
+    let two = on_saved("cards-two", &[("charts/a.yaml", TWO)], "a · chart");
+    assert_eq!(open_cards(&two), Vec::<String>::new());
+    let named = on_saved(
+        "cards-named",
+        &[
+            ("charts/a.yaml", PRICE),
+            ("dashboards/d.yaml", "vconcat:\n  - chart: a\n"),
+        ],
+        "d · dashboard",
+    );
+    assert_eq!(open_cards(&named), Vec::<String>::new());
+}
+
 #[test]
 fn a_lineage_column_is_not_a_linked_chart() {
     let mut csv = String::from("__source_row,lat,lon,height,weight\n");

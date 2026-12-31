@@ -33,7 +33,6 @@ use crate::mini_map_card::{
     draw_mini_map_card, hero_card_title, hero_open_label, preview_size_for_card, MiniMapCardAction,
     MiniMapCardDrawn, MiniMapCardInput, MiniMapCardState,
 };
-use crate::shelf::Binding;
 use crate::typed_sql::{TypedProfile, TypedSource};
 
 use super::overlay::Overlay;
@@ -484,8 +483,8 @@ impl MeridianApp {
     /// the first [`LINKED_CARDS`] number or date columns of its table, in the
     /// table's order, that the chart puts on neither x nor y. A column of one
     /// value has nothing to picture, one that numbers the rows draws a flat
-    /// block and a lineage column is Brightfield's own, so none takes a place. Empty where the canvas holds no chart
-    /// with its rows beneath.
+    /// block and a lineage column is Brightfield's own, so none takes a place.
+    /// Empty where the canvas holds no chart with its rows beneath.
     ///
     /// `None` while the shelf previews a column the cursor is passing over:
     /// the cards wait for the one that is kept.
@@ -496,23 +495,14 @@ impl MeridianApp {
         if self.charts.doc.shelf_preview().is_some() {
             return None;
         }
-        let placed = super::shelf_host::hero_shelf_channels(&self.charts.doc);
-        let on_axis = |name: &str| {
-            placed.as_ref().is_some_and(|channels| {
-                [&channels.x, &channels.y].into_iter().any(|on| match on {
-                    Binding::Column(column) => column == name,
-                    Binding::Summary { column, .. } => column.as_deref() == Some(name),
-                    Binding::Expression | Binding::Unset => false,
-                })
-            })
-        };
+        let placed = super::shelf_host::hero_axis_columns(&self.charts.doc);
         Some(
             ColumnProfile::expand_struct_fields(held)
                 .iter()
                 .filter(|p| p.moments.is_some() || p.temporal.is_some())
                 .filter(|p| !crate::protocol_panels::is_lineage_column(&p.name))
                 .filter(|p| p.distinct > 1 && !crate::dashboard::numbers_the_rows(p))
-                .filter(|p| !on_axis(&p.name))
+                .filter(|p| !placed.contains(&p.name))
                 .take(LINKED_CARDS)
                 .map(|p| p.name.clone())
                 .collect(),

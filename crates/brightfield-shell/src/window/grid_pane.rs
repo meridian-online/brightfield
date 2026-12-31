@@ -505,10 +505,11 @@ impl HeaderReserves {
 /// the switcher and `Step back` left of it, queueing the verb of any clicked
 /// button. Returns the remaining room to their left and what was drawn.
 ///
-/// New chart is always one key away, so it gives way first when the header
-/// narrows: it leaves the failed-rows quarantine badge, `Step back`, and the
-/// grid's `N of M columns` note their room, and is omitted when it does not
-/// fit.
+/// New chart is always one key away, so in a grid's header it gives way first
+/// when the header narrows: it leaves the failed-rows quarantine badge,
+/// `Step back`, and the grid's `N of M columns` note their room, and is
+/// omitted when it does not fit. In the header of a chart that is not split
+/// the caller reserves its room, and a long title steps down a size for it.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,

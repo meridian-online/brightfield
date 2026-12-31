@@ -304,6 +304,49 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
 }
 
+/// The columns the hero's plot puts on x or y, in any of its marks that read
+/// the table its first layer reads: a plot of two marks over one table has two
+/// layers, each with columns of its own
+/// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
+/// `tests/chart_screen.rs`). Read from the plot, so one a dashboard names from
+/// a chart file, which the shelf does not edit, is answered for too.
+pub(super) fn hero_axis_columns(doc: &ChartDoc) -> std::collections::BTreeSet<String> {
+    let mut on = std::collections::BTreeSet::new();
+    let (Some(live), Some(hero)) = (doc.live_dashboard(), doc.composed.plots.get(HERO_PLOT)) else {
+        return on;
+    };
+    let spec = live.spec();
+    let Some(plot) = brightfield_spec::edit::plot_at_path(spec, &hero.path) else {
+        return on;
+    };
+    let layers = shelf_layers(plot);
+    let table = |layer: &ShelfLayer| {
+        layer
+            .table
+            .as_deref()
+            .map(|t| brightfield_spec::ast::declared_table(t, &spec.params).to_ascii_lowercase())
+    };
+    let own = layers.first().and_then(table);
+    for (at, layer) in layers.iter().enumerate() {
+        if table(layer) != own {
+            continue;
+        }
+        let Some(channels) = ShelfChannels::of_plot_layer(plot, at) else {
+            continue;
+        };
+        for binding in [channels.x, channels.y] {
+            match binding {
+                Binding::Column(column) => {
+                    on.insert(column);
+                }
+                Binding::Summary { column, .. } => on.extend(column),
+                Binding::Expression | Binding::Unset => {}
+            }
+        }
+    }
+    on
+}
+
 /// Whether `table`, as a mark's `from:` holds it, is a name the page made for
 /// the held table `held`: the one a data file is opened under, or the view that
 /// derives columns beside the table's own.
