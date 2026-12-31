@@ -335,12 +335,23 @@ fn a_facet_setting_with_nothing_to_act_on_is_named() {
     }
     // The chart's `padding` still has nothing to space where it is whole, and a
     // value a setting does not take is named for that alone.
-    assert_eq!(said(&dots("fill: g", "padding: 0.3")).len(), 1);
-    let refused = said(&dots("fill: g", "fxTickSize: big"));
-    assert!(
-        refused.len() == 1 && !refused[0].contains("small charts"),
-        "{refused:?}"
-    );
+    assert_eq!(said(&dots("fillOpacity: 0.5", "padding: 0.3")).len(), 1);
+    for refused in [
+        "fxTickSize: big",
+        "fxTicks: big",
+        "fyTickFormat: \"~~\"",
+        "fxGrid: 3",
+        "facetGrid: 3",
+        "fyReverse: 3",
+        "fxLabel: 42",
+        "facetLabel: 42",
+    ] {
+        let lines = said(&dots("fillOpacity: 0.5", refused));
+        assert!(
+            lines.len() == 1 && !lines[0].contains("no small charts"),
+            "`{refused}`: {lines:?}"
+        );
+    }
     let names = "\n  - { mark: axisFx }";
     for (marks, attrs, key, because) in [
         (

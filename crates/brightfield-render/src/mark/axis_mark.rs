@@ -208,7 +208,7 @@ impl PositionalMark<'_> {
 }
 
 /// The rows of an axis mark that its `filter:` and `select:` keep, with the texts
-/// of its ticks beside them. `None` when they are all left out.
+/// of its ticks beside them. `None` when it has no rows left.
 fn kept_rows(batch: &RecordBatch, channel_map: &ChannelMap) -> Option<(RecordBatch, ChannelMap)> {
     match filter_rows_for_mark(batch, channel_map) {
         MarkFilterRows::Unfiltered => Some((batch.clone(), channel_map.clone())),

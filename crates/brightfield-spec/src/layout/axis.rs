@@ -609,45 +609,53 @@ pub fn param_held_axis_warnings(
         if matches!(held, SpecValue::Param(_)) {
             continue;
         }
-        let attribute = key.clone();
-        let warning = match key.as_str() {
-            "xTicks" | "yTicks" | "fxTicks" | "fyTicks" => read_axis_ticks(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidTickCount { attribute }),
-            "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" => {
-                match read_tick_format(held) {
-                    TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
-                    TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
-                        attribute,
-                        value: written_value_text(held),
-                    }),
-                    TickFormatReading::UnreadDirective(directive) => {
-                        Some(ParseWarning::UnreadDateDirective {
-                            attribute,
-                            value: written_value_text(held),
-                            directive,
-                        })
-                    }
-                }
-            }
-            "grid" | "xGrid" | "yGrid" | "facetGrid" | "fxGrid" | "fyGrid" => grid_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidGridSwitch { attribute }),
-            "xZero" | "yZero" | "xNice" | "yNice" => axis_end_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidAxisEndSwitch { attribute }),
-            "xReverse" | "yReverse" | "fxReverse" | "fyReverse" => axis_reverse_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
-            key => plot_setting_needs(key, held).map(|needs| ParseWarning::InvalidScaleSetting {
-                attribute,
-                value: written_value_text(held),
-                needs: needs.to_string(),
-            }),
-        };
-        out.extend(warning);
+        out.extend(refused_setting_warning(key, held));
     }
     out
+}
+
+/// The warning a plot's setting earns when `value`, written at `key` or held by
+/// a param it names, is one the key's judge refuses.
+///
+/// A title that is not text is left to the parser, which names it.
+#[must_use]
+pub fn refused_setting_warning(key: &str, value: &SpecValue) -> Option<ParseWarning> {
+    let attribute = key.to_string();
+    match key {
+        "xTicks" | "yTicks" | "fxTicks" | "fyTicks" => read_axis_ticks(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidTickCount { attribute }),
+        "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" => {
+            match read_tick_format(value) {
+                TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
+                TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
+                    attribute,
+                    value: written_value_text(value),
+                }),
+                TickFormatReading::UnreadDirective(directive) => {
+                    Some(ParseWarning::UnreadDateDirective {
+                        attribute,
+                        value: written_value_text(value),
+                        directive,
+                    })
+                }
+            }
+        }
+        "grid" | "xGrid" | "yGrid" | "facetGrid" | "fxGrid" | "fyGrid" => grid_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidGridSwitch { attribute }),
+        "xZero" | "yZero" | "xNice" | "yNice" => axis_end_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidAxisEndSwitch { attribute }),
+        "xReverse" | "yReverse" | "fxReverse" | "fyReverse" => axis_reverse_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
+        key => plot_setting_needs(key, value).map(|needs| ParseWarning::InvalidScaleSetting {
+            attribute,
+            value: written_value_text(value),
+            needs: needs.to_string(),
+        }),
+    }
 }
 
 /// What one positional axis asks of where it starts and ends: `xZero` and

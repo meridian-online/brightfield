@@ -618,13 +618,12 @@ fn a_fixed_domain_keeps_its_panels() {
     assert_eq!(later.grid.panel_rect(1, 0), first.grid.panel_rect(1, 0));
     let emptied = draw(ACROSS, attrs, &[], &held);
     assert_eq!(emptied.grid.column_names(), ["c", "b", "a"]);
-    // What is held is the first draw's, whatever is drawn since.
-    let before = held.clone();
-    held.capture(&later.values, fixed);
-    assert_eq!(held, before);
-
     let free = draw(ACROSS, "", &["b", "z"], &HeldPanels::default());
     assert_eq!(free.grid.column_names(), ["b", "z"]);
+    // What is held is the first draw's, whatever is drawn since.
+    let before = held.clone();
+    held.capture(&free.values, fixed);
+    assert_eq!(held, before);
 }
 
 /// **A list of values gives the panels: one listed twice has one panel, and rows

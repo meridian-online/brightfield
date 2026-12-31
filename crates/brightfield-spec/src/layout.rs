@@ -36,12 +36,12 @@ use crate::vocab::{InputKind, LegendChannel};
 
 pub use axis::{
     axis_end_switch, axis_reverse_switch, grid_switch, param_held_axis_warnings, read_domains_in,
-    read_tick_format, resolve_axis_ends, resolve_axis_ends_in, resolve_axis_reverse,
-    resolve_axis_reverse_in, resolve_domains, resolve_fixed_domains, resolve_grid_lines,
-    resolve_grid_lines_in, resolve_tick_counts, resolve_tick_counts_in, resolve_tick_formats,
-    resolve_tick_formats_in, tick_count_target, AxisEnd, AxisEnds, AxisFormat, AxisReverse,
-    DomainReading, DomainReadings, FixedDomains, GridLines, TickCounts, TickFormatReading,
-    TickFormats, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
+    read_tick_format, refused_setting_warning, resolve_axis_ends, resolve_axis_ends_in,
+    resolve_axis_reverse, resolve_axis_reverse_in, resolve_domains, resolve_fixed_domains,
+    resolve_grid_lines, resolve_grid_lines_in, resolve_tick_counts, resolve_tick_counts_in,
+    resolve_tick_formats, resolve_tick_formats_in, tick_count_target, AxisEnd, AxisEnds,
+    AxisFormat, AxisReverse, DomainReading, DomainReadings, FixedDomains, GridLines, TickCounts,
+    TickFormatReading, TickFormats, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
 };
 pub use axis_settings::{
     axis_setting_needs, margins_beside, plot_setting_needs, positional_axis_setting,

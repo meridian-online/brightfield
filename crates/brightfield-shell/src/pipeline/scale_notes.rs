@@ -8,8 +8,9 @@ use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_
 use brightfield_spec::ast::{Component, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
     is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs, read_axes_settings,
-    read_facet_settings, read_scale_settings, resolve_mark_facets, resolve_plot_clip_in,
-    scale_setting_needs, AxisSide, LabelArrow, MarkFacets, PlotClip, ScaleReading, ScaleType,
+    read_facet_settings, read_scale_settings, refused_setting_warning, resolve_mark_facets,
+    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, MarkFacets, PlotClip,
+    ScaleReading, ScaleType,
 };
 use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
@@ -273,7 +274,8 @@ pub(super) fn inert_facet_settings(
         literal_attribute(node, &spec.params, key).is_some_and(|value| {
             // A value the setting does not take has a note of its own.
             !matches!(value, SpecValue::Null | SpecValue::Bool(false))
-                && plot_setting_needs(key, value).is_none()
+                && refused_setting_warning(key, value).is_none()
+                && (!key.ends_with("Label") || matches!(value, SpecValue::String(_)))
         }) && plot_attribute_support(key) == Support::Read
     };
     let split = |side: fn(&MarkFacets) -> bool| {
