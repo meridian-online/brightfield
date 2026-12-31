@@ -757,6 +757,8 @@ pub struct Verdict {
     pub failed_all: Vec<String>,
     /// Failed steps whose recorded `reason` indicates the Mac's screen was locked.
     pub screen_locked_steps: Vec<String>,
+    /// The failed tests the failed steps' reasons name, as (step, test).
+    pub failing_tests: Vec<(String, String)>,
 }
 
 impl Verdict {
@@ -782,6 +784,7 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
     let mut passed_all = Vec::new();
     let mut failed_all = Vec::new();
     let mut screen_locked_steps = Vec::new();
+    let mut failing_tests = Vec::new();
     for step in steps {
         let name = step.get("name").and_then(Value::as_str);
         let outcome = step.get("outcome").and_then(Value::as_str);
@@ -789,13 +792,15 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
             (Some(name), Some("passed")) => passed_all.push(name.to_owned()),
             (Some(name), Some("failed")) => {
                 failed_all.push(name.to_owned());
-                if step
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .is_some_and(crate::screen_lock::reason_is_screen_locked)
-                {
+                let reason = step.get("reason").and_then(Value::as_str).unwrap_or("");
+                if crate::screen_lock::reason_is_screen_locked(reason) {
                     screen_locked_steps.push(name.to_owned());
                 }
+                failing_tests.extend(
+                    crate::runner::failing_tests(reason)
+                        .into_iter()
+                        .map(|test| (name.to_owned(), test)),
+                );
             }
             // The runner writes a step only the nightly runs as `skipped`
             // with `"nightly_only":true`, which counts the same as any other
@@ -814,6 +819,7 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
         passed_all,
         failed_all,
         screen_locked_steps,
+        failing_tests,
     })
 }
 
@@ -973,6 +979,7 @@ mod tests {
                 passed_all: vec!["fmt".into(), "clippy".into(), "doc".into()],
                 failed_all: vec![],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
         let bad = rows(&[
@@ -988,6 +995,7 @@ mod tests {
                 passed_all: vec!["fmt".into()],
                 failed_all: vec!["test-default".into()],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
         assert!(read_summary("nope").is_err());
@@ -1048,6 +1056,7 @@ mod tests {
                 passed_all: vec!["fmt".into()],
                 failed_all: vec![],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
     }

@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::runner::{wall, Step};
+use crate::runner::{wall, with_failing_tests, Step};
 use crate::{duckdb_stamp, screen_lock, shard, workflows};
 
 /// What every step runs against: the repository root and the cargo that
@@ -125,6 +125,10 @@ const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// - PR gate (`!whole_suite`, leaving out shell-only targets): 60 minutes.
 /// - Full suite (`whole_suite`) at > 8 threads or default core count: 120 minutes.
 /// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 240 minutes.
+///
+/// A whole-suite run carries on past failing tests, so these cover every test:
+/// the slowest stopped nightlies of December 2026 scale to about 150 minutes
+/// for `test-default` at 6 threads and 120 for the `gpu` suite, which runs at 1.
 fn nextest_step_timeout(whole_suite: bool, threads: Option<usize>) -> Duration {
     if !whole_suite {
         Duration::from_secs(60 * 60)
@@ -335,6 +339,11 @@ impl TeeCapture {
     /// without blocking on an orphaned pipe holder.
     fn finish(self, timeout: Duration) -> String {
         let _ = self.done.recv_timeout(timeout);
+        self.so_far()
+    }
+
+    /// The tail bytes that have arrived.
+    fn so_far(&self) -> String {
         let bytes = self
             .tail
             .lock()
@@ -492,15 +501,19 @@ fn run_monitored_with(
     let deadline = Instant::now() + timeout;
     let mut last_lock_check: Option<Instant> = None;
     let mut locked_since: Option<Instant> = None;
+    // The tests that had failed for another reason when the screen locked.
+    let mut failed_before_lock: Vec<String> = Vec::new();
+    let logged = || {
+        log_info
+            .and_then(|(path, start)| read_from_offset(path, start).ok())
+            .unwrap_or_default()
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let captured = match (tee, log_info) {
-                    (Some(tee), _) => tee.finish(tee_drain_timeout),
-                    (None, Some((path, start))) => {
-                        read_from_offset(path, start).unwrap_or_default()
-                    }
-                    (None, None) => String::new(),
+                let captured = match tee {
+                    Some(tee) => tee.finish(tee_drain_timeout),
+                    None => logged(),
                 };
                 return if status.success() {
                     Ok(())
@@ -510,29 +523,58 @@ fn run_monitored_with(
                         screen_lock::LOCKED_MARKER
                     ))
                 } else {
-                    Err(format!("`{shown}` exited with {status}"))
+                    Err(with_failing_tests(
+                        format!("`{shown}` exited with {status}"),
+                        &names_of(&failed_tests(&captured)),
+                    ))
                 };
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    // Read before the stop, which fails the tests it kills.
+                    let failed = failed_tests(&tee.as_ref().map_or_else(logged, |t| t.so_far()));
                     terminate_process_tree(&mut child);
                     if let Some(tee) = tee {
                         let _ = tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
                     }
-                    return Err(format!(
-                        "`{shown}` timed out after {} and was stopped",
-                        wall(timeout)
+                    return Err(with_failing_tests(
+                        format!(
+                            "`{shown}` timed out after {} and was stopped",
+                            wall(timeout)
+                        ),
+                        &names_of(&failed),
                     ));
                 }
                 if last_lock_check.is_none_or(|t| t.elapsed() >= lock_poll) {
                     last_lock_check = Some(Instant::now());
                     if is_locked() {
+                        if locked_since.is_none() {
+                            let output = tee.as_ref().map_or_else(logged, |t| t.so_far());
+                            failed_before_lock = failed_tests(&output)
+                                .into_iter()
+                                .filter(|test| !test.screen_locked)
+                                .map(|test| test.name)
+                                .collect();
+                        }
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
                             terminate_process_tree(&mut child);
                             if let Some(tee) = tee {
                                 let _ =
                                     tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
+                            }
+                            // A test that failed before the lock is a real
+                            // failure, so the reason leaves out the marker
+                            // that would put the whole step down to the lock.
+                            if !failed_before_lock.is_empty() {
+                                return Err(with_failing_tests(
+                                    format!(
+                                        "`{shown}` had failed tests, then was stopped after \
+                                         the Mac's screen stayed locked for {}",
+                                        wall(locked_grace)
+                                    ),
+                                    &failed_before_lock,
+                                ));
                             }
                             return Err(format!(
                                 "`{shown}` was stopped after the Mac's screen stayed locked \
@@ -1353,25 +1395,65 @@ pub(crate) fn host_triple() -> Result<String, String> {
         .ok_or_else(|| "rustc -vV printed no host line".to_owned())
 }
 
-/// True on a hosted runner. A hosted run is started by hand to answer a
-/// question about GitHub's runner, so its test steps run every test and report
-/// every failure instead of stopping at the first. Stopping also hid a shard's
-/// timing: on run 47949765101 four shards stopped at their first failure, with
-/// most of their targets unrun.
+/// True on a hosted runner, where `warm-cache` builds only what the build
+/// cache keeps.
 fn hosted() -> bool {
     std::env::var_os("GITHUB_ACTIONS").is_some()
 }
 
-fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> Result<(), String> {
+/// The flag that has a whole-suite run, the nightly's or a hosted one, run
+/// every test and report every failure. A pull request's gate goes without it
+/// and stops at its first failure, as
+/// `only_the_whole_suite_runs_past_a_failing_test` checks.
+fn past_failures(whole_suite: bool) -> Option<&'static str> {
+    whole_suite.then_some("--no-fail-fast")
+}
+
+/// The arguments of a `cargo test` run over `args`.
+fn cargo_test_args(whole_suite: bool, args: &[String], threads_one: bool) -> Vec<&str> {
     let mut all: Vec<&str> = vec!["test", "--locked", "--workspace"];
-    if hosted() {
-        all.push("--no-fail-fast");
-    }
+    all.extend(past_failures(whole_suite));
     all.extend(args.iter().map(String::as_str));
     if threads_one {
         all.extend(["--", "--test-threads=1"]);
     }
+    all
+}
+
+fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> Result<(), String> {
+    let all = cargo_test_args(ctx.whole_suite, args, threads_one);
     run_tests(ctx, engine, &all, CARGO_TEST_TIMEOUT)
+}
+
+/// Run the two halves of a test step. A pull request's gate stops after a
+/// first half that failed; a whole-suite run goes on to the second and reports
+/// both failures, as `a_whole_suite_step_runs_its_second_half_after_a_failure`
+/// checks.
+fn both_halves(
+    whole_suite: bool,
+    first: impl FnOnce() -> Result<(), String>,
+    second: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match first() {
+        Ok(()) => second(),
+        Err(error) if !whole_suite => Err(error),
+        Err(error) => Err(match second() {
+            Ok(()) => error,
+            Err(other) => both_reasons(&error, &other),
+        }),
+    }
+}
+
+/// Two halves' failure reasons as one. A locked screen marks the whole step's
+/// reason only when it stopped both halves: beside a real failure the marker is
+/// taken out, or the nightly would put the step down to the lock.
+fn both_reasons(first: &str, second: &str) -> String {
+    let both = format!("{first}\n      and {second}");
+    if screen_lock::reason_is_screen_locked(first) == screen_lock::reason_is_screen_locked(second) {
+        both
+    } else {
+        both.replace(screen_lock::LOCKED_MARKER, "locked screen")
+    }
 }
 
 /// The cargo-nextest the step's failure excerpt was written against.
@@ -1425,6 +1507,25 @@ fn require_nextest(ctx: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// The arguments of a `cargo nextest run` over `args`.
+fn nextest_args<'a>(
+    whole_suite: bool,
+    args: &'a [String],
+    filter: Option<&'a str>,
+    threads: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
+    all.extend(past_failures(whole_suite));
+    all.extend(args.iter().map(String::as_str));
+    if let Some(filter) = filter {
+        all.extend(["-E", filter]);
+    }
+    if let Some(threads) = threads {
+        all.extend(["--test-threads", threads]);
+    }
+    all
+}
+
 /// Run `cargo nextest run` over `args`, at the run's test threads: those
 /// `RUST_TEST_THREADS` names when it is set, as cargo test reads it. nextest
 /// takes its count from `--test-threads` or `NEXTEST_TEST_THREADS`.
@@ -1445,17 +1546,8 @@ fn cargo_nextest(
     } else {
         test_threads()
     };
-    let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
-    if hosted() {
-        all.push("--no-fail-fast");
-    }
-    all.extend(args.iter().map(String::as_str));
-    if let Some(filter) = filter {
-        all.extend(["-E", filter]);
-    }
-    if let Some((text, _)) = &threads {
-        all.extend(["--test-threads", text]);
-    }
+    let shown = threads.as_ref().map(|(text, _)| text.as_str());
+    let all = nextest_args(ctx.whole_suite, args, filter, shown);
     let timeout = nextest_step_timeout(ctx.whole_suite, threads.as_ref().map(|(_, n)| *n));
     run_tests(ctx, engine, &all, timeout)
 }
@@ -1577,6 +1669,97 @@ fn nextest_failed(word: &str) -> bool {
     matches!(word, "FAIL" | "TIMEOUT" | "ABORT" | "LEAK-FAIL") || word.starts_with("SIG")
 }
 
+/// A test a cargo test or cargo-nextest log says failed.
+#[derive(Debug, PartialEq)]
+struct FailedTest {
+    name: String,
+    /// True when the test's own output carries [`screen_lock::LOCKED_MARKER`].
+    screen_locked: bool,
+}
+
+fn names_of(tests: &[FailedTest]) -> Vec<String> {
+    tests.iter().map(|test| test.name.clone()).collect()
+}
+
+/// Every failed test `log` names, once each, in the order first seen. nextest
+/// gives a failed test a status line as it fails, so a run stopped part way
+/// names its failures too; libtest lists its failures as each test binary
+/// ends. A binary that died before listing any is named by the arguments cargo
+/// says rerun it.
+fn failed_tests(log: &str) -> Vec<FailedTest> {
+    fn note(found: &mut Vec<FailedTest>, name: &str) -> usize {
+        if let Some(at) = found.iter().position(|test| test.name == name) {
+            return at;
+        }
+        found.push(FailedTest {
+            name: name.to_owned(),
+            screen_locked: false,
+        });
+        found.len() - 1
+    }
+    let mut found: Vec<FailedTest> = Vec::new();
+    // The failed test whose output the lines belong to.
+    let mut inside: Option<usize> = None;
+    // Inside libtest's closing list of names.
+    let mut listing = false;
+    // Whether the test binary being read has named a failure.
+    let mut named = false;
+    for line in log.lines() {
+        if let Some(word) = nextest_status(line) {
+            listing = false;
+            inside = nextest_failed(word)
+                .then(|| nextest_name(line))
+                .flatten()
+                .map(|name| note(&mut found, name));
+        } else if let Some(name) = line
+            .strip_prefix("---- ")
+            .and_then(|rest| rest.strip_suffix(" stdout ----"))
+        {
+            inside = Some(note(&mut found, name));
+            named = true;
+        } else if line == "failures:" {
+            inside = None;
+            listing = true;
+        } else if let Some((_, rerun)) = line
+            .strip_prefix("error: ")
+            .and_then(|rest| rest.split_once("test failed, to rerun pass `"))
+        {
+            if !named {
+                let target = rerun.trim_end_matches('`');
+                note(
+                    &mut found,
+                    &format!("a test binary that crashed ({target})"),
+                );
+            }
+            (inside, listing, named) = (None, false, false);
+        } else if listing {
+            match line.strip_prefix("    ").filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    note(&mut found, name);
+                    named = true;
+                }
+                None => listing = false,
+            }
+        } else if line.contains(screen_lock::LOCKED_MARKER) {
+            if let Some(at) = inside {
+                found[at].screen_locked = true;
+            }
+        }
+    }
+    found
+}
+
+/// The binary and test a nextest status line names, as in
+/// `FAIL [   0.4s] ( 87/613) crate::suite file::test`.
+fn nextest_name(line: &str) -> Option<&str> {
+    let rest = line.split_once(']')?.1.trim_start();
+    let name = match rest.strip_prefix('(') {
+        Some(counted) => counted.split_once(')')?.1.trim_start(),
+        None => rest,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// Each failed test's block from a failed nextest run, then its summary
 /// onward; `None` when the log holds no nextest summary after a failure.
 fn nextest_excerpt(log: &str) -> Option<String> {
@@ -1647,26 +1830,22 @@ fn test_one_thread(ctx: &Ctx) -> Result<(), String> {
     }
     screen_lock::check_unlocked("test-one-thread")?;
     let engine = pinned_duckdb(ctx)?;
-    // A hosted run goes on to the suites after a failing cargo test run, as
-    // its `--no-fail-fast` does within each, and reports both failures.
-    let mut failed = None;
-    if !plain.is_empty() {
-        if let Err(error) = cargo_test(ctx, &engine, &plain, true) {
-            if !hosted() {
-                return Err(error);
+    both_halves(
+        ctx.whole_suite,
+        || {
+            if plain.is_empty() {
+                return Ok(());
             }
-            failed = Some(error);
-        }
-    }
-    if !suite_args.is_empty() {
-        let filter = suites.filter();
-        let ran = cargo_nextest(ctx, &engine, &suite_args, filter.as_deref(), true);
-        failed = match (failed, ran) {
-            (Some(first), Err(second)) => Some(format!("{first}; {second}")),
-            (first, ran) => first.or(ran.err()),
-        };
-    }
-    failed.map_or(Ok(()), Err)
+            cargo_test(ctx, &engine, &plain, true)
+        },
+        || {
+            if suite_args.is_empty() {
+                return Ok(());
+            }
+            let filter = suites.filter();
+            cargo_nextest(ctx, &engine, &suite_args, filter.as_deref(), true)
+        },
+    )
 }
 
 fn test_default(ctx: &Ctx) -> Result<(), String> {
@@ -1691,26 +1870,22 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
     // With no target flag `cargo nextest run --workspace` runs every target,
     // so an empty list runs nothing rather than that. nextest does not run
     // doctests, so cargo test runs them.
-    // A hosted run goes on to the doctests after a failing nextest run, as
-    // its `--no-fail-fast` does within each, and reports both failures.
-    let mut failed = None;
-    if !args.is_empty() {
-        let filter = part.filter();
-        if let Err(error) = cargo_nextest(ctx, &engine, &args, filter.as_deref(), false) {
-            if !hosted() {
-                return Err(error);
+    both_halves(
+        ctx.whole_suite,
+        || {
+            if args.is_empty() {
+                return Ok(());
             }
-            failed = Some(error);
-        }
-    }
-    if part.doc() {
-        let doc = cargo_test(ctx, &engine, &["--doc".to_owned()], false);
-        failed = match (failed, doc) {
-            (Some(first), Err(second)) => Some(format!("{first}; {second}")),
-            (first, doc) => first.or(doc.err()),
-        };
-    }
-    failed.map_or(Ok(()), Err)
+            let filter = part.filter();
+            cargo_nextest(ctx, &engine, &args, filter.as_deref(), false)
+        },
+        || {
+            if !part.doc() {
+                return Ok(());
+            }
+            cargo_test(ctx, &engine, &["--doc".to_owned()], false)
+        },
+    )
 }
 
 /// The sibling open-analytics checkout: OPEN_ANALYTICS_DIR when set, else the
@@ -1965,6 +2140,7 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
     ];
     let threads = test_threads();
     let mut suite: Vec<&str> = ["nextest", "run"].into_iter().chain(feature).collect();
+    suite.extend(past_failures(ctx.whole_suite));
     if let Some((text, _)) = &threads {
         suite.extend(["--test-threads", text]);
     }
@@ -2049,6 +2225,168 @@ mod tests {
             managed_duckdb_dir(root, Some("/cache/duckdb".into())),
             PathBuf::from("/cache/duckdb")
         );
+    }
+
+    #[test]
+    fn only_the_whole_suite_runs_past_a_failing_test() {
+        let args = ["--lib".to_owned()];
+        let flag = "--no-fail-fast";
+        assert!(cargo_test_args(true, &args, true).contains(&flag));
+        assert!(nextest_args(true, &args, None, Some("1")).contains(&flag));
+        assert_eq!(
+            cargo_test_args(false, &args, true),
+            [
+                "test",
+                "--locked",
+                "--workspace",
+                "--lib",
+                "--",
+                "--test-threads=1"
+            ]
+        );
+        assert_eq!(
+            nextest_args(false, &args, Some("test(a)"), Some("6")),
+            [
+                "nextest",
+                "run",
+                "--locked",
+                "--workspace",
+                "--lib",
+                "-E",
+                "test(a)",
+                "--test-threads",
+                "6"
+            ]
+        );
+        // The flag is cargo's, so it comes before the test binary's own.
+        let all = cargo_test_args(true, &args, true);
+        let at = |word: &str| all.iter().position(|arg| *arg == word);
+        assert!(at(flag) < at("--"));
+    }
+
+    #[test]
+    fn a_whole_suite_step_runs_its_second_half_after_a_failure() {
+        let run = |whole_suite: bool, first: Result<(), String>, second: Result<(), String>| {
+            let mut ran = false;
+            let result = both_halves(
+                whole_suite,
+                || first,
+                || {
+                    ran = true;
+                    second
+                },
+            );
+            (result, ran)
+        };
+        let bad = |text: &str| Err(text.to_owned());
+        assert_eq!(run(false, bad("one"), Ok(())), (bad("one"), false));
+        assert_eq!(run(true, bad("one"), Ok(())), (bad("one"), true));
+        assert_eq!(run(false, Ok(()), bad("two")), (bad("two"), true));
+        let (both, _) = run(true, bad("one"), bad("two"));
+        let both = both.unwrap_err();
+        assert!(both.contains("one") && both.contains("two"), "{both}");
+    }
+
+    #[test]
+    fn a_locked_half_does_not_hide_the_other_halfs_failure() {
+        let locked = format!("stopped ({})", screen_lock::LOCKED_MARKER);
+        for reason in [both_reasons("real", &locked), both_reasons(&locked, "real")] {
+            assert!(!screen_lock::reason_is_screen_locked(&reason), "{reason}");
+        }
+        assert!(screen_lock::reason_is_screen_locked(&both_reasons(
+            &locked, &locked
+        )));
+    }
+
+    #[test]
+    fn every_failed_test_is_named_once() {
+        let nextest = "\
+        PASS [   0.1s] (1/4) app::gpu a::fine
+        FAIL [  10.1s] ( 2/4) app::gpu a::broken
+  stdout ---
+    failed
+     SIGABRT [   0.2s] ( 3/4) app::gpu b::crashed
+     TIMEOUT [ 720.0s] ( 4/4) app::shell c::hung
+     Summary [ 731.0s] 4 tests run: 1 passed, 2 failed, 1 timed out, 0 skipped
+        FAIL [  10.1s] ( 2/4) app::gpu a::broken
+error: test run failed
+";
+        assert_eq!(
+            names_of(&failed_tests(nextest)),
+            [
+                "app::gpu a::broken",
+                "app::gpu b::crashed",
+                "app::shell c::hung"
+            ]
+        );
+        let libtest = "\
+failures:
+
+---- one::loud stdout ----
+    indented output
+
+failures:
+    one::loud
+    one::silent
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored
+
+error: test failed, to rerun pass `-p one --lib`
+error: test failed, to rerun pass `-p two --lib`
+
+failures:
+
+---- src/lib.rs - three (line 4) stdout ----
+x
+
+failures:
+    src/lib.rs - three (line 4)
+
+error: doctest failed, to rerun pass `-p three --doc`
+";
+        assert_eq!(
+            names_of(&failed_tests(libtest)),
+            [
+                "one::loud",
+                "one::silent",
+                "a test binary that crashed (-p two --lib)",
+                "src/lib.rs - three (line 4)"
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_test_that_failed_before_the_screen_locked_keeps_the_step_a_real_failure() {
+        let marker = screen_lock::LOCKED_MARKER;
+        let stopped = |line: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", &format!("printf '%b' \"{line}\"; sleep 30")]);
+            let mut polls = 0;
+            run_monitored_with(
+                command,
+                "tests",
+                OutputCapture::Tee,
+                Duration::from_secs(20),
+                Duration::from_millis(50),
+                Duration::from_millis(10),
+                Duration::from_millis(500),
+                Duration::from_millis(200),
+                || {
+                    polls += 1;
+                    polls > 1
+                },
+            )
+            .unwrap_err()
+        };
+        let real = stopped("        FAIL [   0.1s] (1/9) app::gpu a::broken\\n    assertion\\n");
+        assert!(!screen_lock::reason_is_screen_locked(&real), "{real}");
+        assert!(real.contains("app::gpu a::broken"), "{real}");
+        let lock = stopped(&format!(
+            "        FAIL [   0.1s] (1/9) app::gpu a::window\\n    {}\\n",
+            marker
+        ));
+        assert!(screen_lock::reason_is_screen_locked(&lock), "{lock}");
     }
 
     #[test]
