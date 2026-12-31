@@ -24,9 +24,10 @@ impl ProtocolModel {
 
     /// The SQL steps of the Protocol, with their text.
     pub(crate) fn sql_steps(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.sql_sources
-            .iter()
-            .map(|(step, sql)| (step.as_str(), sql.as_str()))
+        self.sql_sources.iter().map(|(step, sql)| {
+            let sql = self.step_files.get(step).unwrap_or(sql);
+            (step.as_str(), sql.as_str())
+        })
     }
 
     /// The table of `step` whose companion `__failed` table holds the values
@@ -86,8 +87,19 @@ impl ProtocolModel {
 
     /// Whether a step after `step` changes `table`. The run counts each table's
     /// rows as it ends, so its count of `table` is then not of the rows `step`
-    /// read or made.
+    /// read or made. The run's record is asked as well as the steps as they
+    /// are now, since a step may have been edited after it.
     fn changed_after(&self, step: &str, table: &AssetId) -> bool {
+        let label = self.graph_full.nodes.get(table).map(|node| &node.label);
+        let ran_at = self.steps.get(step).map(|ran| ran.place);
+        let changed_in_the_run = self.steps.values().any(|later| {
+            ran_at.is_some_and(|at| later.place > at)
+                && (later.writes.iter())
+                    .any(|name| label.is_some_and(|label| label.eq_ignore_ascii_case(name)))
+        });
+        if changed_in_the_run {
+            return true;
+        }
         let seams = &self.graph_full.seams;
         let Some(at) = seams.get(step).map(|seam| seam.index) else {
             return false;
@@ -117,8 +129,12 @@ impl ProtocolModel {
                 return true;
             }
             let node = self.graph_full.nodes.get(table);
-            let views = &self.step_readings.views;
-            if node.is_some_and(|node| views.contains(&node.label.to_lowercase())) {
+            let is_view = node.is_some_and(|node| {
+                let label = node.label.to_lowercase();
+                let name = label.strip_prefix("main.").unwrap_or(&label);
+                self.step_readings.views.contains(name)
+            });
+            if is_view {
                 let under = self.graph_full.edges.iter();
                 look.extend(under.filter(|e| e.to == *table).map(|e| &e.from));
             }
@@ -195,10 +211,13 @@ impl ProtocolModel {
                 rows_out: None,
                 loss: Loss::None,
                 filters,
+                can_show: false,
                 needs_run: true,
             });
         }
-        let rows_out = self.node_row_count(made);
+        // The run's count of a table a later step changes is of what that left.
+        let changed_later = self.output_changed_later(step);
+        let mut rows_out = self.node_row_count(made).filter(|_| !changed_later);
         let mut rows_in = if says_what_came_in {
             self.rows_read_by(step)
         } else {
@@ -213,8 +232,16 @@ impl ProtocolModel {
                     rows_in.retain(|(label, _)| label.eq_ignore_ascii_case(table));
                     if self.input_is_gone(step) {
                         Loss::None
-                    } else if self.output_changed_later(step) {
-                        self.counted_loss(step, Loss::RowsLeftOut)
+                    } else if changed_later {
+                        let lost = if self.rows_left_out_sql(step).is_some() {
+                            self.counted_loss(step, Loss::RowsLeftOut)
+                        } else {
+                            Loss::None
+                        };
+                        if let (Some((_, came)), Loss::RowsLeftOut(n)) = (rows_in.first(), &lost) {
+                            rows_out = came.checked_sub(*n);
+                        }
+                        lost
                     } else {
                         match (rows_in.first(), rows_out) {
                             (Some((_, came)), Some(kept)) => {
@@ -234,8 +261,18 @@ impl ProtocolModel {
             rows_out,
             loss,
             filters,
+            can_show: !filters || self.rows_left_out_sql(step).is_some(),
             needs_run: false,
         })
+    }
+
+    /// The query of the rows `step`, a filter, left out, where its condition
+    /// would say the same of each row again.
+    pub(crate) fn rows_left_out_sql(&self, step: &str) -> Option<&str> {
+        match self.step_readings.kinds.get(step)? {
+            StepKind::Filter { left_out, .. } => left_out.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether `step` is of a kind that can leave rows out or fail to convert
@@ -280,6 +317,8 @@ pub struct LossOffer {
     pub showing: Option<Showing>,
     /// Whether they are still being read.
     pub reading: bool,
+    /// Whether the grid shows the repair's preview, which it is kept from.
+    pub repair_shown: bool,
     /// Why the last ones asked for could not be read.
     pub refused: Option<String>,
     /// A change of a column's type that reads values the step could not.
@@ -346,6 +385,11 @@ pub const KEEP_REPAIR: &str = "Keep this change";
 /// What the Step section says of a step whose counts are not those of a run.
 pub const LOSS_NEEDS_RUN: &str = "Run the Protocol to see what this step leaves out. It has not \
      run, or it or a step before it has changed since.";
+
+/// What the Step section says in place of [`SHOW_ROWS_LEFT_OUT`] where asking a
+/// filter's condition again may leave out other rows.
+pub const LOST_ROWS_MAY_DIFFER: &str = "They cannot be shown. This step's condition uses the \
+     time or chance, so it may leave out other rows when it is asked again.";
 
 /// The button that previews `repair`.
 #[must_use]
@@ -442,6 +486,10 @@ pub(super) fn loss_ui(
             }
         };
     let show = show?;
+    if !loss.can_show {
+        line(ui, LOST_ROWS_MAY_DIFFER, sem.text.muted);
+        return None;
+    }
     if let Some(held) = held {
         line(ui, &held.said, sem.text.muted);
         return None;
@@ -480,7 +528,7 @@ pub(super) fn loss_ui(
         );
         if offer.showing == Some(Showing::Repair) {
             let keep = ui.add_enabled(
-                offer.repair_refused.is_none(),
+                offer.repair_shown && offer.repair_refused.is_none(),
                 egui::Button::new(KEEP_REPAIR),
             );
             if keep.clicked() {

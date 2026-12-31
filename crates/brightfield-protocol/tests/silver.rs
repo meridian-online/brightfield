@@ -458,6 +458,16 @@ fn colliding_folded_names_agree_in_silver_and_failed() {
 /// How `values`, prices of products typed as plain numbers, would fare as currency amounts: those
 /// the change would convert and those it would spoil.
 fn as_amounts(values: &[&str]) -> (Connection, (u64, u64)) {
+    retyped(
+        values,
+        &plain_prices(),
+        ("finance.currency.amount", r"[$£]\d+(\.\d+)?"),
+    )
+}
+
+/// How `values`, prices of products typed as `model` says, would fare as `to`, a type and how a
+/// value it is for is written.
+fn retyped(values: &[&str], model: &Model, to: (&str, &str)) -> (Connection, (u64, u64)) {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
         "CREATE TABLE raw_products (sku VARCHAR, name VARCHAR, category_id VARCHAR, \
@@ -471,14 +481,7 @@ fn as_amounts(values: &[&str]) -> (Connection, (u64, u64)) {
         )
         .unwrap();
     }
-    let fit = retype_fit_sql(
-        &plain_prices(),
-        "products",
-        "unit_price",
-        ("finance.currency.amount", r"[$£]\d+(\.\d+)?"),
-        &transforms(),
-    )
-    .unwrap();
+    let fit = retype_fit_sql(model, "products", "unit_price", to, &transforms()).unwrap();
     let counts = conn
         .query_row(&fit, [], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap();
@@ -487,6 +490,11 @@ fn as_amounts(values: &[&str]) -> (Connection, (u64, u64)) {
 
 /// The retail model with the price of a product typed as a plain number.
 fn plain_prices() -> Model {
+    prices_typed("representation.numeric.decimal_number")
+}
+
+/// The retail model with the price of a product typed as `finetype`.
+fn prices_typed(finetype: &str) -> Model {
     let mut model = retail();
     let products = model.datasets.iter_mut().find(|d| d.name == "products");
     let price = products
@@ -494,8 +502,22 @@ fn plain_prices() -> Model {
         .fields
         .iter_mut()
         .find(|f| f.name == "unit_price");
-    price.unwrap().meta.finetype = Some("representation.numeric.decimal_number".into());
+    price.unwrap().meta.finetype = Some(finetype.into());
     model
+}
+
+/// A whole number above 2^53 is held exactly as an integer and not as a number with decimals.
+#[test]
+fn a_retype_that_would_round_a_number_spoils_it() {
+    let whole = prices_typed("representation.numeric.integer_number");
+    let commas = (
+        "representation.numeric.decimal_number",
+        r"\d{1,3}(,\d{3})+(\.\d+)?",
+    );
+    let fare = |values: &[&str]| retyped(values, &whole, commas).1;
+    assert_eq!(fare(&["42", "1,000"]), (1, 0));
+    assert_eq!(fare(&["9007199254740993", "1,000"]), (1, 1));
+    assert_eq!(fare(&["42", "9,007,199,254,740,993"]), (1, 1));
 }
 
 #[test]

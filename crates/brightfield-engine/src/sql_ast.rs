@@ -216,6 +216,9 @@ impl SqlCompletionItem {
 /// Leading `CREATE ... TABLE|VIEW` header metadata extracted from tokens.
 struct CreateHeader {
     target_table: String,
+    /// What is written before the table's name: its schema, or its database
+    /// and schema.
+    within: Vec<String>,
     is_table: bool,
     is_temp: bool,
     is_if_not_exists: bool,
@@ -1106,17 +1109,24 @@ fn statement_to_preview(
         .map_or(at, |further| at + further)
 }
 
-/// The names of the views the statements of `sql` make. A view's rows are read
-/// from its tables each time it is.
+/// The names of the views the statements of `sql` make and leave in the
+/// database, each with the schema it is written with, except `main`. A view's
+/// rows are read from its tables each time it is.
 #[must_use]
 pub fn views_made(sql: &str) -> Vec<String> {
     let tokens = lex_sql(sql);
     let statements = split_statements(sql);
     let made = statements.iter().filter_map(|range| {
         let statement = slice_code_tokens(&tokens, range);
-        parse_create_header(sql, &statement).filter(|header| !header.is_table)
+        parse_create_header(sql, &statement).filter(|header| !header.is_table && !header.is_temp)
     });
-    made.map(|header| header.target_table).collect()
+    made.map(|header| {
+        let mut path = header.within;
+        path.retain(|part| !part.eq_ignore_ascii_case("main"));
+        path.push(header.target_table);
+        path.join(".")
+    })
+    .collect()
 }
 
 fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {
@@ -1195,6 +1205,7 @@ fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {
 
     Some(CreateHeader {
         target_table,
+        within: parts,
         is_table,
         is_temp,
         is_if_not_exists,
@@ -1919,6 +1930,14 @@ mod tests {
 
     /// Taking a name leaves a statement DuckDB parses, though the name is a
     /// word it reserves, and an ordinary name stays bare.
+    #[test]
+    fn a_view_is_named_with_its_schema_and_a_temporary_one_is_not_named() {
+        let sql = "CREATE VIEW recent AS SELECT 1; CREATE OR REPLACE VIEW main.late AS SELECT 2; \
+                   CREATE VIEW sales.recent AS SELECT 3; CREATE TEMP VIEW held AS SELECT 4; \
+                   CREATE TABLE kept AS SELECT 5";
+        assert_eq!(super::views_made(sql), ["recent", "late", "sales.recent"]);
+    }
+
     #[test]
     fn an_accepted_name_parses_whatever_duckdb_reserves() {
         let conn = test_conn();

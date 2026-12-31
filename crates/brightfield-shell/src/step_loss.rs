@@ -50,12 +50,12 @@ pub fn rows_left_out(n: u64) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepKind {
     /// Keeps the rows of `table` a condition is true for. `left_out` is the
-    /// query of the others.
+    /// query of the others, where the condition would say the same again.
     Filter {
         /// The table it reads.
         table: String,
         /// The query of the rows it left out.
-        left_out: String,
+        left_out: Option<String>,
     },
     /// Fits columns to a layout, clearing a value that will not convert or
     /// putting a default in its place.
@@ -274,6 +274,9 @@ pub struct StepLoss {
     pub loss: Loss,
     /// Whether it is a filter, so what it lost is rows and not values.
     pub filters: bool,
+    /// Whether what it lost can be shown: a filter on the time or chance may
+    /// leave out other rows when it is asked again.
+    pub can_show: bool,
     /// Whether the counts are of a run the step, or something above it, has
     /// changed since, or of no run. None of them are then said.
     pub needs_run: bool,

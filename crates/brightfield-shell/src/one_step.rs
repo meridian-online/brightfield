@@ -436,6 +436,7 @@ impl OneStepProtocol {
         let protocol = inputs.protocol.clone();
         inputs.adopt_newest_run(&self.dir, &protocol);
         inputs.mark_stale_edits(&disk_sql);
+        inputs.step_files = disk_sql;
         Ok(inputs)
     }
 

@@ -1230,8 +1230,8 @@ fn move_database(old: Option<PathBuf>, now: &Path) -> Result<(), String> {
     }
     // This writes the database, so the window's reads of it are held off as a
     // run holds them off, and a long one is not waited for.
-    let gate = brightfield_engine::ProtocolDbGate::for_db(&old);
-    let _run_guard = gate.begin_run_guard();
+    let gates = [&old, &new].map(|db| brightfield_engine::ProtocolDbGate::for_db(db));
+    let _run_guards = gates.each_ref().map(|gate| gate.begin_run_guard());
     let _writing = crate::own_files::database_locks(&old, &new);
     let wal = |db: &Path| {
         let mut name = db.as_os_str().to_os_string();

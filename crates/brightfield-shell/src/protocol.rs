@@ -108,7 +108,7 @@ pub(crate) use load::{embedded_sources, load_manifest_with_typed};
 pub(crate) use loss::LossAsk;
 pub use loss::{
     repair_label, LossOffer, Repair, Showing, BACK_TO_TABLE, KEEP_REPAIR, LOSS_LABEL,
-    LOSS_NEEDS_RUN, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
+    LOSS_NEEDS_RUN, LOST_ROWS_MAY_DIFFER, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
 };
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
@@ -191,6 +191,8 @@ pub struct ProtocolModel {
     graph_full: AssetGraph,
     /// SQL source text keyed by step id, kept ready for [`ClassificationInput`].
     sql_sources: BTreeMap<StepId, String>,
+    /// The text of each step file, where `sql_sources` may hold a stand-in.
+    step_files: BTreeMap<StepId, String>,
     /// Own-files source ingest step ids, kept ready for [`ClassificationInput`].
     source_steps: BTreeSet<StepId>,
     /// Unified user-controlled fold state shared across Spine and Graph.
@@ -429,6 +431,7 @@ impl ProtocolModel {
             protocol: inputs.protocol,
             graph_full: inputs.graph_full,
             sql_sources: inputs.sql_sources,
+            step_files: inputs.step_files,
             source_steps,
             fold_state,
             folded,

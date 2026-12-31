@@ -1889,11 +1889,12 @@ pub(crate) fn keep_chosen_types(dir: &Path, model: &mut brightfield_ossie::Model
 
 /// Read `column` of the one table of `protocol` as `finetype` from now on: the choice is kept in
 /// the table's data package, where Reload finds it, and the silver steps are written again with
-/// it. Run the Protocol afterwards to make the table.
+/// it. Run the Protocol afterwards to make the table. When a file cannot be written, the folder is
+/// put back as it was.
 ///
 /// # Errors
 ///
-/// The reason when no package records the table, or a file cannot be read or written.
+/// The reason when a silver step's file has been edited by hand, no package records the table, or a file cannot be read or written.
 pub(crate) fn retype_one_table(
     protocol: &crate::own_files::OwnProtocol,
     column: &str,
@@ -1905,16 +1906,21 @@ pub(crate) fn retype_one_table(
             protocol.dir.display()
         ));
     };
+    if crate::own_files::silver_edited(protocol, &one_table_model(protocol)?, &table.name) {
+        return Err("the step's SQL has been edited, so change the type there.".to_string());
+    }
     let (package, resource) = protocol_record(&protocol.dir, &table.name)?;
     let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
     let field = record.fields.entry(column.to_string()).or_default();
     field.label = Some(finetype.to_string());
     field.nominated = true;
-    crate::column_record::write_record(&package, &resource, &record)?;
-    let model = one_table_model(protocol)?;
-    crate::own_files::write_silver(protocol, &model)?;
-    // How the column was written, its currency sign say, is read again for its new type.
-    crate::own_files::write_packages(protocol).map(|_| ())
+    crate::own_files::put_back_on_failure(&protocol.dir, || {
+        crate::column_record::write_record(&package, &resource, &record)?;
+        let model = one_table_model(protocol)?;
+        crate::own_files::write_silver(protocol, &model)?;
+        // How the column was written, its currency sign say, is read again for its new type.
+        crate::own_files::write_packages(protocol).map(|_| ())
+    })
 }
 
 /// The grid and dashboard of the one table of `protocol`, an own-files Protocol that has been

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::{
-    SpineRole, SpineRow, BACK_TO_TABLE, KEEP_REPAIR, LOSS_NEEDS_RUN, SHOW_ROWS_LEFT_OUT,
-    SHOW_VALUES_NOT_CONVERTED,
+    NodeView, SpineRole, SpineRow, BACK_TO_TABLE, KEEP_REPAIR, LOSS_NEEDS_RUN,
+    LOST_ROWS_MAY_DIFFER, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
 };
 use brightfield_shell::step_loss::StepKind;
 use brightfield_shell::trust;
@@ -373,6 +373,93 @@ fn a_filter_whose_table_a_later_step_changes_still_says_what_it_left_out() {
     until(&mut win, "the filter's count", |w| {
         output(w, "kept").as_deref() == Some("5 rows, 2 left out")
     });
+    // The row says what the table holds now, and the section what the step made.
+    pick(&mut win, "kept");
+    until(&mut win, "the section's count", |w| {
+        says(w, "2 rows left out")
+    });
+    for said in ["6 rows in from orders", "4 rows out"] {
+        assert!(says(&win, said), "{said}: {:?}", rail(&win));
+    }
+}
+
+/// The run lowered the table and the step that did so has been changed since,
+/// so it is the run's own record that says the count would be wrong.
+#[test]
+fn a_change_the_run_made_is_known_after_its_step_is_edited() {
+    let dir = protocol_of(
+        "edited_since",
+        &[
+            STEPS[0],
+            STEPS[1],
+            ("gone", "DELETE FROM orders WHERE id = 4;\n"),
+        ],
+    );
+    let other = "CREATE OR REPLACE TABLE other AS SELECT 1 AS id;\n";
+    std::fs::write(dir.join("models/gone.sql"), other).expect("the step writes");
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    read_as_a_filter(&mut win, "kept");
+    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows"));
+}
+
+/// A condition on chance has the run's count and no rows to show, since asking
+/// it again may leave out others.
+#[test]
+fn the_rows_a_filter_on_chance_left_out_are_counted_and_not_shown() {
+    let chance = "CREATE OR REPLACE TABLE kept AS SELECT * FROM orders \
+                  WHERE random() >= 0 AND amount <> '40';\n";
+    let dir = protocol_of("chance", &[STEPS[0], ("kept", chance)]);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the count", |w| {
+        output(w, "kept").as_deref() == Some("4 rows, 2 left out")
+    });
+    pick(&mut win, "kept");
+    until(&mut win, "why they are not shown", |w| {
+        says(w, LOST_ROWS_MAY_DIFFER)
+    });
+    assert!(says(&win, "2 rows left out"), "{:?}", rail(&win));
+    assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
+}
+
+/// A step that has become a view is read before a count is started of a step
+/// that reads through it.
+#[test]
+fn no_count_starts_until_each_step_has_been_read() {
+    let fitted = STEPS[2].1.replace("orders", "recent");
+    let steps = |makes: &str| {
+        let recent = format!("CREATE OR REPLACE {makes} AS SELECT * FROM orders;\n");
+        protocol_of(
+            "becomes_a_view",
+            &[
+                STEPS[0],
+                ("recent", recent.as_str()),
+                ("fitted", fitted.as_str()),
+                ("gone", "DELETE FROM orders WHERE id = 4;\n"),
+            ],
+        )
+    };
+    let dir = steps("TABLE recent");
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the layout's count", |w| {
+        output(w, "fitted").as_deref() == Some("6 rows, 2 values not converted")
+    });
+    let started = win.app.step_loss_reads_started();
+    let dir = steps("VIEW recent");
+    win.open_path(&dir.join("arcform.yaml"));
+    win.expand_spine();
+    until(&mut win, "the view read", |w| {
+        w.app
+            .protocol_model()
+            .step_readings()
+            .views
+            .contains("recent")
+    });
+    win.settle();
+    assert_eq!(win.app.step_loss_reads_started(), started);
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
 }
 
 /// The rows a step read are gone once a later step changes the table it read,
@@ -878,6 +965,112 @@ fn a_missing_month_is_found_from_the_keyboard() {
     find_the_missing_month(true);
 }
 
+/// A step added to a data file's Protocol says what it lost, as one in a
+/// Protocol of its own does.
+#[test]
+fn the_steps_saved_after_a_data_file_say_what_they_lost() {
+    let win = open_csv(&year_of_orders("saved"));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    drop(win);
+    let steps = [
+        (
+            "dear",
+            "CREATE OR REPLACE TABLE \"dear\" AS\nSELECT * FROM orders WHERE amount > 200\n",
+        ),
+        (
+            "fitted",
+            "-- generated: map-schema on orders\n\
+             -- operation: {\"arguments\":{\"mapping\":[\
+             {\"from\":\"amount\",\"to\":\"small\",\"type\":\"UTINYINT\"}],\
+             \"try_cast\":true},\"on\":\"orders\",\"operation\":\"map-schema\"}\n\
+             CREATE OR REPLACE TABLE \"fitted\" AS\nSELECT TRY_CAST(amount AS UTINYINT) AS small \
+             FROM orders\n",
+        ),
+    ];
+    let manifest = dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
+    for (step, sql) in steps {
+        text.push_str(&format!("- name: {step}\n  sql: models/{step}.sql\n"));
+        std::fs::write(dir.join(format!("models/{step}.sql")), sql).expect("the step writes");
+    }
+    std::fs::write(&manifest, text).expect("the manifest writes");
+    run_outside(&dir);
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(&dir);
+    win.expand_spine();
+    until(&mut win, "both counts", |w| {
+        output(w, "dear").as_deref() == Some("62 rows, 178 left out")
+            && output(w, "fitted").as_deref() == Some("240 rows, 23 values not converted")
+    });
+    pick(&mut win, "dear");
+    until(&mut win, "the way to the rows", |w| {
+        says(w, SHOW_ROWS_LEFT_OUT)
+    });
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows", |w| w.app.shows_lost_rows());
+}
+
+/// The Reads line of a chart among several opens its table's grid, and Chart
+/// then goes back to that chart rather than to all of them.
+#[test]
+fn chart_returns_to_the_panel_its_reads_line_was_followed_from() {
+    // The scenes set where trust and databases are kept, so they come first.
+    scenes::scratch();
+    let ran = crate::support::agent_protocol::ran_fixture("co2-per-capita");
+    trust::Store::current().trust(&ran.dir).expect("trusted");
+    let mut win = open(&ran.dir);
+    let panel = |w: &Window| w.app.panel_tiles().and_then(|tiles| tiles.selected());
+    until(&mut win, "the panels", |w| {
+        let panels = w.app.panel_tiles().and_then(|tiles| tiles.panels());
+        panels.is_some_and(|p| p.tiles.get(1).is_some_and(|tile| tile.outcome.is_ok()))
+    });
+    assert!(win.app.open_panel_with_grid(1));
+    until(&mut win, "the panel", |w| panel(w) == Some(1));
+    // The right rail is folded over a Protocol that opens on its panels.
+    assert!(win.app.inspector_sections().is_empty());
+    win.choose("toggle-inspector-rail");
+    show_section(&mut win, Section::Reads);
+    let (_, link) = win.app.inspector_reads_link().expect("the line is a link");
+    win.click(link.center());
+    win.settle();
+    let canvas = win.app.canvas_holds();
+    let is_grid = matches!(&canvas, CanvasHolds::View { view, .. } if *view == NodeView::Grid);
+    assert!(is_grid, "{canvas:?}");
+    assert_eq!(panel(&win), None);
+    win.app.open_queue().ask_verb("show-chart");
+    until(&mut win, "the panel again", |w| panel(w) == Some(1));
+}
+
+/// A step whose file was edited by hand is offered no repair, since keeping
+/// one writes the file again.
+#[test]
+fn a_typed_source_edited_by_hand_is_offered_no_repair() {
+    let win = open_csv(&year_of_orders("edited_source"));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    drop(win);
+    let file = dir.join("models/02_silver_orders.sql");
+    let sql = std::fs::read_to_string(&file).expect("the step");
+    let edited = format!("-- Amounts are in pounds.\n{sql}");
+    std::fs::write(&file, &edited).expect("the step writes");
+    run_outside(&dir);
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(&dir);
+    win.expand_spine();
+    until(&mut win, "the count", |w| {
+        output(w, "orders").as_deref() == Some("240 rows, 8 values not converted")
+    });
+    pick(&mut win, "orders");
+    until(&mut win, "a repair looked for", |w| {
+        w.app.step_loss_reads_started() > 0
+    });
+    win.settle();
+    assert!(says(&win, "8 values not converted"), "{:?}", rail(&win));
+    assert!(!says(&win, "Preview reading them in amount"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+}
+
 /// The amounts with a pound sign are offered as a change of the column's type,
 /// previewed as it would read them, and kept in the model with a run.
 #[test]
@@ -886,7 +1079,24 @@ fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
     pick(&mut win, "orders");
     let offer = "Preview reading them in amount";
     until(&mut win, "the repair", |w| says(w, offer));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    let manifest = dir.join("arcform.yaml");
+    let text = std::fs::read_to_string(&manifest).expect("the manifest");
+    let named = "- name: silver_orders\n";
+    assert!(text.contains(named), "{text}");
+    let described = format!("{named}  description: Amounts are in pounds.\n");
+    std::fs::write(&manifest, text.replace(named, &described)).expect("the manifest writes");
+    // The change cannot be kept until its preview is on screen.
+    let file = dir.join("models/02_silver_orders.sql");
+    let before = std::fs::read_to_string(&file).expect("the step");
+    let db = arc::spec::protocol_db_path(&dir).expect("the database");
+    let gate = brightfield_engine::ProtocolDbGate::for_db(&db);
+    let a_run = gate.begin_run_guard();
     click_text(&mut win, offer);
+    assert!(!win.app.shows_lost_rows());
+    click_text(&mut win, KEEP_REPAIR);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    drop(a_run);
     until(&mut win, "the preview", |w| w.app.shows_lost_rows());
     assert_eq!(
         grid_page(&win, &["value", "read as"]),
@@ -900,9 +1110,13 @@ fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
     until(&mut win, "the step run again", |w| {
         output(w, "orders").as_deref() == Some("240 rows, 5 values not converted")
     });
-    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
-    let silver = std::fs::read_to_string(dir.join("models/02_silver_orders.sql"));
+    let silver = std::fs::read_to_string(&file);
     assert!(silver.expect("the step").contains("DECIMAL(18,2)"));
+    let text = std::fs::read_to_string(&manifest).expect("the manifest");
+    assert!(
+        text.contains("description: Amounts are in pounds."),
+        "{text}"
+    );
     // Reload types the file afresh, and keeps the choice.
     let runner = scenes::runner();
     let (_, mut protocol) =

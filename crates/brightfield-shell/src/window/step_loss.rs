@@ -142,6 +142,13 @@ impl Drop for StepLossHost {
 }
 
 impl StepLossHost {
+    /// Whether the grid shows what the repair on offer would read.
+    fn shows_the_repair(&self) -> bool {
+        self.asked.as_ref().is_some_and(|asked| {
+            asked.showing == Showing::Repair && asked.in_grid && matches!(asked.read, Some(Ok(_)))
+        })
+    }
+
     /// Call off the reads under way, so a caller on the window's thread can
     /// take the database now. Each is started again once it may be.
     pub(super) fn give_way(&self) {
@@ -432,14 +439,20 @@ impl MeridianApp {
         let params = model.last_run_params();
         self.step_loss.awaits_spine = false;
         self.take_step_kinds(ctx, &texts);
+        // The counts stay as they were until this frame's are put in, so the
+        // spine is drawn again only where something changed.
         let mut readings = StepReadings {
             held,
+            counts: self.protocol.doc.model.step_readings().counts.clone(),
             ..StepReadings::default()
         };
+        let mut all_read = true;
         for (step, sql) in &texts {
             if let Some((kind, views)) = self.step_loss.kinds.get(sql) {
                 readings.kinds.insert(step.clone(), kind.clone());
                 readings.views.extend(views.iter().cloned());
+            } else {
+                all_read = false;
             }
         }
         // Which counts can be made turns on what the steps are, so the model
@@ -458,8 +471,11 @@ impl MeridianApp {
             })
             .collect();
         if let Some(run) = &run {
-            self.take_counts(ctx, run, &steps, &params, readings.held.is_some());
+            // A step not read yet may make a view another reads through.
+            let waits = readings.held.is_some() || !all_read;
+            self.take_counts(ctx, run, &steps, &params, waits);
         }
+        readings.counts.clear();
         let host = &self.step_loss;
         let counted = host
             .counts
@@ -582,7 +598,10 @@ impl MeridianApp {
             let (step, sql) = (&held.name, &held.sql);
             let count = match &host.kinds.get(sql)?.0 {
                 StepKind::Layout(casts) => casts.count_sql(),
-                StepKind::Filter { left_out, .. } if held.output_changed_later => {
+                StepKind::Filter {
+                    left_out: Some(left_out),
+                    ..
+                } if held.output_changed_later => {
                     let left_out = with_run_params(left_out, params);
                     format!("SELECT count(*) FROM ({left_out})")
                 }
@@ -695,10 +714,17 @@ impl MeridianApp {
             self.step_loss.repair = Some((key, None));
             return;
         };
+        let pane = self.model.as_ref().map(|pane| &pane.doc.protocol);
+        let protocol = pane.or(self.own_protocol.as_ref()).cloned();
         let host = &mut self.step_loss;
         host.reads_started += 1;
         let (dir, step) = (key.0 .0.clone(), key.1.clone());
         let (flight, worker) = start(key, &dir, ctx, move |conn| {
+            // Keeping it writes the step's file again, and what was typed there
+            // since would go.
+            if protocol.is_some_and(|p| crate::own_files::silver_edited(&p, &model, &table)) {
+                return Ok(None);
+            }
             repair_of(conn, &model, &step, &table)
         });
         host.repair_flight = Some(flight);
@@ -720,6 +746,7 @@ impl MeridianApp {
         self.protocol.doc.loss_offer = LossOffer {
             showing: asked.map(|asked| asked.showing),
             reading: asked.is_some_and(|asked| asked.read.is_none()),
+            repair_shown: host.shows_the_repair(),
             refused: host
                 .refused
                 .as_ref()
@@ -781,9 +808,10 @@ impl MeridianApp {
         let sql = match model.step_readings().kinds.get(step) {
             // The rows are of the run on screen, so the values are that run's
             // and not those typed since.
-            Some(StepKind::Filter { left_out, .. }) => {
-                with_run_params(left_out, &model.last_run_params())
-            }
+            Some(StepKind::Filter {
+                left_out: Some(left_out),
+                ..
+            }) => with_run_params(left_out, &model.last_run_params()),
             Some(StepKind::Layout(casts)) => casts.values_sql(),
             _ => return,
         };
@@ -887,7 +915,7 @@ impl MeridianApp {
         if self.canvas_shows_grid_of(node) {
             return true;
         }
-        if !self.deselect_panel_tile_cleanly() {
+        if !self.prepare_leave_panel_for_grid() {
             return false;
         }
         self.graph_reached_from = None;
@@ -946,7 +974,10 @@ impl MeridianApp {
         let Some((_, Some(repair))) = self.step_loss.repair.clone() else {
             return;
         };
-        if self.repair_refusal().is_some() || self.refuse_if_the_folder_is_gone(ctx) {
+        if !self.step_loss.shows_the_repair()
+            || self.repair_refusal().is_some()
+            || self.refuse_if_the_folder_is_gone(ctx)
+        {
             return;
         }
         self.close_lost_rows();
@@ -968,9 +999,16 @@ impl MeridianApp {
         let dir = protocol.dir.clone();
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
-        let kept = crate::data_file::retype_one_table(&protocol, &repair.column, &repair.finetype)
-            .and_then(|()| self.reopen_stepped_back(ctx, &dir));
-        match kept {
+        if let Err(e) =
+            crate::data_file::retype_one_table(&protocol, &repair.column, &repair.finetype)
+        {
+            self.toasts.push(Toast::new(
+                Severity::Error,
+                format!("{} was not changed: {e}", repair.column),
+            ));
+            return;
+        }
+        match self.reopen_stepped_back(ctx, &dir) {
             Ok(()) => self.toasts.push(Toast::new(
                 Severity::Success,
                 format!("{} is read as numbers {}", repair.column, repair.written),

@@ -20,8 +20,9 @@ pub struct FilterStep {
     pub table: String,
     /// The query that reads the rows it left out: the table's columns, and any
     /// column the step names and its condition uses, for the rows its condition
-    /// is false or missing for.
-    pub left_out: String,
+    /// is false or missing for. `None` where the condition may say otherwise of
+    /// a row when it is asked again, as one on `random()` or `now()` does.
+    pub left_out: Option<String>,
 }
 
 /// Read `sql`, a step's whole text, as a filter: one statement, whose query
@@ -59,6 +60,12 @@ pub fn filter_step(sql: &str) -> Option<FilterStep> {
     node["where_clause"] = condition;
     node["select_list"] = Value::Array(list);
     node["modifiers"] = Value::Array(Vec::new());
+    if !says_the_same_again(&conn, &tree, &mut BTreeSet::new()) {
+        return Some(FilterStep {
+            table,
+            left_out: None,
+        });
+    }
     let left_out = conn
         .query_row(
             "SELECT json_deserialize_sql(?::JSON)::VARCHAR",
@@ -66,7 +73,95 @@ pub fn filter_step(sql: &str) -> Option<FilterStep> {
             |row| row.get::<_, String>(0),
         )
         .ok()?;
-    Some(FilterStep { table, left_out })
+    Some(FilterStep {
+        table,
+        left_out: Some(left_out),
+    })
+}
+
+/// Names DuckDB reads as the time of the query where no column has them.
+const THE_TIME: [&str; 5] = [
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "localtime",
+    "localtimestamp",
+];
+
+/// Whether `tree` gives the same rows over the same tables each time it is run,
+/// going by what DuckDB says of each function it calls. The functions in
+/// `asked` have been looked at.
+fn says_the_same_again(conn: &Connection, tree: &Value, asked: &mut BTreeSet<String>) -> bool {
+    match tree {
+        Value::Array(items) => items
+            .iter()
+            .all(|item| says_the_same_again(conn, item, asked)),
+        Value::Object(fields) => {
+            let time = tree["class"] == "COLUMN_REF"
+                && tree["column_names"].as_array().is_some_and(|path| {
+                    let name = path.first().and_then(Value::as_str).unwrap_or_default();
+                    path.len() == 1 && THE_TIME.contains(&name.to_lowercase().as_str())
+                });
+            let called = tree["function_name"].as_str();
+            let given = tree["arguments"].as_array().map_or(0, Vec::len);
+            !time
+                && called.is_none_or(|name| answers_the_same(conn, name, given, asked))
+                && fields
+                    .values()
+                    .all(|value| says_the_same_again(conn, value, asked))
+        }
+        _ => true,
+    }
+}
+
+/// Whether the function `name`, given `given` arguments, answers the same each
+/// time. DuckDB marks `+` over times as changing between queries, so one of its
+/// forms that does not change is enough. One DuckDB does not answer for is
+/// taken to change.
+fn answers_the_same(
+    conn: &Connection,
+    name: &str,
+    given: usize,
+    asked: &mut BTreeSet<String>,
+) -> bool {
+    let name = name.to_lowercase();
+    // `age` of one time is its age today, which DuckDB marks as not changing.
+    if name == "age" && given == 1 {
+        return false;
+    }
+    // A run parameter is read with `getenv`, which DuckDB has in its command
+    // line only, and is replaced by the value the run was given.
+    if name == "getenv" || !asked.insert(name.clone()) {
+        return true;
+    }
+    let found = conn
+        .prepare(
+            "SELECT stability, macro_definition, len(parameters)::BIGINT FROM duckdb_functions() \
+             WHERE lower(function_name) = ?",
+        )
+        .and_then(|mut found| {
+            let rows = found.query_map([&name], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        });
+    let Ok(forms) = found else {
+        return false;
+    };
+    let takes_these = |takes: Option<i64>| takes == i64::try_from(given).ok();
+    let any_does = forms.iter().any(|(_, _, takes)| takes_these(*takes));
+    forms
+        .iter()
+        .filter(|(_, _, takes)| !any_does || takes_these(*takes))
+        .any(|(stability, text, _)| match text {
+            Some(text) => crate::sql_gate::serialized_sql(conn, &format!("SELECT {text}"))
+                .is_ok_and(|tree| says_the_same_again(conn, &tree, asked)),
+            None => stability.as_deref() == Some("CONSISTENT"),
+        })
 }
 
 /// The query of `sql`'s one statement: the statement itself, or what stands
@@ -255,6 +350,7 @@ mod tests {
     fn left_out(step: &str) -> Option<Vec<i32>> {
         let read = filter_step(step)?;
         assert_eq!(read.table, "orders");
+        let left_out = read.left_out.expect("the rows can be read again");
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 5), (2, 20), (3, NULL), (4, 30), \
@@ -262,8 +358,8 @@ mod tests {
         )
         .unwrap();
         let mut rows = conn
-            .prepare(&format!("SELECT id FROM ({}) ORDER BY id", read.left_out))
-            .unwrap_or_else(|e| panic!("{}: {e}", read.left_out));
+            .prepare(&format!("SELECT id FROM ({left_out}) ORDER BY id"))
+            .unwrap_or_else(|e| panic!("{left_out}: {e}"));
         let ids = rows.query_map([], |r| r.get(0)).unwrap();
         Some(ids.map(Result::unwrap).collect())
     }
@@ -289,6 +385,36 @@ mod tests {
         assert_eq!(left_out(either), Some(vec![3, 5]));
     }
 
+    #[test]
+    fn a_condition_that_may_change_its_answer_gives_no_query_of_the_rows() {
+        for condition in [
+            "random() < 0.5",
+            "amount > 10 AND day > now() - INTERVAL 7 DAY",
+            "day < current_date",
+            "day < CURRENT_TIMESTAMP",
+            "age(day) > INTERVAL 1 YEAR",
+            "id IN (SELECT id FROM orders WHERE random() < 0.5)",
+            "no_such_function(id) = 1",
+        ] {
+            let read = filter_step(&format!("SELECT * FROM orders WHERE {condition}"));
+            let read = read.unwrap_or_else(|| panic!("{condition}"));
+            assert_eq!(read.left_out, None, "{condition}");
+        }
+        let named = "SELECT *, random() AS chance FROM orders WHERE chance < 0.5";
+        assert_eq!(filter_step(named).unwrap().left_out, None);
+        // What the condition does not use may change as it likes.
+        for step in [
+            "SELECT id, random() AS chance FROM orders WHERE amount > 10",
+            "SELECT id FROM orders WHERE region = getenv('ARC_PARAM_REGION')",
+            "SELECT id FROM orders WHERE amount + 1 > 11 AND amount * 2 - 1 > 19",
+            "SELECT id FROM orders WHERE amount > 10 AND upper('a') NOT LIKE 'b%' \
+             AND coalesce(amount, 0) BETWEEN 11 AND abs(-99)",
+        ] {
+            let read = filter_step(step).unwrap_or_else(|| panic!("{step}"));
+            assert!(read.left_out.is_some(), "{step}");
+        }
+    }
+
     /// `amount` in the condition is the table's, so the cast the condition
     /// guards is not made of the rows it left out.
     #[test]
@@ -299,15 +425,15 @@ mod tests {
                  FROM orders o WHERE amount > 10"
             );
             assert_eq!(left_out(&step), Some(vec![1, 3, 5]), "{step}");
-            let read = filter_step(&step).unwrap();
-            assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
+            let query = filter_step(&step).unwrap().left_out.unwrap();
+            assert!(!query.contains("CASE"), "{query}");
         }
         // A name after a table is the table's column, whatever the list names.
         let step = "SELECT id, CAST(CASE WHEN o.id > 1 THEN '1' ELSE 'no' END AS INT) AS amount, \
                     o.amount * 2 AS twice FROM orders o WHERE twice > 20 AND o.amount > 10";
         assert_eq!(left_out(step), Some(vec![1, 3, 5]));
-        let read = filter_step(step).unwrap();
-        assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
+        let query = filter_step(step).unwrap().left_out.unwrap();
+        assert!(!query.contains("CASE"), "{query}");
     }
 
     /// Some of DuckDB's macros call a function of their own name, so reading

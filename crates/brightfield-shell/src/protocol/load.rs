@@ -35,6 +35,9 @@ pub struct ProtocolInputs {
     pub graph_full: AssetGraph,
     /// SQL source text keyed by step id, used for stage/drawer classification and CTE expansion.
     pub sql_sources: BTreeMap<StepId, String>,
+    /// The text of each step file, for a data file's Protocol, whose
+    /// `sql_sources` hold a stand-in for a step arc recorded.
+    pub step_files: BTreeMap<StepId, String>,
     /// Own-files source ingest steps (load/silver/failed) that fold into ingest drawers.
     pub source_steps: BTreeSet<StepId>,
     /// Per-step execution status (empty offline).
@@ -155,6 +158,7 @@ impl ProtocolInputs {
             protocol: String::new(),
             graph_full: graph,
             sql_sources: BTreeMap::new(),
+            step_files: BTreeMap::new(),
             source_steps: BTreeSet::new(),
             statuses: BTreeMap::new(),
             assets: BTreeMap::new(),
@@ -1110,6 +1114,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         protocol: view.graph.protocol.clone(),
         graph_full,
         sql_sources,
+        step_files: BTreeMap::new(),
         source_steps: BTreeSet::new(),
         statuses: view.seam_statuses(),
         assets: view.assets.clone(),
@@ -1476,6 +1481,7 @@ pub(super) fn inputs_from_graph(
         protocol,
         graph_full,
         sql_sources: sql_by_step.clone(),
+        step_files: BTreeMap::new(),
         source_steps: BTreeSet::new(),
         statuses: BTreeMap::new(),
         assets: BTreeMap::new(),

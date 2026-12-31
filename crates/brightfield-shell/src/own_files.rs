@@ -733,7 +733,15 @@ struct FilesBefore {
     /// The folders under `models/` and `packages/`, and those two, that were there: any other
     /// left empty by the putting back was made by the add, and goes.
     folders: HashSet<PathBuf>,
-    profile_aside: Option<PathBuf>,
+    profile: ProfileBefore,
+}
+
+/// What became of the profile's folder while its Protocol's files are written.
+enum ProfileBefore {
+    /// It was left where it is, and stays as it is.
+    Left,
+    /// It was set aside under this name, or there was none.
+    Aside(Option<PathBuf>),
 }
 
 /// The files at the top of the folder an add may write.
@@ -741,6 +749,16 @@ const ADD_WRITES_FILES: [&str; 4] = ["arcform.yaml", SOURCES_FILE, MODEL_FILE, U
 
 /// The folders an add may write files in, read whole.
 const ADD_WRITES_FOLDERS: [&str; 2] = ["models", "packages"];
+
+/// Run `write`, which writes files of the Protocol in `dir`, and put them back as they were when it
+/// fails.
+pub(crate) fn put_back_on_failure(
+    dir: &Path,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let before = FilesBefore::files(dir)?;
+    write().inspect_err(|_| before.restore())
+}
 
 impl FilesBefore {
     fn take(dir: &Path) -> Result<Self, String> {
@@ -751,6 +769,19 @@ impl FilesBefore {
         if !profile.exists() && aside.is_dir() {
             std::fs::rename(&aside, &profile).map_err(|e| format!("{}: {e}", aside.display()))?;
         }
+        let mut before = Self::files(dir)?;
+        before.profile = ProfileBefore::Aside(if profile.exists() {
+            let _ = std::fs::remove_dir_all(&aside);
+            std::fs::rename(&profile, &aside).map_err(|e| format!("{}: {e}", profile.display()))?;
+            Some(aside)
+        } else {
+            None
+        });
+        Ok(before)
+    }
+
+    /// The files, with the profile's folder left where it is.
+    fn files(dir: &Path) -> Result<Self, String> {
         let mut files = Vec::new();
         let mut paths: Vec<PathBuf> = ADD_WRITES_FILES.iter().map(|f| dir.join(f)).collect();
         for folder in ADD_WRITES_FOLDERS {
@@ -767,18 +798,11 @@ impl FilesBefore {
             .iter()
             .flat_map(|f| folders_under(&dir.join(f)))
             .collect();
-        let profile_aside = if profile.exists() {
-            let _ = std::fs::remove_dir_all(&aside);
-            std::fs::rename(&profile, &aside).map_err(|e| format!("{}: {e}", profile.display()))?;
-            Some(aside)
-        } else {
-            None
-        };
         Ok(Self {
             dir: dir.to_path_buf(),
             files,
             folders,
-            profile_aside,
+            profile: ProfileBefore::Left,
         })
     }
 
@@ -816,9 +840,12 @@ impl FilesBefore {
             // `remove_dir` takes away an empty folder and refuses one with files in it.
             let _ = std::fs::remove_dir(&folder);
         }
+        let ProfileBefore::Aside(aside) = &self.profile else {
+            return;
+        };
         let profile = self.dir.join(PROFILE_DIR);
         let _ = std::fs::remove_dir_all(&profile);
-        if let Some(aside) = &self.profile_aside {
+        if let Some(aside) = aside {
             if let Err(e) = std::fs::rename(aside, &profile) {
                 eprintln!(
                     "could not put {} back after a failed add: {e}",
@@ -830,7 +857,7 @@ impl FilesBefore {
 
     /// The add went through: what was set aside goes.
     fn discard(self) {
-        if let Some(aside) = &self.profile_aside {
+        if let ProfileBefore::Aside(Some(aside)) = &self.profile {
             let _ = std::fs::remove_dir_all(aside);
         }
     }
@@ -1245,7 +1272,8 @@ fn silver_datasets(model: &Model, sources: &[&str]) -> Vec<String> {
 /// the raw table through FineType's transformation contracts and one that keeps the values that did
 /// not cast, as `models/02_silver_<name>.sql` and `models/02_failed_<name>.sql`.
 ///
-/// Every call rewrites them: the new files and manifest are written first and the earlier files
+/// A step already in the manifest keeps the settings given it there, its description and retries
+/// say. Every call rewrites them: the new files and manifest are written first and the earlier files
 /// the manifest no longer names are removed after, so a failed write leaves a usable folder. A
 /// dataset that has since been excluded or folded into another loses its silver table's steps. The
 /// load steps are left as they are, and so are steps recorded after them, such as a grid view arc
@@ -1266,12 +1294,17 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
         .get_mut("steps")
         .and_then(serde_yaml::Value::as_sequence_mut)
         .ok_or_else(|| format!("{}: no steps", manifest_path.display()))?;
+    let mut settings = HashMap::new();
     steps.retain(|s| {
         let name = s
             .get("name")
             .and_then(serde_yaml::Value::as_str)
             .unwrap_or("");
-        !(name.starts_with(SILVER_STEP) || name.starts_with(FAILED_STEP))
+        let ours = name.starts_with(SILVER_STEP) || name.starts_with(FAILED_STEP);
+        if ours {
+            settings.insert(name.to_string(), s.clone());
+        }
+        !ours
     });
     let loads = load_steps(p);
     let mut at = steps
@@ -1304,7 +1337,18 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
             std::fs::write(p.dir.join(&file), format!("{sql};\n"))
                 .map_err(|e| step_file_error(&p.dir, &file, &e))?;
             written.insert(file.clone());
-            steps.insert(at, ingest_step_mapping(&step, &file, &name, &produces)?);
+            let mut mapping = ingest_step_mapping(&step, &file, &name, &produces)?;
+            let held = settings.remove(&step);
+            if let (Some(new), Some(serde_yaml::Value::Mapping(held))) =
+                (mapping.as_mapping_mut(), held)
+            {
+                for (key, value) in held {
+                    if !["sql", "produces"].iter().any(|made| key == *made) {
+                        new.insert(key, value);
+                    }
+                }
+            }
+            steps.insert(at, mapping);
             at += 1;
         }
     }
@@ -1324,6 +1368,21 @@ pub fn write_silver(p: &OwnProtocol, model: &Model) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether a file of the silver steps of `table` holds other SQL than [`write_silver`] writes there
+/// for `model`: it was edited by hand.
+pub(crate) fn silver_edited(p: &OwnProtocol, model: &Model, table: &str) -> bool {
+    let transforms = FinetypeTransforms::vendored();
+    [
+        (SILVER_FILE, silver_sql(model, table, &transforms)),
+        (FAILED_FILE, failed_sql(model, table, &transforms)),
+    ]
+    .iter()
+    .any(|(file, sql)| {
+        std::fs::read_to_string(p.dir.join(format!("models/{file}{table}.sql")))
+            .is_ok_and(|held| held.replace("\r\n", "\n").trim_end() != format!("{sql};"))
+    })
 }
 
 /// Drop the silver and failed-value tables of each table `model` gives none, from the Protocol's
@@ -2816,6 +2875,49 @@ pub(crate) fn source_needs_access(folders: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_written_before_a_failure_are_put_back() {
+        let dir = std::env::temp_dir().join(format!("bf-put-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            "arcform.yaml".to_string(),
+            "packages/orders/datapackage.json".to_string(),
+            "models/a.sql".to_string(),
+            format!("{PROFILE_DIR}/orders.parquet"),
+        ];
+        for file in &files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "before").unwrap();
+        }
+        let failed = put_back_on_failure(&dir, || {
+            for file in &files[..3] {
+                std::fs::write(dir.join(file), "after").unwrap();
+            }
+            std::fs::write(dir.join("models/b.sql"), "new").unwrap();
+            Err("the disk is full".to_string())
+        });
+        assert_eq!(failed, Err("the disk is full".to_string()));
+        for file in &files {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap(),
+                "before",
+                "{file}"
+            );
+        }
+        assert!(!dir.join("models/b.sql").exists());
+        put_back_on_failure(&dir, || {
+            std::fs::write(dir.join(&files[0]), "after").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&files[0])).unwrap(),
+            "after"
+        );
+        assert!(dir.join(&files[3]).exists(), "the profile is left alone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn an_open_carries_on_past_a_download_arc_refused_and_past_no_other_failure() {

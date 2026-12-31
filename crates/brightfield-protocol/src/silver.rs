@@ -491,7 +491,9 @@ pub fn failed_sql(model: &Model, dataset: &str, transforms: &FinetypeTransforms)
 /// raw table: a query of one row with two counts. `converts` is the values that do not convert now
 /// and would. `upset` is what the change would spoil: a value read now that would be read
 /// otherwise or no longer read, and a value it would convert that is not written as `written_as`,
-/// a regular expression, says, since a transform can make a number of text that is not one.
+/// a regular expression, says, since a transform can make a number of text that is not one. A
+/// number the change would round is spoilt too: one read exactly now that does not come back from
+/// the new type, and one of more digits than a `DOUBLE` keeps.
 ///
 /// `None` for a field the silver table does not cast, or a type with no cast.
 #[must_use]
@@ -507,8 +509,10 @@ pub fn retype_fit_sql(
     Some(format!(
         "SELECT count(*) FILTER (WHERE now IS NULL AND after IS NOT NULL) AS converts, \
          count(*) FILTER (WHERE (now IS NOT NULL AND (after IS NULL OR now::DOUBLE <> \
-         after::DOUBLE)) OR (now IS NULL AND after IS NOT NULL AND NOT \
-         regexp_full_match(value, {}))) AS upset \
+         after::DOUBLE OR TRY(cast_to_type(after, now)) IS DISTINCT FROM now)) \
+         OR (now IS NULL AND after IS NOT NULL AND (NOT regexp_full_match(value, {}) \
+         OR (typeof(after) = 'DOUBLE' AND \
+         length(regexp_replace(value, '[^0-9]', '', 'g')) > 15)))) AS upset \
          FROM (SELECT {value} AS value, {now} AS now, {then} AS after FROM ({src})) \
          WHERE value IS NOT NULL",
         literal(written_as)
