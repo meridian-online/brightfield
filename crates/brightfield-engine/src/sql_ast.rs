@@ -1928,8 +1928,6 @@ mod tests {
             .collect()
     }
 
-    /// Taking a name leaves a statement DuckDB parses, though the name is a
-    /// word it reserves, and an ordinary name stays bare.
     #[test]
     fn a_view_is_named_with_its_schema_and_a_temporary_one_is_not_named() {
         let sql = "CREATE VIEW recent AS SELECT 1; CREATE OR REPLACE VIEW main.late AS SELECT 2; \
@@ -1938,6 +1936,8 @@ mod tests {
         assert_eq!(super::views_made(sql), ["recent", "late", "sales.recent"]);
     }
 
+    /// Taking a name leaves a statement DuckDB parses, though the name is a
+    /// word it reserves, and an ordinary name stays bare.
     #[test]
     fn an_accepted_name_parses_whatever_duckdb_reserves() {
         let conn = test_conn();
