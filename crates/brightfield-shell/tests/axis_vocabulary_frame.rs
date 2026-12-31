@@ -256,12 +256,69 @@ fn a_count_of_rows_past_an_end_stands_clear_of_moved_labels() {
         "xTickSize: 20\n",
         "xTickPadding: 24\n",
         "xTickSize: 20\nxLabel: null\n",
+        "xTickRotate: -90\nxLabel: null\nmarginBottom: 80\n",
     ] {
         let drawn = dots(&format!("height: 300\nxDomain: [3, 9]\n{attrs}"));
         let labels = hero(&drawn).axes.x.expect("an x axis").labels;
         let (top, foot) = left_count(&drawn);
         assert!(top >= labels.expect("labels").y1 - 1.0, "{attrs}{top}");
         assert!(foot <= frame(&drawn).height, "{attrs}{foot}");
+    }
+}
+
+/// **The count of the rows past an end of x stays in the title's row where
+/// turned labels or a corner anchor put that row lower.**
+#[test]
+fn a_count_of_rows_past_an_end_shares_the_row_of_a_title_put_lower() {
+    for attrs in [
+        "xTickRotate: -45\nmarginBottom: 80\n",
+        "xTickRotate: -90\nmarginBottom: 90\n",
+        "xLabelAnchor: left\nmarginBottom: 60\n",
+        "xLabelAnchor: right\nmarginBottom: 60\n",
+    ] {
+        let drawn = dots(&format!("height: 300\nxDomain: [3, 9]\n{attrs}"));
+        let axis = hero(&drawn).axes.x.expect("an x axis");
+        let (title, labels) = (axis.title.expect("a title"), axis.labels.expect("labels"));
+        let (top, foot) = left_count(&drawn);
+        assert!(top >= labels.y1 - 1.0, "{attrs}{top} {labels:?}");
+        assert!(
+            top >= title.y0 && foot <= title.y1,
+            "{attrs}{top} {foot} {title:?}"
+        );
+    }
+}
+
+/// **The count of the rows past an end of x stands above the notice of a sampled
+/// chart.**
+#[test]
+fn a_count_of_rows_past_an_end_stands_above_the_sampling_notice() {
+    use brightfield_render::sample_notice::NOTICE_BAND;
+    use brightfield_sql::ir::SampleRate;
+
+    let dir = tempfile::tempdir().expect("a folder");
+    for attrs in [
+        "",
+        "xTickSize: 20\nmargins: { bottom: 20 }\n",
+        "xTickSize: 20\nxLabel: null\nmargins: { bottom: 20 }\n",
+        "xTickPadding: 24\nmargins: { bottom: 0 }\n",
+        "xTickRotate: -45\nmarginBottom: 80\n",
+    ] {
+        let spec = DOTS
+            .replace("DEFAULTS", "")
+            .replace("x: X", "x: n")
+            .replace("range(11)", "range(400)")
+            .replace("MORE", "")
+            .replace("ATTRS", &format!("height: 300\nxDomain: [30, 90]\n{attrs}"));
+        let path = dir.path().join("sampled.yaml");
+        std::fs::write(&path, spec).expect("the file is written");
+        let rate = SampleRate::from_exponent(1).expect("a rate");
+        let path = path.to_str().expect("a readable path");
+        let drawn = brightfield_shell::pipeline::compose_spec_sampled(path, Some(rate))
+            .expect("the spec composes");
+        assert!(hero(&drawn).sample.is_some());
+        let (_, foot) = left_count(&drawn);
+        let notice = frame(&drawn).height - NOTICE_BAND;
+        assert!(foot > 0.0 && foot <= notice, "{attrs}{foot} {notice}");
     }
 }
 

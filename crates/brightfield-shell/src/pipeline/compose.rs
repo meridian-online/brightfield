@@ -1476,7 +1476,8 @@ pub(super) fn compose_from_results(
                 plot_axis_parts_with_rows_past(&refs, &titles, &shape.axes, &scales, rows_past)
             };
             if !is_mini {
-                let row = x_count_baseline(&layout, &shape.axes.x, &axes);
+                let sampled = plot_sample.is_some();
+                let row = x_count_baseline(&layout, &shape.axes.x, &axes, sampled);
                 render_rows_past(&mut scene, &layout, &scales, rows_past, row, ink);
             }
             // The boxes are planned from the plot's scales, which place one panel

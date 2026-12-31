@@ -12,7 +12,7 @@
 //! # Where it is drawn
 //!
 //! In the axis's title row: the x counts on the x title's baseline, lower where
-//! longer ticks push the labels down ([`x_count_baseline`]), at the plot's left
+//! tick or label settings put that row lower ([`x_count_baseline`]), at the plot's left
 //! and right edges, and the y counts in the y title's column,
 //! rotated as the title is, at the plot's top and bottom edges. The title is
 //! centred on its axis and the counts sit at its ends, so the two share the row
@@ -39,7 +39,7 @@
 
 use brightfield_spec::layout::{AxisSettings, FrameEdge};
 use brightfield_spec::vocab::MarkKind;
-use kurbo::{Affine, BezPath, Point};
+use kurbo::{Affine, BezPath, Point, Rect};
 use peniko::{Color, Fill};
 use vello::Scene;
 
@@ -48,6 +48,7 @@ use crate::channel::Channel;
 use crate::ink::ChartInk;
 use crate::layout::{ChartLayout, Margins};
 use crate::mark::column_as_f64;
+use crate::sample_notice::NOTICE_BAND;
 use crate::scale::{Scale, ScaleSet};
 use crate::scene::ChartData;
 use crate::text::{
@@ -299,21 +300,31 @@ pub fn render_rows_past(
 }
 
 /// The baseline the counts past x's ends are drawn on: the x title's. An axis
-/// whose tick settings push its labels out moves the row with them, and with the
-/// title where that stands below the plot, as far as `layout` has room.
+/// whose settings push its labels out, turn them or place its title moves the
+/// row with them, as far as `layout` has room above its foot, or above the
+/// notice of a `sampled` plot.
 #[must_use]
-pub fn x_count_baseline(layout: &ChartLayout, axis: &AxisSettings, drawn: &PlotAxes) -> f64 {
+pub fn x_count_baseline(
+    layout: &ChartLayout,
+    axis: &AxisSettings,
+    drawn: &PlotAxes,
+    sampled: bool,
+) -> f64 {
     let usual = x_title_baseline(layout);
     let below = axis.edges(FrameEdge::Bottom).contains(&FrameEdge::Bottom);
-    if !below || axis.reach() == 0.0 {
+    let turned = axis.tick_rotate.is_some();
+    let placed = axis.label_anchor.is_some() || axis.label_offset.is_some();
+    if !below || !(turned || placed || axis.reach() != 0.0) {
         return usual;
     }
-    let title = drawn.x.and_then(|x| x.title);
-    let title = title
-        .filter(|title| title.y0 >= layout.plot_y_end())
-        .map_or(usual, |title| title.y1 - f64::from(TITLE_SIZE) * DESCENT);
-    let foot = layout.height - f64::from(LABEL_SIZE) * DESCENT;
-    (usual + axis.reach()).max(title).min(foot.max(usual))
+    let under = |part: &Rect| part.y0 >= layout.plot_y_end();
+    let title = drawn.x.and_then(|x| x.title).filter(under);
+    let title = title.map_or(usual, |title| title.y1 - f64::from(TITLE_SIZE) * DESCENT);
+    let labels = drawn.x.and_then(|x| x.labels).filter(|_| turned);
+    let labels = labels.map_or(usual, |labels| labels.y1 + f64::from(LABEL_SIZE));
+    let notice = if sampled { NOTICE_BAND } else { 0.0 };
+    let foot = layout.height - notice - f64::from(LABEL_SIZE) * DESCENT;
+    (usual + axis.reach()).max(title).max(labels).min(foot)
 }
 
 /// One x count on `baseline`, at the plot's left or right edge: `◂ n` at the
