@@ -1022,19 +1022,20 @@ fn the_steps_saved_after_a_data_file_say_what_they_lost() {
     until(&mut win, "the rows", |w| w.app.shows_lost_rows());
 }
 
-/// Hide the grid's first column by its key, and give what the window said.
-fn hide_the_first_column(win: &mut Window) -> String {
+/// Press `key` on the grid's first cell, and give what the window said.
+fn press_on_the_first_cell(win: &mut Window, key: &'static str) -> String {
     let grid = brightfield_workbench::PaneKey::new(brightfield_shell::data_grid::DATA);
     assert!(win.app.focus_pane(grid));
     win.settle();
     win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 0 });
     win.settle();
-    win.press("-");
+    win.press(key);
     win.app.operation_said().unwrap_or_default().to_string()
 }
 
 /// No operation starts on the values a step could not convert, which are not
-/// its table's rows, and one does once its table is back in the grid.
+/// its table's rows, and one does once its table is back in the grid. The
+/// values can still be copied.
 #[test]
 fn an_operation_does_not_start_on_the_values_a_step_lost() {
     let win = open_csv(&year_of_orders("operations"));
@@ -1059,18 +1060,29 @@ fn an_operation_does_not_start_on_the_values_a_step_lost() {
         w.app.shows_lost_rows() && grid_page(w, &["value"]).is_some()
     });
     let refused = "these rows are not in fitted; go back to its table to work on it";
-    assert_eq!(hide_the_first_column(&mut win), refused);
+    assert_eq!(press_on_the_first_cell(&mut win, "shift-r"), refused);
     assert!(win.app.making().is_none());
     assert!(win.app.shows_lost_rows());
+    win.commands.clear();
+    press_on_the_first_cell(&mut win, "*");
+    let copied = win.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+        _ => None,
+    });
+    assert!(
+        copied.is_some_and(|text| text.starts_with("column\tvalue")),
+        "{copied:?}"
+    );
 
     click_text(&mut win, BACK_TO_TABLE);
     until(&mut win, "the step's table", |w| !w.app.shows_lost_rows());
-    let said = hide_the_first_column(&mut win);
-    assert!(!said.contains("these rows are not in"), "{said}");
-    assert!(
-        win.app.making().is_some() || said.starts_with("Reading arc's description"),
-        "{said}"
-    );
+    // The key does nothing until arc has described the operation.
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.making().is_none() {
+        let said = press_on_the_first_cell(&mut win, "shift-r");
+        assert_ne!(said, refused);
+        assert!(Instant::now() < deadline, "no form opened: {said}");
+    }
 }
 
 /// The Reads line of a chart among several opens its table's grid, and Chart

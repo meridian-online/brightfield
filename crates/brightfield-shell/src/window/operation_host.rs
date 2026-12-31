@@ -855,6 +855,7 @@ impl MeridianApp {
             protocol: source.map(|s| s.dir.clone()),
             takes_sources: self.protocol_taking_sources().is_some(),
             in_front,
+            lost_rows: lost.is_some() && rows && !self.graph_on_canvas(),
             no_table: if self.graph_on_canvas() {
                 None
             } else if let Some(lost) = lost {

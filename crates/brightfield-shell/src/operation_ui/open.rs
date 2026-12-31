@@ -37,6 +37,9 @@ pub struct OperationContext {
     /// Why the grid in front is of no table, when a step that writes a file
     /// is there, or the rows a step lost are.
     pub no_table: Option<String>,
+    /// Whether the grid shows the rows a step lost, or a repair's preview:
+    /// rows to copy, and none an operation can be on.
+    pub lost_rows: bool,
     /// Each table of the Protocol, recorded or kept, with its columns once
     /// they are known.
     pub tables: Vec<(String, Option<Vec<String>>)>,
@@ -108,7 +111,7 @@ pub fn sentence(spec: &OperationUi, need: Need) -> String {
 pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&str>) {
     let front = cx.in_front.as_ref();
     let column = column.or_else(|| front.and_then(|f| f.cursor_column.as_deref()));
-    if front.is_some_and(|f| f.rows) {
+    if front.is_some_and(|f| f.rows) || cx.lost_rows {
         situation.selected.push(Selected::GridRows);
     }
     if column.is_some() {
@@ -127,7 +130,7 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         Condition::ColumnHasNulls,
     );
     when(
-        !front.is_some_and(|f| f.view_unrecorded),
+        !front.is_some_and(|f| f.view_unrecorded) && !cx.lost_rows,
         Condition::ViewRecorded,
     );
     when(
@@ -160,6 +163,8 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         for need in [
             Need::Selected(Selected::GridRows),
             Need::Selected(Selected::GridColumn),
+            Need::Condition(Condition::ColumnHasNulls),
+            Need::Condition(Condition::ViewRecorded),
             Need::Condition(Condition::LoadedTable),
         ] {
             situation.instead.push((need, why.clone()));
