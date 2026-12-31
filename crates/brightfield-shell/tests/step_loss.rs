@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use brightfield_shell::data_grid::GridCursor;
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::{
     NodeView, SpineRole, SpineRow, BACK_TO_TABLE, KEEP_REPAIR, LOSS_NEEDS_RUN,
@@ -1019,6 +1020,57 @@ fn the_steps_saved_after_a_data_file_say_what_they_lost() {
     });
     click_text(&mut win, SHOW_ROWS_LEFT_OUT);
     until(&mut win, "the rows", |w| w.app.shows_lost_rows());
+}
+
+/// Hide the grid's first column by its key, and give what the window said.
+fn hide_the_first_column(win: &mut Window) -> String {
+    let grid = brightfield_workbench::PaneKey::new(brightfield_shell::data_grid::DATA);
+    assert!(win.app.focus_pane(grid));
+    win.settle();
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 0 });
+    win.settle();
+    win.press("-");
+    win.app.operation_said().unwrap_or_default().to_string()
+}
+
+/// No operation starts on the values a step could not convert, which are not
+/// its table's rows, and one does once its table is back in the grid.
+#[test]
+fn an_operation_does_not_start_on_the_values_a_step_lost() {
+    let win = open_csv(&year_of_orders("operations"));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    drop(win);
+    let fitted = "-- generated: map-schema on orders\n\
+         -- operation: {\"arguments\":{\"mapping\":[\
+         {\"from\":\"amount\",\"to\":\"small\",\"type\":\"UTINYINT\"}],\
+         \"try_cast\":true},\"on\":\"orders\",\"operation\":\"map-schema\"}\n\
+         CREATE OR REPLACE TABLE \"fitted\" AS\nSELECT TRY_CAST(amount AS UTINYINT) AS small \
+         FROM orders\n";
+    let mut win = with_steps(&dir, &[("fitted", fitted)]);
+    until(&mut win, "the count", |w| {
+        output(w, "fitted").as_deref() == Some("240 rows, 23 values not converted")
+    });
+    pick(&mut win, "fitted");
+    until(&mut win, "the way to the values", |w| {
+        says(w, SHOW_VALUES_NOT_CONVERTED)
+    });
+    click_text(&mut win, SHOW_VALUES_NOT_CONVERTED);
+    until(&mut win, "the values", |w| {
+        w.app.shows_lost_rows() && grid_page(w, &["value"]).is_some()
+    });
+    let refused = "these rows are not in fitted; go back to its table to work on it";
+    assert_eq!(hide_the_first_column(&mut win), refused);
+    assert!(win.app.making().is_none());
+    assert!(win.app.shows_lost_rows());
+
+    click_text(&mut win, BACK_TO_TABLE);
+    until(&mut win, "the step's table", |w| !w.app.shows_lost_rows());
+    let said = hide_the_first_column(&mut win);
+    assert!(!said.contains("these rows are not in"), "{said}");
+    assert!(
+        win.app.making().is_some() || said.starts_with("Reading arc's description"),
+        "{said}"
+    );
 }
 
 /// The Reads line of a chart among several opens its table's grid, and Chart

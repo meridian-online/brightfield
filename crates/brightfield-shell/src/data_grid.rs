@@ -4189,7 +4189,7 @@ impl GridPreview {
     pub fn offer(&self) -> String {
         if self.lost_line.is_some() {
             format!(
-                "these rows are not in {}; go back to its table to filter or sort it",
+                "these rows are not in {}; go back to its table to work on it",
                 self.request.step
             )
         } else if self.request.writes_file {

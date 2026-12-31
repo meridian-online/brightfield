@@ -35,7 +35,7 @@ pub struct OperationContext {
     /// The table whose grid is in front, when one is.
     pub in_front: Option<InFront>,
     /// Why the grid in front is of no table, when a step that writes a file
-    /// is there.
+    /// is there, or the rows a step lost are.
     pub no_table: Option<String>,
     /// Each table of the Protocol, recorded or kept, with its columns once
     /// they are known.

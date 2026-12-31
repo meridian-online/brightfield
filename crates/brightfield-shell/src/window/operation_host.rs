@@ -755,6 +755,9 @@ impl MeridianApp {
         // Its grid shows the rows it writes, which no table holds, so there is
         // nothing for an operation to be on.
         let writes_file = step.is_some_and(crate::generated::writes_file);
+        // Nor does a table hold the rows a step lost.
+        let lost = preview.filter(|p| p.lost_line().is_some());
+        let of_no_table = writes_file || lost.is_some();
         let columns: Vec<String> = if loaded {
             doc.grid_foot().columns.clone()
         } else {
@@ -772,7 +775,7 @@ impl MeridianApp {
             && self.held_untrusted().is_none()
             && preview.is_some_and(|p| !p.is_typed() && p.recorded());
         let in_front =
-            ((!table.is_empty() || !columns.is_empty()) && !writes_file && !self.graph_on_canvas())
+            ((!table.is_empty() || !columns.is_empty()) && !of_no_table && !self.graph_on_canvas())
                 .then(|| InFront {
                     table: table.clone(),
                     loaded,
@@ -852,9 +855,14 @@ impl MeridianApp {
             protocol: source.map(|s| s.dir.clone()),
             takes_sources: self.protocol_taking_sources().is_some(),
             in_front,
-            no_table: step
-                .filter(|_| writes_file && !self.graph_on_canvas())
-                .map(|s| crate::generated::no_table_to(&s.name, "work on")),
+            no_table: if self.graph_on_canvas() {
+                None
+            } else if let Some(lost) = lost {
+                Some(lost.offer())
+            } else {
+                step.filter(|_| writes_file)
+                    .map(|s| crate::generated::no_table_to(&s.name, "work on"))
+            },
             tables,
         }
     }
