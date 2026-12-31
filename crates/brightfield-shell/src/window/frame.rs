@@ -1718,10 +1718,10 @@ impl MeridianApp {
                     .selected_column()
                     .map(|column| column.column.clone()),
             };
-            // What the canvas is showing, which is the leaf of the crumb line
-            // rather than the pane's own kind: each pane of the group below
-            // already carries its own title in its own header band, so a head
-            // band repeating one of them would name a part and not the whole.
+            // What the graph's head says: what the Protocol does, or the Steps
+            // sheet while that is shown. Each pane of the group below already
+            // carries its own title in its own header band, so a head band
+            // repeating one of them would name a part and not the whole.
             let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
                 self.pane_title_of(STEPS)
             } else {

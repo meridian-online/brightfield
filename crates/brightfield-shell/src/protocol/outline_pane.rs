@@ -28,6 +28,9 @@ const FILTER_DIM_ALPHA: f32 = brightfield_render::asset_scene::FILTER_DIM_ALPHA;
 // The panes.
 // ---------------------------------------------------------------------------
 
+/// The outline's title over a Protocol with nothing in it.
+pub const NO_TABLES: &str = "No tables yet";
+
 /// The topological outline rail: uniform left stage headers and folded spine.
 pub(super) struct OutlinePane;
 
@@ -43,7 +46,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             EmptyState::new(
                 ICON_OUTLINE,
-                "No tables yet",
+                NO_TABLES,
                 "This Protocol has no tables or steps yet, so there is nothing to list. \
                  Open a manifest whose steps build at least one table or file.",
             )

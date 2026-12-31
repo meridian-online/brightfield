@@ -119,4 +119,4 @@ A card shrunk far enough is unreadable, so `GraphDetail::for_scale` in `crates/b
     2. Clear active lineage focus and filter chips if any filter is active.
     3. Close the Steps sheet if open.
     4. Let go of the choice the graph is drawn round, if there is one.
-  - **A reload of the same Protocol** (a run landing, a save, a step kept) keeps the search's focus along with its query and chips, so letters typed across a landing stay in the field and never reach the graph's keys. Opening another Protocol clears all three.
+  - **A reload of the same Protocol** (a run landing, a save, a step kept) keeps the search's focus along with its query and chips, so letters typed across a landing stay in the field and never reach the graph's keys. Opening another Protocol clears all three. Of these, a save keeps the choice the graph is drawn round, and a run landing opens the graph with nothing chosen.

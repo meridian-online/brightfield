@@ -1645,7 +1645,7 @@ fn a_windows_latched_canvas_agrees_with_the_derived_answer() {
 /// The pane draws its empty state instead, which means `OutlinePane::ui` does
 /// not run — so the record has to be cleared by the frame rather than by the
 /// pane, or a row list from a previous document answers for a rail that is
-/// drawing "No assets yet". That is the same failure the canvas's pane record
+/// drawing "No tables yet". That is the same failure the canvas's pane record
 /// is cleared per frame for, one rail over.
 #[test]
 fn a_window_with_no_protocol_reports_no_spine_rows() {

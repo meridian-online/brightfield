@@ -1103,7 +1103,11 @@ fn the_protocol_rail_lists_the_steps_and_the_tables_they_make() {
     let toggle = win.app.rail_collapse_rect(rail).expect("the rail's toggle");
     win.click(toggle.center());
     assert!(!win.app.rail_is_collapsed(rail), "the rail did not open");
-    assert!(!win.drew("No assets yet"), "{:?}", win.texts);
+    assert!(
+        !win.drew(brightfield_shell::protocol::NO_TABLES),
+        "{:?}",
+        win.texts
+    );
     let rows: Vec<String> = win
         .app
         .spine_rows()

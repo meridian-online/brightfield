@@ -493,7 +493,7 @@ fn the_navigator_rail_lists_the_table_and_every_column_under_it() {
         .collect();
     assert!(
         !rows.is_empty(),
-        "the outline is empty — the rail would still read `No assets yet` over a \
+        "the outline is empty — the rail would still read `No tables yet` over a \
          file the window has open"
     );
 

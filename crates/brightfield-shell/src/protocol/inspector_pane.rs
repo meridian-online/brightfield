@@ -947,8 +947,11 @@ pub const COMMAND_LABEL: &str = "Command";
 /// What the Step section says under a `command:` step's line of shell.
 pub const COMMAND_GLOSS: &str = "The line of shell this step runs when the Protocol runs.";
 
-/// What the Step section says of a step or a table with no run behind it.
+/// What the Step section says of a table with no run behind it.
 pub const NOT_RUN_GLOSS: &str = "Run the Protocol to see its rows and size here.";
+
+/// The same of a step, which has no rows or size of its own to show.
+const STEP_NOT_RUN_GLOSS: &str = "Run the Protocol to see how this step went.";
 
 /// The same, where the database has estimated its rows ahead of a run.
 const ESTIMATED_GLOSS: &str = "Its rows are an estimate until the Protocol runs.";
@@ -1006,7 +1009,7 @@ fn step_inspector_body(
         mode,
         (facts.status, facts.skip_reason, facts.stale),
         stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason)),
-        Some(NOT_RUN_GLOSS),
+        Some(STEP_NOT_RUN_GLOSS),
     );
 
     let sink_action = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
