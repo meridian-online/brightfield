@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bundled_cache::{
     include_search_list, lock, lookup, prune, push_inherited, relative_to_source, store,
@@ -385,6 +385,19 @@ fn key_of(digit: &str) -> String {
     digit.repeat(64)
 }
 
+/// Prune until `gone` has no entry, for up to ten seconds. Tests beside this
+/// one start child processes, and a child holds a copy of every open lock file
+/// between its fork and its exec, so a lock just dropped can stay taken for a
+/// moment. A prune leaves a locked entry for the next one to remove.
+fn prune_until_gone(root: &Path, keep: &str, gone: &str, now: SystemTime) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    prune(root, keep, MAX_AGE, now);
+    while root.join(gone).exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        prune(root, keep, MAX_AGE, now);
+    }
+}
+
 #[test]
 fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
     let base = scratch("prune");
@@ -422,7 +435,7 @@ fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
     used.set_modified(later).unwrap();
     // A build is looking another one up at this moment.
     let held = lock(&root, &old_held).unwrap();
-    prune(&root, &old_kept, MAX_AGE, later);
+    prune_until_gone(&root, &old_kept, &old, later);
     assert_eq!(names(&root), [linked_since.as_str(), &old_held, &old_kept]);
     // A lock file is left, so a build waiting on one is still excluded.
     assert!(root.join(format!("{old}.lock")).is_file());
@@ -434,7 +447,7 @@ fn pruning_removes_only_what_no_build_has_linked_for_the_age() {
         .open(root.join(&old_held).join(".used"))
         .unwrap();
     used.set_modified(now).unwrap();
-    prune(&root, &old_kept, MAX_AGE, later);
+    prune_until_gone(&root, &old_kept, &old_held, later);
     assert_eq!(names(&root), [linked_since.as_str(), &old_kept]);
     fs::remove_dir_all(&base).unwrap();
 }
