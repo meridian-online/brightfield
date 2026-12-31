@@ -50,6 +50,8 @@ pub const ORGANISE_JOINS: &str = "organise-joins";
 pub const PICK_STEP: &str = "pick-step";
 /// The `fit-graph` verb's longname: the registry's, spelled once here.
 pub const FIT_GRAPH: &str = "fit-graph";
+/// The `flip-flow` verb's longname: the registry's, spelled once here.
+pub const FLIP_FLOW: &str = "flip-flow";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -104,6 +106,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::S if mods.shift => "shift-s",
         Key::S if mods.is_none() => "s",
         Key::F if mods.is_none() => "f",
+        Key::T if mods.is_none() => "t",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -321,7 +324,7 @@ impl ProtocolModel {
         }
 
         let next_cursor = prev_cursor.as_ref().and_then(&project);
-        let next_selected = prev_selected.map(|sel| project(&sel));
+        let next_selected = prev_selected.as_ref().map(&project);
 
         self.recompute_filter_matches();
 
@@ -330,6 +333,22 @@ impl ProtocolModel {
         if let Some(cur) = next_cursor {
             self.nav.focus(&cur);
         }
+        // A tile that opened hands its selection to a member the reader did not
+        // choose. A node that folded away, or a CTE that closed, is still the
+        // one they chose.
+        let same_choice = match (
+            &prev_selected,
+            next_selected.as_ref().and_then(Option::as_ref),
+        ) {
+            (Some(was), Some(now)) => {
+                was == now
+                    || self.folded.full_to_visible.get(was) == Some(now)
+                    || prev_cte_steps.contains_key(was)
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        self.chosen &= same_choice;
         if let Some(projected_sel) = next_selected {
             let next = projected_sel.or_else(|| self.nav.cursor().cloned());
             self.pick = next.map(super::Pick::Asset);
@@ -450,6 +469,7 @@ impl ProtocolModel {
         self.filter_search_focused = false;
         self.spine_filter_open = false;
         self.fit_graph = false;
+        self.chosen = false;
         self.reset_compact();
     }
 
@@ -574,10 +594,14 @@ impl ProtocolModel {
     /// 1. Blur and clear the search input if focused.
     /// 2. Clear active lineage focus and filter chips.
     /// 3. Close the Steps sheet (`show_sheet`).
+    /// 4. Let go of the choice the graph is drawn round.
     ///
-    /// Returns `false` when search focus, filters, and the Steps sheet are
-    /// inactive, allowing outer window handlers (overlays, panel tiles) to
-    /// handle `Escape`
+    /// The last is no part of [`Self::has_escape_target`]: it changes the graph
+    /// alone, so a handler over the graph asks after it with
+    /// [`Self::has_choice`].
+    ///
+    /// Returns `false` when none of them had anything to unwind, allowing outer
+    /// window handlers (overlays, panel tiles) to handle `Escape`
     /// (`escape_unwinds_strictly_search_then_filters_then_sheet_then_outer`).
     pub fn escape_step(&mut self) -> bool {
         if self.filter_search_focused {
@@ -596,7 +620,7 @@ impl ProtocolModel {
             self.show_sheet = false;
             return true;
         }
-        false
+        self.let_go_of_choice()
     }
 
     /// Where the selection's ring belongs on the canvas: the selected asset if
@@ -720,12 +744,6 @@ impl ProtocolModel {
             return false;
         }
         self.pending_d = false;
-        // `t` transposes the reading axis — the keyboard twin of the "flow: …"
-        // click control.
-        if key == egui::Key::T {
-            self.toggle_flow();
-            return true;
-        }
         // Backspace is a plain-key fallback for Esc unwind.
         if key == egui::Key::Backspace {
             return self.escape_step();
@@ -832,12 +850,18 @@ impl ProtocolModel {
                 }
                 true
             }
-            // The Steps sheet covers the graph, so there is nothing to fit.
-            FIT_GRAPH if self.show_sheet => false,
+            // The Steps sheet covers the graph, so there is nothing to fit or
+            // to flip.
+            FIT_GRAPH | FLIP_FLOW if self.show_sheet => false,
             FIT_GRAPH => {
                 self.fit_graph = !self.fit_graph;
                 // Back at full size the canvas has to find the selection again.
                 self.request_frame();
+                true
+            }
+            // The keyboard twin of the title band's "flow: …" control.
+            FLIP_FLOW => {
+                self.toggle_flow();
                 true
             }
             PICK_STEP => self.pick_step(canvas_node),

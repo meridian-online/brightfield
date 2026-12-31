@@ -19,12 +19,21 @@ use crate::draft::{
     draft_name, empty_draft, with_node_rows, ChartDraft, DraftKind, DASHBOARD_SUFFIX,
     UNPICKED_SUFFIX,
 };
-use crate::four_square::{suggestions, Cell, FourSquare};
+use crate::four_square::{suggestions, Cell, FourSquare, MoreFrom};
 use crate::node_activity::NodeActivity;
+use crate::outcomes::{outcomes, Change, Part};
 
 use super::{
     wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
 };
+
+/// The change a picked entry makes to the chart it starts from.
+enum StartsWith {
+    /// The outcome of that name, which adds a step.
+    Outcome(String),
+    /// Another mark, with its plain name.
+    Mark(brightfield_spec::vocab::MarkKind, String),
+}
 
 /// What is said when an unsaved map's countries could not all be taken back.
 pub(super) fn choropleth_kept_sentence(why: &str) -> String {
@@ -45,7 +54,9 @@ impl MeridianApp {
     pub fn four_square_cells(&self) -> Option<[String; 4]> {
         let square = self.four_square_shown()?;
         Some(std::array::from_fn(|i| {
-            square.cells()[i].says().to_string()
+            square
+                .cell(i)
+                .map_or_else(String::new, |cell| cell.says().to_string())
         }))
     }
 
@@ -55,8 +66,15 @@ impl MeridianApp {
     pub fn four_square_specs(&self) -> Option<[Option<String>; 4]> {
         let square = self.four_square_shown()?;
         Some(std::array::from_fn(|i| {
-            square.cells()[i].spec().map(str::to_owned)
+            square.cell(i)?.spec().map(str::to_owned)
         }))
+    }
+
+    /// The list a new chart starts from, while the canvas shows the draft it is
+    /// over.
+    #[must_use]
+    pub fn start_list(&self) -> Option<&crate::four_square::FourSquare> {
+        self.four_square_shown()
     }
 
     /// The four-square, while the canvas shows the draft it is over.
@@ -74,14 +92,12 @@ impl MeridianApp {
             .is_some_and(crate::four_square::FourSquare::is_composing)
     }
 
-    /// Where the suggestion four-square drew cell `cell` on the last frame, in
-    /// window points, while the four-square is on the canvas.
+    /// Where the list drew entry `cell` on the last frame, in window points,
+    /// while it is on the canvas and the entry is in view.
     #[must_use]
     pub fn four_square_cell_rect(&self, cell: usize) -> Option<egui::Rect> {
         self.four_square_shown()?
-            .drawn()
-            .get(cell)
-            .copied()
+            .drawn(cell)
             .filter(|rect| rect.is_positive())
     }
 
@@ -209,6 +225,7 @@ impl MeridianApp {
             name,
             table: table.clone(),
             picked: false,
+            started_changed: false,
             wrote: None,
         });
         let protocol = self
@@ -217,12 +234,15 @@ impl MeridianApp {
             .model
             .source()
             .map(|source| source.dir.clone());
-        self.charts.four_square = Some(FourSquare::new(
-            table,
-            suggestions(&profiles, &label, &file, protocol.as_deref()),
-            &label,
-            &file,
-        ));
+        let first = suggestions(&profiles, &label, &file, protocol.as_deref());
+        let more = MoreFrom {
+            columns: profiles,
+            protocol,
+            taken: self.change_taken_step_names(),
+            tables: self.change_protocol_tables(),
+            step_refusal: self.step_outcome_refusal(),
+        };
+        self.charts.four_square = Some(FourSquare::new(table, first, &label, &file, more));
         self.show_draft(table);
         ctx.request_repaint();
         true
@@ -251,6 +271,10 @@ impl MeridianApp {
     /// page, and the draft is named for it and marked edited. Answers whether
     /// it was picked: a cell no kind could fill, or a draft already picked,
     /// is not.
+    ///
+    /// An entry that needs a step, and a mark, start from a chart and change
+    /// it: the chart is drawn and the change kept over it, as the Change
+    /// section keeps it, and one Step back takes back both.
     pub fn pick_suggestion(&mut self, ctx: &egui::Context, cell: usize) -> bool {
         if self.charts.draft.as_ref().is_none_or(|d| d.picked) {
             return false;
@@ -258,11 +282,31 @@ impl MeridianApp {
         let Some(square) = self.charts.four_square.as_ref() else {
             return false;
         };
-        let Some(chosen) = square.cells().get(cell) else {
+        let Some(chosen) = square.cell(cell) else {
             return false;
         };
+        let mut then = None;
         let (kind, suffix) = match chosen {
             Cell::Chart { kind, .. } => (DraftKind::Chart, kind.to_string()),
+            Cell::Step { kind, outcome, .. } => {
+                if let Some(why) = self.step_outcome_refusal() {
+                    self.toasts.push(Toast::new(Severity::Info, why));
+                    ctx.request_repaint();
+                    return false;
+                }
+                then = Some(StartsWith::Outcome(outcome.clone()));
+                (DraftKind::Chart, kind.to_string())
+            }
+            Cell::Mark { mark, name, on, .. } => {
+                if let Err(why) = on {
+                    let line = format!("Cannot draw {name} yet: {why}.");
+                    self.toasts.push(Toast::new(Severity::Info, line));
+                    ctx.request_repaint();
+                    return false;
+                }
+                then = Some(StartsWith::Mark(*mark, name.clone()));
+                (DraftKind::Chart, mark.wire_name().to_string())
+            }
             Cell::Dashboard { .. } => (DraftKind::Dashboard, DASHBOARD_SUFFIX.to_string()),
             Cell::Choropleth { offer } => {
                 let offer = offer.clone();
@@ -274,7 +318,7 @@ impl MeridianApp {
                 return false;
             }
         };
-        let Some(text) = square.source(cell).map(str::to_owned) else {
+        let Some(text) = square.source(cell) else {
             return false;
         };
         let Some((file, profiles)) = self.held_rows() else {
@@ -292,8 +336,96 @@ impl MeridianApp {
             }
         }
         self.mark_draft_edited();
+        if let Some(then) = then {
+            self.start_changed(then);
+        }
         ctx.request_repaint();
         true
+    }
+
+    /// Make the change a picked entry starts with to the chart it starts from.
+    /// Where it cannot be made that chart stays, and what stopped it is said.
+    fn start_changed(&mut self, then: StartsWith) {
+        self.charts.shelf.active_layer = 0;
+        let (name, label, change) = match then {
+            StartsWith::Mark(mark, name) => (
+                format!("mark-{}", mark.wire_name()),
+                format!("Show as {name}"),
+                Change::Mark(mark),
+            ),
+            StartsWith::Outcome(id) => {
+                // Read from the chart as it now stands, so the step takes a
+                // name nothing has taken since the list was made.
+                let found = self
+                    .with_change_facts(|facts| {
+                        outcomes(facts, Part::Marks)
+                            .into_iter()
+                            .find(|o| o.id == id)
+                    })
+                    .flatten();
+                let Some((label, change)) =
+                    found.and_then(|o| Some((o.label.clone(), o.change()?.clone())))
+                else {
+                    self.toasts.push(Toast::new(
+                        Severity::Error,
+                        "Could not add the step this chart needs. The chart shown reads the table as it is."
+                            .to_string(),
+                    ));
+                    return;
+                };
+                (id, label, change)
+            }
+        };
+        let (table, _) = self.active_layer_profiles();
+        // A mark the chart already has is no change, and nothing is kept.
+        let kept = self.charts.doc.keep_change(
+            super::shelf_host::HERO_PLOT,
+            0,
+            &name,
+            &label,
+            &change,
+            &table,
+        );
+        if kept {
+            if let Some(draft) = self.charts.draft.as_mut() {
+                draft.started_changed = true;
+            }
+            self.rebind_shelf();
+        }
+    }
+
+    /// Forget the change the draft started with once it is gone, taken back from
+    /// the shelf or never drawn, so a later change over the same chart is a move
+    /// of its own.
+    pub(super) fn settle_started_change(&mut self) {
+        use crate::app::ExploratoryMove as Move;
+        if self.charts.doc.has_shelf_keep_in_flight() {
+            return;
+        }
+        let Some(draft) = self.charts.draft.as_mut().filter(|d| d.started_changed) else {
+            return;
+        };
+        draft.started_changed = self
+            .charts
+            .doc
+            .exploratory_moves()
+            .iter()
+            .rev()
+            .take_while(|mv| !matches!(mv, Move::DraftPicked { .. }))
+            .any(|mv| matches!(mv, Move::ChartTweak { .. } | Move::ChartWithStep { .. }));
+    }
+
+    /// Whether the move just stepped back is the change the draft started with,
+    /// so the draft goes with it.
+    pub(super) fn stepped_back_to_the_start(&self) -> bool {
+        self.charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.started_changed)
+            && matches!(
+                self.charts.doc.top_exploratory_move(),
+                Some(crate::app::ExploratoryMove::DraftPicked { .. })
+            )
     }
 
     /// **Pick the choropleth's cell**: add the world's countries and the join
@@ -855,11 +987,24 @@ impl MeridianApp {
             && self.split_focus == NodeActivity::Chart
             && !self.charts.shelf.holds
             && self.protocol.doc.model.column_list().is_none();
+        let step_refusal = self
+            .four_square_shown()
+            .and_then(|_| self.step_outcome_refusal());
         if let Some(square) = self.charts.four_square.as_mut() {
+            square.set_step_refusal(step_refusal);
             square.set_focused(has_keys);
         }
         if !has_keys || self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
             return;
+        }
+        // Esc is the list's only while it has something to go back from.
+        if let Some(square) = self.charts.four_square.as_mut() {
+            if square.scrolls()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                square.key(egui::Key::Escape);
+                ctx.request_repaint();
+            }
         }
         for key in [
             egui::Key::ArrowLeft,
@@ -869,11 +1014,34 @@ impl MeridianApp {
             egui::Key::Enter,
         ] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                // egui would move its own focus on an arrow too, off the words
+                // box the key may be giving it to.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                 if let Some(square) = self.charts.four_square.as_mut() {
                     square.key(key);
                 }
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// What the last frame left of the change a draft started with, and the
+    /// words box's keys, ahead of the shelf's and the frame's, while the
+    /// list shows.
+    pub(super) fn start_words_keys(&mut self, ctx: &egui::Context) {
+        self.settle_started_change();
+        // The canvas draws the chart in the list's place while the shelf
+        // previews a column. egui leaves the keys with a box no longer drawn,
+        // and the window's own keys wait for it.
+        if self.four_square_shown().is_none() || self.charts.doc.shelf_preview().is_some() {
+            ctx.memory_mut(|m| m.surrender_focus(crate::four_square::words_id()));
+            return;
+        }
+        if self.overlay.is_some() {
+            return;
+        }
+        if let Some(square) = self.charts.four_square.as_mut() {
+            square.words_keys(ctx);
         }
     }
 

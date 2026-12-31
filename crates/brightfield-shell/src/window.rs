@@ -69,7 +69,7 @@ use brightfield_protocol::graph::{AssetId, StepId};
 use brightfield_workbench::arrangement::{self, Occupant, Projection, Region, RegionId};
 use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{
-    chrome, DirtyTracker, ItemId, ItemMap, PaneKey, RunState, SavedLayout, StatusEntry, Subject,
+    chrome, DirtyTracker, ItemId, ItemMap, PaneKey, SavedLayout, StatusEntry, Subject,
     ToolbarEntry, WindowGeometry, Workspace,
 };
 use meridian_egui::{Notification, NotificationId, NotificationLayer, Severity, Toast, ToastLayer};
@@ -91,9 +91,8 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 // The window's own chrome budget.
 // ---------------------------------------------------------------------------
 
-/// The height of one of the window's own bands — the top bar, and the key-hint
-/// bar the protocol view draws — in logical points: a grid row for its content,
-/// with the panel's own vertical padding above and below.
+/// The height of the window's top bar in logical points: a grid row for its
+/// content, with the panel's own vertical padding above and below.
 ///
 /// **Declared, not measured.** A content-sized `Panel` is a component that does
 /// not expose its height until a frame has run, and the window size is computed
@@ -104,15 +103,12 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 /// [`Panel::exact_size`](egui::containers::Panel::exact_size) turns the guess
 /// into a fact.
 ///
-/// **One measure for both bands, and it has to be at least as tall as either
-/// band's content.** `exact_size` does not shrink a band to fit — it clamps the
-/// rect the panel *reports*, while the content goes on occupying what it wanted,
-/// so a band pinned shorter than its content hands its sibling one point less
-/// than the number the window arithmetic subtracted. Measured: the hint row is
-/// 29 logical points, so a 28-point pin left the dock a point taller than the
-/// budget said and the DAG a point of unexplained slack. A band whose content
-/// grows past this clips rather than pushing the dock around, which is the safe
-/// direction for a row of key hints.
+/// **It has to be at least as tall as the band's content.** `exact_size` does
+/// not shrink a band to fit: it clamps the rect the panel *reports*, while the
+/// content goes on occupying what it wanted, so a band pinned shorter than its
+/// content hands its sibling less than the number the window arithmetic
+/// subtracted. A band whose content grows past this clips rather than pushing
+/// the dock around.
 ///
 /// One spelling of the number the arrangement declares for the title band,
 /// re-exported here because callers outside this crate were reading it from
@@ -687,25 +683,17 @@ pub struct MeridianApp {
     /// [`Self::affordances`] is for pane empty states. Cleared on frames the
     /// door did not draw.
     door_cards: Vec<(&'static str, egui::Rect)>,
-    /// What a gallery card drew at its **foot**, by start id — the resting
-    /// promise, or, on the card of a start whose sources are being fetched,
+    /// What a tile drew at its foot, by start id: that its start opens over the
+    /// network, or, while its sources are being fetched,
     /// [`crate::remote::Fetch::readout`]. Both readings are held off a drawn
     /// frame by `the_card_reads_what_has_arrived_against_the_declared_length`
     /// in `tests/remote_start.rs`.
     ///
     /// Recorded off the galley's own glyphs for the reason [`DoorRow`]'s
-    /// fields are: the foot is the one line on a card whose text depends on
-    /// what the window is doing rather than on the start, so a card recording
-    /// one string and painting another is exactly the defect worth being able
-    /// to see. Cleared on frames the door did not draw.
+    /// fields are. Cleared on frames the door did not draw.
     door_card_feet: Vec<(&'static str, String)>,
-    /// Which sections the front door drew, in the order it drew them, and
-    /// where each one's heading landed.
-    ///
-    /// The order is the morph: a first run leads with Datasets because there
-    /// is nothing else to lead with, and a door with recents leads with
-    /// Protocols. Recorded rather than re-derived so a test asks the door
-    /// what it drew instead of asking the layout what it should have drawn.
+    /// The headings the front door drew over the analyst's own Protocols, and
+    /// where each landed.
     door_sections: Vec<(&'static str, egui::Rect)>,
     /// The rows the front door's Protocols section drew, most recent first —
     /// each carrying the text of the galleys that row painted, so a test reads
@@ -723,7 +711,7 @@ pub struct MeridianApp {
     /// what `a_fetch_the_reader_gave_up_on_does_not_arrive_and_take_the_window`
     /// in `tests/remote_start.rs` walks. The card the
     /// click landed on reads [`crate::remote::Fetch::readout`] at its foot in
-    /// place of [`DOOR_ENTRY_PROMISE`], and [`MeridianApp::draw`] polls this
+    /// place of its resting words, and [`MeridianApp::draw`] polls this
     /// once a frame — see [`MeridianApp::open_start`] for why the fetch is not
     /// simply done inside the click.
     fetching: Option<PendingStart>,
@@ -1022,11 +1010,13 @@ pub struct MeridianApp {
     /// The tree of the Protocols folder the door draws, read on the first door frame after the
     /// door was hidden and kept while it stays shown. `None` until then.
     door_tree: Option<Vec<crate::door_tree::Node>>,
-    /// The run state of each Protocol folder the door has drawn a row for, read from its newest
-    /// whole run's record, with when that run was recorded: read the first time the row is drawn
+    /// What the door read of each Protocol folder it has drawn a row for, from its newest whole
+    /// run's record: read the first time the row is drawn
     /// after the door is shown or after a run of this window's lands, so a frame reads no database
     /// or record it read on the frame before.
-    door_runs: std::collections::HashMap<PathBuf, (RunState, Option<u64>)>,
+    door_runs: std::collections::HashMap<PathBuf, crate::door_tree::Reading>,
+    /// The front door's live map: see [`crate::door_map`].
+    door_map: crate::door_map::DoorMap,
     /// Whether the last frame drew the door, so the first frame that draws it again rereads what
     /// it lists.
     door_was_live: bool,
@@ -2006,6 +1996,7 @@ impl MeridianApp {
             door_hovered: None,
             door_tree: None,
             door_runs: std::collections::HashMap::new(),
+            door_map: crate::door_map::DoorMap::default(),
             door_was_live: false,
             telemetry: crate::telemetry::Telemetry::inactive(),
             telemetry_first_frame_done: false,
@@ -2333,7 +2324,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the status band's centre key line and
+    /// chip: the bare-key grammar feed, the status band's
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -2401,7 +2392,9 @@ impl MeridianApp {
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 if self.protocol.doc.model.pick().is_none() {
-                    self.protocol.doc.model.select_step(step.clone());
+                    let model = &mut self.protocol.doc.model;
+                    model.select_step(step.clone());
+                    model.keep_choice(false);
                 }
                 return;
             }
@@ -4164,12 +4157,10 @@ use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
     ReportExportWorker, ReportPdfToSave, RowsToSave,
 };
-use front_door::{door_empty_navigator, door_row_dir, DOOR_COLUMN_WIDTH};
+use front_door::{door_row_dir, EMPTY_CANVAS_WIDTH, NAVIGATOR_NAME};
 pub use front_door::{
-    DoorRow, DATASETS_NOTE, DATASETS_SECTION, DOOR_ENTRY_PROMISE, DOOR_NAVIGATOR_WIDTH,
-    NAVIGATOR_DOOR_BODY, NAVIGATOR_DOOR_NAME, NAVIGATOR_DOOR_TITLE, OPEN_FILE_PROMISE,
-    PROTOCOLS_EMPTY_BODY, PROTOCOLS_EMPTY_TITLE, PROTOCOLS_NOTE, PROTOCOLS_NOTE_EMPTY,
-    PROTOCOLS_SECTION, RECENTS_HEADING, TAGLINE, TREE_HEADING,
+    row_words, DoorRow, DROP_LINE, NOTHING_UPLOADED, OPEN_A_FILE, PROTOCOLS_EMPTY_BODY,
+    PROTOCOLS_EMPTY_TITLE, PROTOCOLS_SECTION, PROTOCOLS_SECTION_EMPTY, TREE_HEADING,
 };
 use grants::{GrantAsk, GrantThen, ProtocolsFolderThen, ProtocolsPanel};
 pub use grants::{

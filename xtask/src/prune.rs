@@ -16,7 +16,8 @@
 //! and [`prune`] removes those crates' artifacts and the incremental state
 //! after a run, under the lane's lock, keeping the other third-party artifacts,
 //! as `a_prune_removes_the_workspaces_artifacts_and_keeps_third_party_ones`
-//! checks.
+//! checks. It removes rustdoc's `doc` directory too: every run documents the
+//! workspace again, and rustdoc adds to the `search.index` it finds there.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -145,6 +146,23 @@ pub struct Pruned {
 }
 
 impl Pruned {
+    /// Remove `path`, a file or a directory with its contents, and count it.
+    fn remove(&mut self, path: &Path) {
+        let bytes = size_of(path);
+        let removed = if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        match removed {
+            Ok(()) => {
+                self.entries += 1;
+                self.bytes += bytes;
+            }
+            Err(e) => self.failed.push(format!("{}: {e}", path.display())),
+        }
+    }
+
     /// One line for the gate's output.
     pub fn line(&self, target: &Path) -> String {
         let gib = self.bytes as f64 / f64::from(1u32 << 30);
@@ -242,12 +260,27 @@ pub(crate) fn profile_dirs(target: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
+/// The `doc` directories rustdoc writes under `target`: its own, and one in
+/// each target-triple directory that holds a profile directory.
+fn doc_dirs(target: &Path) -> BTreeSet<std::path::PathBuf> {
+    profile_dirs(target)
+        .iter()
+        .filter_map(|profile| profile.parent())
+        .chain([target])
+        .map(|parent| parent.join("doc"))
+        .filter(|doc| doc.is_dir())
+        .collect()
+}
+
 /// Remove the tree's own artifacts and the incremental state from every
-/// profile directory under `target`, keeping the third-party crates built on
-/// no path package. Hold the lane's lock while calling it, since a running
-/// build reads what it removes.
+/// profile directory under `target`, and rustdoc's output, keeping the
+/// third-party crates built on no path package. Hold the lane's lock while
+/// calling it, since a running build reads what it removes.
 pub fn prune(target: &Path, workspace: &Workspace) -> Pruned {
     let mut pruned = Pruned::default();
+    for doc in doc_dirs(target) {
+        pruned.remove(&doc);
+    }
     for profile in profile_dirs(target) {
         for kind in ["incremental", ".fingerprint", "build", "deps", "examples"] {
             let dir = profile.join(kind);
@@ -262,20 +295,7 @@ pub fn prune(target: &Path, workspace: &Workspace) -> Pruned {
                 if !is_workspace_artifact(workspace, kind, name) {
                     continue;
                 }
-                let path = entry.path();
-                let bytes = size_of(&path);
-                let removed = if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                };
-                match removed {
-                    Ok(()) => {
-                        pruned.entries += 1;
-                        pruned.bytes += bytes;
-                    }
-                    Err(e) => pruned.failed.push(format!("{}: {e}", path.display())),
-                }
+                pruned.remove(&entry.path());
             }
         }
     }
@@ -451,7 +471,6 @@ mod tests {
             "debug/brightfield-shell".to_owned(),
             "debug/xtask".to_owned(),
             "tmp/some-test/scratch".to_owned(),
-            format!("doc/brightfield_spec-{ours}"),
             // The DuckDB build a later run reuses, and the crates built on it.
             format!("debug/build/libduckdb-sys-{ours}/out/libduckdb.a"),
             format!("debug/.fingerprint/libduckdb-sys-{ours}/lib-libduckdb_sys"),
@@ -477,6 +496,39 @@ mod tests {
         assert_eq!(pruned.entries, 10);
         assert_eq!(pruned.bytes, 100);
         assert_eq!(prune(&target, &workspace), Pruned::default());
+        fs::remove_dir_all(&target).unwrap();
+    }
+
+    #[test]
+    fn a_prune_removes_rustdocs_output_whole() {
+        let target = scratch("doc");
+        let workspace = workspace_from_metadata(&metadata()).unwrap();
+        for path in [
+            "doc/search.index/root.js",
+            "doc/brightfield_spec/index.html",
+            "aarch64-apple-darwin/doc/search.index/root.js",
+        ] {
+            touch(&target.join(path), 10);
+        }
+        // A `doc` outside the places rustdoc writes is some other tool's.
+        let kept = [
+            "aarch64-apple-darwin/debug/.fingerprint/serde-fedcba9876543210/lib-serde",
+            "tmp/doc/notes",
+        ];
+        for path in kept {
+            touch(&target.join(path), 10);
+        }
+
+        let pruned = prune(&target, &workspace);
+
+        assert!(!target.join("doc").exists());
+        assert!(!target.join("aarch64-apple-darwin/doc").exists());
+        for path in kept {
+            assert!(target.join(path).exists(), "{path} should be kept");
+        }
+        // Each directory counted once with its contents.
+        assert_eq!((pruned.entries, pruned.bytes), (2, 30));
+        assert!(pruned.failed.is_empty(), "{:?}", pruned.failed);
         fs::remove_dir_all(&target).unwrap();
     }
 

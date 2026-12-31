@@ -643,7 +643,7 @@ static SPINE_LEFT: Arrangement = Arrangement {
             id: STATUS_BAND,
             edge: Edge::Bottom,
             extent: Extent::Band(chrome::status_rail_height()),
-            occupant: Occupant::Chrome("where the window is, key grammar, and engine state"),
+            occupant: Occupant::Chrome("where the window is, what it holds, and engine state"),
             collapse: Collapse::Fixed,
             frame: RegionFrame::Band,
         },

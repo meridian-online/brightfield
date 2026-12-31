@@ -1099,7 +1099,7 @@ impl ChangePane {
 
 /// Keep [`HELD`]'s keys for `field` while it has the focus. The field sets its
 /// own filter as it draws, so this is said after it.
-fn hold_keys(field: &egui::Response) {
+pub(crate) fn hold_keys(field: &egui::Response) {
     if field.has_focus() {
         field
             .ctx

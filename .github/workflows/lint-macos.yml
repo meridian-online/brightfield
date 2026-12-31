@@ -124,8 +124,11 @@ jobs:
       #   subset of the 43, not a different set.
       #
       # A doc comment on a private item is read by the next person to change
-      # that code, which is the reader this repo has most of. So the gate checks
-      # every doc comment in the workspace, not the subset that reaches docs.rs.
+      # that code, which is the reader this repo has most of. So this job and
+      # the nightly check every doc comment in the workspace, not the subset
+      # that reaches docs.rs. A pull request's gate checks public items only,
+      # to keep it short: the step adds the flag under `--nightly` or on
+      # GitHub's runners (docs/pull-request-gate.md).
       #
       # The tree was made clean under BOTH forms before this landed, and no
       # `#[allow(rustdoc::...)]` was added anywhere to get there: every one of

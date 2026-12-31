@@ -338,9 +338,8 @@ fn protocol_canvas_body(mode: Mode) -> Region {
 }
 
 /// Capture the window **booted on the protocol view**: the outline rail, the
-/// DAG canvas, the inspector rail, the steps sheet tab, and the merged top bar
-/// and hint bar around them, in the default vertical flow with the nav's boot
-/// cursor selected.
+/// DAG canvas, the inspector rail, and the title and status bands around them,
+/// in the default vertical flow with the nav's boot cursor selected.
 fn protocol_capture(mode: Mode, name: &str, script: Vec<Vec<egui::Event>>) -> image::RgbaImage {
     capture_boot(protocol_boot(), mode, name, script)
 }
@@ -512,8 +511,7 @@ fn protocol_light_surface() {
 /// The verb is **shift-S**, not a bare `s`: `key_token` maps `Key::S if
 /// mods.shift` and nothing else, so a bare press falls through and this test
 /// would silently re-photograph the graph canvas — which is exactly what it did
-/// on the first cut. The hint bar reads `S steps`, which is why that is easy to
-/// get wrong; the assertion below is what catches it.
+/// on the first cut. The assertion below is what catches it.
 ///
 /// Light only, deliberately. The sheet is pure egui chrome, so its ink comes
 /// from the same `semantic(dark)` resolution `chrome_dark` and the dark canvas

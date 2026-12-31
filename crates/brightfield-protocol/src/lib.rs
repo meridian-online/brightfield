@@ -45,6 +45,7 @@ pub mod manifest;
 pub mod marks;
 pub mod nav;
 pub mod panel;
+pub mod path;
 pub mod preview;
 pub mod protocol_history;
 pub mod report_file;

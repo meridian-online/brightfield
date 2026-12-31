@@ -249,7 +249,7 @@ fn steps_sheet_clears_canvas_motion_and_stops_repaints() {
 #[test]
 fn single_edge_protocol_keeps_repainting_across_dot_fade_dead_zone() {
     use brightfield_render::asset_scene::motion::{
-        edge_period_secs, edge_phase_offset, orthogonal_polyline, polyline_length,
+        drawn_polyline, edge_period_secs, edge_phase_offset, polyline_length,
     };
 
     let dir = std::env::temp_dir().join(format!("bf-one-edge-motion-{}", std::process::id()));
@@ -285,7 +285,7 @@ steps:
         "fixture should have exactly one edge"
     );
     let route = &layout.lanes[0];
-    let length = polyline_length(&orthogonal_polyline(&route.points, layout.flow));
+    let length = polyline_length(&drawn_polyline(&route.points, layout.flow));
     let period = edge_period_secs(length);
     let phase = edge_phase_offset(&route.from, &route.to);
     // Choose the exact wrap-around timestamp where `u = 0.0`, so `alpha = 0.0`

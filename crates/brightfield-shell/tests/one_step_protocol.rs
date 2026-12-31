@@ -493,7 +493,7 @@ fn the_navigator_rail_lists_the_table_and_every_column_under_it() {
         .collect();
     assert!(
         !rows.is_empty(),
-        "the outline is empty — the rail would still read `No assets yet` over a \
+        "the outline is empty — the rail would still read `No tables yet` over a \
          file the window has open"
     );
 
@@ -1289,7 +1289,7 @@ fn a_second_data_file_reopens_the_editor_pane_through_the_ledger_rail_and_abando
 ///
 /// The start is `signals-dashboard`, one of the four shipped starts that open
 /// a chart spec. It is reached by its **Protocols** row rather than by a
-/// Datasets card: the generated chart starts are off the door's catalogue, so
+/// door's card: the generated chart starts are off the door's catalogue, so
 /// the layout is seeded with a record of this one and the row is what the
 /// third state is entered through. Which control raises the open changes
 /// nothing this test asks — `open_start` is the same either side, and
@@ -1670,8 +1670,7 @@ fn a_file_name_with_an_apostrophe_survives_both_escapes() {
 // The front door lists it on the next launch
 // ---------------------------------------------------------------------------
 
-/// **On the next launch the front door's Protocols section lists the saved
-/// Protocol, ahead of the curated Datasets.**
+/// **On the next launch the front door lists the saved Protocol.**
 ///
 /// "The next launch" is a second window built over the layout the first one
 /// wrote into — the same value `startup::boot_layout` would hand back — over
@@ -1712,9 +1711,8 @@ fn a_saved_protocol_leads_the_front_door_on_the_next_launch() {
         .collect();
     assert_eq!(
         sections,
-        vec!["Protocols", "Datasets"],
-        "with work to return to, the analyst's own Protocols lead the door and \
-         the curated Datasets follow"
+        vec!["Pick up where you left off"],
+        "with work to return to, the analyst's own Protocols are listed"
     );
     let rows: Vec<&str> = next
         .app
@@ -1763,7 +1761,7 @@ fn a_saved_protocol_that_has_gone_draws_no_row() {
         .collect();
     assert_eq!(
         sections,
-        vec!["Datasets", "Protocols"],
+        vec!["Your Protocols"],
         "with nothing left to return to the door is a first run again"
     );
 }

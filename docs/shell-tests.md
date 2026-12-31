@@ -138,17 +138,17 @@ Things the audit saw and left alone:
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
 | `data_grid_light` | `data_grid.rs::data_grid_light_snapshot` | keep | The grid pane's own golden: header, dense rows, zebra stripes, right-aligned numbers, footer. |
 | `door_tree_dark` | `door_tree.rs::door_tree_dark_surface` | keep | The same in dark. |
-| `door_tree_light` | `door_tree.rs::door_tree_light_surface` | keep | The door over a Protocols folder: nested groups with folder glyphs, indentation, each run-state word in its colour. |
+| `door_tree_light` | `door_tree.rs::door_tree_light_surface` | keep | The door over a Protocols folder: nested groups with folder glyphs, indentation, each Protocol with its small spine. |
 | `door_tree_recents_dark` | `door_tree.rs::door_tree_recents_dark_surface` | keep | The same in dark. |
-| `door_tree_recents_light` | `door_tree.rs::door_tree_recents_light_surface` | keep | The same door with two recents, so both halves and their "Recent" and "In the Protocols folder" headings are drawn. |
+| `door_tree_recents_light` | `door_tree.rs::door_tree_recents_light_surface` | keep | The same door with two recents, so both lists and their headings are drawn. |
 | `editor_dark` | `editor_snapshot.rs::editor_dark_snapshot` | keep | The same in dark. |
 | `editor_light` | `editor_snapshot.rs::editor_light_snapshot` | keep | The code surface's syntax ink per token kind, gutter numbers and foot, editable. |
 | `editor_readonly_dark` | `editor_snapshot.rs::editor_readonly_dark_snapshot` | keep | The same in dark. |
 | `editor_readonly_light` | `editor_snapshot.rs::editor_readonly_light_snapshot` | keep | The read-only treatment: the fill change and the "read-only" foot note. |
 | `front_door_dark` | `front_door.rs::front_door_dark_surface` | keep | The same in dark, with the dark thumbnails. |
-| `front_door_light` | `front_door.rs::front_door_light_surface` | keep | The first-run front door: Start buttons, the Datasets card row with thumbnails, the empty Protocols box. |
+| `front_door_light` | `front_door.rs::front_door_light_surface` | keep | The first-run front door: the buttons with Open a file filled, the map drawn live over its row of tiles, and what will stand under `Your Protocols`. |
 | `front_door_return_dark` | `front_door.rs::front_door_return_dark_surface` | keep | The same in dark. |
-| `front_door_return_light` | `front_door.rs::front_door_return_light_surface` | keep | The returning door: three recents with name, run-state word in its colour and time in aligned columns, above Datasets. |
+| `front_door_return_light` | `front_door.rs::front_door_return_light_surface` | keep | The returning door: three recents, each with its small spine, its name and how it stands, beside the map and its tiles. |
 | `gallery_activity_switcher_dark` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The activity switcher specimen in this theme. (judged as class, PNG not opened) |
 | `gallery_activity_switcher_light` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | The activity switcher specimen in this theme. (judged as class, PNG not opened) |
 | `gallery_distribution_bar_dark` | `gallery_gate.rs::every_gated_component_has_light_and_dark_goldens` | keep | Histogram and category bars with missing and rest segments, captions under each. (other theme viewed) |
@@ -207,7 +207,7 @@ Things the audit saw and left alone:
 | `graph_fit_names_light` | `graph_fit_baseline.rs::a_fitted_graph_names_its_nodes_in_light` | keep | The same graph and run in light, flowing across. |
 | `graph_fit_stages_light` | `graph_fit_baseline.rs::a_fitted_graph_too_small_for_names_shows_its_stages` | keep | The same graph and run in a 900x700 window: one tinted shape per stage, every stage name drawn over the shapes it overlaps, and the ring round the selected node's stage. |
 | `graph_picked_step_dark` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | The same picked-step graph in dark, with focus-ink part borders, tinted part planes, highlighted edges, and the unfolded Step section. |
-| `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint, and `s step` in the status band. |
+| `graph_picked_step_light` | `step_pane_baseline.rs::graph_picked_step_light_and_dark_baselines` | keep | Whole window at 1440x900 on a multi-step Protocol graph with `rollup` picked via `s`: `AssetInk` highlights on `raw_items`, `load`, and `summary` and their edges, unfolded Step section with `Reads` and `Writes` pills and no `Address` or `y` hint. |
 | `legend_channels_domains_dark` | `legend_channels_baseline.rs::legends_from_domains_alone_dark_baseline` | keep | The same page in dark. |
 | `legend_channels_domains_light` | `legend_channels_baseline.rs::legends_from_domains_alone_light_baseline` | keep | A page of plots that hold no mark, each drawing its legends from the domain it sets: colour swatches, rows of shapes, opacity ramps, colour ramps and colour steps, with a second legend beside each plot and for it. |
 | `legend_channels_right_dark` | `legend_channels_baseline.rs::three_legends_at_a_plots_right_dark_baseline` | keep | The same in dark, where the opacity ramp and the shapes wear the dark page's ink. |
@@ -318,8 +318,8 @@ Things the audit saw and left alone:
 | `protocol_cte_dark` | `surfaces.rs::protocol_cte_dark_surface` | keep | The same fold in dark. |
 | `protocol_cte_light` | `surfaces.rs::protocol_cte_light_surface` | keep | The DAG with the CTE fold open on `sec_entities` (extra `ck`/`tk` nodes, re-laid edges), which only pixels can see. |
 | `protocol_dark` | `surfaces.rs::protocol_dark_surface` | keep | The same in dark, the DAG raster's ink included (the white-sheet regression it was drawn for). |
-| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: the title band with its stage tabs, the spine rail, the graph (nodes, edges, selection) and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band with the graph's key line. |
-| `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | keep | The Protocol window after shift-S: the Steps sheet rendered on the canvas with its "Steps" head, six columns, row wash on the cursor row, and the sheet's status lead and key hints. |
+| `protocol_light` | `surfaces.rs::protocol_light_surface` | keep | Whole Protocol window over the crosswalk fixture: the title band with its stage tabs, the spine rail, the graph (nodes, edges, selection) and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band. |
+| `protocol_steps_light` | `surfaces.rs::protocol_steps_light_surface` | keep | The Protocol window after shift-S: the Steps sheet rendered on the canvas with its "Steps" head, six columns, row wash on the cursor row, and the sheet's status lead in the status band. |
 | `shell_dark` | `surfaces.rs::shell_dark_surface` | keep | The same window in dark, including the chart raster composed in dark. |
 | `shell_light` | `surfaces.rs::shell_light_surface` | keep | Whole window booted on a composed dashboard: the title band with its stage tabs, the navigator, the canvas with the Vello chart raster and the inspector as sheets on the frame, the Run log open in the sheet under them, and the status band. |
 | `shell_palette_open_dark` | `surfaces.rs::shell_palette_open_dark_surface` | keep | The same overlay in dark. |
@@ -337,4 +337,4 @@ Things the audit saw and left alone:
 | `versions_step_back_dark` | `versions_step_back.rs::the_versions_cursor_dark_baseline` | keep | The same in dark. |
 | `versions_step_back_light` | `versions_step_back.rs::the_versions_cursor_light_baseline` | keep | The panel with the cursor on the older version: row wash, the Step back control and Enter chip, the chart drawn as that version, the status line. |
 | `workflow_graph_dark` | `workflow_graph_baseline.rs::the_workflow_graph_dark_baseline` | keep | The graph in dark. |
-| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine (with no redundant `grid` sub-row), the right rail open on its Details tab showing Step alone, `s step` in the status band, and the console put away. |
+| `workflow_graph_light` | `workflow_graph_baseline.rs::the_workflow_graph_light_baseline` | keep | Whole window at 1440x900 with the asset graph on the canvas: file, table (with grid chip and not-run ring) and dashboard nodes, edges, filled graph chip, the navigator open on the spine (with no redundant `grid` sub-row), the right rail open on its Details tab showing Step alone, and the console put away. |
