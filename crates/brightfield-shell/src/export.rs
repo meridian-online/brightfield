@@ -665,7 +665,8 @@ fn copy_attached_table(
         let rows = u64::try_from(rows).unwrap_or(0);
         if !fits_a_sheet(rows) {
             return Err(format!(
-                "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+                "{table} has {} rows, more than an Excel sheet holds; save it as CSV.",
+                crate::column_header::thousands(rows)
             ));
         }
         let load_sql = excel_load_sql(brightfield_engine::Extensions::linked());
@@ -1181,7 +1182,7 @@ pub fn guard_status_text(guard: &GuardNotice) -> String {
         if rows == 1 {
             "1 row".to_string()
         } else {
-            format!("{rows} rows")
+            format!("{} rows", crate::column_header::thousands(rows))
         }
     } else {
         "failed".to_string()
@@ -1868,7 +1869,7 @@ steps:
             .expect_err("1,048,576 data rows exceeds the sheet limit");
         assert_eq!(
             err,
-            "too_big has 1048576 rows, more than an Excel sheet holds; save it as CSV."
+            "too_big has 1,048,576 rows, more than an Excel sheet holds; save it as CSV."
         );
         assert!(!out.exists(), "a refused export leaves no file behind");
     }

@@ -23,7 +23,9 @@ use brightfield_shell::data_file::{
     self, OpenOptions, OpenTrace, OpenedFile, MATERIALISE_BUDGET_BYTES, MATERIALISE_UNDER_BYTES,
 };
 use brightfield_shell::data_grid::fetch_page;
+use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
+use brightfield_shell::window::{Boot, MeridianApp};
 
 /// A fixture with one column of each kind the dashboard draws a tile from: two
 /// measures (one bounded, so both branches of the histogram's own device are
@@ -1340,4 +1342,136 @@ fn a_label_no_format_needs_is_read_as_it_is() {
         "SELECT \"payload\" FROM \"opened\" LIMIT 1",
     );
     assert_eq!(rows[0][0].as_deref(), Some("{\"a\": 1}"));
+}
+
+// ---------------------------------------------------------------------------
+// A map file with a column to cast, and the land behind its points
+// ---------------------------------------------------------------------------
+
+/// Places with coordinates, a landing fee in dollars and, where `gaps`, a UTC offset holding `\N`
+/// for a missing value, so that both are read as text.
+fn places(gaps: bool) -> String {
+    let mut text = String::from("name,latitude,longitude,utc_offset,fee\n");
+    for i in 0..43 {
+        let offset = if gaps && i % 15 == 7 {
+            "\\N".to_string()
+        } else {
+            (i % 12 - 5).to_string()
+        };
+        text.push_str(&format!(
+            "Place {i},{:.3},{:.3},{offset},${i}.50\n",
+            f64::from(i * 37 % 120) - 55.5,
+            f64::from(i * 53 % 340) - 169.25,
+        ));
+    }
+    text
+}
+
+/// The labels that have two columns of [`places`] cast as it opens. The fee's cast stands. The
+/// offset's does not, since `\N` is no number, and its text is put back.
+const PLACE_LABELS: &[(&str, &str)] = &[
+    ("utc_offset", "representation.numeric.integer_number"),
+    ("fee", "finance.currency.amount"),
+];
+
+/// [`places`] with gaps, as a CSV and as a Parquet file holding the same text.
+fn places_to_cast(name: &str) -> [PathBuf; 2] {
+    let csv = typed_with(&format!("{name}-csv"), &places(true), PLACE_LABELS);
+    // The record is written for the CSV beside it, and the Parquet file then takes its place.
+    let parquet = typed_with(&format!("{name}-parquet"), &places(true), PLACE_LABELS)
+        .with_file_name("places.parquet");
+    duckdb::Connection::open_in_memory()
+        .expect("a database")
+        .execute_batch(&format!(
+            "COPY (SELECT * FROM read_csv('{}')) TO '{}' (FORMAT PARQUET)",
+            csv.display(),
+            parquet.display()
+        ))
+        .expect("the Parquet file writes");
+    let record = column_record::SourceRecord {
+        fields: record_of(&csv).fields,
+        ..column_record::SourceRecord::default()
+    };
+    let package = column_record::flat_record_path(&parquet).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("write record");
+    [csv, parquet]
+}
+
+/// The notice the window raises over the opened `path`'s chart, if any, and whether its map has
+/// land behind its points.
+fn window_over(path: &Path, options: &OpenOptions) -> (Option<String>, bool) {
+    let boot = Boot::data_file_with(&path.to_string_lossy(), options).expect("the file opens");
+    let app = MeridianApp::headless(boot, Mode::Light);
+    let doc = app.chart_doc();
+    let marks = &doc.composed.plots[0].marks;
+    assert!(
+        marks.contains(&brightfield_spec::MarkKind::DotX)
+            || marks.contains(&brightfield_spec::MarkKind::Dot),
+        "the map has no points: {marks:?}"
+    );
+    (
+        doc.chart_fault().map(|fault| fault.detail),
+        marks.contains(&brightfield_spec::MarkKind::Geo),
+    )
+}
+
+/// The window opens a map file with columns to cast with its land drawn and no notice, from CSV
+/// and Parquet, the first time and again, and its file is still read once.
+#[test]
+fn a_map_file_with_a_column_to_cast_opens_with_its_land() {
+    for path in places_to_cast("land") {
+        for launch in ["first", "second"] {
+            let at = format!("{}, {launch} launch", path.display());
+            assert_eq!(window_over(&path, &unbundled()), (None, true), "{at}");
+
+            let (mut opened, trace) = open_typed(
+                &path,
+                &OpenOptions {
+                    count_scans: true,
+                    ..unbundled()
+                },
+            );
+            assert!(
+                type_of(&mut opened.live, "fee").starts_with("DECIMAL"),
+                "{at}: the fees were not cast, so this open is not the one under test"
+            );
+            assert_eq!(type_of(&mut opened.live, "utc_offset"), "VARCHAR", "{at}");
+            let land = rows_of(&mut opened.live, "SELECT count(*) FROM countries");
+            assert_ne!(land[0][0].as_deref(), Some("0"), "{at}");
+            let reads: u32 = trace
+                .cast
+                .statements
+                .iter()
+                .filter(|s| s.sql.starts_with("CREATE TABLE"))
+                .filter_map(|s| s.file_reads)
+                .sum();
+            assert_eq!(reads, 1, "{at}: {:#?}", trace.cast.statements);
+        }
+    }
+}
+
+/// Land that cannot be loaded, its file missing or not Parquet, leaves the points on screen with
+/// no notice, whether or not the file has a column to cast.
+#[test]
+fn land_that_cannot_be_loaded_leaves_the_points_and_raises_no_notice() {
+    let [to_cast, _] = places_to_cast("no-land");
+    let plain = typed_with("no-land-plain", &places(false), &[]);
+    let damaged = to_cast.with_file_name("damaged.parquet");
+    std::fs::write(&damaged, "not a Parquet file").expect("write the damaged file");
+    let missing = to_cast.with_file_name("missing.parquet");
+    for path in [&to_cast, &plain] {
+        for land in [&damaged, &missing] {
+            let options = OpenOptions {
+                countries: data_file::CountriesBackdrop::File(land.clone()),
+                ..unbundled()
+            };
+            assert_eq!(
+                window_over(path, &options),
+                (None, false),
+                "{} over {}",
+                path.display(),
+                land.display()
+            );
+        }
+    }
 }

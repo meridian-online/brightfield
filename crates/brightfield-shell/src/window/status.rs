@@ -319,7 +319,11 @@ fn composed_count_words_with_selected(
     Some(
         match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
             Some(sample) if sample.of > sample.drawn => {
-                format!("{} of {} rows sampled", sample.drawn, sample.of)
+                format!(
+                    "{} of {} rows sampled",
+                    brightfield_model::profile_model::thousands(sample.drawn),
+                    brightfield_model::profile_model::thousands(sample.of),
+                )
             }
             _ => plural(marks, "mark", "marks"),
         },

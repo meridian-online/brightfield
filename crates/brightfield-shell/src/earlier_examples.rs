@@ -72,6 +72,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         "8bc159e49669807756ef60c39d55aa05fde53e8379d4f6f910e28ee460125e7c",
     ),
     (
+        starts::PALMER_PENGUINS,
+        6,
+        "c5a9dd2cff1ec9e5135393ac504dc6bd13e818fd683dcbd2b4da2394cf915bef",
+    ),
+    (
         starts::USGS_EARTHQUAKES,
         1,
         "3deb5fa0f2e1a92fcd563a17f06f44f509f7066145ee5a30061d5344bce0806f",
@@ -107,6 +112,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         "b59f8f4d44b1cae3ba84eb8e009e02d6cea1c2fa1cc9bb88c12072ecd819e591",
     ),
     (
+        starts::USGS_EARTHQUAKES,
+        8,
+        "f19f9b2056992ac8ba032df36d51a2c07639bfcdf4dc3144245b5e0adb9d547a",
+    ),
+    (
         starts::NYC_YELLOW_TAXI,
         1,
         "dd27c9c29c6ea30aa4c003b58bb6011fd4cbc0a311d046541ea4f629aa384961",
@@ -137,6 +147,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         "dde787bfaa116acde7d973ed0e8913bbc2046dbfda145303c2a870b7c275e5a3",
     ),
     (
+        starts::NYC_YELLOW_TAXI,
+        7,
+        "ade365158a34cf46db3269c86e82438311579c4b97dc160e07b648b066f2cd9a",
+    ),
+    (
         starts::ONLINE_RETAIL,
         1,
         "d640c3f69524fbd629e6335f12e12da3342626244727b811495dba2e3802a57f",
@@ -165,6 +180,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         starts::ONLINE_RETAIL,
         6,
         "5bdc0e8367ee8c9c3f6de7b1a30f4540bcb0da0fe25fb27c4c95f5ef6fa5299f",
+    ),
+    (
+        starts::ONLINE_RETAIL,
+        7,
+        "8410574f5a476fa8a93f740b4d274c7d627205115f62e7b1abfc4eddc4aeb4c0",
     ),
     (
         starts::EPOCH_AI_MODELS,
@@ -200,6 +220,11 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
         starts::EPOCH_AI_MODELS,
         7,
         "75e17c89402a2cb7720f8a917192595a328c99e99419c91304f47b01585a4c6f",
+    ),
+    (
+        starts::EPOCH_AI_MODELS,
+        8,
+        "6f78335f4488886f35bbbde7402872ecfd23c67c9b76d37cb432c34b9cb20e14",
     ),
 ];
 
