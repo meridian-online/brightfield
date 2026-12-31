@@ -12,7 +12,7 @@ use brightfield_workbench::{
 use crate::app::ChartDoc;
 use crate::chart_item::PREDICATE_READOUT;
 use crate::pipeline::Composed;
-use crate::protocol::{graph_grammar_line, NodeView};
+use crate::protocol::NodeView;
 
 use super::{display_name, plural, CanvasHolds, MeridianApp, ModelDoc, KEEP_SELECTION_AS_FILTER};
 
@@ -566,7 +566,7 @@ impl MeridianApp {
     }
 
     /// The count the status band leads with, such as `"19,028 rows"` or
-    /// `"5 nodes · 3 steps"`.
+    /// `"5 steps, 2 charts"`.
     ///
     /// Chosen from what the canvas holds so a grid view of one table does not
     /// inherit a stale row count from a chart composed over another table.
@@ -723,8 +723,8 @@ impl MeridianApp {
     }
 
     /// The status band, the window's foot: at the left the count, then where
-    /// the window is and what it holds; an optional key grammar or teaching
-    /// message in the centre; at the right the run's status, then where the
+    /// the window is and what it holds; an optional teaching message in the
+    /// centre; at the right the run's status, then where the
     /// keys are listed.
     ///
     /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
@@ -952,8 +952,6 @@ impl MeridianApp {
         });
         let centre = if let Some((command, keystroke)) = teaching {
             chrome::StatusCentre::Teaching { command, keystroke }
-        } else if graph_on_canvas {
-            chrome::StatusCentre::Grammar(graph_grammar_line(&self.protocol.doc.model))
         } else {
             chrome::StatusCentre::None
         };

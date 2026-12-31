@@ -225,9 +225,10 @@ fn draw_inline_restricted_banner_for(
                     .weight(meridian_egui::Weight::Primary),
             );
             let trust_clicked = trust_btn.clicked;
-            trust_btn
-                .response
-                .on_hover_text("Allow this Protocol to run steps and update charts.");
+            trust_btn.response.on_hover_text(
+                "Lets this Protocol run its steps, which can read and write files on this \
+                     computer and fetch data from the web, and lets you change its charts.",
+            );
             if trust_clicked {
                 out.trust = Some(TrustScope::Protocol);
             }

@@ -167,6 +167,7 @@ pub mod default_app;
 pub mod destination_picker;
 pub mod devtools;
 pub mod discovery;
+pub mod door_map;
 pub mod door_tree;
 pub mod downloaded_assets;
 pub mod draft;

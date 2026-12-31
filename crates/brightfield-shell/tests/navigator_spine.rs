@@ -1645,7 +1645,7 @@ fn a_windows_latched_canvas_agrees_with_the_derived_answer() {
 /// The pane draws its empty state instead, which means `OutlinePane::ui` does
 /// not run — so the record has to be cleared by the frame rather than by the
 /// pane, or a row list from a previous document answers for a rail that is
-/// drawing "No assets yet". That is the same failure the canvas's pane record
+/// drawing "No tables yet". That is the same failure the canvas's pane record
 /// is cleared per frame for, one rail over.
 #[test]
 fn a_window_with_no_protocol_reports_no_spine_rows() {
@@ -2112,11 +2112,11 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
 ///
 /// Six facts, each read off a drawn frame rather than off the model: what the
 /// latch holds, whether the pane group drew, where the on-canvas bar is, the
-/// chip's own fill, whether the key-hint band is there, and whether the title
-/// band offers the flow toggle. The band and the toggle are in here rather than
-/// in a test of their own because they are the reason `graph_on_canvas` had to
-/// stop being derived — a window drawing the graph with no hint band under it
-/// is a window whose chrome is describing the other document.
+/// chip's own fill, whether the window says where the graph's keys are listed,
+/// and whether the title band offers the flow toggle. The toggle is in here
+/// rather than in a test of its own because it is a reason `graph_on_canvas` had
+/// to stop being derived: a window drawing the graph with no toggle over it is a
+/// window whose chrome is describing the other document.
 #[test]
 fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_brings_the_view_back() {
     let mut win = Live::open(housing_boot());
@@ -2189,10 +2189,8 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
     assert!(
         painted
             .iter()
-            .any(|(text, _, _)| text.contains("producer\u{b7}consumer")),
-        "the key-hint band is not drawn over a graph that reached the canvas \
-         through the chip, so a reader is being given the DAG grammar with \
-         nothing telling them the keys: {:?}",
+            .any(|(text, _, _)| text == "Press ? for keys"),
+        "nothing on the window says where the graph's keys are listed: {:?}",
         painted
             .iter()
             .map(|(text, _, _)| text.as_str())
@@ -2842,7 +2840,7 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
 }
 
 /// With the graph on the canvas there is no pane header: the graph's head
-/// names it, and its trailing counts are the graph's own — not a literal, and
+/// names it, and the counts beside its title are the graph's own — not a literal, and
 /// not the same two numbers on two different graphs.
 #[test]
 fn the_graph_head_reads_the_graphs_own_counts() {
@@ -2864,12 +2862,8 @@ fn the_graph_head_reads_the_graphs_own_counts() {
         .header_counts()
         .expect("the graph holds the canvas, so its head has counts to say");
     assert_eq!(
-        housing_counts,
-        counted_pair(
-            housing.app.protocol_model().node_count(),
-            housing.app.protocol_model().step_count(),
-        ),
-        "the housing graph's counts are not the graph's own node and step counts"
+        housing_counts, "1 step, 1 dashboard",
+        "the housing file's one step and the dashboard over its table"
     );
     let shapes = housing.shapes();
     assert!(
@@ -2877,6 +2871,12 @@ fn the_graph_head_reads_the_graphs_own_counts() {
             .iter()
             .any(|(text, _, _)| *text == housing_counts),
         "the graph's head did not draw its counts"
+    );
+    let title = housing.app.protocol_model().graph_title();
+    assert_eq!(title, "From one file to one dashboard");
+    assert!(
+        inks(&shapes).iter().any(|(text, _, _)| *text == title),
+        "the graph's head did not draw its title"
     );
 
     let mut cross = crosswalk();
@@ -2891,33 +2891,16 @@ fn the_graph_head_reads_the_graphs_own_counts() {
         .header_counts()
         .expect("the graph holds the canvas, so its head has counts to say");
     assert_eq!(
-        cross_counts,
-        counted_pair(
-            cross.app.protocol_model().node_count(),
-            cross.app.protocol_model().step_count(),
-        ),
-        "the crosswalk graph's counts are not the graph's own node and step counts"
+        cross_counts.split(", ").next(),
+        Some(format!("{} steps", cross.app.protocol_model().step_count()).as_str()),
+        "the crosswalk graph's counts do not lead with its own step count"
     );
 
     assert_ne!(
         housing_counts, cross_counts,
-        "the housing graph and the crosswalk manifest have different node and \
-         step counts, and the head drew the same text for both"
+        "the housing graph and the crosswalk manifest have different \
+         counts, and the head drew the same text for both"
     );
-}
-
-/// `graph_counts`' own pluralisation, independently — [`ProtocolModel::graph_counts`]
-/// composes this from a private `counted`, so a test asserting against the
-/// production text has to spell the rule rather than import it.
-fn counted_pair(nodes: usize, steps: usize) -> String {
-    let noun = |n: usize, word: &str| {
-        if n == 1 {
-            format!("{n} {word}")
-        } else {
-            format!("{n} {word}s")
-        }
-    };
-    format!("{} \u{b7} {}", noun(nodes, "node"), noun(steps, "step"))
 }
 
 // ---------------------------------------------------------------------------

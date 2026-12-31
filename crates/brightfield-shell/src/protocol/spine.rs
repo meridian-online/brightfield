@@ -687,6 +687,18 @@ pub(super) fn counted(n: usize, noun: &str) -> String {
     }
 }
 
+/// [`counted`] for a title: a count up to ten in words.
+fn said_count(n: usize, noun: &str) -> String {
+    const WORDS: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    let figure = counted(n, noun);
+    match n.checked_sub(1).and_then(|at| WORDS.get(at)) {
+        Some(word) => figure.replacen(&n.to_string(), word, 1),
+        None => figure,
+    }
+}
+
 /// The word a seam's kind is drawn as — the steps sheet's own vocabulary, so
 /// one step named in two places is named the same way twice.
 pub(super) fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str {
@@ -2588,15 +2600,84 @@ impl ProtocolModel {
         self.folded.graph.nodes.len()
     }
 
-    /// The graph canvas head's trailing counts when the graph holds the canvas:
-    /// `<n> nodes · <m> step(s)`.
+    /// The graph's title: the path it draws, from what the Protocol reads to
+    /// what it is for (`From two files to one dashboard`).
+    ///
+    /// Counted over the whole graph, so folding a stage never changes it. What
+    /// it reads is each source, and each file no step makes. What it is for is
+    /// its dashboards; with none, its charts; then its reports; and with none of
+    /// those, the tables and files nothing else reads.
+    #[must_use]
+    pub fn graph_title(&self) -> String {
+        let nodes = || self.graph_full.nodes.values();
+        let is_input = |n: &&AssetNode| {
+            n.kind == AssetKind::Source || (n.kind == AssetKind::File && n.step.is_none())
+        };
+        let inputs: Vec<AssetKind> = nodes().filter(is_input).map(|n| n.kind).collect();
+        let reads = if inputs.iter().all(|k| *k == AssetKind::File) {
+            "file"
+        } else {
+            "source"
+        };
+        let of = |kind| nodes().filter(|n| n.kind == kind).count();
+        let made = [
+            (AssetKind::Dashboard, "dashboard"),
+            (AssetKind::Chart, "chart"),
+            (AssetKind::Report, "report"),
+        ]
+        .into_iter()
+        .map(|(kind, noun)| (of(kind), noun))
+        .find(|(n, _)| *n > 0)
+        .unwrap_or_else(|| {
+            let read_on: BTreeSet<&AssetId> =
+                self.graph_full.edges.iter().map(|e| &e.from).collect();
+            let ends: Vec<AssetKind> = nodes()
+                .filter(|n| !is_input(n) && !read_on.contains(&n.id))
+                .map(|n| n.kind)
+                .collect();
+            let noun = if ends.iter().all(|k| *k == AssetKind::Table) {
+                "table"
+            } else {
+                "result"
+            };
+            (ends.len(), noun)
+        });
+        let from = (!inputs.is_empty()).then(|| said_count(inputs.len(), reads));
+        let to = (made.0 > 0).then(|| said_count(made.0, made.1));
+        match (from, to) {
+            (Some(from), Some(to)) => format!("From {from} to {to}"),
+            (Some(only), None) | (None, Some(only)) => {
+                let mut letters = only.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(letters).collect()
+                })
+            }
+            (None, None) => "Protocol".to_string(),
+        }
+    }
+
+    /// The graph's own counts, beside its title: its steps, then its charts,
+    /// dashboards and reports, or its tables where it has none of those.
     #[must_use]
     pub fn graph_counts(&self) -> String {
-        format!(
-            "{} \u{b7} {}",
-            counted(self.node_count(), "node"),
-            counted(self.step_count(), "step")
-        )
+        let of = |kind| {
+            let nodes = self.graph_full.nodes.values();
+            nodes.filter(|n| n.kind == kind).count()
+        };
+        let mut said = vec![counted(self.step_count(), "step")];
+        for (kind, noun) in [
+            (AssetKind::Chart, "chart"),
+            (AssetKind::Dashboard, "dashboard"),
+            (AssetKind::Report, "report"),
+        ] {
+            if of(kind) > 0 {
+                said.push(counted(of(kind), noun));
+            }
+        }
+        if said.len() == 1 {
+            said.push(counted(of(AssetKind::Table), "table"));
+        }
+        said.join(", ")
     }
 
     /// The spine's caption: how many **steps** the Protocol declares.

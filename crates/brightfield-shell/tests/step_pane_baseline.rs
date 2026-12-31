@@ -517,6 +517,7 @@ fn capture_graph_picked_step(mode: Mode, name: &str) -> image::RgbaImage {
             row_counts: None,
             cte_measurements: None,
             warning_badges: None,
+            path: None,
         },
         mode.is_dark(),
     );
@@ -534,6 +535,7 @@ fn capture_graph_picked_step(mode: Mode, name: &str) -> image::RgbaImage {
             row_counts: None,
             cte_measurements: None,
             warning_badges: None,
+            path: None,
         },
         mode.is_dark(),
     );

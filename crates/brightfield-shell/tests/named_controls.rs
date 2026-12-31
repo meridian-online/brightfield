@@ -422,8 +422,16 @@ fn the_list_names_the_first_screens_controls_by_name() {
         live.app.graph_on_canvas(),
         "the chip did not put the graph on the canvas"
     );
-    let toggle = live.named("flow: vertical ⇄");
+    let toggle = live.named("flow: vertical");
     assert_eq!(toggle.by, NamedBy::Label);
+
+    // The Steps sheet covers the graph, so the control goes with it.
+    live.app
+        .protocol_model_mut()
+        .dispatch("open-steps-sheet", None);
+    live.settle();
+    let controls = live.app.named_controls();
+    assert!(!controls.iter().any(|c| c.name.starts_with("flow:")));
 }
 
 #[test]

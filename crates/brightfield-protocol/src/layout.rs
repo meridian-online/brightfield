@@ -107,7 +107,7 @@ pub enum Flow {
 /// **Derived, not chosen.** A lane declares exactly one measure — its width —
 /// and taking the same along the flow makes a lane-only rank exactly as thick as
 /// the lanes crossing it are wide. Checked against the ink the renderer puts on
-/// a lane hop: `asset_scene::orthogonal_path` draws each hop as a dogleg out to
+/// a lane hop: `asset_scene::rounded_path` draws each hop as a dogleg out to
 /// the hop's midpoint and back, so the run either side of the crossbar is half
 /// the lane-point separation — `(LANE_EXTENT + col_gap) / 2` = 21 points between
 /// two lane-only ranks — against the 9 points the seam chevron occupies along
@@ -168,7 +168,7 @@ impl Default for LayoutConfig {
     /// being followable. Both terms bottom out on the ink the renderer draws:
     ///
     /// - `col_gap` sets the separation between consecutive lane points, and
-    ///   `asset_scene::orthogonal_path` puts half of it either side of each
+    ///   `asset_scene::rounded_path` puts half of it either side of each
     ///   dogleg's crossbar. At 32 that run is at least 16 points — comfortably
     ///   past the 9-point seam chevron and the 5-point arrowhead that sit on it.
     ///   At [`spacing::SPACE_7`] (24) it would be 12, three points of clearance,
@@ -231,6 +231,24 @@ pub const PILL_HEIGHT: f64 = 16.0;
 
 /// Height reserved for a card or tile title line.
 pub const CARD_TITLE_HEIGHT: f64 = 16.0;
+
+/// Room a card's leading glyph takes left of its title: its step's state mark,
+/// or the plain square of a file no step makes.
+pub const CARD_LEAD_WIDTH: f64 = 14.0;
+
+/// The room `node`'s title gives its leading glyph on an open card or a folded
+/// tile: [`CARD_LEAD_WIDTH`], or zero where there is no glyph to draw.
+#[must_use]
+pub fn card_lead_width(node: &AssetNode) -> f64 {
+    let leads = node.step.is_some()
+        || !node.tile_steps.is_empty()
+        || matches!(node.kind, AssetKind::Source | AssetKind::File);
+    if leads {
+        CARD_LEAD_WIDTH
+    } else {
+        0.0
+    }
+}
 
 /// Gap between the title line and the metadata/summary line.
 pub const CARD_META_GAP: f64 = 2.0;
@@ -403,7 +421,9 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
                 0.0
             }
             + count_w;
-        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let title_w = 2.0 * CARD_PAD_X
+            + card_lead_width(node)
+            + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
         let summary = tile_summary(node);
         let summary_w = 2.0 * CARD_PAD_X
             + summary.chars().count() as f64 * PILL_PX_PER_CHAR
@@ -423,20 +443,10 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
             .stage
             .as_ref()
             .map_or(0.0, |s| pill_width(&s.display_label()));
-        let mark_w = if node.kind != AssetKind::Source && node.step.is_some() {
-            f64::from(meridian_design::control::STEP_MARK_CELL)
-        } else {
-            0.0
-        };
-        let eyebrow_w = 2.0 * CARD_PAD_X
-            + stage_w
-            + if stage_w > 0.0 && mark_w > 0.0 {
-                PILL_GAP
-            } else {
-                0.0
-            }
-            + mark_w;
-        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let eyebrow_w = 2.0 * CARD_PAD_X + stage_w;
+        let title_w = 2.0 * CARD_PAD_X
+            + card_lead_width(node)
+            + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
         let kinds_w = 2.0 * CARD_PAD_X + kind_pill_row_width(&node.kinds);
         let drawer_w = node.plumbing_drawer.as_ref().map_or(0.0, |d| {
             // Room for disclosure triangle + gap + label + gap + "Expand".
@@ -1163,7 +1173,7 @@ steps:
     /// it would still carry the seam glyph the renderer draws on it.
     ///
     /// The clearance is the point of the number, and it is checked
-    /// arithmetically rather than photographed: `orthogonal_path` puts half the
+    /// arithmetically rather than photographed: `rounded_path` puts half the
     /// lane-point separation either side of each dogleg's crossbar, and
     /// `draw_chevron` occupies 9 points along the flow.
     #[test]

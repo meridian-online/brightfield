@@ -12,13 +12,14 @@ use vello::Scene;
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_protocol::collapse::StageBand;
-use brightfield_protocol::graph::{AssetGraph, AssetId, AssetNode, StepId};
-use brightfield_protocol::layout::{EdgeRoute, Layout, Rect as LayoutRect};
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
+use brightfield_protocol::layout::{Layout, Rect as LayoutRect};
 use meridian_design::marks::{glyph, StepMark};
 
 use super::{
-    ink, orthogonal_path, picked_part_nodes, render_asset_graph_with_marks_and_background,
-    AssetInk, CanvasBackground, GraphMarks, FILTER_DIM_ALPHA, STATUS_FAILED,
+    draw_step_mark, edge_stroke, ink, motion, picked_part_nodes,
+    render_asset_graph_with_marks_and_background, rounded_path, AssetInk, CanvasBackground,
+    GraphMarks, STATUS_FAILED,
 };
 use crate::text::{draw_text, measure_width, TextAnchor, LABEL_SIZE};
 
@@ -218,42 +219,30 @@ pub fn render_asset_graph_at_scale_with_background(
         );
     }
     let in_part = picked_part_nodes(layout, graph, marks.picked_step);
-    let picked = |route: &EdgeRoute| {
-        marks
-            .picked_step
-            .is_some_and(|step| route.vias.iter().any(|via| via == step))
-    };
-    let dimmed = |id: &AssetId| {
-        marks
-            .filter_matches
-            .is_some_and(|m| m.active && !m.visible_matches.contains(id))
-    };
-    let edge_dimmed = |route: &EdgeRoute| {
-        marks
-            .filter_matches
-            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
-    };
+    let emphasis = marks.emphasis();
     // The picked step's lanes go last, over the ones they cross.
     for on_top in [false, true] {
-        for route in layout.lanes.iter().filter(|r| picked(r) == on_top) {
+        for route in layout
+            .lanes
+            .iter()
+            .filter(|r| emphasis.is_picked(r) == on_top)
+        {
             let points: Vec<(f64, f64)> =
                 route.points.iter().map(|(x, y)| (x * s, y * s)).collect();
+            let dormant = emphasis.is_dormant(route);
             let (ink, width) = if on_top {
                 (palette.pick_edge(), 2.0)
+            } else if dormant {
+                (palette.skipped, 1.0)
             } else {
-                (palette.edge, 1.0)
-            };
-            let ink = if edge_dimmed(route) {
-                ink.multiply_alpha(FILTER_DIM_ALPHA)
-            } else {
-                ink
+                (palette.edge, 1.5)
             };
             scene.stroke(
-                &Stroke::new(width),
+                &edge_stroke(width, dormant),
                 Affine::IDENTITY,
-                ink,
+                ink.multiply_alpha(emphasis.edge_fade(route).unwrap_or(1.0)),
                 None,
-                &orthogonal_path(&points, layout.flow),
+                &rounded_path(&points, layout.flow, motion::EDGE_BEND_RADIUS * s),
             );
         }
     }
@@ -269,18 +258,22 @@ pub fn render_asset_graph_at_scale_with_background(
             let shape = Shape {
                 rect: scaled(&hull.rect, s),
                 name: &hull.label,
-                tint: tint(hull.mark(marks.marks), dark),
+                mark: (!hull.steps.is_empty()).then(|| hull.mark(marks.marks)),
+                dark,
                 in_part: holds_pick,
                 is_stage: true,
             };
-            shapes.push((hull.nodes.iter().all(dimmed), shape));
+            // A stage is faded only when each of its nodes is.
+            let fades = hull.nodes.iter().map(|id| emphasis.node_fade(id));
+            let fade = fades.reduce(|a, b| a.and(b)).flatten();
+            shapes.push((fade, shape));
         }
         // The names go over every plane, so one stage does not cover another's.
-        for (dim, shape) in &shapes {
-            paint(scene, *dim, shape, palette, paint_plane);
+        for (fade, shape) in &shapes {
+            paint(scene, *fade, shape, palette, paint_plane);
         }
-        for (dim, shape) in &shapes {
-            paint(scene, *dim, shape, palette, paint_name);
+        for (fade, shape) in &shapes {
+            paint(scene, *fade, shape, palette, paint_name);
         }
     }
     // A node no stage holds keeps its own shape, so none is left out.
@@ -291,13 +284,14 @@ pub fn render_asset_graph_at_scale_with_background(
         let shape = Shape {
             rect: scaled(rect, s),
             name: &node.label,
-            tint: tint(node_mark(node, marks.marks), dark),
+            mark: node_mark(node, marks.marks),
+            dark,
             in_part: in_part.contains(id),
             is_stage: false,
         };
         paint(
             scene,
-            dimmed(id),
+            emphasis.node_fade(id),
             &shape,
             palette,
             |scene, shape, palette| {
@@ -312,8 +306,10 @@ pub fn render_asset_graph_at_scale_with_background(
 struct Shape<'a> {
     rect: Rect,
     name: &'a str,
-    /// The ink the plane is tinted with, from [`tint`].
-    tint: Option<Color>,
+    /// The state the plane is tinted with and, where there is room beside the
+    /// name, marked with. `None` where no step is behind it.
+    mark: Option<StepMark>,
+    dark: bool,
     in_part: bool,
     /// Whether the name sits at the top of the box, clear of a smaller stage
     /// drawn over its middle, in place of the centre.
@@ -329,25 +325,25 @@ fn scaled(rect: &LayoutRect, s: f64) -> Rect {
     )
 }
 
-/// Run `draw` for `shape`, faded where the filter leaves it out.
+/// Run `draw` for `shape`, at the opacity it is faded to.
 fn paint(
     scene: &mut Scene,
-    dimmed: bool,
+    fade: Option<f32>,
     shape: &Shape<'_>,
     palette: AssetInk,
     draw: impl Fn(&mut Scene, &Shape<'_>, AssetInk),
 ) {
-    if dimmed {
+    if let Some(alpha) = fade {
         scene.push_layer(
             Fill::NonZero,
             Mix::Normal,
-            FILTER_DIM_ALPHA,
+            alpha,
             Affine::IDENTITY,
             &shape.rect.inflate(2.0, 2.0),
         );
     }
     draw(scene, shape, palette);
-    if dimmed {
+    if fade.is_some() {
         scene.pop_layer();
     }
 }
@@ -356,39 +352,68 @@ fn paint_plane(scene: &mut Scene, shape: &Shape<'_>, palette: AssetInk) {
     let r = shape.rect;
     let radius = (r.width().min(r.height()) / 2.0).min(5.0);
     let plane = RoundedRect::from_rect(r, radius);
-    let fill = shape
-        .tint
-        .map_or(palette.node_fill, |t| mix(palette.node_fill, t, 0.18));
-    let (border, width) = if shape.in_part {
-        (palette.part_border(), 2.0)
-    } else {
-        (shape.tint.unwrap_or(palette.node_border), 1.0)
-    };
+    let tint = shape.mark.and_then(|mark| tint(mark, shape.dark));
+    // A step that is done is the resting state, so it is tinted lightly and has
+    // no outline: the path and the steps that need something stand over it.
+    let done = shape.mark == Some(StepMark::Ok);
+    let share = if done { 0.08 } else { 0.18 };
+    let fill = tint.map_or(palette.node_fill, |t| mix(palette.node_fill, t, share));
     scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &plane);
-    scene.stroke(&Stroke::new(width), Affine::IDENTITY, border, None, &plane);
+    let border = if shape.in_part {
+        Some((palette.part_border(), 2.0))
+    } else {
+        tint.filter(|_| !done).map(|t| (t, 1.0))
+    };
+    if let Some((ink, width)) = border {
+        scene.stroke(&Stroke::new(width), Affine::IDENTITY, ink, None, &plane);
+    }
 }
 
+/// The room a state mark takes at the start of a name's line.
+const MARK_ROOM: f64 = 14.0;
+
+/// Paint the shape's name, with its state's mark before it where the box is
+/// wide enough for both, so the tint is not the only thing that says it.
 fn paint_name(scene: &mut Scene, shape: &Shape<'_>, palette: AssetInk) {
     let r = shape.rect;
-    if let Some((lines, size)) = name_that_fits(shape.name, r.width(), r.height()) {
-        let leading = f64::from(size) * LINE_HEIGHT;
-        let centred = r.center().y - leading * (lines.len() - 1) as f64 / 2.0;
-        let first = if shape.is_stage {
-            centred.min(r.y0 + 4.0 + leading / 2.0)
-        } else {
-            centred
-        };
-        for (at, line) in lines.iter().enumerate() {
-            draw_text(
-                scene,
-                line,
-                r.center().x,
-                first + leading * at as f64 + f64::from(size) * 0.36,
-                size,
-                palette.label,
-                TextAnchor::Middle,
-            );
-        }
+    let marked = shape.mark.and_then(|mark| {
+        let set = name_that_fits(shape.name, r.width() - MARK_ROOM, r.height())?;
+        Some((mark, set))
+    });
+    let (mark, (lines, size)) = match marked {
+        Some((mark, set)) => (Some(mark), set),
+        None => match name_that_fits(shape.name, r.width(), r.height()) {
+            Some(set) => (None, set),
+            None => return,
+        },
+    };
+    let leading = f64::from(size) * LINE_HEIGHT;
+    let centred = r.center().y - leading * (lines.len() - 1) as f64 / 2.0;
+    let first = if shape.is_stage {
+        centred.min(r.y0 + 4.0 + leading / 2.0)
+    } else {
+        centred
+    };
+    let mut cx = r.center().x;
+    if let Some(mark) = mark {
+        cx += MARK_ROOM / 2.0;
+        let longest = lines
+            .iter()
+            .map(|line| measure_width(line, size))
+            .fold(0.0, f64::max);
+        let at = cx - longest / 2.0 - MARK_ROOM * 0.6;
+        draw_step_mark(scene, at, first, glyph(mark, shape.dark));
+    }
+    for (at, line) in lines.iter().enumerate() {
+        draw_text(
+            scene,
+            line,
+            cx,
+            first + leading * at as f64 + f64::from(size) * 0.36,
+            size,
+            palette.label,
+            TextAnchor::Middle,
+        );
     }
 }
 
@@ -474,10 +499,19 @@ fn tint(mark: StepMark, dark: bool) -> Option<Color> {
 }
 
 /// The mark of the step behind `node`, or the worst of the steps folded into
-/// it. A source takes the mark of the step that fetches it, though its full card
-/// draws none: here the plane is all there is to say how the fetch went.
-fn node_mark(node: &AssetNode, marks: &BTreeMap<StepId, StepMark>) -> StepMark {
-    worst_mark(node.tile_steps.iter().chain(&node.step), marks)
+/// it, or `None` where no step is. A source takes the mark of the step that
+/// fetches it, though its full card draws none: here the plane is all there is
+/// to say how the fetch went.
+fn node_mark(node: &AssetNode, marks: &BTreeMap<StepId, StepMark>) -> Option<StepMark> {
+    let mut steps = node.tile_steps.iter().chain(&node.step).peekable();
+    steps.peek()?;
+    Some(worst_mark(steps, marks))
+}
+
+/// The mark `node`'s full card shows, which is [`node_mark`]'s for any node but
+/// a source.
+pub(super) fn shown_mark(node: &AssetNode, marks: &BTreeMap<StepId, StepMark>) -> Option<StepMark> {
+    node_mark(node, marks).filter(|_| node.kind != AssetKind::Source)
 }
 
 /// The mark `steps` show together, ranked as the spine ranks a folded header: a
@@ -577,7 +611,6 @@ mod tests {
     #[test]
     fn the_smaller_drawings_are_tinted_by_the_mark_not_the_runs_status() {
         use brightfield_protocol::contract_graph::SeamStatus;
-        use brightfield_protocol::graph::AssetKind;
         let step = "load".to_string();
         let node = AssetNode {
             id: "orders".to_string(),
@@ -636,6 +669,7 @@ mod tests {
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 std::slice::from_ref(&hull),
                 scale,
