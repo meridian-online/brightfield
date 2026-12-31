@@ -2112,11 +2112,11 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
 ///
 /// Six facts, each read off a drawn frame rather than off the model: what the
 /// latch holds, whether the pane group drew, where the on-canvas bar is, the
-/// chip's own fill, whether the key-hint band is there, and whether the title
-/// band offers the flow toggle. The band and the toggle are in here rather than
-/// in a test of their own because they are the reason `graph_on_canvas` had to
-/// stop being derived — a window drawing the graph with no hint band under it
-/// is a window whose chrome is describing the other document.
+/// chip's own fill, whether the window says where the graph's keys are listed,
+/// and whether the title band offers the flow toggle. The toggle is in here
+/// rather than in a test of its own because it is a reason `graph_on_canvas` had
+/// to stop being derived: a window drawing the graph with no toggle over it is a
+/// window whose chrome is describing the other document.
 #[test]
 fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_brings_the_view_back() {
     let mut win = Live::open(housing_boot());

@@ -263,10 +263,9 @@ fn each_pane_names_itself_once_and_binds_in_the_protocol_context() {
 /// status line.
 ///
 /// The one-app window has landed and this still holds, which is worth saying
-/// plainly because the note here used to promise the opposite. The hint bar and
-/// the flow toggle describe the *view* — its key grammar, its reading axis —
-/// and neither is any one pane's to declare; they are drawn by the window, from
-/// the view's model. `chrome::toolbar_row` is still drawn by nothing here, so a
+/// plainly because the note here used to promise the opposite. The flow toggle
+/// describes the *view*, its reading axis, and is not any one pane's to
+/// declare; the window draws it from the view's model. `chrome::toolbar_row` is still drawn by nothing here, so a
 /// toolbar control would be a control nothing draws. The status rail *is*
 /// drawn now — the window rails the focused pane's entries and the one
 /// activity indicator — so the status half of this assertion changed meaning

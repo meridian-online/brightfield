@@ -34,12 +34,9 @@
 //! [`brightfield_workbench::PaneChrome`] draws the header band, the empty
 //! state, the selection wash and the focus ring from the token layer.
 //!
-//! What is still this file's own is the panel's key-hint bar, drawn under
-//! whichever window hosts this view. The breadcrumb it used
-//! to sit opposite is gone from here: the window has one top bar now, shared
-//! with the chart view, and this view's crumbs are content in it. Neither is a
-//! `Subject` — they describe the *view*, not a pane, and no pane can be held
-//! to them.
+//! The key-hint bar and the breadcrumb this view once drew are gone from here.
+//! The view's keys are listed in the Keys sheet, and its crumbs are content in
+//! the one top bar the window shares with the chart view.
 //!
 //! The pure interaction model ([`ProtocolModel`]) is GPU-free and unit-tested;
 //! [`ProtocolDoc`] adds the canvas host the panes share, and
@@ -2860,7 +2857,7 @@ pub(crate) fn ui_font() -> egui::FontId {
 }
 
 /// The same size in the Meridian mono face, for a value the reader compares
-/// character by character: an address, the key hints.
+/// character by character: an address.
 ///
 /// It has to be a [`egui::FontId`] rather than `RichText::monospace`, and that
 /// is the whole reason this exists. `RichText::font` sets *size and family*

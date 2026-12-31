@@ -366,7 +366,7 @@ struct NodeVisual<'a> {
 /// Vertical offset from a card's centre to the label baseline (the
 /// `WIDGET_BASELINE_NUDGE` convention from `scene.rs`).
 const BASELINE_NUDGE: f64 = 4.0;
-/// Type size for compact stage pills, kind pills, metadata, and drawer footers.
+/// Type size for stage words, kind pills, metadata, and drawer footers.
 const PILL_TEXT_SIZE: f32 = 9.5;
 /// Baseline nudge inside a compact pill or metadata line at [`PILL_TEXT_SIZE`].
 const PILL_BASELINE_NUDGE: f64 = 3.2;
@@ -3959,7 +3959,7 @@ steps:
             let mut sorted = measured_runs;
             sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
             // Expected rows inside CTE open card:
-            // 0: stage pill, 1: title, 2: estimated row count, 3 & 4: SQL kind pill + schema chip
+            // 0: stage word, 1: title, 2: estimated row count, 3 & 4: SQL kind pill + schema chip
             assert_eq!(
                 sorted.len(),
                 5,
