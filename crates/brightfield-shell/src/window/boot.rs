@@ -73,16 +73,18 @@ pub fn chart_window_size(composed: &Composed) -> (f32, f32) {
 }
 
 /// The natural window for a dashboard the generator laid out as **a hero and
-/// a column**: what the window draws of it, which is the hero's pane and the
-/// grid's pane beside it.
+/// a column**: the hero, with room across for the grid's pane that Split opens
+/// beside it.
 ///
 /// The page composes its hero alone, so the page is as wide as the hero. The
-/// grid pane beside it takes the share the generator declares for the column
-/// it stood in for, [`crate::dashboard::COLUMN_TILE_WIDTH`], and the
+/// chart opens at the canvas's full width over a few of its rows, so until
+/// Split is opened the hero has the grid pane's room too. That pane takes the
+/// share the generator declares for the column it stood in for,
+/// [`crate::dashboard::COLUMN_TILE_WIDTH`], and the
 /// [`crate::dashboard::HERO_GUTTER`] between the two, so the window is
-/// [`chart_window_size`]'s arithmetic with those two added across. The split
-/// the window opens on divides its canvas at that ratio, which is the room the
-/// hero was declared at.
+/// [`chart_window_size`]'s arithmetic with those two added across. Split
+/// divides the canvas at that ratio, which is the room the hero was declared
+/// at.
 ///
 /// The height is the page's, capped at [`crate::dashboard::HERO_HEIGHT`], so a
 /// table that earns more tiles does not open taller: the tiles are not drawn.

@@ -223,7 +223,7 @@ Things the audit saw and left alone:
 | `legend_ring_below_dark` | `legend_ring_baseline.rs::the_ring_below_dark_baseline` | keep | The same in dark. |
 | `legend_ring_below_light` | `legend_ring_baseline.rs::the_ring_below_light_baseline` | keep | Whole window with the shelf's colour list open and the focus ring round the horizontal legend under the plot. |
 | `legend_ring_right_rows_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_dark_baseline` | keep | The same in dark. |
-| `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with the grid beside it drawn as rows. |
+| `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with a few of the chart's rows beneath it. |
 | `legend_short_chart_dark` | `legend_short_chart.rs::the_short_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground short chart (see Notes). |
 | `legend_short_chart_light` | `legend_short_chart.rs::the_short_chart_legend_light_baseline` | keep | A chart 120 tall whose ramp is shortened to fit the band, with both end labels inside it. |
 | `legend_short_diverging_dark` | `legend_short_chart.rs::the_short_diverging_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground chart (see Notes). |

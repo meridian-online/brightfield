@@ -165,7 +165,7 @@ fn the_message_goes_after_four_seconds() {
 
 #[test]
 fn a_command_with_no_key_teaches_nothing() {
-    // On a split data-file window with the Grid focused, `zoom-in` is available
+    // On a data file's chart over its rows, with the Grid focused, `zoom-in` is available
     // (the chart is live), and its Workspace binding (`=`) does not fire while
     // `dispatch_context()` is `GridFocused`.
     let mut win = scenes::data_file();

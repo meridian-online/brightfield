@@ -407,7 +407,7 @@ fn every_ledger_pane_opens_at_the_rails_height() {
 /// whose points fill every corner.**
 ///
 /// The frame is read for any galley or filled chip inside the frame the hero's
-/// axes bound, with the grid beside the hero, on the housing sample and on
+/// axes bound, with the hero over a few of its rows, on the housing sample and on
 /// [`corner_filling_fixture`]. What the
 /// caption used to say is read where it went: the map pane's header names the
 /// axes and the projection, and the status band carries the row count.

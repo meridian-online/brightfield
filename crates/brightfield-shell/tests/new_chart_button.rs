@@ -509,6 +509,76 @@ fn the_notice_over_an_unkept_edit_discards_it_where_it_is_read() {
     assert_eq!(std::fs::read_to_string(&file).ok(), before);
 }
 
+/// Discard puts back a step taken off the spine and not saved, which is no
+/// move that Step back takes back.
+#[test]
+fn discard_on_a_notice_puts_back_a_step_being_removed() {
+    let dir = scenes::scratch().join(format!("ncnotice-removal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("an input folder");
+    let csv = dir.join("removal_notice.csv");
+    std::fs::write(&csv, "id,val\n1,10\n2,20\n3,40\n").expect("the table");
+    let mut win = scenes::Window::open(brightfield_shell::window::Boot::empty());
+    win.open_path(&csv);
+    let own = win.app.own_protocol().expect("a Protocol").dir.clone();
+    let manifest = own.join("arcform.yaml");
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&manifest).expect("the manifest"))
+            .expect("the manifest parses");
+    let step: serde_yaml::Value =
+        serde_yaml::from_str("name: tidy\nsql: models/09_tidy.sql\n").expect("a step");
+    doc.get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .expect("steps")
+        .push(step);
+    std::fs::write(
+        own.join("models/09_tidy.sql"),
+        "CREATE OR REPLACE TABLE \"tidy\" AS\nSELECT * FROM removal_notice;\n",
+    )
+    .expect("the step's SQL");
+    std::fs::write(&manifest, serde_yaml::to_string(&doc).expect("yaml")).expect("the manifest");
+
+    let mut win = scenes::Window::open(brightfield_shell::window::Boot::empty());
+    win.open_path(&csv);
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.matches_step("tidy"))
+        .expect("the spine drew the step")
+        .rect;
+    win.click(row.center());
+    win.settle();
+    win.press("d d");
+    win.settle();
+    assert!(
+        win.app.chart_doc().is_removing("tidy"),
+        "d d removed nothing: {}",
+        win.said()
+    );
+    // Versions cannot keep the removal, so the move to another table is refused.
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "removal_notice");
+    win.settle();
+    let not_kept =
+        |win: &scenes::Window| win.app.notifications().iter().any(|n| n.title == NOT_KEPT);
+    assert!(not_kept(&win), "no notice: {}", win.said());
+    assert!(
+        win.app.chart_doc().is_removing("tidy"),
+        "fixture check: the removal went before Discard was clicked"
+    );
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().is_removing("tidy"),
+        "Discard left the step being removed"
+    );
+    assert!(!not_kept(&win), "the notice outlived the discarded removal");
+}
+
 /// A notice answers for the edits it was raised over: it stays while they are
 /// unsaved, goes when they are settled without its buttons, and is not there
 /// to discard an edit made after.

@@ -1157,8 +1157,10 @@ impl MeridianApp {
     }
 
     /// Take back each unsaved edit in view, newest first, as Step back does,
-    /// and let go of the YAML editor's text, saying so once. Whether nothing
-    /// in view is left unsaved.
+    /// put back each step being removed
+    /// (`discard_on_a_notice_puts_back_a_step_being_removed` in
+    /// `tests/new_chart_button.rs`), and let go of the YAML editor's text,
+    /// saying so once. Whether nothing in view is left unsaved.
     ///
     /// Over a new chart that holds work, the new chart goes as a whole and the
     /// chart it took the place of comes back as it was left, its own unsaved
@@ -1178,6 +1180,9 @@ impl MeridianApp {
         let toasts = std::mem::replace(&mut self.toasts, ToastLayer::new());
         while self.step_back(ctx) {}
         self.toasts = toasts;
+        for step in self.charts.doc.removing_steps() {
+            self.charts.doc.toggle_removal(&step);
+        }
         self.drop_evictable_editor_buffer();
         let settled = !self.has_evictable_chart_or_editor_work();
         let (severity, said) = if settled {

@@ -2379,8 +2379,8 @@ fn over_a_chart_the_greyed_sentence_says_how_to_reach_columns() {
 }
 
 /// **A column picked in the Columns tab is put on colour from the ribbon**,
-/// by pointer alone. In the split the Columns tab is drawn beside the hero,
-/// and the chart's tab greys `Put column on colour` with a sentence that
+/// by pointer alone. Over a chart and its rows the right rail shows the Columns
+/// tab, and the chart's tab greys `Put column on colour` with a sentence that
 /// points at it; a click on a row there picks the column, the chart is
 /// shown, and a click on the command colours the hero by it.
 #[test]
