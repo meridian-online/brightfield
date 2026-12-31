@@ -2559,6 +2559,8 @@ impl MeridianApp {
                 Some(runner) => {
                     match crate::data_file::reload_one_table_in_mode(&dir, &runner, self.mode) {
                         Ok((opened, protocol)) => {
+                            // What the last run changed was said of the rows this replaces.
+                            self.run_changes = None;
                             self.adopt_one_source_reloading(ctx, opened, protocol)
                         }
                         Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
@@ -2578,6 +2580,7 @@ impl MeridianApp {
         let Some(path) = self.data_file_to_reload() else {
             return;
         };
+        self.run_changes = None;
         self.open_keeping_grid(ctx, &path);
     }
 

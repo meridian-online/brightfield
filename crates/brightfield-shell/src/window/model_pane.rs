@@ -1080,6 +1080,8 @@ impl MeridianApp {
         record_open: bool,
     ) {
         self.restricted = None;
+        // The pane's tables were read afresh, so what the last run changed is not said of them.
+        self.run_changes = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
         doc.set_before_run_reference(self.reference_joins.drain_handle());

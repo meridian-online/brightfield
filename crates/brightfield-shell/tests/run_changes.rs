@@ -284,3 +284,34 @@ fn share_is_filled_only_while_the_sheet_is_drawn() {
     assert!(win.app.run_changes_drawn().is_some());
     assert_eq!(win.app.filled_button(), Filled::Share);
 }
+
+/// Reload data reads the rows again without a Run, so the counts of the run before no longer
+/// speak for the rows on the canvas, over one table or several.
+#[test]
+fn reloading_the_data_puts_the_sheet_away() {
+    use brightfield_render::model_scene::Selection;
+    let reload = |win: &mut Window| {
+        assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+        let ctx = win.ctx.clone();
+        win.app.reload_data_file(&ctx);
+        win.settle();
+        assert_eq!(win.app.run_changes(), None, "{}", win.said());
+        assert_eq!(win.app.filled_button(), Filled::None);
+    };
+
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut one = window_over(&write_csv(dir.path(), 40));
+    run(&mut one);
+    write_csv(dir.path(), 65);
+    reload(&mut one);
+
+    let mut several = crate::support::scenes::own_files();
+    let ctx = several.ctx.clone();
+    assert!(several
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".to_string())));
+    several.settle();
+    run(&mut several);
+    reload(&mut several);
+    assert_eq!(several.app.model_grid_table(), Some("customers"));
+}
