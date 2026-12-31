@@ -1,6 +1,7 @@
 //! In-memory source materialisation under a bounded memory budget and session column hiding.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use duckdb::Connection;
 
@@ -211,6 +212,31 @@ impl Session {
             .execute_batch(&format!("CREATE OR REPLACE VIEW \"{quoted}\" AS {rows};"))
             .map_err(|cause| EngineError::ConnectionFailed { cause })?;
         self.materialised_plain.remove(name);
+        self.invalidate_derived_state();
+        Ok(())
+    }
+
+    /// Make the view `name` over the local Parquet file `file`, for a spec about to be swapped in
+    /// that declares a source this session was not loaded with: [`Session::reload_spec`] makes no
+    /// views. The file's footer is read as the view is made, so a missing or damaged file is
+    /// refused here and the session is left as it was.
+    ///
+    /// # Errors
+    ///
+    /// DuckDB's, when the file cannot be read as Parquet.
+    pub fn add_parquet_source(&mut self, name: &str, file: &Path) -> Result<(), EngineError> {
+        let sql = format!(
+            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM read_parquet('{}')",
+            escape_ident(name),
+            file.to_string_lossy().replace('\'', "''")
+        );
+        self.conn
+            .execute_batch(&sql)
+            .map_err(|cause| EngineError::DdlFailed {
+                source_name: name.to_string(),
+                sql,
+                cause,
+            })?;
         self.invalidate_derived_state();
         Ok(())
     }

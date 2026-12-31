@@ -891,12 +891,25 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             ms,
             written: _,
         } = done;
-        let dashboard = with_countries(
-            dashboard_for(&path, &columns)?
-                .with_casts(stood)
-                .with_records(fields, options.already_cast),
-            options,
-        );
+        let plain = dashboard_for(&path, &columns)?
+            .with_casts(stood)
+            .with_records(fields, options.already_cast);
+        // The session holding the copy was loaded before the dashboard was chosen, and swapping
+        // the spec in makes no views, so the countries' is made here.
+        let dashboard = match countries_behind(&plain, options) {
+            None => plain,
+            Some(file) => match live
+                .coordinator()
+                .session_mut()
+                .add_parquet_source(crate::boundaries::COUNTRIES, &file)
+            {
+                Ok(()) => plain.with_countries(file),
+                Err(e) => {
+                    warn_no_countries(&path, &e.to_string());
+                    plain
+                }
+            },
+        };
         let spec = dashboard.to_spec();
         live.reload_str(&spec)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -917,15 +930,28 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         cast = tally;
         (live, columns, dashboard, spec)
     } else {
-        let dashboard = with_countries(
-            dashboard_for(&path, &columns)?.with_records(fields, options.already_cast),
-            options,
-        );
-        let spec = dashboard.to_spec();
-        // Loaded unsampled: the count that decides a sample reads the source, so it waits for
-        // the copy below and reads that.
-        let mut loaded = LiveDashboard::load_str_unsampled(&spec, None)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let load = |dashboard: Dashboard| {
+            let spec = dashboard.to_spec();
+            // Loaded unsampled: the count that decides a sample reads the source, so it waits for
+            // the copy below and reads that.
+            LiveDashboard::load_str_unsampled(&spec, None)
+                .map(|loaded| (dashboard, spec, loaded))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let plain = dashboard_for(&path, &columns)?.with_records(fields, options.already_cast);
+        let (dashboard, spec, mut loaded) = match countries_behind(&plain, options) {
+            None => load(plain)?,
+            // A load fails whole when any source does. One that succeeds without the countries
+            // failed for them alone; otherwise the file's own error is the one to give.
+            Some(file) => match load(plain.clone().with_countries(file)) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    let loaded = load(plain)?;
+                    warn_no_countries(&path, &e);
+                    loaded
+                }
+            },
+        };
         // The one read. What the composition issues after this scans a table,
         // so the tile count stops multiplying the cost of a read — see the
         // module header for the measurement that decided it.
@@ -1017,16 +1043,23 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     ))
 }
 
-/// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
-/// as it is without them.
-fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
-    if !dashboard.has_point_map() {
-        return dashboard;
-    }
-    match options.countries.resolve() {
-        Some(file) => dashboard.with_countries(file),
-        None => dashboard,
-    }
+/// The file of the countries [`OpenOptions::countries`] names, to draw behind `dashboard`'s point
+/// map, or `None` when it has no such map or there are none to draw.
+fn countries_behind(dashboard: &Dashboard, options: &OpenOptions) -> Option<PathBuf> {
+    dashboard
+        .has_point_map()
+        .then(|| options.countries.resolve())
+        .flatten()
+}
+
+/// Log that the map of `path` is drawn without the countries behind its points, and `why`. The
+/// window raises no notice for it, since the file's own rows loaded.
+fn warn_no_countries(path: &Path, why: &str) {
+    eprintln!(
+        "warning: {}: drawing the map without the countries behind it, because they could not be \
+         loaded: {why}",
+        path.display()
+    );
 }
 
 /// The dashboard [`Dashboard::of`] chooses for `columns`.
