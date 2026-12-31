@@ -46,6 +46,16 @@ fn bare(text: &str) -> String {
         .collect()
 }
 
+/// `title` without the file's extension it ends with. Only one short word after the last dot is an
+/// extension: more than that is a sentence.
+fn stem_of(title: &str) -> &str {
+    title
+        .rsplit_once('.')
+        .filter(|(_, end)| (1..=10).contains(&end.len()))
+        .filter(|(_, end)| end.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map_or(title, |(stem, _)| stem)
+}
+
 /// The claim `title` and `description` make for a document called `names`.
 ///
 /// A dashboard Brightfield generated is titled with its file's name, which is a name and no claim:
@@ -55,17 +65,16 @@ fn bare(text: &str) -> String {
 /// `names`.
 fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> Option<Claim> {
     let line = one_line(description);
-    let title = one_line(title).filter(|title| {
-        // Only one short word after the last dot is an extension. More than that is a sentence.
-        let stem = title
-            .rsplit_once('.')
-            .filter(|(_, end)| (1..=10).contains(&end.len()))
-            .filter(|(_, end)| end.chars().all(|c| c.is_ascii_alphanumeric()))
-            .map_or(title.as_str(), |(stem, _)| stem);
+    let is_name = |title: &str| {
+        let stem = stem_of(title);
+        // A table's name is compared whole: its `_` may stand for a letter of another script.
         let table = crate::one_step::stem_name(stem);
-        let own = [bare(title), bare(stem), bare(&table)];
-        !names.iter().any(|name| own.contains(&bare(name)))
-    });
+        let own = [bare(title), bare(stem)];
+        names
+            .iter()
+            .any(|name| own.contains(&bare(name)) || table.eq_ignore_ascii_case(name))
+    };
+    let title = one_line(title.filter(|title| !is_name(title.trim())));
     let title = match title {
         Some(title) => title,
         None => {
@@ -298,9 +307,24 @@ mod tests {
         // The table of a file whose name needs more than its punctuation changed.
         for (title, table) in [
             ("2026 readings-final.csv", "t_2026_readings_final"),
-            ("Caf\u{e9}.csv", "Caf_"),
+            ("2026  readings.csv", "t_2026__readings"),
+            ("Caf\u{e9}.csv", "caf_"),
+            ("\u{6771}\u{4eac}.csv", "__"),
         ] {
             assert_eq!(claim_of(Some(title), None, &[table]), None, "{title:?}");
+        }
+    }
+
+    /// A table's name holds `_` for each letter outside ASCII, which must not hide a title's own.
+    #[test]
+    fn a_title_in_any_script_is_a_claim() {
+        for (title, table) in [
+            ("\u{65e5}\u{672c}\u{306e}GDP", "gdp"),
+            ("\u{c9}t\u{e9} 2024", "t_2024"),
+            ("\u{65e5}\u{672c}\u{306e}\u{5730}\u{9707}", "__"),
+        ] {
+            let claim = claim_of(Some(title), None, &[table]);
+            assert_eq!(claim.map(|claim| claim.title).as_deref(), Some(title));
         }
     }
 
