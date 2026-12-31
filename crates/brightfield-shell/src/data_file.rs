@@ -1044,7 +1044,7 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
 }
 
 /// The file of the countries [`OpenOptions::countries`] names, to draw behind `dashboard`'s point
-/// map, or `None` when it has no such map or there are none to draw.
+/// map, or `None` when it has no such map or the file is not to be had.
 fn countries_behind(dashboard: &Dashboard, options: &OpenOptions) -> Option<PathBuf> {
     dashboard
         .has_point_map()
