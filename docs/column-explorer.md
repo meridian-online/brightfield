@@ -4,7 +4,7 @@ The right rail has two tabs, `Columns (N)` and `Details`. The Columns tab is the
 
 ## The cards beside a chart
 
-Where the canvas shows one chart over its rows (`docs/charts-and-dashboards.md`), three cards stand open in the Columns tab: the first three number or date columns, in the table's order, that the chart puts on neither x nor y (`MeridianApp::linked_columns`).
+Where the canvas shows one chart over its rows (`docs/charts-and-dashboards.md`), three cards stand open in the Columns tab: the first three number or date columns, in the table's order, that the chart puts on neither x nor y (`MeridianApp::linked_columns`). A column is on an axis when any mark over that table puts it there, binned, summarised or transformed as well as plain; an axis worked out from several columns pictures none of them, so each may still have a card.
 
 - **They are the tab's own cards,** not new charts and not saved. A click on a value, a brush, the scale switch and the row that opens and closes a card work as they do over a grid, and a brush filters the chart beside them.
 - **They are listed first,** so they stand together at the top of the tab, and their histograms share what height the list has left over, up to 160 points more each. The other columns follow in the tab's sort.

@@ -2,6 +2,11 @@
 //! page, its keys, its list and the card it hangs as, what the list decides, and the Outline's
 //! chips.
 
+use std::collections::BTreeSet;
+
+use brightfield_engine::nearest::bin_source_column;
+use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+use brightfield_spec::transform::ChannelExpr;
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::PaneKey;
 use meridian_egui::{ModalChrome, ModalLayer};
@@ -304,14 +309,14 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
 }
 
-/// The columns the hero's plot puts on x or y, in any of its marks that read
-/// the table its first layer reads: a plot of two marks over one table has two
-/// layers, each with columns of its own
+/// The columns the hero's plot puts on x or y, in lower case, in any of its
+/// marks that read the table its first layer reads: a plot of two marks over
+/// one table has two layers, each with columns of its own
 /// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
 /// `tests/chart_screen.rs`). Read from the plot, so one a dashboard names from
 /// a chart file, which the shelf does not edit, is answered for too.
-pub(super) fn hero_axis_columns(doc: &ChartDoc) -> std::collections::BTreeSet<String> {
-    let mut on = std::collections::BTreeSet::new();
+pub(super) fn hero_axis_columns(doc: &ChartDoc) -> BTreeSet<String> {
+    let mut on = BTreeSet::new();
     let (Some(live), Some(hero)) = (doc.live_dashboard(), doc.composed.plots.get(HERO_PLOT)) else {
         return on;
     };
@@ -320,6 +325,7 @@ pub(super) fn hero_axis_columns(doc: &ChartDoc) -> std::collections::BTreeSet<St
         return on;
     };
     let layers = shelf_layers(plot);
+    let marks = crate::shelf_edit::marks_of(plot);
     let table = |layer: &ShelfLayer| {
         layer
             .table
@@ -327,24 +333,57 @@ pub(super) fn hero_axis_columns(doc: &ChartDoc) -> std::collections::BTreeSet<St
             .map(|t| brightfield_spec::ast::declared_table(t, &spec.params).to_ascii_lowercase())
     };
     let own = layers.first().and_then(table);
-    for (at, layer) in layers.iter().enumerate() {
-        if table(layer) != own {
-            continue;
-        }
-        let Some(channels) = ShelfChannels::of_plot_layer(plot, at) else {
-            continue;
-        };
-        for binding in [channels.x, channels.y] {
-            match binding {
-                Binding::Column(column) => {
-                    on.insert(column);
+    for layer in layers.iter().filter(|layer| table(layer) == own) {
+        for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
+            for channel in ["x", "x1", "x2", "y", "y1", "y2"] {
+                if let Some(ValueOrParamRef::Value(value)) = mark.options.get(channel) {
+                    axis_columns(value, &mut on);
                 }
-                Binding::Summary { column, .. } => on.extend(column),
-                Binding::Expression | Binding::Unset => {}
             }
         }
     }
     on
+}
+
+/// Add the column `value` puts on its axis to `on`, in lower case: the column
+/// itself, the one a bin cuts or a summary reads, or the one a transform or a
+/// SQL expression is of. An expression of several columns adds its own text,
+/// since its axis pictures none of them.
+fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
+    match value {
+        SpecValue::String(column)
+        | SpecValue::Aggregate {
+            column: Some(column),
+            ..
+        } => {
+            on.insert(column.to_ascii_lowercase());
+        }
+        SpecValue::Bin { operand, .. } => {
+            on.insert(bin_source_column(operand).to_ascii_lowercase());
+        }
+        SpecValue::Transform(computed) => computed_columns(&computed.expr, on),
+        _ => {}
+    }
+}
+
+/// [`axis_columns`] inside a computed channel, through the transforms it nests.
+/// The columns a window is ordered or split by are not on the axis.
+fn computed_columns(expr: &ChannelExpr, on: &mut BTreeSet<String>) {
+    match expr {
+        ChannelExpr::Column(column) => {
+            on.insert(column.to_ascii_lowercase());
+        }
+        ChannelExpr::Sql(sql) => {
+            let operand = BinOperand::Expression(sql.text.clone());
+            on.insert(bin_source_column(&operand).to_ascii_lowercase());
+        }
+        ChannelExpr::Call(call) => {
+            for arg in &call.args {
+                computed_columns(arg, on);
+            }
+        }
+        ChannelExpr::ColumnParam(_) | ChannelExpr::Literal(_) | ChannelExpr::Param(_) => {}
+    }
 }
 
 /// Whether `table`, as a mark's `from:` holds it, is a name the page made for
@@ -2079,6 +2118,43 @@ mod tests {
             struct_path: Vec::new(),
             struct_fields: Vec::new(),
         }
+    }
+
+    /// The columns `axis_columns` reads off a mark whose x is `x`.
+    fn columns_on_x(x: &str) -> Vec<String> {
+        let text = format!(
+            "plot:\n  - mark: barY\n    data: {{ from: t }}\n    x: {x}\n    y: {{ count: }}\n"
+        );
+        let spec = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+            .expect("the chart parses")
+            .spec;
+        let plot = brightfield_spec::edit::plot_at_path(&spec, "root").expect("a plot");
+        let mark = crate::shelf_edit::marks_of(plot)[0];
+        let Some(super::ValueOrParamRef::Value(value)) = mark.options.get("x") else {
+            panic!("no x in {text}");
+        };
+        let mut on = std::collections::BTreeSet::new();
+        super::axis_columns(value, &mut on);
+        on.into_iter().collect()
+    }
+
+    #[test]
+    fn an_axis_puts_the_column_its_transform_is_of_on_the_chart() {
+        for (x, column) in [
+            ("Sold", "sold"),
+            ("{ dateMonth: sold }", "sold"),
+            ("{ bin: sold, interval: month }", "sold"),
+            ("{ median: price }", "price"),
+            ("{ sql: '\"price\" / 1e3' }", "price"),
+            ("{ sum: price, orderby: sold }", "price"),
+        ] {
+            assert_eq!(columns_on_x(x), [column], "{x}");
+        }
+        let ratio = columns_on_x("{ sql: 'price / beds' }");
+        assert!(
+            !ratio.iter().any(|c| c == "price" || c == "beds"),
+            "a ratio pictures neither column: {ratio:?}"
+        );
     }
 
     #[test]

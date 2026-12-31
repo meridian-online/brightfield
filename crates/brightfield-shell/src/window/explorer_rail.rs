@@ -502,7 +502,7 @@ impl MeridianApp {
                 .filter(|p| p.moments.is_some() || p.temporal.is_some())
                 .filter(|p| !crate::protocol_panels::is_lineage_column(&p.name))
                 .filter(|p| p.distinct > 1 && !crate::dashboard::numbers_the_rows(p))
-                .filter(|p| !placed.contains(&p.name))
+                .filter(|p| !placed.contains(&p.name.to_ascii_lowercase()))
                 .take(LINKED_CARDS)
                 .map(|p| p.name.clone())
                 .collect(),

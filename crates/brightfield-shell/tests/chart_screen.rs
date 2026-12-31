@@ -272,6 +272,18 @@ fn a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart() {
     assert_eq!(open_cards(&one), ["price"], "price is on no axis here");
     let two = on_saved("cards-two", &[("charts/a.yaml", TWO)], "a · chart");
     assert_eq!(open_cards(&two), Vec::<String>::new());
+    // A bin and an expression put the column they are of on x.
+    // `beds` numbers the rows, so `price` is the one column a card could show.
+    for (stem, mark, x) in [
+        ("cards-bin", "rectY", "{ bin: price }"),
+        ("cards-expression", "barY", "{ sql: 'price / 1e3' }"),
+    ] {
+        let chart = format!(
+            "plot:\n  - mark: {mark}\n    data: {{ from: prices }}\n    x: {x}\n    y: {{ count: }}\n"
+        );
+        let win = on_saved(stem, &[("charts/a.yaml", &chart)], "a · chart");
+        assert_eq!(open_cards(&win), Vec::<String>::new(), "{x}");
+    }
     let named = on_saved(
         "cards-named",
         &[
