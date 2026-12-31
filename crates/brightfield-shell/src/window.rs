@@ -2397,7 +2397,9 @@ impl MeridianApp {
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 if self.protocol.doc.model.pick().is_none() {
-                    self.protocol.doc.model.select_step(step.clone());
+                    let model = &mut self.protocol.doc.model;
+                    model.select_step(step.clone());
+                    model.keep_choice(false);
                 }
                 return;
             }

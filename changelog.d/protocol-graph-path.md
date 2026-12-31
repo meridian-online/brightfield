@@ -6,4 +6,4 @@
 - The status band no longer lists the graph's keys. Press `?` to see them. `t`, which flips the graph between top to bottom and left to right, is now listed there and in the command palette as `Flip graph flow`.
 - `Run` says how many steps it will run while it is the next thing to do, such as `Run 1 step`.
 - A table that has not run says `Not run yet` once in the Details tab, in place of a paragraph.
-- The notice for a Protocol you have not trusted now says what trusting it allows, and a table that cannot be read from the database says how to make it again.
+- The notice for a Protocol you have not trusted now says what trusting it allows, and a chart whose table cannot be read says which step to check.

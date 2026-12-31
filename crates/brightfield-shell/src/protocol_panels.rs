@@ -288,7 +288,7 @@ pub enum PanelProblem {
     UnreadableTable {
         /// The table, as the panel names it.
         from: String,
-        /// What stopped the copy, in DuckDB's words.
+        /// What stopped the copy, in DuckDB's words or Brightfield's.
         reason: String,
     },
     /// Anything else the composition refused, in its own words.
@@ -319,8 +319,8 @@ impl PanelProblem {
             }
             Self::UnreadableTable { from, reason } => {
                 format!(
-                    "The table {from} could not be read from the Protocol's database. Run the \
-                     Protocol to make the table again. The database said: {reason}"
+                    "The table {from} could not be read for this chart. Check the step that \
+                     makes it, then run the Protocol. The reason given: {reason}"
                 )
             }
             Self::Failed(reason) => reason.clone(),

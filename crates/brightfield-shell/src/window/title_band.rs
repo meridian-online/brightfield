@@ -999,10 +999,12 @@ impl MeridianApp {
             // The renderer line is a developer diagnostic — a stranger's first
             // launch should not read "egui · Vello · wgpu 29". It appears only
             // under the devtools flag; the flow toggle is a real affordance and
-            // always draws when the protocol view supplies one.
+            // draws whenever the graph itself is on the canvas.
             let renderer =
                 crate::devtools::enabled().then(|| format!("egui · Vello · wgpu 29  —  {theme}"));
-            let toggle = graph_on_canvas.then(|| match flow {
+            // The Steps sheet covers the graph, so there is nothing to flip.
+            let flips = graph_on_canvas && !self.protocol.doc.model.show_sheet();
+            let toggle = flips.then(|| match flow {
                 Flow::Vertical => ("flow: vertical".to_string(), "horizontal"),
                 Flow::Horizontal => ("flow: horizontal".to_string(), "vertical"),
             });

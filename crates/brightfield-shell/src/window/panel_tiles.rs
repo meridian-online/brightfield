@@ -302,7 +302,8 @@ impl MeridianApp {
     /// ladder: an overlay, a field holding the keyboard, the shelf and a
     /// selection each take the key first. A panel left open under the graph
     /// waits for the graph
-    /// (`escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first`).
+    /// (`escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first`),
+    /// and a selection on it, which the graph hides, does not hold the key.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
         let on_report_over_tiles =
@@ -329,9 +330,9 @@ impl MeridianApp {
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
             || self.shelf_holds_keys()
-            || self.charts.doc.selection_active()
+            || (self.charts.doc.selection_active() && !on_graph_over_tiles)
             || self.charts.doc.making().is_some()
-            || self.charts.doc.foot_asking().is_some()
+            || (self.charts.doc.foot_asking().is_some() && !on_graph_over_tiles)
         {
             return;
         }

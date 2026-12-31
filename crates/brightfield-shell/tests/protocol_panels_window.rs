@@ -2022,6 +2022,13 @@ fn escape_lets_go_of_the_graphs_choice_before_it_goes_back_to_the_tiles() {
 fn escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first() {
     use brightfield_shell::window::CanvasHolds;
     let ran = ran_fixture(CO2);
+    // The chart's rows answer a selection, so the panel can hold one.
+    let path = ran.dir.join(CHANGE);
+    let source = "from: co2_per_capita_change";
+    edit(&path, source, &format!("{source}, filterBy: $sel"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let params = "params:\n  sel: { select: crossfilter }\n";
+    std::fs::write(&path, format!("{params}{text}")).unwrap();
     let mut win = Window::over(open(&ran.dir));
     win.settle();
     if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
@@ -2033,6 +2040,12 @@ fn escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first() {
         !w.app.panel_tile_opening() && w.app.panel_tiles().unwrap().selected() == Some(0)
     });
     win.settle();
+    // A selection on the panel is out of sight under the graph, so it does not
+    // hold the key there.
+    let doc = win.app.chart_doc_mut();
+    assert!(doc.toggle_explorer_value("country", Some("China".to_owned())));
+    win.settle();
+    assert!(win.app.chart_doc().selection_active());
     let rows = win.app.spine_rows();
     let chip = rows.first().and_then(|head| head.chip);
     win.click(chip.expect("the graph chip").rect.center());
@@ -2049,6 +2062,7 @@ fn escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first() {
     win.key(egui::Key::Escape);
     assert_ne!(win.app.canvas_holds(), &CanvasHolds::Graph);
     assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(0));
+    assert!(win.app.chart_doc().selection_active());
 }
 
 /// **Switching the canvas off the gallery while a panel tile is opening on a
