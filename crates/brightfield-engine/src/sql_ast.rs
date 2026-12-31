@@ -1106,15 +1106,17 @@ fn statement_to_preview(
         .map_or(at, |further| at + further)
 }
 
-/// Whether a statement of `sql` makes a view, whose rows are read from its
-/// tables each time it is.
+/// The names of the views the statements of `sql` make. A view's rows are read
+/// from its tables each time it is.
 #[must_use]
-pub fn makes_view(sql: &str) -> bool {
+pub fn views_made(sql: &str) -> Vec<String> {
     let tokens = lex_sql(sql);
-    split_statements(sql).iter().any(|range| {
+    let statements = split_statements(sql);
+    let made = statements.iter().filter_map(|range| {
         let statement = slice_code_tokens(&tokens, range);
-        parse_create_header(sql, &statement).is_some_and(|header| !header.is_table)
-    })
+        parse_create_header(sql, &statement).filter(|header| !header.is_table)
+    });
+    made.map(|header| header.target_table).collect()
 }
 
 fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {

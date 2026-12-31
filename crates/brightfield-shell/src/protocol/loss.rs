@@ -116,13 +116,11 @@ impl ProtocolModel {
             if self.table_made_by(step) == Some(table) || self.changed_after(step, table) {
                 return true;
             }
-            let made_by = self.graph_full.nodes.get(table);
-            let view = made_by
-                .and_then(|node| node.step.as_ref())
-                .filter(|made_by| self.step_readings.views.contains(*made_by));
-            if view.is_some() {
+            let node = self.graph_full.nodes.get(table);
+            let views = &self.step_readings.views;
+            if node.is_some_and(|node| views.contains(&node.label.to_lowercase())) {
                 let under = self.graph_full.edges.iter();
-                look.extend(under.filter(|e| e.via.as_ref() == view).map(|e| &e.from));
+                look.extend(under.filter(|e| e.to == *table).map(|e| &e.from));
             }
         }
         false

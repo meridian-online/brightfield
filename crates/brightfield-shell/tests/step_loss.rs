@@ -507,6 +507,42 @@ fn a_filter_of_a_view_is_given_no_count_once_its_table_changes() {
     }
 }
 
+/// No query is started for a count that a view's changed table rules out, and
+/// a table made in the same step as a view keeps the count of its reader.
+#[test]
+fn only_a_view_passes_on_a_change_of_its_table() {
+    let fitted = STEPS[2].1.replace("orders", "recent");
+    let view = "CREATE OR REPLACE VIEW recent AS SELECT * FROM orders;\n";
+    let gone = "DELETE FROM orders WHERE id = 4;\n";
+    let steps = [
+        STEPS[0],
+        ("recent", view),
+        ("fitted", fitted.as_str()),
+        ("gone", gone),
+    ];
+    let dir = protocol_of("fitted_view", &steps);
+    trust::Store::current().trust(&dir).expect("trusted");
+    let mut win = open(&dir);
+    until(&mut win, "the layout step read", |w| {
+        let kinds = &w.app.protocol_model().step_readings().kinds;
+        matches!(kinds.get("fitted"), Some(StepKind::Layout(_)))
+    });
+    win.settle();
+    assert_eq!(win.app.step_loss_reads_started(), 0);
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
+    drop(win);
+
+    let both = "CREATE OR REPLACE TABLE held AS SELECT * FROM orders;\n\
+                CREATE OR REPLACE VIEW recent AS SELECT * FROM orders;\n";
+    let kept = "CREATE OR REPLACE TABLE kept AS SELECT * FROM held WHERE amount <> '40';\n";
+    let steps = [STEPS[0], ("both", both), ("kept", kept), ("gone", gone)];
+    let dir = protocol_of("beside_a_view", &steps);
+    let mut win = open(&dir);
+    until(&mut win, "the filter's count", |w| {
+        output(w, "kept").as_deref() == Some("4 rows, 2 left out")
+    });
+}
+
 /// A step file put back as it ran is not out of date, with no table held.
 #[test]
 fn a_step_put_back_as_it_ran_has_its_count_again() {

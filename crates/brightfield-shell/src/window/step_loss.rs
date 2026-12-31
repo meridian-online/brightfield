@@ -96,8 +96,8 @@ struct SqlStep {
     output_changed_later: bool,
 }
 
-/// What each step's text does, and whether it makes a view.
-type Kinds = BTreeMap<String, (StepKind, bool)>;
+/// What each step's text does, and the views it makes.
+type Kinds = BTreeMap<String, (StepKind, Vec<String>)>;
 
 /// A step's count and the text of the step it was made for.
 type Counts = BTreeMap<String, (String, ValueCount)>;
@@ -424,41 +424,51 @@ impl MeridianApp {
             self.offer_reads_links();
             return;
         };
-        let steps: Vec<SqlStep> = model
+        let texts: Vec<(String, String)> = model
             .sql_steps()
-            .map(|(step, sql)| SqlStep {
-                name: step.into(),
-                sql: sql.into(),
-                stands: model.step_counts_stand(step) && !model.input_is_gone(step),
-                output_changed_later: model.output_changed_later(step),
-            })
+            .map(|(step, sql)| (step.into(), sql.into()))
             .collect();
         let run = model.run().map(|run| (dir, run.run_id.clone()));
         let params = model.last_run_params();
         self.step_loss.awaits_spine = false;
-        self.take_step_kinds(ctx, &steps);
+        self.take_step_kinds(ctx, &texts);
+        let mut readings = StepReadings {
+            held,
+            ..StepReadings::default()
+        };
+        for (step, sql) in &texts {
+            if let Some((kind, views)) = self.step_loss.kinds.get(sql) {
+                readings.kinds.insert(step.clone(), kind.clone());
+                readings.views.extend(views.iter().cloned());
+            }
+        }
+        // Which counts can be made turns on what the steps are, so the model
+        // is told that first.
+        self.set_step_readings(&readings);
+        let Some((model, _)) = self.steps_on_screen() else {
+            return;
+        };
+        let steps: Vec<SqlStep> = texts
+            .into_iter()
+            .map(|(name, sql)| SqlStep {
+                stands: model.step_counts_stand(&name) && !model.input_is_gone(&name),
+                output_changed_later: model.output_changed_later(&name),
+                name,
+                sql,
+            })
+            .collect();
         if let Some(run) = &run {
-            self.take_counts(ctx, run, &steps, &params, held.is_some());
+            self.take_counts(ctx, run, &steps, &params, readings.held.is_some());
         }
         let host = &self.step_loss;
         let counted = host
             .counts
             .as_ref()
             .filter(|(of, _)| Some(of) == run.as_ref());
-        let mut readings = StepReadings {
-            held,
-            ..StepReadings::default()
-        };
         for SqlStep {
             name: step, sql, ..
         } in &steps
         {
-            if let Some((kind, makes_view)) = host.kinds.get(sql) {
-                readings.kinds.insert(step.clone(), kind.clone());
-                if *makes_view {
-                    readings.views.insert(step.clone());
-                }
-            }
             if let Some((_, count)) = counted
                 .and_then(|(_, counts)| counts.get(step))
                 .filter(|(of, _)| of == sql)
@@ -467,18 +477,22 @@ impl MeridianApp {
             }
         }
         // The spine is drawn after this, so what changed is on this frame.
-        self.protocol.doc.model.set_step_readings(&readings);
-        if let Some(pane) = self.model.as_mut() {
-            pane.set_step_readings(&readings);
-        }
+        self.set_step_readings(&readings);
         self.offer_reads_links();
         self.take_asked_rows(ctx);
         self.sync_repair(ctx);
         self.sync_loss_offer();
     }
 
+    fn set_step_readings(&mut self, readings: &StepReadings) {
+        self.protocol.doc.model.set_step_readings(readings);
+        if let Some(pane) = self.model.as_mut() {
+            pane.set_step_readings(readings);
+        }
+    }
+
     /// Read the kind of each step text not read yet.
-    fn take_step_kinds(&mut self, ctx: &egui::Context, steps: &[SqlStep]) {
+    fn take_step_kinds(&mut self, ctx: &egui::Context, steps: &[(String, String)]) {
         let host = &mut self.step_loss;
         if let Some(flight) = &host.kinds_flight {
             match flight.poll() {
@@ -487,7 +501,7 @@ impl MeridianApp {
                     // Only the texts on screen are kept, so typing into a step
                     // does not grow this.
                     host.kinds
-                        .retain(|sql, _| steps.iter().any(|step| step.sql == *sql));
+                        .retain(|sql, _| steps.iter().any(|(_, held)| held == sql));
                     host.kinds.extend(kinds);
                 }
                 Err(()) => {}
@@ -496,7 +510,7 @@ impl MeridianApp {
         }
         let unread: Vec<String> = steps
             .iter()
-            .map(|step| step.sql.clone())
+            .map(|(_, sql)| sql.clone())
             .filter(|sql| !host.kinds.contains_key(sql))
             .collect();
         if unread.is_empty() {
@@ -512,8 +526,9 @@ impl MeridianApp {
                 .take_while(|_| !worker_stop.is_stopped())
                 .map(|sql| {
                     let kind = crate::step_loss::kind_of(&sql);
-                    let makes_view = brightfield_engine::sql_ast::makes_view(&sql);
-                    (sql, (kind, makes_view))
+                    let views = brightfield_engine::sql_ast::views_made(&sql);
+                    let views = views.iter().map(|view| view.to_lowercase()).collect();
+                    (sql, (kind, views))
                 })
                 .collect();
             let _ = tx.send(kinds);

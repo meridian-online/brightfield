@@ -8,6 +8,8 @@
 //! condition is never cut out of the text, and a table alias it uses still
 //! stands.
 
+use std::collections::BTreeSet;
+
 use duckdb::Connection;
 use serde_json::Value;
 
@@ -111,14 +113,17 @@ fn keeps_rows_of_one_table(conn: &Connection, node: &Value) -> bool {
         && node["modifiers"]
             .as_array()
             .is_none_or(|all| all.iter().all(|m| m["type"] == "ORDER_MODIFIER"))
-        && !changes_the_row_count(conn, &node["select_list"])
+        && !changes_the_row_count(conn, &node["select_list"], &mut BTreeSet::new())
 }
 
 /// Whether a function in `list`, outside a subquery, makes the answer's rows
-/// something other than one for each row read: an aggregate, or `unnest`.
-fn changes_the_row_count(conn: &Connection, list: &Value) -> bool {
+/// something other than one for each row read: an aggregate, or `unnest`. The
+/// functions in `asked` have been looked at.
+fn changes_the_row_count(conn: &Connection, list: &Value, asked: &mut BTreeSet<String>) -> bool {
     match list {
-        Value::Array(items) => items.iter().any(|item| changes_the_row_count(conn, item)),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| changes_the_row_count(conn, item, asked)),
         Value::Object(fields) => {
             if fields.get("class").is_some_and(|class| class == "SUBQUERY") {
                 return false;
@@ -127,10 +132,10 @@ fn changes_the_row_count(conn: &Connection, list: &Value) -> bool {
                 .get("function_name")
                 .and_then(Value::as_str)
                 .filter(|_| fields.get("class").is_some_and(|c| c == "FUNCTION"));
-            called.is_some_and(|name| makes_rows_or_aggregates(conn, name))
+            called.is_some_and(|name| makes_rows_or_aggregates(conn, name, asked))
                 || fields
                     .values()
-                    .any(|value| changes_the_row_count(conn, value))
+                    .any(|value| changes_the_row_count(conn, value, asked))
         }
         _ => false,
     }
@@ -138,30 +143,36 @@ fn changes_the_row_count(conn: &Connection, list: &Value) -> bool {
 
 /// Whether the function `name` aggregates or makes rows, itself or, for one of
 /// DuckDB's macros, through a function its text calls. One DuckDB does not
-/// answer for is taken to, so a step is not read as a filter on a guess.
-fn makes_rows_or_aggregates(conn: &Connection, name: &str) -> bool {
-    if ["unnest", "unlist", "generate_subscripts"].contains(&name.to_lowercase().as_str()) {
+/// answer for is taken to, so a step is not read as a filter on a guess. Each
+/// name is looked at once: a macro of DuckDB's may call one of its own name in
+/// another schema, as `current_schema` does.
+fn makes_rows_or_aggregates(conn: &Connection, name: &str, asked: &mut BTreeSet<String>) -> bool {
+    let name = name.to_lowercase();
+    if ["unnest", "unlist", "generate_subscripts"].contains(&name.as_str()) {
         return true;
     }
-    let asked = conn
+    if !asked.insert(name.clone()) {
+        return false;
+    }
+    let found = conn
         .prepare(
             "SELECT function_type, macro_definition FROM duckdb_functions() \
-             WHERE lower(function_name) = lower(?)",
+             WHERE lower(function_name) = ?",
         )
         .and_then(|mut found| {
-            let rows = found.query_map([name], |row| {
+            let rows = found.query_map([&name], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()
         });
-    let Ok(kinds) = asked else {
+    let Ok(kinds) = found else {
         return true;
     };
     kinds.is_empty()
         || kinds.iter().any(|(kind, text)| match text {
             _ if kind == "aggregate" => true,
             Some(text) => crate::sql_gate::serialized_sql(conn, &format!("SELECT {text}"))
-                .map_or(true, |tree| changes_the_row_count(conn, &tree)),
+                .map_or(true, |tree| changes_the_row_count(conn, &tree, asked)),
             None => kind.contains("macro"),
         })
 }
@@ -297,6 +308,33 @@ mod tests {
         assert_eq!(left_out(step), Some(vec![1, 3, 5]));
         let read = filter_step(step).unwrap();
         assert!(!read.left_out.contains("CASE"), "{}", read.left_out);
+    }
+
+    /// Some of DuckDB's macros call a function of their own name, so reading
+    /// what each calls has to end.
+    #[test]
+    fn every_macro_of_duckdbs_is_read_to_an_end() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut names = conn
+            .prepare("SELECT DISTINCT function_name FROM duckdb_functions() WHERE macro_definition IS NOT NULL")
+            .unwrap();
+        let names: Vec<String> = names
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(names.contains(&"current_schema".to_string()), "{names:?}");
+        for name in &names {
+            makes_rows_or_aggregates(&conn, name, &mut BTreeSet::new());
+        }
+        for call in [
+            "current_schema()",
+            "current_database()",
+            "current_catalog()",
+        ] {
+            let step = format!("SELECT id, {call} AS s FROM orders WHERE amount > 10");
+            assert_eq!(left_out(&step), Some(vec![1, 3, 5]), "{step}");
+        }
     }
 
     #[test]
