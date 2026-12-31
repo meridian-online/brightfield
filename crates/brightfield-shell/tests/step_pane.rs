@@ -1786,6 +1786,11 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
         "StepPane did not automatically transition to Ready with new rows after run landed: {:?}",
         win.app.step_pane_snapshot()
     );
+    // The landing put the step on the canvas back, which the reader did not
+    // choose again, so the graph is in full ink when they go back to it.
+    let model = win.app.protocol_model();
+    assert_eq!(model.pick(), Some(&Pick::Step("doubled".to_owned())));
+    assert!(!model.has_choice(), "a run landing chose a step");
 }
 
 #[test]

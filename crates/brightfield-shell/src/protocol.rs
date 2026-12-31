@@ -2951,6 +2951,33 @@ mod tests {
         }
     }
 
+    /// The window selects the table a step makes when it has kept, saved or
+    /// opened that step, and the graph stands in full ink over it.
+    #[test]
+    fn a_selection_the_window_makes_is_no_choice() {
+        let mut model = model();
+        model.expand_all_folds();
+        let node = model
+            .displayed_graph()
+            .nodes
+            .values()
+            .find(|n| n.kind == AssetKind::Table && n.step.is_some())
+            .cloned()
+            .expect("a table a step makes");
+        let (label, step) = (node.label, node.step.expect("its step"));
+        let selections: [&dyn Fn(&mut ProtocolModel); 2] =
+            [&|m| m.select_step_table(&label), &|m| {
+                m.select_step_output(&step)
+            }];
+        for select in selections {
+            model.select_id(node.id.clone());
+            assert!(model.has_choice());
+            select(&mut model);
+            assert!(model.selected().is_some());
+            assert_eq!(off_path(&model), Vec::<AssetId>::new());
+        }
+    }
+
     /// Opening a tile selects its first member, which the reader did not
     /// choose, so the graph stands in full ink. Folding a chosen node away
     /// keeps the choice.

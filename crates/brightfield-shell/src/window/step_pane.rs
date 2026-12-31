@@ -2361,12 +2361,16 @@ impl MeridianApp {
 
     /// Restore `Pick::Step` after `ProtocolDoc::open` replaces `ProtocolModel`
     /// (whose constructor seeds `pick` with the first source asset) so the
-    /// Inspector keeps `StepFacts` and the spine keeps the step marked.
+    /// Inspector keeps `StepFacts` and the spine keeps the step marked. Whether
+    /// the reader had chosen something is left as it was.
     pub(super) fn restore_step_pick_after_open(&mut self) {
         self.reconcile_step_buffers_with_model();
         if let CanvasHolds::Step { step } = &self.canvas_holds {
-            if self.protocol.doc.model.knows_step(step) {
-                self.protocol.doc.model.select_step(step.clone());
+            let model = &mut self.protocol.doc.model;
+            if model.knows_step(step) {
+                let chosen = model.has_choice();
+                model.select_step(step.clone());
+                model.keep_choice(chosen);
             }
         }
     }

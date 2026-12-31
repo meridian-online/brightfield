@@ -1133,8 +1133,8 @@ fn activity_keycap(verb: &'static str) -> Option<String> {
     })
 }
 
-/// The **graph** canvas's head band: what is on the canvas at its left, the
-/// graph's own counts at its right, and a rule under it.
+/// The **graph** canvas's head band: what is on the canvas at its left, with
+/// the graph's own counts beside it where they fit.
 ///
 /// One caller, and that is the whole of the change this is: the canvas showing
 /// a chart draws no band, because each pane of its group carries its own

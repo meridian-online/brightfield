@@ -2840,7 +2840,7 @@ fn the_pane_header_names_the_dashboard_as_the_node_it_is() {
 }
 
 /// With the graph on the canvas there is no pane header: the graph's head
-/// names it, and its trailing counts are the graph's own — not a literal, and
+/// names it, and the counts beside its title are the graph's own — not a literal, and
 /// not the same two numbers on two different graphs.
 #[test]
 fn the_graph_head_reads_the_graphs_own_counts() {

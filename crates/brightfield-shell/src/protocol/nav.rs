@@ -50,6 +50,8 @@ pub const ORGANISE_JOINS: &str = "organise-joins";
 pub const PICK_STEP: &str = "pick-step";
 /// The `fit-graph` verb's longname: the registry's, spelled once here.
 pub const FIT_GRAPH: &str = "fit-graph";
+/// The `flip-flow` verb's longname: the registry's, spelled once here.
+pub const FLIP_FLOW: &str = "flip-flow";
 
 /// The keystrokes the registry binds `remove-step` to in the Protocol context,
 /// which [`ProtocolModel::feed_events`] reads as a chord of two `d`s.
@@ -104,6 +106,7 @@ fn key_token(key: egui::Key, mods: egui::Modifiers) -> Option<&'static str> {
         Key::S if mods.shift => "shift-s",
         Key::S if mods.is_none() => "s",
         Key::F if mods.is_none() => "f",
+        Key::T if mods.is_none() => "t",
         Key::A if mods.shift_only() => "shift-a",
         Key::O if mods.is_none() => "o",
         _ => return None,
@@ -741,12 +744,6 @@ impl ProtocolModel {
             return false;
         }
         self.pending_d = false;
-        // `t` transposes the reading axis — the keyboard twin of the "flow: …"
-        // click control.
-        if key == egui::Key::T {
-            self.toggle_flow();
-            return true;
-        }
         // Backspace is a plain-key fallback for Esc unwind.
         if key == egui::Key::Backspace {
             return self.escape_step();
@@ -859,6 +856,11 @@ impl ProtocolModel {
                 self.fit_graph = !self.fit_graph;
                 // Back at full size the canvas has to find the selection again.
                 self.request_frame();
+                true
+            }
+            // The keyboard twin of the title band's "flow: …" control.
+            FLIP_FLOW => {
+                self.toggle_flow();
                 true
             }
             PICK_STEP => self.pick_step(canvas_node),

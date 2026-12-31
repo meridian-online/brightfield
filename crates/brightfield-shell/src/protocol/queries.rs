@@ -1079,15 +1079,19 @@ impl ProtocolModel {
         }
     }
 
-    /// Select the table the step `name` makes, as a click on its row would.
+    /// Select the table the step `name` makes, for the window to show what it
+    /// has just made or opened. The reader did not pick it, so it is no choice
+    /// (`a_selection_the_window_makes_is_no_choice`).
     pub fn select_step_table(&mut self, name: &str) {
         if let Some(id) = self.node_of_step_table(name).cloned() {
             self.select_id(id);
+            self.keep_choice(false);
         }
     }
 
     /// Select the first non-source asset node produced by `step` (table, file,
     /// or dataset), falling back to the visible tile or drawer anchor if folded.
+    /// The window's own selection, as in [`Self::select_step_table`].
     pub fn select_step_output(&mut self, step: &str) {
         if let Some(id) = self
             .folded
@@ -1099,6 +1103,7 @@ impl ProtocolModel {
             .or_else(|| self.folded.step_to_visible.get(step).cloned())
         {
             self.select_id(id);
+            self.keep_choice(false);
         }
     }
 
