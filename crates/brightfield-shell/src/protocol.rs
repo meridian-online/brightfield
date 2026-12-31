@@ -619,14 +619,24 @@ impl ProtocolModel {
     #[must_use]
     pub fn has_selection(&self, canvas_node: Option<&AssetId>) -> bool {
         match self.pick.as_ref() {
-            Some(Pick::Asset(id)) => {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }
+            Some(Pick::Asset(id)) => self.graph_holding(id).is_some(),
             Some(Pick::Step(step)) => self.knows_step(step),
-            None => canvas_node.is_some_and(|id| {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }),
+            None => canvas_node.is_some_and(|id| self.graph_holding(id).is_some()),
         }
+    }
+
+    /// The graph `id` is a node of: the one drawn, the full one, or the one
+    /// with expanded CTEs, whose nodes a plain list shows inside a stage the
+    /// graph has folded.
+    fn graph_holding(&self, id: &AssetId) -> Option<&AssetGraph> {
+        [
+            Some(&self.folded.graph),
+            Some(&self.graph_full),
+            self.folded.cte_working_graph(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|graph| graph.nodes.contains_key(id))
     }
 
     /// Whether `step` is known to this Protocol's full graph or typed unsaved

@@ -170,7 +170,11 @@ fn neither_is_drawn_where_new_chart_is_greyed() {
         win.app.availability_of(NEW_CHART)
     );
     assert!(win.app.new_chart_button_drawn().is_none());
-    assert!(win.app.new_chart_chip().is_none());
+    let menu = win.app.list_menu().expect("a short list has a menu");
+    win.click(menu.center());
+    win.settle();
+    assert!(drew(&win, "Expand all"), "the menu did not open");
+    assert!(!drew(&win, "New chart"), "the menu offers New chart");
 }
 
 /// The banner a draft raises when Versions cannot keep the work it replaces.

@@ -161,6 +161,8 @@ struct LastValidPreview {
     band_facts: Option<ColumnBandFacts>,
     measure_value: Option<f64>,
     previous_measure: Option<f64>,
+    /// The step's SQL these rows were read from.
+    sql: String,
 }
 
 /// Minimal `RowSource` over a [`LastValidPreview`] snapshot for `data_grid`.
@@ -1291,6 +1293,12 @@ impl StepPaneState {
             .and_then(|valid| valid.band_facts.as_ref())
     }
 
+    /// The SQL the rows last previewed for `step` were read from.
+    pub(super) fn previewed_sql(&self, step: &str) -> Option<&str> {
+        let valid = self.last_valid.as_ref().filter(|v| v.step == step)?;
+        Some(&valid.sql)
+    }
+
     /// Signal the background DuckDB preview worker to stop without waiting yet.
     pub(super) fn stop_preview_worker(&mut self) {
         self.worker.stop();
@@ -1941,6 +1949,16 @@ impl MeridianApp {
         }
     }
 
+    /// Ask for the open step's rows again once a run has let its database go,
+    /// or as soon as a step is next drawn where none is open.
+    pub(super) fn refresh_step_preview_after_run(&mut self, ctx: &egui::Context) {
+        if let CanvasHolds::Step { step } = self.canvas_holds.clone() {
+            self.schedule_preview_ask(ctx, &step, Duration::ZERO, None);
+        } else {
+            self.step_pane.hold_preview_until_drawn();
+        }
+    }
+
     /// Force an immediate preview request bypassing debounce for `step`.
     pub fn step_pane_trigger_preview_now(&mut self, ctx: &egui::Context, step: &str) {
         self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
@@ -2040,6 +2058,7 @@ impl MeridianApp {
                         band_facts,
                         measure_value,
                         previous_measure,
+                        sql: reply.sql,
                     });
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
@@ -2332,16 +2351,10 @@ impl MeridianApp {
             self.notifications
                 .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
         }
-        if let Some((step, why)) = kept_as_sql.first() {
+        if let Some((title, body)) = kept_as_sql_words(&kept_as_sql) {
             self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(SORT_KEPT_AS_SQL),
-                    Severity::Info,
-                    format!("{step} was saved as SQL"),
-                )
-                .body(format!(
-                    "Your new order is saved, but the step is no longer a sort: {why}"
-                )),
+                Notification::new(NotificationId::new(SORT_KEPT_AS_SQL), Severity::Info, title)
+                    .body(body),
             );
         }
 
@@ -2595,8 +2608,9 @@ impl MeridianApp {
         let preview_is_stale_faded =
             matches!(status, StepPreviewStatus::ErrorStaleRows(_)) && valid.is_some();
         let has_statistics_band = valid.is_some_and(|v| v.band_facts.is_some());
+        let answers_check = is_check_step && active_cte.is_none();
         let check_pass_line =
-            (is_check_step && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
+            (answers_check && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
                 .then(|| "0 failing rows \u{b7} check passes".to_owned());
         let is_measure_step = matches!(seam_kind, Some(SeamKind::Measure { .. }));
         let of = step
@@ -2606,7 +2620,7 @@ impl MeridianApp {
         let status_lead = format!(
             "{} {}",
             result_heading(active_cte.as_deref(), is_check_step, is_measure_step),
-            result_note(&status, preview_rows, of, is_check_step)
+            result_note(&status, preview_rows, of, answers_check)
         );
         let editor = step.as_deref().and_then(|s| self.step_pane.editor.get(s));
         let conflict_notice = self
@@ -3133,7 +3147,10 @@ impl MeridianApp {
         let ran_scope = active_cte.as_deref();
         let heading = result_heading(ran_scope, is_check, is_measure);
         let of = self.step_source_rows(step).filter(|_| ran_scope.is_none());
-        let note = result_note(&status, total_rows, of, is_check);
+        // Only the check's own query says whether it passes. A CTE inside it with
+        // no rows says nothing of the sort.
+        let answers_check = is_check && ran_scope.is_none();
+        let note = result_note(&status, total_rows, of, answers_check);
 
         let has_statistics = self.step_pane.previewed_facts(step).is_some();
         // What the step makes, with a bounded right-aligned recognition badge
@@ -3356,7 +3373,7 @@ impl MeridianApp {
             }
         }
 
-        if is_check && matches!(status, StepPreviewStatus::Ready) && total_rows == 0 {
+        if answers_check && matches!(status, StepPreviewStatus::Ready) && total_rows == 0 {
             content_ui.centered_and_justified(|ui| {
                 ui.label(
                     egui::RichText::new("0 failing rows \u{b7} check passes")
@@ -3438,6 +3455,31 @@ fn missing_upstream_message(missing: &[String]) -> String {
     }
 }
 
+/// What the banner says of the sorts saved as SQL, each step with why arc
+/// would not update it, or `None` where there are none.
+fn kept_as_sql_words(kept: &[(String, String)]) -> Option<(String, String)> {
+    match kept {
+        [] => None,
+        [(step, why)] => Some((
+            format!("{step} was saved as SQL"),
+            format!("Your new order is saved, but the step is no longer a sort: {why}"),
+        )),
+        several => {
+            let each: Vec<String> = several
+                .iter()
+                .map(|(step, why)| format!("{step}: {why}"))
+                .collect();
+            Some((
+                format!("{} steps were saved as SQL", several.len()),
+                format!(
+                    "Their new orders are saved, but they are no longer sorts.\n{}",
+                    each.join("\n")
+                ),
+            ))
+        }
+    }
+}
+
 /// The heading over the rows under the SQL.
 fn result_heading(active_cte: Option<&str>, is_check: bool, is_measure: bool) -> String {
     match active_cte {
@@ -3449,12 +3491,13 @@ fn result_heading(active_cte: Option<&str>, is_check: bool, is_measure: bool) ->
 }
 
 /// What stands beside [`result_heading`]: how many rows, out of the `of` the
-/// step read where that is known, or why no rows are counted.
+/// step read where that is known, or why no rows are counted. `answers_check`
+/// where the rows are those a check finds at fault.
 fn result_note(
     status: &StepPreviewStatus,
     total_rows: u64,
     of: Option<u64>,
-    is_check: bool,
+    answers_check: bool,
 ) -> String {
     let thousands = crate::column_header::thousands;
     let rows = match of {
@@ -3465,7 +3508,7 @@ fn result_note(
     match status {
         StepPreviewStatus::Idle => String::new(),
         StepPreviewStatus::Pending => "updating\u{2026}".to_owned(),
-        StepPreviewStatus::Ready if is_check && total_rows == 0 => {
+        StepPreviewStatus::Ready if answers_check && total_rows == 0 => {
             "0 rows, so the check passes".to_owned()
         }
         StepPreviewStatus::Ready => rows,
@@ -3493,6 +3536,27 @@ struct KeptOperatorSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sort_saved_as_sql_is_named_with_its_reason() {
+        let kept = |steps: &[&str]| {
+            let kept: Vec<(String, String)> = steps
+                .iter()
+                .map(|step| ((*step).to_owned(), format!("why {step}")))
+                .collect();
+            kept_as_sql_words(&kept)
+        };
+        assert_eq!(kept(&[]), None);
+        let (title, body) = kept(&["first"]).expect("one step");
+        assert_eq!(title, "first was saved as SQL");
+        assert!(body.ends_with("why first"), "{body}");
+        let (title, body) = kept(&["first", "second"]).expect("two steps");
+        assert_eq!(title, "2 steps were saved as SQL");
+        assert!(
+            body.contains("first: why first") && body.contains("second: why second"),
+            "{body}"
+        );
+    }
 
     #[test]
     fn extract_local_file_signature_clamps_multibyte_utf8_boundary() {

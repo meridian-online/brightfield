@@ -25,6 +25,8 @@ pub(super) struct ConditionRead {
     step: String,
     /// Which of the two the step is, or `None` where it is neither.
     operation: Option<KnownOperation>,
+    /// Which of the two its saved text is, kept with `around`.
+    saved_as: Option<KnownOperation>,
     /// The buffer's saved and current text this was read from, or `None`
     /// where the step's SQL could not be read.
     from: Option<(String, String)>,
@@ -62,13 +64,31 @@ fn plain_clause(operation: KnownOperation, text: &str) -> Option<PlainClause> {
     }
 }
 
-/// How many bytes stand before and after the condition or order in `saved`,
-/// the model arc wrote for `step`.
-fn around_condition(step: &str, saved: &str) -> Option<(usize, usize)> {
-    let condition = clause_of(step, saved)?.1.argument;
+/// What `saved`, the model arc wrote for `step`, does, and how many bytes stand
+/// before and after its condition or order.
+fn around_condition(step: &str, saved: &str) -> Option<(KnownOperation, (usize, usize))> {
+    let (operation, read) = clause_of(step, saved)?;
     let statement = saved.trim_end().strip_suffix(';')?;
-    let before = statement.strip_suffix(condition.as_str())?;
-    Some((before.len(), saved.len() - statement.len()))
+    let before = statement.strip_suffix(read.argument.as_str())?;
+    Some((operation, (before.len(), saved.len() - statement.len())))
+}
+
+/// Whether `sql` keeps every column the model `saved` does: it differs from it
+/// in nothing but the clause between the two lengths of `around` and the
+/// comments over the statement, where arc records that clause again.
+fn keeps_columns(around: (usize, usize), saved: &str, sql: &str) -> bool {
+    fn statement(text: &str) -> &str {
+        let mut rest = text;
+        while rest.starts_with("--") {
+            rest = rest.split_once('\n').map_or("", |(_, after)| after);
+        }
+        rest
+    }
+    let (before, after) = around;
+    let (before, after) = (&saved[..before], &saved[saved.len() - after..]);
+    statement(sql)
+        .strip_prefix(statement(before))
+        .is_some_and(|rest| rest.trim_end().ends_with(after.trim_end()))
 }
 
 /// The condition `current` holds, when it differs from `saved` in nothing but
@@ -83,7 +103,7 @@ fn condition_in<'a>(around: (usize, usize), saved: &str, current: &'a str) -> Op
 /// `current` as the change to arc's sort of `step` it is, where it differs from
 /// the model in the file `disk` holds in nothing but the order.
 pub(super) fn edited_sort(step: &str, disk: &str, current: &str) -> Option<StepRequest> {
-    let order = condition_in(around_condition(step, disk)?, disk, current)?;
+    let order = condition_in(around_condition(step, disk)?.1, disk, current)?;
     let (operation, read) = clause_of(step, current)?;
     if operation != KnownOperation::SortRows {
         return None;
@@ -134,12 +154,13 @@ impl MeridianApp {
         // The lengths worked out for this saved text still hold.
         let known = held.and_then(|c| {
             let was = &c.from.as_ref()?.0;
-            (*was == from.as_ref()?.0).then_some(c.around)
+            (*was == from.as_ref()?.0).then_some(c.saved_as.zip(c.around))
         });
         self.step_pane.condition = Some(match &from {
             None => ConditionRead {
                 step,
                 operation: None,
+                saved_as: None,
                 from,
                 around: None,
                 revision,
@@ -148,17 +169,17 @@ impl MeridianApp {
                 plain: None,
             },
             Some((saved, current)) => {
-                let around = known.unwrap_or_else(|| around_condition(&step, saved));
+                let (saved_as, around) = known
+                    .unwrap_or_else(|| around_condition(&step, saved))
+                    .unzip();
                 let text = around
                     .and_then(|around| condition_in(around, saved, current))
                     .map(str::to_owned);
-                let operation = text
-                    .is_some()
-                    .then(|| clause_of(&step, saved).map(|(operation, _)| operation))
-                    .flatten();
+                let operation = saved_as.filter(|_| text.is_some());
                 // One operation's clause does not read as the other's.
                 let reads = operation.is_some()
-                    && clause_of(&step, current).map(|(operation, _)| operation) == operation;
+                    && (saved == current
+                        || clause_of(&step, current).map(|(operation, _)| operation) == operation);
                 let plain = operation
                     .filter(|_| reads)
                     .zip(text.as_deref())
@@ -177,6 +198,7 @@ impl MeridianApp {
                 ConditionRead {
                     step,
                     operation,
+                    saved_as,
                     from,
                     around,
                     revision,
@@ -295,7 +317,19 @@ impl MeridianApp {
                 })
                 .collect()
         };
-        if let Some(facts) = self.step_pane.previewed_facts(step) {
+        // Rows previewed from SQL that chose its columns are not what the
+        // step's own clause can name.
+        let shaped_alike = self.step_pane.condition.as_ref().is_some_and(|read| {
+            let saved = read.from.as_ref().map(|(saved, _)| saved);
+            let sql = self.step_pane.previewed_sql(step);
+            matches!((read.around, saved, sql), (Some(around), Some(saved), Some(sql))
+                if read.step == step && keeps_columns(around, saved, sql))
+        });
+        if let Some(facts) = self
+            .step_pane
+            .previewed_facts(step)
+            .filter(|_| shaped_alike)
+        {
             return known(facts);
         }
         let preview = self.charts.doc.grid_preview();
@@ -399,7 +433,7 @@ mod tests {
         CREATE OR REPLACE TABLE \"big\" AS\nSELECT *\nFROM orders\nWHERE amount > 5;\n";
 
     fn read_in<'a>(saved: &str, current: &'a str) -> Option<&'a str> {
-        condition_in(around_condition("big", saved)?, saved, current)
+        condition_in(around_condition("big", saved)?.1, saved, current)
     }
 
     #[test]
@@ -407,6 +441,18 @@ mod tests {
         assert_eq!(read_in(SAVED, SAVED), Some("amount > 5"));
         let edited = SAVED.replace("WHERE amount > 5;", "WHERE amount > ;");
         assert_eq!(read_in(SAVED, &edited), Some("amount > "));
+    }
+
+    #[test]
+    fn only_sql_of_the_steps_own_shape_keeps_its_columns() {
+        let around = around_condition("big", SAVED).expect("a filter").1;
+        let keeps = |sql: &str| keeps_columns(around, SAVED, sql);
+        assert!(keeps(SAVED));
+        assert!(keeps(&SAVED.replace("amount > 5", "amount > 7")));
+        assert!(!keeps(
+            &SAVED.replace("SELECT *", "SELECT amount AS temporary_name")
+        ));
+        assert!(!keeps("SELECT 1;"));
     }
 
     #[test]

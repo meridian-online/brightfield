@@ -1196,7 +1196,8 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
         ),
         egui::vec2(graph.size().x + 2.0 * spacing::SPACE_1, side),
     );
-    let sense = if style.chip_live {
+    let graph_in_view = ui.clip_rect().contains_rect(graph_rect);
+    let sense = if style.chip_live && graph_in_view {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
@@ -1273,7 +1274,7 @@ fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> 
             kind_rect: None,
             on_canvas,
             washed: false,
-            chip: Some(GraphChipDrawn {
+            chip: graph_in_view.then_some(GraphChipDrawn {
                 rect: graph_rect,
                 filled: style.holds_graph,
                 live: style.chip_live,
@@ -3764,13 +3765,17 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_lists_menu_is_recorded_only_while_its_row_is_in_view() {
+    fn a_plain_lists_controls_are_recorded_only_while_their_row_is_in_view() {
         let shut = ListFilter {
             open: false,
             active: false,
         };
-        assert!(draw_short_list(shut, 0.0).0.list_menu.is_some());
-        assert_eq!(draw_short_list(shut, 60.0).0.list_menu, None);
+        let drawn = |scrolled| {
+            let list = draw_short_list(shut, scrolled).0;
+            (list.list_menu.is_some(), list.rows[0].chip.is_some())
+        };
+        assert_eq!(drawn(0.0), (true, true));
+        assert_eq!(drawn(60.0), (false, false));
     }
 
     #[test]

@@ -1631,11 +1631,9 @@ impl ProtocolModel {
             return InspectorFacts::empty();
         }
         let target = self.selected().or(canvas_node);
-        let graph = if target.is_some_and(|id| self.folded.graph.nodes.contains_key(id)) {
-            &self.folded.graph
-        } else {
-            &self.graph_full
-        };
+        let graph = target
+            .and_then(|id| self.graph_holding(id))
+            .unwrap_or(&self.graph_full);
         inspector_for_with_cte(
             graph,
             &self.assets,
@@ -1714,13 +1712,7 @@ impl ProtocolModel {
             Some(super::Pick::Asset(id)) => id,
             None => canvas_node?,
         };
-        self.folded
-            .graph
-            .nodes
-            .get(node)
-            .or_else(|| self.graph_full.nodes.get(node))?
-            .step
-            .as_deref()
+        self.graph_holding(node)?.nodes.get(node)?.step.as_deref()
     }
 
     /// The step the Step section describes when it is an operator step

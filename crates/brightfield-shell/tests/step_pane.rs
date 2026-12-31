@@ -1786,6 +1786,140 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
     );
 }
 
+/// A step's rows are read again after a run that landed behind another view.
+#[test]
+fn a_run_that_lands_behind_the_graph_refreshes_the_step_on_return() {
+    let (_g, dir) = isolate("run_behind_graph");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: behind_graph\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n",
+    );
+    write_file(&dir, "items.csv", "val\n10\n");
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT val FROM read_csv('./items.csv');\n",
+    );
+    write_file(
+        &dir,
+        "models/doubled.sql",
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT val * 2 AS out_val FROM items;\n",
+    );
+    run_arc_now(&dir);
+
+    let shows = |w: &TestWin, value: &str| {
+        let s = w.app.step_pane_snapshot();
+        matches!(s.status, StepPreviewStatus::Ready)
+            && s.preview_cell_sample == vec![vec![value.to_owned()]]
+    };
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("doubled");
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| shows(w, "20")),
+        "the first preview: {:?}",
+        win.app.step_pane_snapshot()
+    );
+
+    write_file(&dir, "items.csv", "val\n50\n");
+    assert!(win.app.run_protocol(&win.ctx));
+    let graph = win.app.spine_rows()[0].chip.expect("the graph's control");
+    win.click(graph.rect.center());
+    assert!(win.app.graph_on_canvas());
+    let db = dir.join("local.duckdb");
+    let landed = win.wait_until(Duration::from_secs(30), |w| {
+        !w.app.run_in_progress() && !ProtocolDbGate::for_db(&db).is_run_active()
+    });
+    assert!(landed, "the run did not land");
+
+    win.click_step_row("doubled");
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| shows(w, "100")),
+        "the step kept its rows from before the run: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
+/// Only a check's own query says it passes: a CTE inside it with no rows does not.
+#[test]
+fn an_empty_cte_inside_a_check_does_not_read_as_the_check_passing() {
+    let (_g, dir) = isolate("check_empty_cte");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: check_cte\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n  \
+         - name: chk\n    \
+           check: checks/chk.sql\n    \
+           risk: there must be a candidate\n    \
+           depends_on:\n      \
+           - load\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT 1 AS id;\n",
+    );
+    write_file(
+        &dir,
+        "checks/chk.sql",
+        "WITH candidates AS (SELECT id FROM items WHERE id > 5)\n\
+         SELECT 1 AS missing WHERE NOT EXISTS (SELECT * FROM candidates);\n",
+    );
+    seed_duckdb(
+        &dir.join("local.duckdb"),
+        "CREATE TABLE items AS SELECT 1 AS id;",
+    );
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("chk");
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| {
+            let s = w.app.step_pane_snapshot();
+            matches!(s.status, StepPreviewStatus::Ready) && s.preview_rows == 1
+        }),
+        "the check's failing row: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    let chip = win
+        .app
+        .step_pane_snapshot()
+        .cte_chips
+        .iter()
+        .find(|(name, _)| name == "candidates")
+        .map(|(_, rect)| *rect)
+        .expect("the CTE's chip");
+    win.click(chip.center());
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| {
+            let s = w.app.step_pane_snapshot();
+            s.active_cte.as_deref() == Some("candidates")
+                && matches!(s.status, StepPreviewStatus::Ready)
+                && s.preview_rows == 0
+        }),
+        "the CTE's rows: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    win.settle();
+    let snap = win.app.step_pane_snapshot();
+    assert_eq!(snap.check_pass_line, None);
+    assert!(!snap.status_lead.contains("passes"), "{}", snap.status_lead);
+    assert!(!win.has_drawn_containing("check passes"), "{}", win.said());
+}
+
 #[test]
 fn upstream_create_view_step_previews_ready_without_missing_upstream() {
     let (_g, dir) = isolate("upstream_view_ready");

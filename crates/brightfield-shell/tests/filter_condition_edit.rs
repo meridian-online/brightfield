@@ -846,6 +846,35 @@ fn changing_a_filters_words_or_its_sql_changes_the_other() {
     assert_eq!(read(&dir.join("models/big.sql")), BIG, "nothing is written");
 }
 
+/// The column menu offers no name that only an earlier edit of the SQL gave.
+#[test]
+fn a_column_an_earlier_edit_named_is_not_offered() {
+    let (_, mut win) = on_big("columns", BIG);
+    let columns = |w: &Window| -> Vec<String> {
+        let condition = w.condition().expect("the condition");
+        let named = condition.columns.iter().map(|c| c.mark.column.clone());
+        named.collect()
+    };
+    assert_eq!(columns(&win), ["amount"]);
+
+    let projected = BIG.replace("SELECT *", "SELECT amount AS temporary_name");
+    win.app.set_step_sql_text(&win.ctx, "big", &projected);
+    win.until("the projection's rows", |w| {
+        w.app.step_pane_snapshot().preview_columns == ["temporary_name"]
+    });
+
+    let unknown = BIG.replace("amount > 15;", "nothing_here > 15;");
+    win.app.set_step_sql_text(&win.ctx, "big", &unknown);
+    win.until("the refused preview", |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::ErrorStaleRows(_)
+        )
+    });
+    win.settle();
+    assert!(!columns(&win).contains(&"temporary_name".to_owned()));
+}
+
 /// **A sort arc did not record itself is saved as SQL, and the window says so.**
 #[test]
 fn a_sort_arc_cannot_update_is_saved_as_sql_with_a_notice() {
