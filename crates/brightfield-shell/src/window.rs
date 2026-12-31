@@ -848,6 +848,9 @@ pub struct MeridianApp {
     run_changes: Option<crate::run_changes::RunChanges>,
     /// Where the last frame drew that sheet, if it did.
     run_changes_drawn: Option<crate::run_changes::RunChangesDrawn>,
+    /// Whether the last frame's canvas was too short for that sheet, so that Share is filled
+    /// only beside it.
+    run_changes_left_out: bool,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1957,6 +1960,7 @@ impl MeridianApp {
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             run_changes: None,
             run_changes_drawn: None,
+            run_changes_left_out: false,
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),

@@ -2183,6 +2183,8 @@ impl MeridianApp {
                 return false;
             }
         };
+        // The Model screen draws no sheet, and the one held is of the run before this.
+        self.run_changes = None;
         model.last_run = finished
             .record
             .as_deref()

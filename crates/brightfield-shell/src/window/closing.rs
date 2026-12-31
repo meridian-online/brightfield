@@ -1460,7 +1460,8 @@ impl MeridianApp {
     /// Run `swap` (a same-Protocol `adopt_boot` transition such as moving
     /// between the Model view and a table's grid) while preserving cached test
     /// results and any unsaved `tests.yaml` file override so neither disappears
-    /// across same-Protocol view switches.
+    /// across same-Protocol view switches. What the last run changed, and
+    /// whether the console is the reader's own, are the Protocol's too.
     pub(super) fn keeping_same_protocol_tests_state<T>(
         &mut self,
         swap: impl FnOnce(&mut Self) -> T,
@@ -1470,7 +1471,11 @@ impl MeridianApp {
             .editor_unsaved_is_tests()
             .then(|| self.charts.doc.editor_file_override().map(PathBuf::from))
             .flatten();
+        let run_changes = self.run_changes.take();
+        let ledger_opened_by_user = self.ledger_opened_by_user;
         let out = swap(self);
+        self.run_changes = run_changes;
+        self.ledger_opened_by_user = ledger_opened_by_user;
         self.protocol.doc.tests = saved_tests;
         if let Some(path) = dirty_tests_override {
             if self.editor_unsaved_is_tests() {

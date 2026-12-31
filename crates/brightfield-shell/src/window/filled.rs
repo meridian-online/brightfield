@@ -115,7 +115,7 @@ impl MeridianApp {
                     .is_some_and(|marks| marks.values().any(owed)),
                 None => self.protocol.doc.model.step_marks().values().any(owed),
             };
-        let run_finished = self.run_changes().is_some();
+        let run_finished = self.run_changes().is_some() && !self.run_changes_left_out;
         Screen {
             front_door: false,
             filter_not_kept,

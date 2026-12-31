@@ -2905,6 +2905,12 @@ impl MeridianApp {
                 self.run_changes = None;
                 ctx.request_repaint();
             }
+            let left_out = run_changes.is_some() && run_changes_drawn.is_none();
+            if left_out != self.run_changes_left_out {
+                // The title band has drawn, so Share follows on the next frame.
+                self.run_changes_left_out = left_out;
+                ctx.request_repaint();
+            }
             self.run_changes_drawn = run_changes_drawn.take();
             let header_drawn = head.drawn;
             self.crumb_link_rect = header_drawn

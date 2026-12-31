@@ -224,3 +224,63 @@ fn another_file_opening_puts_the_sheet_away() {
     assert_eq!(win.app.run_changes(), None);
     assert_eq!(win.app.run_changes_drawn(), None);
 }
+
+/// Over a Protocol of several tables, another table's rows stand under the same sheet: the
+/// Protocol has not run again. A run from the Model screen, which draws no sheet, ends it.
+#[test]
+fn moving_to_another_table_keeps_the_sheet() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = crate::support::scenes::own_files();
+    let ctx = win.ctx.clone();
+    let open = |win: &mut Window, table: &str| {
+        assert!(win
+            .app
+            .open_model_in_grid(&ctx, &Selection::Dataset(table.to_string())));
+        win.settle();
+        assert_eq!(win.app.model_grid_table(), Some(table));
+    };
+    open(&mut win, "customers");
+    run(&mut win);
+    let first = sheet(&win);
+    assert!(first.iter().any(|w| w == "orders"), "{first:?}");
+
+    assert!(win.app.back_to_model());
+    win.settle();
+    assert_eq!(win.app.run_changes_drawn(), None, "the model draws a sheet");
+    open(&mut win, "orders");
+    assert_eq!(sheet(&win), first);
+    assert_eq!(win.app.filled_button(), Filled::Share);
+
+    assert!(win.app.back_to_model());
+    win.settle();
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    win.settle();
+    open(&mut win, "orders");
+    assert_eq!(
+        win.app.run_changes(),
+        None,
+        "the sheet of the run before came back"
+    );
+}
+
+/// Where the canvas is too short for the sheet, Share is not filled either: nothing on the
+/// screen would say why, and there is no Close.
+#[test]
+fn share_is_filled_only_while_the_sheet_is_drawn() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert_eq!(win.app.filled_button(), Filled::Share);
+
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 340.0));
+    win.settle();
+    win.settle();
+    assert_eq!(win.app.run_changes_drawn(), None, "the canvas is not short");
+    assert_eq!(win.app.filled_button(), Filled::None);
+
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    win.settle();
+    win.settle();
+    assert!(win.app.run_changes_drawn().is_some());
+    assert_eq!(win.app.filled_button(), Filled::Share);
+}

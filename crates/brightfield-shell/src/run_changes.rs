@@ -49,6 +49,9 @@ pub struct TableChange {
     /// Its row count in the run before; `None` where that run's record counts no such table, or
     /// there is no run before.
     pub before: Option<u64>,
+    /// Whether that run's record lists the table and gives it no count, as where a condition
+    /// left its step out. Such a table is not a new one.
+    pub uncounted: bool,
     /// Its row count in this run.
     pub after: u64,
 }
@@ -58,6 +61,11 @@ impl TableChange {
     #[must_use]
     pub fn moved(&self) -> bool {
         self.before.is_some_and(|before| before != self.after)
+    }
+
+    /// Whether the run before had no such table. Said only of a run with one before it.
+    const fn is_new(&self) -> bool {
+        self.before.is_none() && !self.uncounted
     }
 
     /// The counts, as the row writes them: `12,927 to 14,132`, or the one count.
@@ -82,6 +90,7 @@ impl TableChange {
                 format!("\u{2212}{}", thousands(before - self.after))
             }
             Some(_) => "same count".to_string(),
+            None if self.uncounted => "no earlier count".to_string(),
             None if earlier => "new table".to_string(),
             None => String::new(),
         }
@@ -161,6 +170,10 @@ impl RunChanges {
                     .get(&id)
                     .map_or_else(|| id.clone(), |node| node.label.clone()),
                 before: counted.get(&id).copied(),
+                uncounted: !counted.contains_key(&id)
+                    && before
+                        .as_ref()
+                        .is_some_and(|view| view.assets.contains_key(&id)),
                 after,
             })
             .collect();
@@ -227,7 +240,7 @@ impl RunChanges {
             let noun = if by == 1 { "row" } else { "rows" };
             return format!("{} {way} {noun} in {}", thousands(by), change.table);
         }
-        match self.tables.iter().filter(|t| t.before.is_none()).count() {
+        match self.tables.iter().filter(|t| t.is_new()).count() {
             0 => "No row counts changed".to_string(),
             1 => "1 new table".to_string(),
             n => format!("{n} new tables"),
@@ -355,7 +368,9 @@ fn heading(ui: &egui::Ui, changes: &RunChanges, note: &str, room: f32, mode: Mod
         egui::FontId::proportional(typography::UI_SIZE),
         chrome::colour(sem.text.muted),
     );
-    let below = title.size().x + spacing::SPACE_4 + note.size().x > room;
+    let below = title.rows.len() > 1
+        || note.rows.len() > 1
+        || title.size().x + spacing::SPACE_4 + note.size().x > room;
     let band = chrome::header_band_height();
     // The first line stands where a one-line title does, and the rest hangs under it.
     let line = title.rows.first().map_or(0.0, |row| row.rect().height());
@@ -377,6 +392,40 @@ fn heading(ui: &egui::Ui, changes: &RunChanges, note: &str, room: f32, mode: Mod
         note_top,
         below,
         height,
+    }
+}
+
+/// How tall the sheet is on a canvas `canvas` tall: `whole` where that fits, and otherwise what
+/// its share of the canvas and the room the rows need leave it, its own rows scrolling. `None`
+/// where that is under `least`, its heading and one row.
+fn sheet_height(canvas: f32, whole: f32, least: f32, gap: f32) -> Option<f32> {
+    let most = (canvas * MOST_OF_CANVAS)
+        .max(least)
+        .min(canvas - gap - LEAST_BELOW);
+    (most >= least).then(|| whole.min(most))
+}
+
+/// The room the two columns of figures take at the right of every row.
+#[derive(Clone, Copy, Debug)]
+struct FigureColumns {
+    difference: f32,
+    counts: f32,
+}
+
+/// Columns as wide as the widest figure in them, so the bars line up and nothing covers them.
+fn figure_columns(ui: &egui::Ui, changes: &RunChanges) -> FigureColumns {
+    let widest = |least: f32, words: fn(&TableChange) -> String| {
+        changes.tables.iter().fold(least, |widest, change| {
+            let font = egui::FontId::proportional(typography::UI_SIZE);
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(words(change), font, egui::Color32::PLACEHOLDER);
+            widest.max(galley.size().x + spacing::SPACE_4)
+        })
+    };
+    FigureColumns {
+        difference: widest(88.0, |change| change.difference(true)),
+        counts: widest(168.0, TableChange::counts),
     }
 }
 
@@ -404,13 +453,9 @@ pub fn draw(
     #[allow(clippy::cast_precision_loss)]
     let list = changes.tables.len() as f32 * ROW_HEIGHT;
     let whole = head.height + list + spacing::SPACE_4;
-    let height = whole
-        .min(canvas.height() * MOST_OF_CANVAS)
-        .max(head.height + ROW_HEIGHT + spacing::SPACE_4);
     let gap = chrome::region_gap();
-    if canvas.height() - height - gap < LEAST_BELOW {
-        return None;
-    }
+    let least = head.height + ROW_HEIGHT + spacing::SPACE_4;
+    let height = sheet_height(canvas.height(), whole, least, gap)?;
     let sheet = egui::Rect::from_min_size(canvas.min, egui::vec2(canvas.width(), height));
     chrome::sheet(ui.painter(), sheet, mode);
 
@@ -458,12 +503,13 @@ pub fn draw(
         .auto_shrink([false, false])
         .show(&mut rows, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let columns = figure_columns(ui, changes);
             for change in &changes.tables {
                 let (row, response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), ROW_HEIGHT),
                     egui::Sense::hover(),
                 );
-                if draw_row(ui, row, change, changes.has_earlier(), mode) {
+                if draw_row(ui, row, change, changes.has_earlier(), columns, mode) {
                     let _ = response.on_hover_text(&change.table);
                 }
             }
@@ -487,6 +533,7 @@ fn draw_row(
     row: egui::Rect,
     change: &TableChange,
     earlier: bool,
+    columns: FigureColumns,
     mode: Mode,
 ) -> bool {
     let sem = semantic(mode.is_dark());
@@ -508,7 +555,7 @@ fn draw_row(
             difference,
             ink,
         );
-        right -= 88.0;
+        right -= columns.difference;
     }
     let counts = painter.layout_no_wrap(change.counts(), font.clone(), ink);
     let counts_left = right - counts.size().x;
@@ -517,7 +564,7 @@ fn draw_row(
     // The bar has the same place on every row, so the lengths line up.
     let bars = earlier && row.width() >= LEAST_WIDTH_FOR_BARS;
     let bar_left = row.left() + row.width() * 0.3;
-    let bar_right = right - 168.0;
+    let bar_right = right - columns.counts;
     let name_end = if bars { bar_left } else { counts_left };
     let mut job = egui::text::LayoutJob::simple_singleline(change.table.clone(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -706,6 +753,24 @@ mod tests {
     }
 
     #[test]
+    fn a_table_the_run_before_left_out_is_not_called_new() {
+        let run = |id, at, state| record(id, at, OK, &[("quakes", 9, OK), ("weeks", 4, state)]);
+        let changes = between(
+            &run("3", "2026-12-30T10:00:00Z", OK),
+            vec![
+                run("2", "2026-12-30T09:00:00Z", "skipped"),
+                run("1", "2026-12-30T08:00:00Z", OK),
+            ],
+        );
+        let weeks = changes.tables.iter().find(|t| t.table == "weeks");
+        assert_eq!(
+            weeks.expect("the table is listed").difference(true),
+            "no earlier count"
+        );
+        assert_eq!(changes.title(), "No row counts changed");
+    }
+
+    #[test]
     fn a_failed_run_and_a_table_left_out_of_the_run_say_nothing() {
         let failed = record("2", "2026-12-30T11:59:00Z", "error", &[("a", 10, OK)]);
         assert_eq!(
@@ -744,5 +809,70 @@ mod tests {
         assert_eq!(bar_parts(track, 5, 5).1.width(), 0.0);
         assert_eq!(bar_parts(track, 0, 5).0.width(), 0.0);
         assert!((bar_parts(track, 100, 75).1.width() - 100.0).abs() < 0.01);
+    }
+
+    /// Lay `add` out in a window with the app's own fonts.
+    fn with_ui<T>(mut add: impl FnMut(&mut egui::Ui) -> T) -> T {
+        let ctx = egui::Context::default();
+        crate::design::install_fonts(&ctx);
+        let mut out = None;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| out = Some(add(ui)));
+        out.expect("a frame ran")
+    }
+
+    #[test]
+    fn a_title_on_two_lines_keeps_clear_of_the_rows() {
+        let table = "earthquakes_with_their_nearest_city_and_country";
+        let changes = between(
+            &record("b", "2026-12-30T10:00:00Z", OK, &[(table, 125, OK)]),
+            vec![record("a", "2026-12-30T09:00:00Z", OK, &[(table, 100, OK)])],
+        );
+        let mut wrapped = 0;
+        with_ui(|ui| {
+            for room in (300..700_u16).step_by(4) {
+                let head = heading(ui, &changes, "today.", room.into(), Mode::Light);
+                wrapped += usize::from(head.title.rows.len() > 1);
+                let under_title = head.title_top + head.title.size().y;
+                assert!(
+                    under_title <= head.height,
+                    "at {room} the title runs to {under_title}, into rows that start at {}",
+                    head.height
+                );
+            }
+        });
+        assert!(wrapped > 0, "no width put the title on two lines");
+    }
+
+    #[test]
+    fn a_short_canvas_shortens_the_sheet_before_it_drops_it() {
+        // The smallest window with the console and the ribbon open.
+        let height = sheet_height(340.0, 190.0, 72.0, 6.0).expect("a sheet");
+        assert!(height >= 72.0 && 340.0 - height - 6.0 >= LEAST_BELOW);
+        assert_eq!(sheet_height(900.0, 190.0, 72.0, 6.0), Some(190.0));
+        assert_eq!(sheet_height(270.0, 190.0, 72.0, 6.0), None);
+    }
+
+    #[test]
+    fn figures_in_the_billions_keep_to_their_columns() {
+        let changes = between(
+            &record("b", "2026-12-30T10:00:00Z", OK, &[("t", 7_100_000_000, OK)]),
+            vec![record(
+                "a",
+                "2026-12-30T09:00:00Z",
+                OK,
+                &[("t", 5_000_000_000, OK)],
+            )],
+        );
+        with_ui(|ui| {
+            let columns = figure_columns(ui, &changes);
+            let wide = |text: String| {
+                let font = egui::FontId::proportional(typography::UI_SIZE);
+                let ink = egui::Color32::BLACK;
+                ui.painter().layout_no_wrap(text, font, ink).size().x
+            };
+            let change = &changes.tables[0];
+            assert!(wide(change.difference(true)) < columns.difference);
+            assert!(wide(change.counts()) < columns.counts);
+        });
     }
 }
