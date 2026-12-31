@@ -1327,8 +1327,8 @@ fn ranked_category_bars() -> ChartKind<String> {
 /// The columns of a profiled table as fields a chart kind can be chosen for,
 /// in the order a chooser should offer them.
 ///
-/// Two decisions live here rather than in a slot, because a slot declares
-/// *types* and both of these are about the values in a column:
+/// Three decisions live here rather than in a slot, because a slot declares
+/// *types* and these are about the values in a column:
 ///
 /// - **eligibility.** A column is offered when its name survives both the
 ///   emitted SQL and the synthesised YAML unchanged, when it has a non-null
@@ -1338,6 +1338,9 @@ fn ranked_category_bars() -> ChartKind<String> {
 ///   `GRID_MAX_DISTINCT` ceiling above; **a date is offered at any width**,
 ///   because a date is not a category and the ceiling is a bound on how many
 ///   categories a reader can tell apart.
+/// - **a place on an axis.** A list, a map, a union, a struct too wide to take
+///   apart and a geometry have none, so the private `is_nested_type` below
+///   leaves them out: `a_type_with_no_place_on_an_axis_is_offered_no_field`.
 /// - **order.** Measures first, in the table's own order; then dates, in the
 ///   table's own order; then categories, fewest distinct values first.
 ///   [`ChartKind::bind`] is first-fit in slot order, so this is what decides
@@ -1364,7 +1367,7 @@ fn ranked_category_bars() -> ChartKind<String> {
 ///   offered as a temporal field by [`crate::dashboard`]. This function maps
 ///   the columns a table **has**; declaring a new one belongs to whoever writes
 ///   the `data:` block, which is the dashboard;
-/// - everything else is a category.
+/// - every other type that is offered at all is a category.
 #[must_use]
 pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
     let expanded = ColumnProfile::expand_struct_fields(columns);
@@ -1375,6 +1378,7 @@ pub fn fields_of(columns: &[ColumnProfile]) -> Vec<Field> {
             .filter(|c| nameable(&c.name))
             .filter(|c| !crate::protocol_panels::is_lineage_column(&c.name))
             .filter(|c| c.non_null > 0 && c.distinct > 1)
+            .filter(|c| !is_nested_type(&c.type_name))
     };
 
     let mut fields: Vec<Field> = usable()
@@ -1478,6 +1482,27 @@ fn is_date_type(duckdb_type: &str) -> bool {
     type_base(duckdb_type) == "DATE"
 }
 
+/// Whether a DuckDB column type holds several values in one, or a shape: a
+/// list, a map, a union, a struct too wide to take apart, a geometry. None has
+/// a place on an axis.
+pub(crate) fn is_nested_type(duckdb_type: &str) -> bool {
+    duckdb_type.trim_end().ends_with(']')
+        || matches!(
+            type_base(duckdb_type).as_str(),
+            "MAP" | "UNION" | "STRUCT" | "GEOMETRY"
+        )
+}
+
+/// Whether a line, a dot or an area can stand at a column's moments: a date,
+/// or a timestamp in microseconds. `brightfield-render` places no time of day
+/// and none of the other precisions.
+pub(crate) fn is_placed_in_time(duckdb_type: &str) -> bool {
+    matches!(
+        type_base(duckdb_type).as_str(),
+        "DATE" | "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ"
+    )
+}
+
 /// Whether a DuckDB column type holds a **moment or a period in time**, date
 /// included.
 ///
@@ -1511,17 +1536,17 @@ pub(crate) fn is_temporal_type(duckdb_type: &str) -> bool {
 /// `a_time_no_chart_here_draws_is_not_offered_a_band` asks for `TIMESTAMP WITH
 /// TIME ZONE`, which is the fold. The first alone leaves the fold unheld.
 ///
-/// **The trim is held as a behaviour, not per call site.** Deleting either
-/// `.trim()` below on its own leaves
-/// `a_columns_field_type_follows_what_can_be_binned` green — measured, one at a
-/// time — and deleting both reddens it, on ` integer `.
-/// The outer one is subsumed — the inner runs after the split and strips the
-/// same ends, so removing it changes this function's answer on no input at all
-/// and no test could hold it. The inner one is not subsumed: it is what a type
-/// written `DECIMAL (10,2)`, with a space before the paren, would need, and
-/// nothing here asks for one.
+/// The outer `.trim()` is what the list check needs, since it reads the end of
+/// the name. The inner one is for a type written `DECIMAL (10,2)`, with a space
+/// before the paren.
+///
+/// A list keeps its whole name, so `DECIMAL(10,2)[]` is not taken for a
+/// number, padded or not: `a_list_of_decimals_is_no_number` holds it.
 pub(crate) fn type_base(duckdb_type: &str) -> String {
     let upper = duckdb_type.trim().to_ascii_uppercase();
+    if upper.ends_with(']') {
+        return upper;
+    }
     upper
         .split('(')
         .next()
@@ -2018,6 +2043,24 @@ mod tests {
                 "{undrawable} was offered a field, and nothing here draws one"
             );
         }
+    }
+
+    #[test]
+    fn a_type_with_no_place_on_an_axis_is_offered_no_field() {
+        for nested in [
+            "VARCHAR[]",
+            "INTEGER[3]",
+            "MAP(VARCHAR, INTEGER)",
+            "UNION(a INTEGER, b VARCHAR)",
+            "STRUCT(a INTEGER)",
+            "GEOMETRY",
+        ] {
+            assert!(
+                fields_of(&[column("n", nested, 4)]).is_empty(),
+                "{nested} was offered a field"
+            );
+        }
+        assert_eq!(fields_of(&[column("n", "VARCHAR", 4)]).len(), 1);
     }
 
     /// **A daily series past the grid ceiling gets a field and a kind.**

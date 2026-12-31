@@ -38,7 +38,7 @@ use brightfield_shell::capture::{capture_png, DEFAULT_SCALE};
 use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{names_a_data_file, Boot, MeridianApp, OPEN_FILE_PROMISE};
+use brightfield_shell::window::{names_a_data_file, Boot, MeridianApp};
 
 /// A directory of this test's own, removed when the test ends.
 struct TempDir(PathBuf);
@@ -515,22 +515,13 @@ fn photographs_itself_at(scale: f32) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. The door promises what the generator draws
+// 3. The generator accounts for every column
 // ---------------------------------------------------------------------------
 
-/// The front door's Start blurb is true of what the generator actually did.
-///
-/// The sentence said *a table you can read and a first look drawn from it* —
-/// singular, and correct for the single chart this route drew before the
-/// generator shipped. It is the one screen that describes the feature to a
-/// stranger, so understating it there understates the product.
-///
-/// **The generator runs first and the sentence is held to it.** A string
-/// assertion on its own would pass unchanged on a build whose generator had
-/// stopped drawing a tile per column — which is the failure worth catching,
-/// since the sentence would then be the only thing still claiming it did.
+/// The dashboard made from an opened file accounts for every column of it: a
+/// chart for each it can draw one for, and a reason for each it cannot.
 #[test]
-fn the_door_promises_what_the_generator_draws() {
+fn the_generator_draws_or_declines_every_column() {
     let dir = TempDir::new("promise");
     let csv = dir.write("harbour.csv", HARBOUR_CSV);
     let opened = data_file::open(&csv.to_string_lossy()).expect("the fixture opens");
@@ -541,46 +532,19 @@ fn the_door_promises_what_the_generator_draws() {
     assert_eq!(
         tiles.len() + omitted.len(),
         HARBOUR_COLUMNS,
-        "the generator neither drew nor declined every column, so no sentence \
-         about 'every column' can be checked against it"
+        "the generator neither drew nor declined every column"
     );
     assert!(
         tiles.len() > 1,
-        "the generator drew {} tile(s) over {HARBOUR_COLUMNS} columns — with \
-         one, the door's older singular wording would have been the accurate \
-         one and this sentence would be the overstatement",
+        "the generator drew {} tile(s) over {HARBOUR_COLUMNS} columns",
         tiles.len()
-    );
-    assert_eq!(
-        tiles.len(),
-        HARBOUR_COLUMNS - omitted.len(),
-        "a column that was not declined got no chart, so 'a chart for every \
-         column it can draw one for' is not what happened"
     );
     assert_eq!(
         omitted.len(),
         1,
         "the fixture carries exactly one column no chart in this build fits, \
-         so that the promise's narrowing clause is exercised rather than \
-         vacuous: {omitted:?}"
+         so that declining one is exercised: {omitted:?}"
     );
-
-    // …and only now, the words.
-    assert!(
-        OPEN_FILE_PROMISE.contains("every column it can draw one for"),
-        "the door no longer promises the per-column dashboard the generator \
-         just drew: {OPEN_FILE_PROMISE}"
-    );
-    assert!(
-        !OPEN_FILE_PROMISE.contains("a first look"),
-        "the pre-generator wording is back on the front door: {OPEN_FILE_PROMISE}"
-    );
-    for word in ["CSV", "Parquet", "Nothing is uploaded"] {
-        assert!(
-            OPEN_FILE_PROMISE.contains(word),
-            "the promise dropped `{word}`: {OPEN_FILE_PROMISE}"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------

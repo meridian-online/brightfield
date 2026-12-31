@@ -366,6 +366,7 @@ impl<S: FnMut(&image::RgbaImage) -> Result<(), String>> Take<'_, S> {
         self.app.pending_open().is_some()
             || self.app.opening_protocol().is_some()
             || self.app.open_writing()
+            || self.app.front_door_map_awaited()
             || self.app.four_square_pending()
             || self.app.grid_rows_profile_under_way()
             || self.app.column_profile_under_way()

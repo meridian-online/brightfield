@@ -81,6 +81,19 @@ fn protocol_at(dir: &Path, name: &str) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// Give the Protocol at `dir` named `name` the two steps [`record_a_run`] says ran, and one more
+/// after them that no run has reached.
+fn with_steps(dir: &Path, name: &str) {
+    let mut manifest = format!("name: {name}\nengine: duckdb\nsteps:\n");
+    for (step, after) in [("load", ""), ("tally", "load"), ("report", "tally")] {
+        manifest += &format!("  - name: {step}\n    sql: models/{step}.sql\n");
+        if !after.is_empty() {
+            manifest += &format!("    depends_on: [{after}]\n");
+        }
+    }
+    std::fs::write(dir.join("arcform.yaml"), manifest).expect("a manifest");
+}
+
 /// How a recorded run went, for [`record_a_run`].
 #[derive(Clone, Copy, Debug)]
 enum Ran {
@@ -530,10 +543,9 @@ fn run_in_the_model_pane_is_the_protocols_run_and_a_reopen_keeps_it_fresh() {
         "the toast says it ran"
     );
     win.go_home();
-    assert_eq!(
-        win.rows_of(&dir).1.expect("a tree row").state,
-        RunState::Fresh.label()
-    );
+    assert!(reads_as_run(
+        &win.rows_of(&dir).1.expect("a tree row").state
+    ));
 
     // Opened again from its row: the open's preview leaves the run standing.
     let row = in_tree_row_rect(&win, &dir);
@@ -544,9 +556,8 @@ fn run_in_the_model_pane_is_the_protocols_run_and_a_reopen_keeps_it_fresh() {
         .finish_discovery();
     win.settle();
     win.go_home();
-    assert_eq!(
-        win.rows_of(&dir).1.expect("a tree row").state,
-        RunState::Fresh.label(),
+    assert!(
+        reads_as_run(&win.rows_of(&dir).1.expect("a tree row").state),
         "a reopen left the Protocol reading as edited or not run"
     );
 }
@@ -583,11 +594,14 @@ fn an_opened_protocol_reads_previewed_until_it_is_run() {
     win.run_it();
     win.go_home();
     let (recent, in_tree) = win.rows_of(&dir);
-    assert_eq!(
-        recent.expect("a Recents row").state,
-        RunState::Fresh.label()
-    );
-    assert_eq!(in_tree.expect("a tree row").state, RunState::Fresh.label());
+    assert!(reads_as_run(&recent.expect("a Recents row").state));
+    assert!(reads_as_run(&in_tree.expect("a tree row").state));
+}
+
+/// Whether a row's words say its Protocol ran and nothing has changed since: when it ran is
+/// what they add, which depends on how long the test has taken.
+fn reads_as_run(words: &str) -> bool {
+    words.starts_with("ran ")
 }
 
 /// Where the door drew the tree's row for the Protocol in `dir`.
@@ -706,17 +720,14 @@ fn a_recent_edited_since_its_run_still_reads_stale() {
     // Remembered stale after the run: still stale.
     assert_eq!(
         window_remembering(RunState::StaleOwnEdit, ran_at + 60),
-        RunState::StaleOwnEdit.label()
+        "changed since it last ran"
     );
     assert_eq!(
         window_remembering(RunState::StaleUpstream, ran_at + 60),
-        RunState::StaleUpstream.label()
+        "changed since it last ran"
     );
     // Remembered stale before the run: the run's record answers.
-    assert_eq!(
-        window_remembering(RunState::StaleOwnEdit, 1),
-        RunState::Fresh.label()
-    );
+    assert!(reads_as_run(&window_remembering(RunState::StaleOwnEdit, 1)));
 }
 
 #[test]
@@ -733,12 +744,12 @@ fn a_run_updates_the_row_without_a_save() {
     let (recent, in_tree) = win.rows_of(&dir);
     assert_eq!(
         in_tree.expect("a tree row").state,
-        RunState::Failed.label(),
+        "its last run failed",
         "the tree row reads the newest run record"
     );
     assert_eq!(
         recent.expect("a Recents row").state,
-        RunState::Failed.label(),
+        "its last run failed",
         "the Recents row reads the newest run record, not what was remembered at the open"
     );
 }
@@ -933,11 +944,14 @@ fn old_own_protocols_stay_in_recents() {
 fn baseline_tree(root: &Path) {
     let protocols = root.join("protocols");
     let fresh = protocol_at(&protocols.join("Work/2026/earthquakes_2024"), "eq");
+    with_steps(&fresh, "eq");
     compute_its_loads(&fresh);
     record_a_run(&fresh, "eq", Ran::Clean);
     let failed = protocol_at(&protocols.join("Work/2026/shipments"), "shipments");
+    with_steps(&failed, "shipments");
     record_a_run(&failed, "shipments", Ran::Error);
     let previewed = protocol_at(&protocols.join("Work/housing"), "housing");
+    with_steps(&previewed, "housing");
     compute_its_loads(&previewed);
     protocol_at(&protocols.join("Personal/budget"), "budget");
     protocol_at(&protocols.join("crosswalk"), "crosswalk");
@@ -1009,6 +1023,35 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8();
     crate::support::gpu_jitter::image_snapshot(&image, name);
+}
+
+/// A row's small spine has a mark for each step, in run order, and each says what the run said of
+/// that step: the row's words are about the whole Protocol, and the marks are where to look.
+#[test]
+fn a_rows_small_spine_marks_each_step_as_its_run_left_it() {
+    let (_held, root) = folders_of("small_spine");
+    let dir = protocol_at(&root.join("protocols/shipments"), "shipments");
+    with_steps(&dir, "shipments");
+    record_a_run(&dir, "shipments", Ran::FailedStep);
+    let mut win = Window::new();
+    win.settle();
+    let row = win.rows_of(&dir).1.expect("a tree row");
+    assert_eq!(row.state, "its last run failed");
+    assert_eq!(
+        row.spine,
+        [RunState::Failed, RunState::Fresh, RunState::NeverRun]
+    );
+
+    // A run that failed without naming a step: the one it stopped before is marked.
+    let dir = protocol_at(&root.join("protocols/stopped"), "stopped");
+    with_steps(&dir, "stopped");
+    record_a_run(&dir, "stopped", Ran::Error);
+    let mut win = Window::new();
+    win.settle();
+    assert_eq!(
+        win.rows_of(&dir).1.expect("a tree row").spine,
+        [RunState::Fresh, RunState::Fresh, RunState::Failed]
+    );
 }
 
 #[test]

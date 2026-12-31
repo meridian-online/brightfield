@@ -9,7 +9,6 @@ use brightfield_workbench::workspace::{tabs_holding, tile_of};
 use brightfield_workbench::{arrangement, chrome, PaneKey, Request, Verb};
 use egui::containers::{CentralPanel, Panel};
 use egui_tiles::{Container, Tile};
-use meridian_design::semantic;
 use meridian_egui::{Notification, NotificationId, Severity};
 
 use crate::app::{CHART, CONTROLS};
@@ -34,15 +33,14 @@ use super::grid_pane::{
     UnheldGrid, UnheldNode,
 };
 use super::{
-    band_extent, canvas_occupants, canvas_pane_rects, display_name, door_empty_navigator,
-    draw_canvas_grid_pane, draw_inspector_sections, draw_model_navigator_rail, draw_model_pane,
-    explorer_rail, is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id,
-    preview_run, rail_collapse, rail_collapsed, rail_default, rail_frame_at, rail_min,
-    region_panes, request_paths, ribbon_overflow_menu_ui, ribbon_row_ui, AfterOpen, CanvasHolds,
-    CanvasPanes, GridContent, GridPaneFrame, InlineRestrictedResult, InspectorDocs, Leaving,
-    MeridianApp, Move, Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity,
-    TopBar, EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_DOOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL,
-    TOGGLE_CONSOLE,
+    band_extent, canvas_occupants, canvas_pane_rects, display_name, draw_canvas_grid_pane,
+    draw_inspector_sections, draw_model_navigator_rail, draw_model_pane, explorer_rail,
+    is_keyboard_event, navigator_panel, node_move, pane_labels, panel_id, preview_run,
+    rail_collapse, rail_collapsed, rail_default, rail_frame_at, rail_min, region_panes,
+    request_paths, ribbon_overflow_menu_ui, ribbon_row_ui, AfterOpen, CanvasHolds, CanvasPanes,
+    GridContent, GridPaneFrame, InlineRestrictedResult, InspectorDocs, Leaving, MeridianApp, Move,
+    Overlay, ProtocolOpenTelemetry, RibbonRowDrawn, RightRailTab, TitleActivity, TopBar,
+    EXPORT_REPORT_PDF, HERO_PLOT, NAVIGATOR_NAME, PREFERENCES_BANNER, RUN_PROTOCOL, TOGGLE_CONSOLE,
 };
 
 /// What one frame's region controls were asked for: the canvas toggle and the
@@ -582,6 +580,7 @@ impl MeridianApp {
         // The shelf's keys, ahead of every other bare key: while the band or
         // its list holds them, they are not the frame verbs' or an overlay
         // opener's.
+        self.start_words_keys(&ctx);
         self.change_keys(&ctx, graph_on_canvas);
         self.shelf_keys(&ctx, graph_on_canvas);
         // Stepwise Escape unwind for the compact Spine filter strip when a
@@ -704,6 +703,9 @@ impl MeridianApp {
         if door && !self.door_was_live {
             self.forget_door_listing();
             self.telemetry.refresh_cache();
+        }
+        if !door && self.door_was_live {
+            self.door_map.hide();
         }
         self.door_was_live = door;
         // A Protocol open while its folder is deleted or moved in the Finder says so.
@@ -1140,123 +1142,22 @@ impl MeridianApp {
         self.trust_folder_menu_anchor = None;
 
         if door {
-            // ---- the navigator rail, on the door.
-            //
-            // The door replaces the canvas and the rails that read a document.
-            // This one is drawn anyway, and the reason is that an analyst
-            // arriving from an editor reads the left edge as the place a
-            // workspace keeps its shape: Zed and VS Code both stand their left
-            // dock up on a welcome screen, and a rail that appears only once a
-            // file is open makes opening a file reflow the whole window.
-            //
-            // The rail's earlier absence was argued from research that warned
-            // against "a window of empty instruments, each inviting the same
-            // first action from a different corner". That argument holds for
-            // the ledger and the inspector, which have nothing to say about a
-            // window with no document, and it does not hold here: this rail is
-            // the one region that can say what a Protocol *is* before there is
-            // one, and it invites nothing — it carries no button. Hugh's look
-            // of 2026-09-05, on the built app.
-            let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
-            let spine_width = self.spine_width;
-            let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
-            let navigator_widget = super::rails::door_navigator_panel(navigator, spine_width);
-            let mut door_strip = None;
-            let drawn = navigator_widget
-                .frame(rail_frame_at(
-                    navigator,
-                    navigator_collapsed,
-                    chrome::WindowSides::LEFT.at_the_foot(),
-                    mode,
-                ))
-                .show(ui, |ui| {
-                    let collapse = rail_collapse(navigator, navigator_collapsed);
-                    if navigator_collapsed {
-                        // The door draws no document, so its navigator stub
-                        // has no step marks to show and keeps the rail name
-                        // its open strip reads.
-                        door_strip = Some(chrome::rail_stub(
-                            ui,
-                            ui.max_rect(),
-                            collapse,
-                            mode,
-                            Some(chrome::StubLabel {
-                                name: NAVIGATOR_DOOR_NAME.to_string(),
-                                selection: None,
-                            }),
-                        ));
-                        return;
-                    }
-                    ui.set_min_width(ui.available_width());
-                    chrome::sheet(ui.painter(), ui.max_rect(), mode);
-                    let (strip, body) = chrome::rail_split(ui.max_rect());
-                    door_strip = Some(chrome::rail_selector(
-                        ui,
-                        strip,
-                        &[NAVIGATOR_DOOR_NAME],
-                        0,
-                        Some(collapse),
-                        chrome::Trailing::default(),
-                        mode,
-                    ));
-                    door_empty_navigator(ui, body, semantic(mode.is_dark()));
-                });
-            let mut door_collapse = None;
-            if let Some(strip) = door_strip {
-                if strip.toggled {
-                    door_collapse = Some(navigator.id);
-                }
-                self.strips.push((navigator.id, strip));
-            }
-            self.regions.push((navigator.id, drawn.response.rect));
-            // Applied after the panel's closure has returned, exactly as the
-            // other branch applies `picks.collapse` — the width is read to
-            // decide which id and which size the panel draws under, so
-            // toggling it inside the closure would leave the two disagreeing
-            // for a frame.
-            if let Some(id) = door_collapse {
-                self.toggle_rail_collapsed(id);
-            }
-
             // The front door, instead of every region below the title band: a
-            // window of empty instruments is the surface the research warned
-            // against, and each of its regions would be inviting the same
-            // first action from a different corner. What a card click *does*
-            // is the same `Request::Open` an empty pane's button raises — the
-            // door is a different arrangement of the same way in, not a second
-            // route.
+            // window of empty instruments would invite the same first action
+            // from each of its corners. No rail stands beside it either, since
+            // with nothing open a rail has nothing to list. What a click on it
+            // does is the same `Request::Open` an empty pane's button raises.
             //
-            // It is the *canvas* region, drawn and recorded as one. The door
-            // stands exactly where the canvas would, takes the box the canvas
-            // declares, stands on a sheet as any content does, and adds the
-            // padding a region leaves around an occupant that brings no
-            // padding itself: a pane brings `chrome::pane_content_inset`, the
-            // door's cards are drawn straight onto the sheet. Its sides take
-            // the door's own narrower padding, so that the row of cards
-            // stands on one row of the default window. No rail stands
-            // at the door's right and no status band below it, so its sheet
-            // meets the window's edge on both sides. Recording it is what puts this branch
-            // inside the same cover every other window is held to: a band
-            // added here takes its height out of the door exactly as it would
-            // out of a chart, and
-            // `the_declared_regions_account_for_the_whole_window` reads that
-            // off this frame like any other.
-            let door_frame = chrome::region_frame(canvas.frame, mode).inner_margin(
-                chrome::sheet_margin(chrome::WindowSides::RIGHT.at_the_foot()),
-            );
+            // It is the *canvas* region, drawn and recorded as one, so the
+            // declared regions still account for the whole window
+            // (`the_declared_regions_account_for_the_whole_window`). It stands
+            // on the frame with no margin of its own: its left half is drawn
+            // straight on it, and its right half insets its own sheets.
             self.inspector_drawn.clear();
             self.charts.inspector_sections.begin();
-            let drawn = CentralPanel::default().frame(door_frame).show(ui, |ui| {
-                let sheet = ui.max_rect();
-                chrome::sheet(ui.painter(), sheet, mode);
-                let padded = sheet.shrink2(egui::vec2(
-                    super::front_door::DOOR_SIDE_PADDING,
-                    chrome::view_padding(),
-                ));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(padded), |ui| {
-                    self.front_door_ui(ui, &mut requests);
-                });
-            });
+            let drawn = CentralPanel::default()
+                .frame(chrome::ground_frame(mode))
+                .show(ui, |ui| self.front_door_ui(ui, &mut requests));
             self.regions.push((canvas.id, drawn.response.rect));
         } else if self.model.as_deref().is_some_and(super::ModelDoc::shown) {
             // The model pane takes the canvas region, with the navigator rail beside it listing
@@ -1581,7 +1482,7 @@ impl MeridianApp {
             let navigator_stub_name = navigator_labels
                 .first()
                 .cloned()
-                .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
+                .unwrap_or_else(|| NAVIGATOR_NAME.to_string());
             // The right rail's tab, chosen against what the canvas holds now,
             // before anything below reads which tab is shown.
             let tab_seen = self.tab_seen_now();
@@ -3606,6 +3507,7 @@ impl MeridianApp {
         if self.spine_width == crate::spine::SpineWidth::Graph {
             panes.insert(crate::protocol::RAIL_GRAPH_PANE);
         }
+        panes.extend(self.door_map.raster_keys());
         self.charts.doc.sweep(&panes);
         self.protocol.doc.sweep(&panes);
     }
