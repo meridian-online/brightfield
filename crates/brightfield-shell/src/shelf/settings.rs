@@ -986,6 +986,9 @@ pub struct RowEdit {
 /// The scale names a scale row steps through, in the order `l` steps them.
 pub const SCALE_STEPS: [&str; 3] = ["linear", "log", "symlog"];
 
+/// The scales a file can name that the strip leaves out.
+const POWER_SCALES: [&str; 2] = ["pow", "sqrt"];
+
 /// The plot attribute `row` of `axis` is written under, as Mosaic spells it, for
 /// the rows a step, a typed value or a `⌫` writes: title, scale, format, ticks,
 /// grid, zero and reverse of an axis, and scheme and reverse of colour. The
@@ -1107,16 +1110,23 @@ impl SettingRow {
                 }),
                 SCALE_ROW if self.linear_only_scale => {
                     (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
-                        || self.drawn_instead.is_some()
+                        || self.steps_only_to_linear()
                 }
                 SCALE_ROW => {
-                    SCALE_STEPS.contains(&self.value.as_str()) || self.drawn_instead.is_some()
+                    SCALE_STEPS.contains(&self.value.as_str()) || self.steps_only_to_linear()
                 }
                 SUMMARY_ROW | FORMAT_ROW | GRID_ROW | ZERO_ROW | REVERSE_ROW | SCHEME_ROW
                 | LEGEND_ROW => true,
                 DOMAIN_ROW => matches!(self.value.as_str(), AUTO | FIXED_DOMAIN),
                 _ => false,
             }
+    }
+
+    /// Whether the scale the file names stands off the strip a scale row steps
+    /// through: a power scale, which the strip does not offer, or a name this
+    /// build cannot draw.
+    fn steps_only_to_linear(&self) -> bool {
+        self.drawn_instead.is_some() || POWER_SCALES.contains(&self.value.as_str())
     }
 
     /// Whether `Enter` opens a field on this row: the rows that take typed text,
@@ -1214,14 +1224,14 @@ impl SettingRow {
         }
         if self.name == SCALE_ROW && self.linear_only_scale {
             // On a zero-baseline value axis, only linear is offered; when a
-            // hand-written file sets log, symlog, or an undrawn scale, stepping
-            // either way returns it to linear.
+            // hand-written file sets log, symlog, a power scale or an undrawn
+            // one, stepping either way returns it to linear.
             return (by != 0 && self.value != SCALE_STEPS[0])
                 .then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
-        if self.name == SCALE_ROW && self.drawn_instead.is_some() {
-            // A name this build cannot draw stands before the first step: `l`
-            // reaches linear, and `h` has nowhere to go.
+        if self.name == SCALE_ROW && self.steps_only_to_linear() {
+            // A scale off the strip stands before its first step: `l` reaches
+            // linear, and `h` has nowhere to go.
             return (by > 0).then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
         if self.name == SCALE_ROW {

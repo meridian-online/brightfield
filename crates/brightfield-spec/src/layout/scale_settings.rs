@@ -111,13 +111,19 @@ impl ScaleSettings {
     /// A symlog constant is written for the numbers the axis shows, which are a
     /// hundred times the data's on a percent axis, so there it is a hundredth of
     /// what is written. A base and an exponent bend either set of numbers alike.
+    ///
+    /// The powers of a base below one are those of its inverse, which is given
+    /// for it, so that a greater value has a greater logarithm.
     #[must_use]
     pub fn curve(&self) -> ScaleCurve {
         let plain = ScaleCurve::of(self.scale.scale());
         let shown = if self.percent { 100.0 } else { 1.0 };
         ScaleCurve {
             kind: plain.kind,
-            base: self.base.unwrap_or(plain.base),
+            base: match self.base.unwrap_or(plain.base) {
+                base if base < 1.0 => base.recip(),
+                base => base,
+            },
             constant: self.constant.unwrap_or(plain.constant) / shown,
             exponent: match plain.kind {
                 ScaleType::Sqrt => plain.exponent,
@@ -346,6 +352,7 @@ mod tests {
         );
         assert_eq!(read("xScale: pow\n", "x").curve().exponent, 1.0);
         assert_eq!(read("xScale: log\n", "x").curve().base, 10.0);
+        assert_eq!(read("xScale: log\nxBase: 0.25\n", "x").curve().base, 4.0);
     }
 
     /// The constant is written for the numbers the axis shows.

@@ -787,6 +787,47 @@ fn a_scale_brightfield_cannot_draw_reads_as_written_and_warns_with_a_foot_of_wha
     }
 }
 
+/// **A power scale the file names steps to linear: with `l` on an axis that also
+/// offers log and symlog, and either way on the value axis of a bar, which
+/// offers linear alone.** An axis of names or dates still steps nowhere.
+#[test]
+fn a_power_scale_a_file_names_steps_back_to_linear() {
+    let to_linear = Some(SettingValue::Word("linear".to_string()));
+    for word in ["pow", "sqrt"] {
+        let row = row_of(
+            &format!("xScale: {word}"),
+            &ScaleSet::new(),
+            ShelfChannel::X,
+            SCALE_ROW,
+        );
+        assert_eq!(row.value, word);
+        assert!(row.steps(), "`{word}` steps");
+        assert_eq!(row.stepped(1), to_linear, "`{word}`");
+        assert_eq!(row.stepped(-1), None, "`{word}`");
+
+        let source = format!(
+            "data:\n  t:\n    - {{ a: 1 }}\nplot:\n  - {{ mark: barY, data: {{ from: t }}, x: a, y: a }}\nyScale: {word}\n"
+        );
+        let spec = parse_spec(&source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = plot_at_path(&spec, "root").expect("the spec's root is its plot");
+        let settings =
+            ChannelSettings::of_plot_drawn(&spec, plot, "root", &channels(), &ScaleSet::new());
+        let rows = settings.rows(ShelfChannel::Y);
+        let row = rows.iter().find(|r| r.name == SCALE_ROW).expect("a row");
+        assert_eq!(row.value, word);
+        assert!(row.steps(), "`{word}` steps on a bar");
+        assert_eq!(row.stepped(1), to_linear, "`{word}` on a bar");
+        assert_eq!(row.stepped(-1), to_linear, "`{word}` on a bar");
+    }
+    for scale in [names(), time()] {
+        let drawn = drawn_with(&scale);
+        let row = row_of("xScale: sqrt", &drawn, ShelfChannel::X, SCALE_ROW);
+        assert!(!row.steps() && row.stepped(1).is_none(), "{}", row.value);
+    }
+}
+
 /// **A set row that does not apply to the axis as it is drawn warns, and the
 /// same value on an axis it applies to does not.** `yZero: true` on a log axis
 /// is set and carries its reason, so it warns; on a linear axis it applies and
