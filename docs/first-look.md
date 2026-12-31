@@ -36,14 +36,33 @@ Two traps:
 
 FineType v0.6.72, 23 files, 412 columns, 404 of them with values. The right answers were judged by reading each column's name and values, by one reader, so treat the counts as a work list and not as an accuracy score.
 
-**The files:** Titanic, sports events, four OurAirports files (airports, countries, runways, frequencies), OpenFlights airports, USGS earthquakes, Chicago crimes, New York building permits, New York payroll, San Francisco businesses, Seattle library checkouts, UK house prices, Connecticut wages, GLEIF companies, SEC companies, the Majestic Million, three short code lists (ICD-10, NAICS and a mix of both), an Airbnb listings extract of five rows, and the World Bank's Human Capital Project (869,379 rows).
+### The files
+
+| Files | Where they are | Rows |
+|---|---|---|
+| Chicago crimes, New York building permits, New York payroll, San Francisco businesses, Seattle library checkouts, UK house prices, OurAirports airports, the Majestic Million | `eval/datasets/gold_external` in `meridian-online/finetype` at `8e75a424` | 20,000 each |
+| OpenFlights airports, Connecticut wages (`ct_oes_2022`), USGS earthquakes for May 2026, GLEIF companies, SEC companies, and three code lists (ICD-10, NAICS and a mix of both) | the same folder | 7,698, 3,829, 2,022, 200, 200, and 30, 30 and 60 |
+| Titanic, sports events | `eval/datasets/csv` in the same repository | 891, 100 |
+| OurAirports countries, runways and airport frequencies | ourairports.com, fetched 1 January 2027 | 249, 49,971, 30,428 |
+| World Bank Human Capital Project, `WB_HCP.csv` | data360.worldbank.org, fetched 1 January 2027 | 869,379 |
+| An Airbnb listings extract, `nyc-listings.parquet` | the GitTables collection | 5 |
+
+The files from FineType's repository are fixed by that commit. The rest can change at their source. These are the starts of the SHA-256 of the copies used:
+
+| File | SHA-256 |
+|---|---|
+| countries | `2a9dbee69112` |
+| runways | `5d057ba2b992` |
+| airport frequencies | `bb6811ab887f` |
+| `WB_HCP.csv` | `34fc8737c505` |
+| `nyc-listings.parquet` | `a2d34caf97b8` |
 
 ### In short
 
 - **Suggested charts:** 18 of the 20 files offered a histogram first got one of an identifier, a row number, a code, a year or a coordinate. Two got a measure worth seeing.
 - **Wrong specific types shown:** 29 columns. The model alone set 19, a rule set 9, and Brightfield's sample 1.
 - **Right types dropped:** 31 columns. Brightfield's side caused 24 and FineType's rules 7.
-- **Types that depend on the sample:** 70 of the 254 columns with more than 100 values got more than one type over ten samples.
+- **Types that depend on the sample:** 70 of the 254 columns with more than 100 values got more than one type over ten samples. This covers 21 files, leaving out the World Bank's and Airbnb's.
 - **Maps:** none was drawn that should not have been. One is missing, on the building permits.
 
 ### Charts
@@ -100,5 +119,7 @@ FineType v0.6.72, 23 files, 412 columns, 404 of them with values. The right answ
 The seven annual wage columns keep their currency label and stay text, for the same `N/A` values.
 
 ## Running it again
+
+`first_look` always draws the sample Brightfield draws, so it does not reproduce the ten-sample figure. For that, each of ten samples took the 100 non-empty values of a column that come first by `hash(rowid, n)`, for `n` from 0 to 9, and passed them with the column's name to `finetype_profile` in the bundled extension. The comparison with FineType's command used the first 100 rows of the same 21 files.
 
 Run the command over the same files after a change to how a column is sampled, checked, cast or charted, or after a new FineType version, and compare the counts above. Say which FineType version was used, and add a dated section here rather than editing the one above.
