@@ -234,6 +234,7 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
         |app| {
             app.set_appearance(Appearance::System);
             app.open_queue().ask_verb("show-chart");
+            app.open_queue().ask_verb("split-canvas");
             app.open_queue().ask_verb("cycle-spine-width");
         },
     )
@@ -246,6 +247,7 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
     let mut app = MeridianApp::headless_with_layout(boot2, layout, Mode::Light)
         .with_appearance(Appearance::System);
     app.open_queue().ask_verb("show-chart");
+    app.open_queue().ask_verb("split-canvas");
     app.open_queue().ask_verb("cycle-spine-width");
     let ctx = egui::Context::default();
     let screen = egui::vec2(size.0, size.1);
@@ -328,22 +330,25 @@ fn system_dark_appearance_adopts_dark_tokens_across_window_rails_grid_and_chart(
         );
     }
 
-    // Split the canvas horizontally to assert both the chart half (left) and
-    // the data grid half (right) independently adopt dark surface tokens.
-    let canvas = app.region_rect(CANVAS).expect("canvas rect");
-    let mid_x = (canvas.left() + canvas.right()) * 0.5;
-    let chart_half = egui::Rect::from_min_max(canvas.min, egui::pos2(mid_x, canvas.bottom()));
-    let grid_half = egui::Rect::from_min_max(egui::pos2(mid_x, canvas.top()), canvas.max);
+    // The split's two panes, read where the window drew them, so the chart and
+    // the data grid each answer for their own dark surface and contrast.
+    assert!(app.split_partner().is_some(), "Split did not open");
+    let pane = |name: &str| {
+        let panes = app.canvas_panes();
+        let pane = panes.pane(name).unwrap_or_else(|| panic!("no {name} pane"));
+        pane.rect
+    };
+    let (chart_pane, grid_pane) = (pane("map"), pane("grid"));
     assert!(
-        pixels_in_rect(&image, chart_half, INK_DARK.surface) > 0,
-        "chart half of canvas must use dark chart surface"
+        pixels_in_rect(&image, chart_pane, INK_DARK.surface) > 0,
+        "the chart's pane must use dark chart surface"
     );
     assert!(
-        dark_pixel_share(&image, grid_half, 0.15) > 0.75,
-        "data grid half of canvas must use dark surface"
+        dark_pixel_share(&image, grid_pane, 0.15) > 0.75,
+        "the data grid's pane must use dark surface"
     );
     assert!(
-        max_contrast_in_rect(&image, grid_half, sem_dark.surfaces.app) >= 4.5,
+        max_contrast_in_rect(&image, grid_pane, sem_dark.surfaces.app) >= 4.5,
         "data grid text must maintain >= 4.5:1 contrast in Dark Mode"
     );
 

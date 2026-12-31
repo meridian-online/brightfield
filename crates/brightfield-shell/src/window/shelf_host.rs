@@ -309,42 +309,6 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
 }
 
-/// The columns the hero's plot puts on x or y, in lower case, in any of its
-/// marks that read the table its first layer reads: a plot of two marks over
-/// one table has two layers, each with columns of its own
-/// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
-/// `tests/chart_screen.rs`). Read from the plot, so one a dashboard names from
-/// a chart file, which the shelf does not edit, is answered for too.
-pub(super) fn hero_axis_columns(doc: &ChartDoc) -> BTreeSet<String> {
-    let mut on = BTreeSet::new();
-    let (Some(live), Some(hero)) = (doc.live_dashboard(), doc.composed.plots.get(HERO_PLOT)) else {
-        return on;
-    };
-    let spec = live.spec();
-    let Some(plot) = brightfield_spec::edit::plot_at_path(spec, &hero.path) else {
-        return on;
-    };
-    let layers = shelf_layers(plot);
-    let marks = crate::shelf_edit::marks_of(plot);
-    let table = |layer: &ShelfLayer| {
-        layer
-            .table
-            .as_deref()
-            .map(|t| brightfield_spec::ast::declared_table(t, &spec.params).to_ascii_lowercase())
-    };
-    let own = layers.first().and_then(table);
-    for layer in layers.iter().filter(|layer| table(layer) == own) {
-        for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
-            for channel in ["x", "x1", "x2", "y", "y1", "y2"] {
-                if let Some(ValueOrParamRef::Value(value)) = mark.options.get(channel) {
-                    axis_columns(value, &mut on);
-                }
-            }
-        }
-    }
-    on
-}
-
 /// Add the column `value` puts on its axis to `on`, in lower case: the column
 /// itself, the one a bin cuts or a summary reads, or the one a transform or a
 /// SQL expression is of. An expression of several columns adds its own text,
@@ -827,6 +791,57 @@ impl MeridianApp {
     /// which keeps every column.
     fn holds_held_columns(&self, table: Option<&str>) -> bool {
         self.reads_held_table(table) || is_countries_join_table(table, self.held_label())
+    }
+
+    /// The columns of the held table the hero's plot puts on x or y, in lower
+    /// case, in any of its marks that read that table, whichever is listed
+    /// first: a plot of two marks has two layers, each with columns of its own
+    /// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
+    /// `tests/chart_screen.rs`). A chart whose marks name the table some other
+    /// way answers for the table its first layer reads. Read from the plot, so
+    /// one a dashboard names from a chart file, which the shelf does not edit,
+    /// is answered for too.
+    pub(super) fn held_axis_columns(&self) -> BTreeSet<String> {
+        let mut on = BTreeSet::new();
+        let doc = &self.charts.doc;
+        let (Some(live), Some(hero)) = (doc.live_dashboard(), doc.composed.plots.get(HERO_PLOT))
+        else {
+            return on;
+        };
+        let spec = live.spec();
+        let Some(plot) = brightfield_spec::edit::plot_at_path(spec, &hero.path) else {
+            return on;
+        };
+        let mut layers = shelf_layers(plot);
+        for layer in &mut layers {
+            layer.table = layer
+                .table
+                .take()
+                .map(|t| brightfield_spec::ast::declared_table(&t, &spec.params).to_string());
+        }
+        let reads_held = |layer: &ShelfLayer| {
+            let table = layer.table.as_deref();
+            self.holds_held_columns(table)
+                || table
+                    .zip(self.held_label())
+                    .is_some_and(|(t, held)| doc.waiting_step_reads_table(t, held))
+        };
+        let named = layers.iter().any(reads_held);
+        let first = layers.first().and_then(|layer| layer.table.clone());
+        let marks = crate::shelf_edit::marks_of(plot);
+        for layer in &layers {
+            if !(reads_held(layer) || !named && layer.table == first) {
+                continue;
+            }
+            for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
+                for channel in ["x", "x1", "x2", "y", "y1", "y2"] {
+                    if let Some(ValueOrParamRef::Value(value)) = mark.options.get(channel) {
+                        axis_columns(value, &mut on);
+                    }
+                }
+            }
+        }
+        on
     }
 
     /// The name the hero plot's marks read the table `label` by, or `None` where

@@ -5,7 +5,7 @@
 //! chart last. New chart opens the four-square whatever reads the node.
 //!
 //! A saved chart or dashboard opens from its file in the Protocol's folder,
-//! drawn beside the rows of the table it reads, over the rows of every table it
+//! drawn over a few rows of the table it reads, from the rows of every table it
 //! reads: the held table's, and the others' from the Protocol's last run.
 
 use crate::support::scenes;

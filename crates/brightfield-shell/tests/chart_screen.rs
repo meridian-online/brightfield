@@ -272,6 +272,20 @@ fn a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart() {
     assert_eq!(open_cards(&one), ["price"], "price is on no axis here");
     let two = on_saved("cards-two", &[("charts/a.yaml", TWO)], "a · chart");
     assert_eq!(open_cards(&two), Vec::<String>::new());
+    // A mark over another table, listed first, is not the one that answers.
+    const OTHER_FIRST: &str = "plot:\n  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: total\n  \
+                               - mark: dot\n    data: { from: prices }\n    x: beds\n    y: price\n";
+    let other = on_saved(
+        "cards-other",
+        &[("charts/a.yaml", OTHER_FIRST)],
+        "a · chart",
+    );
+    let rail = other.app.column_explorer_drawn().expect("the rail drew");
+    assert!(
+        rail.rows.iter().any(|r| r.column == "price"),
+        "fixture check: the rail lists the columns of prices"
+    );
+    assert_eq!(open_cards(&other), Vec::<String>::new());
     // A bin and an expression put the column they are of on x.
     // `beds` numbers the rows, so `price` is the one column a card could show.
     for (stem, mark, x) in [

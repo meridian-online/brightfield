@@ -495,7 +495,7 @@ impl MeridianApp {
         if self.charts.doc.shelf_preview().is_some() {
             return None;
         }
-        let placed = super::shelf_host::hero_axis_columns(&self.charts.doc);
+        let placed = self.held_axis_columns();
         Some(
             ColumnProfile::expand_struct_fields(held)
                 .iter()

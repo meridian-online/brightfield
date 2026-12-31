@@ -131,8 +131,9 @@ fn chrome_dark_snapshot() {
     gpu_jitter::harness_snapshot_options(&mut harness, "chrome_dark", &options());
 }
 
-/// The window the four-square's baselines are drawn in: the split open, so
-/// the draft's chart pane stands beside the table's rows.
+/// The window the four-square's baselines are drawn in: a laptop's, narrower
+/// than the one a file opens in, with the draft's chart at the full width of
+/// the canvas and no split open.
 const FOUR_SQUARE_WINDOW: (f32, f32) = (1280.0, 800.0);
 
 /// **A draft chart over the housing sample, its four-square under the

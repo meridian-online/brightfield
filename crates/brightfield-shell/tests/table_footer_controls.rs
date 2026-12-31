@@ -546,7 +546,9 @@ fn sort_rows_from_ribbon_accepts_immediate_typing_and_renders_clean_inspector_he
     // Open dashboard split view as well so the grid pane is narrower (1440x900
     // split view where the footer is tightest).
     harness.state().open_queue().ask_verb("show-chart");
+    harness.state().open_queue().ask_verb("split-canvas");
     settle(&mut harness);
+    assert!(harness.state().split_partner().is_some());
 
     // Click `order by` while empty then press Escape first so egui's persistent
     // TextEditState holds a stale cursor at index 0 - the exact precondition
