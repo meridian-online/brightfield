@@ -34,6 +34,10 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// How long a read a run held up waits before it is tried again.
 const RETRY: Duration = Duration::from_millis(250);
 
+/// Why a repair is not kept while something writes in the Protocol's folder.
+pub const REPAIR_WAITS: &str = "The Protocol is running, or a file is being added to it. Keep the \
+     change once that finishes.";
+
 /// The finished run whose counts are held: the Protocol folder and the run's id.
 type RunKey = (PathBuf, String);
 
@@ -720,9 +724,9 @@ impl MeridianApp {
         host.reads_started += 1;
         let (dir, step) = (key.0 .0.clone(), key.1.clone());
         let (flight, worker) = start(key, &dir, ctx, move |conn| {
-            // Keeping it writes the step's file again, and what was typed there
-            // since would go.
-            if protocol.is_some_and(|p| crate::own_files::silver_edited(&p, &model, &table)) {
+            // Keeping it writes each typed source's files again, and what was
+            // typed in one since would go.
+            if protocol.is_some_and(|p| crate::own_files::any_silver_edited(&p, &model)) {
                 return Ok(None);
             }
             repair_of(conn, &model, &step, &table)
@@ -759,10 +763,28 @@ impl MeridianApp {
 
     /// Why the repair on offer cannot be kept, or `None` where it can.
     fn repair_refusal(&self) -> Option<String> {
-        self.edit_step_refusal().or_else(|| {
-            self.has_unsaved_work()
-                .then(|| "Save your other changes first, or undo them.".to_string())
-        })
+        if let Some(why) = self.edit_step_refusal() {
+            return Some(why);
+        }
+        if self
+            .editable_protocol_dir()
+            .is_some_and(|dir| self.folder_is_written(&dir))
+        {
+            return Some(REPAIR_WAITS.to_string());
+        }
+        self.has_unsaved_work()
+            .then(|| "Save your other changes first, or undo them.".to_string())
+    }
+
+    /// Whether a run, a preview, an add of sources or an open is writing in
+    /// the Protocol folder `dir`.
+    fn folder_is_written(&self, dir: &Path) -> bool {
+        self.run_in_progress()
+            || self.runs_folder(dir)
+            || self.node_preview.runs_in(dir)
+            || self.being_added_to(dir)
+            || self.open_writing()
+            || crate::own_files::reopen_running(dir)
     }
 
     /// Carry out what was asked of the Step section's account of a loss.
@@ -953,6 +975,8 @@ impl MeridianApp {
             if let Some(asked) = &mut self.step_loss.asked {
                 asked.in_grid = true;
             }
+            // The rail is drawn after the grid, on this same frame.
+            self.protocol.doc.loss_offer.repair_shown = self.step_loss.shows_the_repair();
         }
         Some(step)
     }
@@ -980,6 +1004,21 @@ impl MeridianApp {
         {
             return;
         }
+        let not_changed = |why: &str| {
+            Toast::new(
+                Severity::Error,
+                format!("{} was not changed: {why}", repair.column),
+            )
+        };
+        if let (Some(pane), Some(model)) = (&self.model, self.typing_model()) {
+            if crate::own_files::any_silver_edited(&pane.doc.protocol, &model) {
+                self.toasts.push(not_changed(
+                    "the SQL of a step that types a table has been edited, and this would write \
+                     over it.",
+                ));
+                return;
+            }
+        }
         self.close_lost_rows();
         if self.model.is_some() {
             let edit = crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
@@ -999,21 +1038,30 @@ impl MeridianApp {
         let dir = protocol.dir.clone();
         self.join_workbench.worker.drain_dir(&dir);
         self.reference_joins.drain_dir(&dir);
-        if let Err(e) =
-            crate::data_file::retype_one_table(&protocol, &repair.column, &repair.finetype)
-        {
-            self.toasts.push(Toast::new(
-                Severity::Error,
-                format!("{} was not changed: {e}", repair.column),
-            ));
-            return;
-        }
+        let before =
+            match crate::data_file::retype_one_table(&protocol, &repair.column, &repair.finetype) {
+                Ok(before) => before,
+                Err(e) => {
+                    self.toasts.push(not_changed(&e));
+                    return;
+                }
+            };
         match self.reopen_stepped_back(ctx, &dir) {
             Ok(()) => self.toasts.push(Toast::new(
                 Severity::Success,
                 format!("{} is read as numbers {}", repair.column, repair.written),
             )),
-            Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
+            Err(e) => {
+                before.restore();
+                self.toasts.push(not_changed(
+                    &super::protocol_versions::concise_open_failure(&e),
+                ));
+                // The run that failed may have made the table with the new type,
+                // so the Protocol is run again as it was.
+                if let Err(e) = self.reopen_stepped_back(ctx, &dir) {
+                    self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
+                }
+            }
         }
     }
 }

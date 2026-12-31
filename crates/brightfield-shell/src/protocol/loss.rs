@@ -388,8 +388,8 @@ pub const LOSS_NEEDS_RUN: &str = "Run the Protocol to see what this step leaves 
 
 /// What the Step section says in place of [`SHOW_ROWS_LEFT_OUT`] where asking a
 /// filter's condition again may leave out other rows.
-pub const LOST_ROWS_MAY_DIFFER: &str = "They cannot be shown. This step's condition uses the \
-     time or chance, so it may leave out other rows when it is asked again.";
+pub const LOST_ROWS_MAY_DIFFER: &str = "They cannot be shown. This step's condition may \
+     leave out other rows when it is asked again, as one that uses the time or chance does.";
 
 /// The button that previews `repair`.
 #[must_use]

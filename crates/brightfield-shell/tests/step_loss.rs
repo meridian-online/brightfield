@@ -13,7 +13,7 @@ use brightfield_shell::protocol::{
 };
 use brightfield_shell::step_loss::StepKind;
 use brightfield_shell::trust;
-use brightfield_shell::window::{Boot, CanvasHolds, RightRailTab};
+use brightfield_shell::window::{Boot, CanvasHolds, RightRailTab, REPAIR_WAITS};
 
 use crate::support::scenes::{self, press, Window};
 
@@ -162,6 +162,10 @@ fn rail(win: &Window) -> Vec<&str> {
 
 fn says(win: &Window, text: &str) -> bool {
     win.drawn.iter().any(|(_, t)| t == text)
+}
+
+fn says_part(win: &Window, text: &str) -> bool {
+    win.drawn.iter().any(|(_, t)| t.contains(text))
 }
 
 /// Click the row of the table `label`, with the Step section in view.
@@ -965,6 +969,23 @@ fn a_missing_month_is_found_from_the_keyboard() {
     find_the_missing_month(true);
 }
 
+/// The data file's Protocol in `dir`, run and opened with `steps` added to it.
+fn with_steps(dir: &Path, steps: &[(&str, &str)]) -> Window {
+    let manifest = dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
+    for (step, sql) in steps {
+        text.push_str(&format!("- name: {step}\n  sql: models/{step}.sql\n"));
+        std::fs::write(dir.join(format!("models/{step}.sql")), sql).expect("the step writes");
+    }
+    std::fs::write(&manifest, text).expect("the manifest writes");
+    run_outside(dir);
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    tall(&mut win);
+    win.open_path(dir);
+    win.expand_spine();
+    win
+}
+
 /// A step added to a data file's Protocol says what it lost, as one in a
 /// Protocol of its own does.
 #[test]
@@ -987,18 +1008,7 @@ fn the_steps_saved_after_a_data_file_say_what_they_lost() {
              FROM orders\n",
         ),
     ];
-    let manifest = dir.join("arcform.yaml");
-    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
-    for (step, sql) in steps {
-        text.push_str(&format!("- name: {step}\n  sql: models/{step}.sql\n"));
-        std::fs::write(dir.join(format!("models/{step}.sql")), sql).expect("the step writes");
-    }
-    std::fs::write(&manifest, text).expect("the manifest writes");
-    run_outside(&dir);
-    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
-    tall(&mut win);
-    win.open_path(&dir);
-    win.expand_spine();
+    let mut win = with_steps(&dir, &steps);
     until(&mut win, "both counts", |w| {
         output(w, "dear").as_deref() == Some("62 rows, 178 left out")
             && output(w, "fitted").as_deref() == Some("240 rows, 23 values not converted")
@@ -1159,6 +1169,78 @@ fn amounts_with_a_pound_sign_are_repaired_by_an_edit_of_the_step() {
     assert!(silver().contains("DECIMAL(18,2)"));
 }
 
+/// The repair of `amount`, previewed in `win`.
+fn preview_the_repair(win: &mut Window) {
+    pick(win, "orders");
+    let offer = "Preview reading them in amount";
+    until(win, "the repair", |w| says(w, offer));
+    click_text(win, offer);
+    until(win, "the preview", |w| w.app.shows_lost_rows());
+}
+
+/// The files of the Protocol in `dir` a repair writes, as they stand.
+fn repaired_files(dir: &Path) -> Vec<(PathBuf, String)> {
+    let models = std::fs::read_dir(dir.join("models")).expect("the steps");
+    let mut files: Vec<PathBuf> = models.flatten().map(|file| file.path()).collect();
+    files.push(dir.join("arcform.yaml"));
+    files.push(dir.join("packages/orders/datapackage.json"));
+    files.sort();
+    let read = |file: PathBuf| {
+        let text = std::fs::read_to_string(&file).expect("the file reads");
+        (file, text)
+    };
+    files.into_iter().map(read).collect()
+}
+
+/// A repair a later step does not run with is taken back, and the Protocol
+/// stands as it did.
+#[test]
+fn a_repair_a_later_step_fails_with_is_taken_back() {
+    let win = open_csv(&year_of_orders("taken-back"));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    drop(win);
+    let picky = "CREATE OR REPLACE TABLE \"picky\" AS\nSELECT CASE WHEN typeof(amount) = \
+                 'DECIMAL(18,2)' THEN error('amounts of money') ELSE amount END AS amount \
+                 FROM orders\n";
+    let mut win = with_steps(&dir, &[("picky", picky)]);
+    preview_the_repair(&mut win);
+    let before = repaired_files(&dir);
+    click_text(&mut win, KEEP_REPAIR);
+    assert!(says_part(&win, "amount was not changed"), "{:?}", win.drawn);
+    assert_eq!(repaired_files(&dir), before);
+    until(&mut win, "the table as it was", |w| {
+        output(w, "orders").as_deref() == Some("240 rows, 8 values not converted")
+            && output(w, "picky").as_deref() == Some("240 rows")
+    });
+}
+
+/// A repair is not kept while a run is reading the files it would write, and
+/// can be once the run is over.
+#[test]
+fn a_repair_waits_for_the_run_under_way() {
+    let mut win = open_csv(&year_of_orders("waits"));
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    preview_the_repair(&mut win);
+    let before = repaired_files(&dir);
+    // The run waits for its turn while another holds the folder.
+    let turn = brightfield_shell::run_lock::try_take(&dir).expect("no run holds the folder");
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx));
+    win.settle();
+    assert!(win.app.run_in_progress());
+    assert!(says(&win, REPAIR_WAITS), "{:?}", rail(&win));
+    click_text(&mut win, KEEP_REPAIR);
+    assert!(win.app.run_in_progress());
+    assert_eq!(repaired_files(&dir), before);
+    drop(turn);
+    until(&mut win, "the run to end", |w| !w.app.run_in_progress());
+    preview_the_repair(&mut win);
+    click_text(&mut win, KEEP_REPAIR);
+    until(&mut win, "the step run again", |w| {
+        output(w, "orders").as_deref() == Some("240 rows, 5 values not converted")
+    });
+}
+
 /// A closed drawer's row says what the steps in it lost, and says no more once
 /// it is open and each step says its own.
 #[test]
@@ -1226,6 +1308,16 @@ fn a_repair_among_several_tables_is_kept_in_the_model() {
     until(&mut win, "the repair", |w| says(w, offer));
     click_text(&mut win, offer);
     until(&mut win, "the preview", |w| w.app.shows_lost_rows());
+    // Keeping it writes the steps of both tables, so one edited by hand stops it.
+    let dir = win.app.open_protocol_dir().expect("the Protocol's folder");
+    let other = dir.join("models/02_silver_regions.sql");
+    let written = std::fs::read_to_string(&other).expect("the other table's step");
+    let edited = format!("-- Ann looks after two.\n{written}");
+    std::fs::write(&other, &edited).expect("the step writes");
+    click_text(&mut win, KEEP_REPAIR);
+    assert!(says_part(&win, "amount was not changed"), "{:?}", win.drawn);
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), edited);
+    std::fs::write(&other, &written).expect("the step writes");
     click_text(&mut win, KEEP_REPAIR);
     until(&mut win, "the step run again", |w| {
         w.app.model_pane().is_some_and(|pane| {

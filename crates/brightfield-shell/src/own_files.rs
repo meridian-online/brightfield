@@ -727,7 +727,7 @@ pub struct Added {
 /// byte for byte, whether or not they read as what they should, and every file under `models/` and
 /// `packages/`, with any file made there since taken away. The profile's snapshots, which may be
 /// large, are not read: their folder is set aside under another name and put back.
-struct FilesBefore {
+pub(crate) struct FilesBefore {
     dir: PathBuf,
     files: Vec<(PathBuf, Vec<u8>)>,
     /// The folders under `models/` and `packages/`, and those two, that were there: any other
@@ -751,13 +751,19 @@ const ADD_WRITES_FILES: [&str; 4] = ["arcform.yaml", SOURCES_FILE, MODEL_FILE, U
 const ADD_WRITES_FOLDERS: [&str; 2] = ["models", "packages"];
 
 /// Run `write`, which writes files of the Protocol in `dir`, and put them back as they were when it
-/// fails.
+/// fails. Answers with the files as they were, for a caller whose next step may fail too.
 pub(crate) fn put_back_on_failure(
     dir: &Path,
     write: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<FilesBefore, String> {
     let before = FilesBefore::files(dir)?;
-    write().inspect_err(|_| before.restore())
+    match write() {
+        Ok(()) => Ok(before),
+        Err(e) => {
+            before.restore();
+            Err(e)
+        }
+    }
 }
 
 impl FilesBefore {
@@ -807,7 +813,7 @@ impl FilesBefore {
     }
 
     /// Put the folder back as it was.
-    fn restore(self) {
+    pub(crate) fn restore(self) {
         let kept: HashSet<&Path> = self.files.iter().map(|(p, _)| p.as_path()).collect();
         let mut now: Vec<PathBuf> = ADD_WRITES_FILES.iter().map(|f| self.dir.join(f)).collect();
         for folder in ADD_WRITES_FOLDERS {
@@ -1383,6 +1389,14 @@ pub(crate) fn silver_edited(p: &OwnProtocol, model: &Model, table: &str) -> bool
         std::fs::read_to_string(p.dir.join(format!("models/{file}{table}.sql")))
             .is_ok_and(|held| held.replace("\r\n", "\n").trim_end() != format!("{sql};"))
     })
+}
+
+/// Whether [`write_silver`] would write over SQL edited by hand in any silver step for `model`.
+pub(crate) fn any_silver_edited(p: &OwnProtocol, model: &Model) -> bool {
+    let sources: Vec<&str> = p.sources.tables.iter().map(|t| t.name.as_str()).collect();
+    silver_datasets(model, &sources)
+        .iter()
+        .any(|table| silver_edited(p, model, table))
 }
 
 /// Drop the silver and failed-value tables of each table `model` gives none, from the Protocol's
@@ -2898,7 +2912,7 @@ mod tests {
             std::fs::write(dir.join("models/b.sql"), "new").unwrap();
             Err("the disk is full".to_string())
         });
-        assert_eq!(failed, Err("the disk is full".to_string()));
+        assert_eq!(failed.err().as_deref(), Some("the disk is full"));
         for file in &files {
             assert_eq!(
                 std::fs::read_to_string(dir.join(file)).unwrap(),
@@ -2907,13 +2921,18 @@ mod tests {
             );
         }
         assert!(!dir.join("models/b.sql").exists());
-        put_back_on_failure(&dir, || {
+        let before = put_back_on_failure(&dir, || {
             std::fs::write(dir.join(&files[0]), "after").map_err(|e| e.to_string())
         })
         .unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join(&files[0])).unwrap(),
             "after"
+        );
+        before.restore();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&files[0])).unwrap(),
+            "before"
         );
         assert!(dir.join(&files[3]).exists(), "the profile is left alone");
         let _ = std::fs::remove_dir_all(dir);

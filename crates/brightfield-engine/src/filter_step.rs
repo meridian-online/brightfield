@@ -89,13 +89,17 @@ const THE_TIME: [&str; 5] = [
 ];
 
 /// Whether `tree` gives the same rows over the same tables each time it is run,
-/// going by what DuckDB says of each function it calls. The functions in
-/// `asked` have been looked at.
-fn says_the_same_again(conn: &Connection, tree: &Value, asked: &mut BTreeSet<String>) -> bool {
+/// going by what DuckDB says of each function it calls. `within` holds the
+/// macros whose text is being read, by name and number of arguments.
+fn says_the_same_again(
+    conn: &Connection,
+    tree: &Value,
+    within: &mut BTreeSet<(String, usize)>,
+) -> bool {
     match tree {
         Value::Array(items) => items
             .iter()
-            .all(|item| says_the_same_again(conn, item, asked)),
+            .all(|item| says_the_same_again(conn, item, within)),
         Value::Object(fields) => {
             let time = tree["class"] == "COLUMN_REF"
                 && tree["column_names"].as_array().is_some_and(|path| {
@@ -105,10 +109,10 @@ fn says_the_same_again(conn: &Connection, tree: &Value, asked: &mut BTreeSet<Str
             let called = tree["function_name"].as_str();
             let given = tree["arguments"].as_array().map_or(0, Vec::len);
             !time
-                && called.is_none_or(|name| answers_the_same(conn, name, given, asked))
+                && called.is_none_or(|name| answers_the_same(conn, name, given, within))
                 && fields
                     .values()
-                    .all(|value| says_the_same_again(conn, value, asked))
+                    .all(|value| says_the_same_again(conn, value, within))
         }
         _ => true,
     }
@@ -117,12 +121,13 @@ fn says_the_same_again(conn: &Connection, tree: &Value, asked: &mut BTreeSet<Str
 /// Whether the function `name`, given `given` arguments, answers the same each
 /// time. DuckDB marks `+` over times as changing between queries, so one of its
 /// forms that does not change is enough. One DuckDB does not answer for is
-/// taken to change.
+/// taken to change. A macro that calls one of its own name, as DuckDB's
+/// `current_schema` does, is judged by the function under it.
 fn answers_the_same(
     conn: &Connection,
     name: &str,
     given: usize,
-    asked: &mut BTreeSet<String>,
+    within: &mut BTreeSet<(String, usize)>,
 ) -> bool {
     let name = name.to_lowercase();
     // `age` of one time is its age today, which DuckDB marks as not changing.
@@ -131,7 +136,7 @@ fn answers_the_same(
     }
     // A run parameter is read with `getenv`, which DuckDB has in its command
     // line only, and is replaced by the value the run was given.
-    if name == "getenv" || !asked.insert(name.clone()) {
+    if name == "getenv" {
         return true;
     }
     let found = conn
@@ -154,14 +159,23 @@ fn answers_the_same(
     };
     let takes_these = |takes: Option<i64>| takes == i64::try_from(given).ok();
     let any_does = forms.iter().any(|(_, _, takes)| takes_these(*takes));
-    forms
+    let this = (name, given);
+    let first = within.insert(this.clone());
+    let same = forms
         .iter()
         .filter(|(_, _, takes)| !any_does || takes_these(*takes))
         .any(|(stability, text, _)| match text {
-            Some(text) => crate::sql_gate::serialized_sql(conn, &format!("SELECT {text}"))
-                .is_ok_and(|tree| says_the_same_again(conn, &tree, asked)),
+            Some(text) => {
+                first
+                    && crate::sql_gate::serialized_sql(conn, &format!("SELECT {text}"))
+                        .is_ok_and(|tree| says_the_same_again(conn, &tree, within))
+            }
             None => stability.as_deref() == Some("CONSISTENT"),
-        })
+        });
+    if first {
+        within.remove(&this);
+    }
+    same
 }
 
 /// The query of `sql`'s one statement: the statement itself, or what stands
@@ -395,6 +409,8 @@ mod tests {
             "age(day) > INTERVAL 1 YEAR",
             "id IN (SELECT id FROM orders WHERE random() < 0.5)",
             "no_such_function(id) = 1",
+            "current_query() <> 'x'",
+            "current_schema() = 'main'",
         ] {
             let read = filter_step(&format!("SELECT * FROM orders WHERE {condition}"));
             let read = read.unwrap_or_else(|| panic!("{condition}"));

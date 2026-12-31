@@ -1890,7 +1890,7 @@ pub(crate) fn keep_chosen_types(dir: &Path, model: &mut brightfield_ossie::Model
 /// Read `column` of the one table of `protocol` as `finetype` from now on: the choice is kept in
 /// the table's data package, where Reload finds it, and the silver steps are written again with
 /// it. Run the Protocol afterwards to make the table. When a file cannot be written, the folder is
-/// put back as it was.
+/// put back as it was, and otherwise the files as they were are given back, for a run that fails.
 ///
 /// # Errors
 ///
@@ -1899,7 +1899,7 @@ pub(crate) fn retype_one_table(
     protocol: &crate::own_files::OwnProtocol,
     column: &str,
     finetype: &str,
-) -> Result<(), String> {
+) -> Result<crate::own_files::FilesBefore, String> {
     let [table] = protocol.sources.tables.as_slice() else {
         return Err(format!(
             "{}: does not hold one table",
