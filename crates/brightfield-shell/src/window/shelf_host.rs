@@ -1485,7 +1485,7 @@ impl MeridianApp {
         }
         let events = ctx.input(|i| i.events.clone());
         let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-        let before_pick = self.protocol.doc.model.pick().cloned();
+        let before_pick = self.protocol.doc.model.held_pick();
         let before_step = self.protocol.doc.model.picked_step().cloned();
         let taken: Vec<bool> = events
             .iter()

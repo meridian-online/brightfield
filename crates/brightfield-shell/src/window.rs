@@ -91,9 +91,8 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 // The window's own chrome budget.
 // ---------------------------------------------------------------------------
 
-/// The height of one of the window's own bands — the top bar, and the key-hint
-/// bar the protocol view draws — in logical points: a grid row for its content,
-/// with the panel's own vertical padding above and below.
+/// The height of the window's top bar in logical points: a grid row for its
+/// content, with the panel's own vertical padding above and below.
 ///
 /// **Declared, not measured.** A content-sized `Panel` is a component that does
 /// not expose its height until a frame has run, and the window size is computed
@@ -104,15 +103,12 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 /// [`Panel::exact_size`](egui::containers::Panel::exact_size) turns the guess
 /// into a fact.
 ///
-/// **One measure for both bands, and it has to be at least as tall as either
-/// band's content.** `exact_size` does not shrink a band to fit — it clamps the
-/// rect the panel *reports*, while the content goes on occupying what it wanted,
-/// so a band pinned shorter than its content hands its sibling one point less
-/// than the number the window arithmetic subtracted. Measured: the hint row is
-/// 29 logical points, so a 28-point pin left the dock a point taller than the
-/// budget said and the DAG a point of unexplained slack. A band whose content
-/// grows past this clips rather than pushing the dock around, which is the safe
-/// direction for a row of key hints.
+/// **It has to be at least as tall as the band's content.** `exact_size` does
+/// not shrink a band to fit: it clamps the rect the panel *reports*, while the
+/// content goes on occupying what it wanted, so a band pinned shorter than its
+/// content hands its sibling less than the number the window arithmetic
+/// subtracted. A band whose content grows past this clips rather than pushing
+/// the dock around.
 ///
 /// One spelling of the number the arrangement declares for the title band,
 /// re-exported here because callers outside this crate were reading it from
@@ -2328,7 +2324,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the status band's centre key line and
+    /// chip: the bare-key grammar feed, the status band's
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -2396,7 +2392,9 @@ impl MeridianApp {
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 if self.protocol.doc.model.pick().is_none() {
-                    self.protocol.doc.model.select_step(step.clone());
+                    let model = &mut self.protocol.doc.model;
+                    model.select_step(step.clone());
+                    model.keep_choice(false);
                 }
                 return;
             }

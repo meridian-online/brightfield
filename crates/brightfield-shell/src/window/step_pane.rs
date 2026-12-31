@@ -1643,7 +1643,7 @@ impl MeridianApp {
             self.step_pane.pending_trust_restore = None;
         }
         if self.protocol.doc.model.picked_step().is_some() {
-            self.protocol.doc.model.restore_pick(None);
+            self.protocol.doc.model.restore_pick((None, false));
         }
         self.step_pane.last_protocol_dir = incoming_dir;
     }
@@ -2336,6 +2336,7 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
+            let mut chosen = self.protocol.doc.model.has_choice();
             self.protocol.doc.open_for_reload(inputs, false);
             self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
@@ -2348,7 +2349,13 @@ impl MeridianApp {
                 held_step.filter(|step| self.protocol.doc.model.knows_step(step))
             {
                 self.protocol.doc.model.select_step(step);
+            } else {
+                // The edit took away what was selected, so the first source
+                // stands selected and the reader did not choose it
+                // (`a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen`).
+                chosen = false;
             }
+            self.protocol.doc.model.keep_choice(chosen);
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
             self.refresh_clean_step_buffers();
@@ -2359,12 +2366,16 @@ impl MeridianApp {
 
     /// Restore `Pick::Step` after `ProtocolDoc::open` replaces `ProtocolModel`
     /// (whose constructor seeds `pick` with the first source asset) so the
-    /// Inspector keeps `StepFacts` and the spine keeps the step marked.
+    /// Inspector keeps `StepFacts` and the spine keeps the step marked. Whether
+    /// the reader had chosen something is left as it was.
     pub(super) fn restore_step_pick_after_open(&mut self) {
         self.reconcile_step_buffers_with_model();
         if let CanvasHolds::Step { step } = &self.canvas_holds {
-            if self.protocol.doc.model.knows_step(step) {
-                self.protocol.doc.model.select_step(step.clone());
+            let model = &mut self.protocol.doc.model;
+            if model.knows_step(step) {
+                let chosen = model.has_choice();
+                model.select_step(step.clone());
+                model.keep_choice(chosen);
             }
         }
     }
