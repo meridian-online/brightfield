@@ -301,8 +301,8 @@ pub fn render_rows_past(
 
 /// The baseline the counts past x's ends are drawn on: the x title's. An axis
 /// whose settings push its labels out, turn them or place its title moves the
-/// row with them, as far as `layout` has room above its foot, or above the
-/// notice of a `sampled` plot.
+/// row with them. Whatever the axis, the row stays above `layout`'s foot, or
+/// above the notice of a `sampled` plot.
 #[must_use]
 pub fn x_count_baseline(
     layout: &ChartLayout,
@@ -311,19 +311,19 @@ pub fn x_count_baseline(
     sampled: bool,
 ) -> f64 {
     let usual = x_title_baseline(layout);
+    let notice = if sampled { NOTICE_BAND } else { 0.0 };
+    let foot = layout.height - notice - f64::from(LABEL_SIZE) * DESCENT;
     let below = axis.edges(FrameEdge::Bottom).contains(&FrameEdge::Bottom);
     let turned = axis.tick_rotate.is_some();
     let placed = axis.label_anchor.is_some() || axis.label_offset.is_some();
     if !below || !(turned || placed || axis.reach() != 0.0) {
-        return usual;
+        return usual.min(foot);
     }
     let under = |part: &Rect| part.y0 >= layout.plot_y_end();
     let title = drawn.x.and_then(|x| x.title).filter(under);
     let title = title.map_or(usual, |title| title.y1 - f64::from(TITLE_SIZE) * DESCENT);
     let labels = drawn.x.and_then(|x| x.labels).filter(|_| turned);
     let labels = labels.map_or(usual, |labels| labels.y1 + f64::from(LABEL_SIZE));
-    let notice = if sampled { NOTICE_BAND } else { 0.0 };
-    let foot = layout.height - notice - f64::from(LABEL_SIZE) * DESCENT;
     (usual + axis.reach()).max(title).max(labels).min(foot)
 }
 

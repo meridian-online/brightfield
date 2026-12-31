@@ -289,26 +289,38 @@ fn a_count_of_rows_past_an_end_shares_the_row_of_a_title_put_lower() {
 }
 
 /// **The count of the rows past an end of x stands above the notice of a sampled
-/// chart.**
+/// chart, whichever settings the axis has, on whichever side it stands, and on a
+/// short chart.**
 #[test]
 fn a_count_of_rows_past_an_end_stands_above_the_sampling_notice() {
     use brightfield_render::sample_notice::NOTICE_BAND;
     use brightfield_sql::ir::SampleRate;
 
     let dir = tempfile::tempdir().expect("a folder");
-    for attrs in [
-        "",
-        "xTickSize: 20\nmargins: { bottom: 20 }\n",
-        "xTickSize: 20\nxLabel: null\nmargins: { bottom: 20 }\n",
-        "xTickPadding: 24\nmargins: { bottom: 0 }\n",
-        "xTickRotate: -45\nmarginBottom: 80\n",
+    for (height, attrs) in [
+        (300, ""),
+        (300, "xTickSize: 20\nmargins: { bottom: 20 }\n"),
+        (
+            300,
+            "xTickSize: 20\nxLabel: null\nmargins: { bottom: 20 }\n",
+        ),
+        (300, "xTickPadding: 24\nmargins: { bottom: 0 }\n"),
+        (300, "xTickRotate: -45\nmarginBottom: 80\n"),
+        (300, "margins: { bottom: 0 }\n"),
+        (300, "xLabel: null\nmargins: { bottom: 0 }\n"),
+        (300, "xAxis: top\nmargins: { bottom: 0 }\n"),
+        (300, "xAxis: null\nmargins: { bottom: 0 }\n"),
+        (100, ""),
     ] {
         let spec = DOTS
             .replace("DEFAULTS", "")
             .replace("x: X", "x: n")
             .replace("range(11)", "range(400)")
             .replace("MORE", "")
-            .replace("ATTRS", &format!("height: 300\nxDomain: [30, 90]\n{attrs}"));
+            .replace(
+                "ATTRS",
+                &format!("height: {height}\nxDomain: [30, 90]\n{attrs}"),
+            );
         let path = dir.path().join("sampled.yaml");
         std::fs::write(&path, spec).expect("the file is written");
         let rate = SampleRate::from_exponent(1).expect("a rate");
@@ -318,7 +330,10 @@ fn a_count_of_rows_past_an_end_stands_above_the_sampling_notice() {
         assert!(hero(&drawn).sample.is_some());
         let (_, foot) = left_count(&drawn);
         let notice = frame(&drawn).height - NOTICE_BAND;
-        assert!(foot > 0.0 && foot <= notice, "{attrs}{foot} {notice}");
+        assert!(
+            foot > 0.0 && foot <= notice,
+            "{height} {attrs}{foot} {notice}"
+        );
     }
 }
 
