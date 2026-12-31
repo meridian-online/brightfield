@@ -581,6 +581,7 @@ impl MeridianApp {
         // The shelf's keys, ahead of every other bare key: while the band or
         // its list holds them, they are not the frame verbs' or an overlay
         // opener's.
+        self.start_words_keys(&ctx);
         self.change_keys(&ctx, graph_on_canvas);
         self.shelf_keys(&ctx, graph_on_canvas);
         // Stepwise Escape unwind for the compact Spine filter strip when a

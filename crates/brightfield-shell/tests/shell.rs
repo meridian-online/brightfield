@@ -411,6 +411,7 @@ mod spine_pick;
 mod spine_widths;
 mod sql_through_arc;
 mod square_look;
+mod start_charts;
 mod start_interaction;
 mod startup;
 mod startup_trace;
