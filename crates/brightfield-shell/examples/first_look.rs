@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use brightfield_engine::profile::ColumnProfile;
 use brightfield_engine::semantic::{SemanticType, TypeSourceSpec, ValueCheck};
 use brightfield_shell::data_file::{self, OpenOptions};
 use brightfield_shell::{column_mark, four_square, startup};
@@ -54,6 +55,8 @@ fn main() -> ExitCode {
             }
         }
     }
+    // An open leaves the spec it generated in the system's temporary folder.
+    data_file::remove_generated_specs();
     if failed {
         ExitCode::FAILURE
     } else {
@@ -93,10 +96,12 @@ fn first_look(path: &Path, bundle: &Path) -> Result<Vec<Value>, String> {
     };
     let (opened, trace) = data_file::open_traced(&path.to_string_lossy(), &options)?;
     let protocol = &opened.protocol;
+    // A struct column is typed, charted and listed by its fields.
+    let profiles = ColumnProfile::expand_struct_fields(&protocol.profiles);
     let mut lines = Vec::new();
     let mut unanswered = Vec::new();
 
-    for profile in &protocol.profiles {
+    for profile in &profiles {
         let facts = protocol.columns.iter().find(|f| f.column == profile.name);
         let (state, confidence, checked, failed, why) = match &profile.semantic {
             SemanticType::NotAsked => {
@@ -158,7 +163,7 @@ fn first_look(path: &Path, bundle: &Path) -> Result<Vec<Value>, String> {
             "max": profile.max,
         }));
     }
-    if !protocol.profiles.is_empty() && unanswered.len() == protocol.profiles.len() {
+    if !profiles.is_empty() && unanswered.len() == profiles.len() {
         return Err(format!("no column was typed: {}", unanswered[0]));
     }
 
@@ -201,7 +206,7 @@ fn first_look(path: &Path, bundle: &Path) -> Result<Vec<Value>, String> {
         "file": file,
         "bytes": trace.bytes,
         "rows": protocol.columns.first().map(|f| f.rows),
-        "columns": protocol.profiles.len(),
+        "columns": profiles.len(),
         "tiles": opened.dashboard.tiles().len(),
         "map": opened.dashboard.has_point_map(),
         "cast": protocol.casts.iter().map(|(name, _)| name).collect::<Vec<_>>(),
