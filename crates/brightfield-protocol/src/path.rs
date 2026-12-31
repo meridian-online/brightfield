@@ -38,7 +38,8 @@ impl GraphPath {
         }
     }
 
-    /// The path through `node`. A node `graph` does not draw chooses nothing.
+    /// The path through `node`. A node `graph` does not draw leaves no choice
+    /// made (`nothing_is_left_out_until_something_is_chosen`).
     #[must_use]
     pub fn through_node(mut self, graph: &AssetGraph, node: &AssetId) -> Self {
         if graph.nodes.contains_key(node) {

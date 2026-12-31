@@ -577,7 +577,7 @@ impl ProtocolModel {
     /// 4. Let go of the choice the graph is drawn round.
     ///
     /// The last is no part of [`Self::has_escape_target`]: it changes the graph
-    /// alone, so it never keeps the key from a handler outside it.
+    /// alone, so an outer handler that asks there first still takes the key.
     ///
     /// Returns `false` when none of them had anything to unwind, allowing outer
     /// window handlers (overlays, panel tiles) to handle `Escape`

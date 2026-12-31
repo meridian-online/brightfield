@@ -237,7 +237,7 @@ pub const CARD_TITLE_HEIGHT: f64 = 16.0;
 pub const CARD_LEAD_WIDTH: f64 = 14.0;
 
 /// The room `node`'s title gives its leading glyph on an open card or a folded
-/// tile: [`CARD_LEAD_WIDTH`], or nothing where there is no glyph to draw.
+/// tile: [`CARD_LEAD_WIDTH`], or zero where there is no glyph to draw.
 #[must_use]
 pub fn card_lead_width(node: &AssetNode) -> f64 {
     let leads = node.step.is_some()

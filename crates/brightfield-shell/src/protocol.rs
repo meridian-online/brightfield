@@ -1222,7 +1222,7 @@ fn hash_opt_step(step: Option<&StepId>) -> u64 {
     h | 1
 }
 
-/// Digest of the path a graph is drawn with (`0` for none), so raster cache
+/// Digest of the path a graph is drawn with (`0` without one), so raster cache
 /// keys stay `Copy` and a choice made or let go of redraws the graph.
 fn hash_path(path: Option<&GraphPath>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
@@ -2888,8 +2888,8 @@ mod tests {
             .collect()
     }
 
-    /// The window opens on a selection nobody made, so nothing is faded until
-    /// the reader chooses, and `Escape` lets go of the choice and not of what
+    /// The window opens on a selection the reader did not make, so the graph
+    /// stands in full ink until they choose, and `Escape` lets go of the choice and not of what
     /// is selected.
     #[test]
     fn only_a_choice_fades_what_is_off_its_path() {

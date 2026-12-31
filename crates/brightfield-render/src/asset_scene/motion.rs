@@ -354,7 +354,7 @@ fn occluded_by_node(layout: &Layout, x: f64, y: f64) -> bool {
 
 /// Sample one flow dot per visible edge in `layout.lanes` at `time_secs`,
 /// omitting dots whose position lies strictly inside an intermediate node card
-/// and every dormant edge, since no data came along it.
+/// and those of dormant edges, since no data came along them.
 ///
 /// Unpicked edges come first and picked-step edges last, matching the draw
 /// order of `asset_scene::render_asset_graph_with_marks`.

@@ -161,8 +161,8 @@ pub struct AssetInk {
 pub const FILTER_DIM_ALPHA: f32 = 0.22;
 
 /// Opacity of a node or edge that is not on the chosen step's path. Higher than
-/// [`FILTER_DIM_ALPHA`]: a filter asks for the rest to go, and a choice only
-/// asks which way the path runs, so the rest stays readable.
+/// [`FILTER_DIM_ALPHA`]: a filter asks for the rest to go, and a choice asks
+/// which way the path runs, so the rest stays readable.
 pub const PATH_DIM_ALPHA: f32 = 0.38;
 
 /// The width an edge is drawn at.
@@ -217,8 +217,8 @@ impl AssetInk {
 
     /// The ink a seam chevron takes for its step's state: the ink of the mark
     /// on the card it leads to, so an edited step's chevron and card agree.
-    /// `NotRun` falls back to the edge's own ink, so unmeasured never reads
-    /// green, and a step with no mark goes by the run's own status.
+    /// `NotRun` falls back to the edge's own ink, so unmeasured does not
+    /// read green, and a step with no mark goes by the run's own status.
     fn seam(self, status: SeamStatus, mark: Option<StepMark>, dark: bool) -> Color {
         match (mark, status) {
             (Some(StepMark::Failed), _) | (None, SeamStatus::Failed) => STATUS_FAILED,
