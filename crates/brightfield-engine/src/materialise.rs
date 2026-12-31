@@ -237,6 +237,8 @@ impl Session {
                 sql,
                 cause,
             })?;
+        self.materialised_plain.remove(name);
+        self.remote_sources.remove(name);
         self.invalidate_derived_state();
         Ok(())
     }
