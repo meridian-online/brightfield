@@ -846,7 +846,7 @@ pub struct MeridianApp {
     /// closed, the Protocol runs again or another document opens
     /// ([`MeridianApp::run_changes`]).
     run_changes: Option<crate::run_changes::RunChanges>,
-    /// Where the last frame drew that sheet; `None` when it drew none.
+    /// Where the last frame drew that sheet, if it did.
     run_changes_drawn: Option<crate::run_changes::RunChangesDrawn>,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,

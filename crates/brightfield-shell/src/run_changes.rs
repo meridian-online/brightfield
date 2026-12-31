@@ -550,7 +550,7 @@ fn draw_row(
 }
 
 /// The part of `track` for the rows both runs had, and the part for the rows gained or lost, the
-/// larger of the two counts filling it. A change is never narrower than [`LEAST_PART`].
+/// larger of the two counts filling it. A change is at least [`LEAST_PART`] wide.
 fn bar_parts(track: egui::Rect, before: u64, after: u64) -> (egui::Rect, egui::Rect) {
     let most = before.max(after);
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
