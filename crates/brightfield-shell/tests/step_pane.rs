@@ -1455,6 +1455,75 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     );
 }
 
+/// A preview asked for while something other than a run of this window's holds the database says
+/// a run is in progress, goes on saying it while the database is held, and shows its rows once
+/// the database is free, with nothing pressed or clicked in between.
+#[test]
+fn a_preview_turned_away_by_a_held_database_asks_again_once_it_is_free() {
+    let (_g, dir) = isolate("held_database");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: held_database_proto\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - prices\n  \
+         - name: enrich\n    \
+           sql: models/enrich.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - enriched\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT 10 AS price;\n",
+    );
+    write_file(
+        &dir,
+        "models/enrich.sql",
+        "CREATE OR REPLACE TABLE enriched AS SELECT price * 2 AS doubled FROM prices;\n",
+    );
+    let db_path = dir.join("local.duckdb");
+    seed_duckdb(&db_path, "CREATE TABLE prices AS SELECT 10 AS price;");
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    let held = own_files::database_lock(&db_path);
+    win.click_step_row("enrich");
+    let status = |w: &TestWin| w.app.step_pane_snapshot().status;
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| matches!(
+            status(w),
+            StepPreviewStatus::RunInProgress
+        )),
+        "the held database did not turn the preview away: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    assert!(
+        !win.wait_until(Duration::from_millis(1500), |w| !matches!(
+            status(w),
+            StepPreviewStatus::RunInProgress
+        )),
+        "the pane stopped saying the database is held while it was: {:?}",
+        win.app.step_pane_snapshot()
+    );
+    drop(held);
+    assert!(
+        win.wait_until(PREVIEW_WAIT, |w| matches!(
+            status(w),
+            StepPreviewStatus::Ready
+        )),
+        "the preview did not ask again once the database was free: {:?}",
+        win.app.step_pane_snapshot()
+    );
+}
+
 #[test]
 fn parameterised_step_substitutes_manifest_param_default() {
     let (_g, dir) = isolate("param_default");

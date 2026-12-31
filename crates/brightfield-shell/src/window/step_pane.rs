@@ -49,6 +49,13 @@ const SPLIT_GRAB_HALF: f32 = 4.0;
 /// Debounce delay after a SQL text edit before launching a preview query.
 const EDIT_DEBOUNCE: Duration = Duration::from_millis(50);
 
+/// How long a preview turned away by a held database waits before it asks again. Only a run this
+/// window started asks for the step's preview as it ends; a model summary, a discovery pass or a
+/// load holds the same lock and says nothing when it lets go
+/// (`a_preview_turned_away_by_a_held_database_asks_again_once_it_is_free` in
+/// `tests/step_pane.rs`).
+const HELD_DATABASE_RETRY: Duration = Duration::from_millis(500);
+
 /// Maximum rows fetched per live preview page.
 const PREVIEW_ROW_LIMIT: usize = 500;
 
@@ -179,6 +186,9 @@ struct PendingPreviewAsk {
     step: StepId,
     due: Instant,
     force_cursor_byte: Option<usize>,
+    /// Whether this asks again after a held database turned the last ask away, so the pane goes
+    /// on saying so until an answer comes.
+    again: bool,
 }
 
 /// File metadata fingerprint `(mtime_nanos, byte_len)` for cache invalidation.
@@ -1688,6 +1698,7 @@ impl MeridianApp {
                         step,
                         due: Instant::now(),
                         force_cursor_byte: None,
+                        again: false,
                     });
                 }
             }
@@ -1932,12 +1943,33 @@ impl MeridianApp {
             step: step.to_owned(),
             due: Instant::now() + delay,
             force_cursor_byte,
+            again: false,
         });
         if delay.is_zero() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(delay);
         }
+    }
+
+    /// Ask for `step`'s preview again after [`HELD_DATABASE_RETRY`], for an ask a held database
+    /// turned away. An ask already waiting stands in its place, and a step that has left the
+    /// canvas asks when it is next drawn.
+    fn ask_again_when_free(&mut self, ctx: &egui::Context, step: &str) {
+        if self.step_pane.debounce.is_some() {
+            return;
+        }
+        if !matches!(self.canvas_holds(), CanvasHolds::Step { step: held } if held == step) {
+            self.step_pane.last_step_drawn = None;
+            return;
+        }
+        self.step_pane.debounce = Some(PendingPreviewAsk {
+            step: step.to_owned(),
+            due: Instant::now() + HELD_DATABASE_RETRY,
+            force_cursor_byte: None,
+            again: true,
+        });
+        ctx.request_repaint_after(HELD_DATABASE_RETRY);
     }
 
     /// Poll debounced preview asks, worker replies, and recognition replies at
@@ -1953,10 +1985,13 @@ impl MeridianApp {
             .debounce
             .as_ref()
             .filter(|a| Instant::now() >= a.due)
-            .map(|a| (a.step.clone(), a.force_cursor_byte))
+            .map(|a| (a.step.clone(), a.force_cursor_byte, a.again))
         {
             self.step_pane.debounce = None;
             self.dispatch_step_preview(ctx, &ask.0, ask.1);
+            if ask.2 && matches!(self.step_pane.status, StepPreviewStatus::Pending) {
+                self.step_pane.status = StepPreviewStatus::RunInProgress;
+            }
         } else if let Some(ask) = &self.step_pane.debounce {
             let wait = ask.due.saturating_duration_since(Instant::now());
             ctx.request_repaint_after(wait);
@@ -2032,6 +2067,7 @@ impl MeridianApp {
                 WorkerOutcome::RunInProgress => {
                     self.step_pane.status = StepPreviewStatus::RunInProgress;
                     self.step_pane.error_line = None;
+                    self.ask_again_when_free(ctx, &reply.step);
                 }
                 WorkerOutcome::InPlaceMutation(table) => {
                     self.step_pane.status = StepPreviewStatus::InPlaceMutation(table.clone());

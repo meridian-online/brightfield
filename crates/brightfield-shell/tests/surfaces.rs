@@ -997,6 +997,24 @@ const OVERLAY_CASES: &[OverlayCase] = &[
         prepare: Some(open_file_destination_sheet),
     },
     OverlayCase {
+        what: "the Add database sheet over the chart",
+        area: "bf-overlay-add-database",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: false,
+        prepare: Some(open_add_database_sheet),
+    },
+    OverlayCase {
+        what: "the Add database sheet over the protocol graph",
+        area: "bf-overlay-add-database",
+        key: egui::Key::Enter,
+        command: false,
+        narrow: false,
+        protocol: true,
+        prepare: Some(open_add_database_sheet),
+    },
+    OverlayCase {
         what: "the reference dataset download confirmation sheet over the chart",
         area: "bf-overlay-reference-join-confirm",
         key: egui::Key::Enter,
@@ -1030,6 +1048,11 @@ fn open_file_destination_sheet(app: &mut MeridianApp) {
         "orders",
         false,
     );
+}
+
+/// Open the Add database sheet, empty, as **Add database** opens it.
+fn open_add_database_sheet(app: &mut MeridianApp) {
+    app.open_add_database(&egui::Context::default());
 }
 
 /// Open the reference-dataset download confirmation sheet over a synthetic
