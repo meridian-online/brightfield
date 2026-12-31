@@ -226,8 +226,7 @@ pub fn chart_toolbar_band(composed: &Composed) -> f32 {
 /// One difference from the chart's, and it is a property of this surface
 /// rather than an adjustment: the graph canvas draws a head band naming what is
 /// on it, which the chart canvas does not. That is the `Surface` term
-/// `chrome_budget` takes; the status band (which now carries the graph's key
-/// line) is shared by both surfaces.
+/// `chrome_budget` takes; the status band is shared by both surfaces.
 ///
 /// Every other term is shared, because both windows are laid out by the same
 /// arrangement: the bands and rails come out of the axes first and the canvas

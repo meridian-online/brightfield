@@ -1172,8 +1172,8 @@ fn activity_keycap(verb: &'static str) -> Option<String> {
     })
 }
 
-/// The **graph** canvas's head band: what is on the canvas at its left, the
-/// graph's own counts at its right, and a rule under it.
+/// The **graph** canvas's head band: what is on the canvas at its left, with
+/// the graph's own counts beside it where they fit.
 ///
 /// One caller, and that is the whole of the change this is: the canvas showing
 /// a chart draws no band, because each pane of its group carries its own
@@ -1197,36 +1197,38 @@ pub(super) fn canvas_head(
     // The band is the head of the canvas's sheet, which the caller has
     // painted, so it takes no fill of its own.
     let sem = semantic(mode.is_dark());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(name.to_owned(), ui_font(), chrome::colour(sem.text.primary));
+    let room = (head.width() - 2.0 * spacing::SPACE_4).max(0.0);
+    let primary = chrome::colour(sem.text.primary);
+    let title = egui::WidgetText::from(
+        egui::RichText::new(name)
+            .font(chrome::screen_title_font(ui))
+            .color(primary),
+    )
+    .into_galley(ui, Some(egui::TextWrapMode::Truncate), room, ui_font());
+    let title_end = head.left() + spacing::SPACE_4 + title.size().x;
     ui.painter().galley(
         egui::pos2(
             head.left() + spacing::SPACE_4,
-            head.center().y - galley.size().y / 2.0,
+            head.center().y - title.size().y / 2.0,
         ),
-        galley,
-        chrome::colour(sem.text.primary),
+        title,
+        primary,
     );
+    // The counts are the quiet half of the line, and go before the title is cut.
     if let Some(counts) = counts {
-        let galley = ui.painter().layout_no_wrap(
-            counts.to_owned(),
-            egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
-            chrome::colour(sem.text.muted),
-        );
-        ui.painter().galley(
-            egui::pos2(
-                head.right() - spacing::SPACE_4 - galley.size().x,
-                head.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            chrome::colour(sem.text.muted),
-        );
+        let muted = chrome::colour(sem.text.muted);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(counts.to_owned(), ui_font(), muted);
+        let left = title_end + spacing::SPACE_5;
+        if left + galley.size().x <= head.right() - spacing::SPACE_4 {
+            ui.painter().galley(
+                egui::pos2(left, head.center().y - galley.size().y / 2.0),
+                galley,
+                muted,
+            );
+        }
     }
-    ui.painter().line_segment(
-        [head.left_bottom(), head.right_bottom()],
-        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
-    );
 }
 
 /// The frame for an inline condition banner at the top of the canvas: matches
@@ -1474,7 +1476,7 @@ impl MeridianApp {
             .collect()
     }
 
-    /// The graph's own counts, which its head draws at its right end while
+    /// The graph's own counts, which its head draws beside its title while
     /// the graph holds the canvas — `None` on a view of a node or a chart,
     /// whose pane header ends with the node's kind and size instead.
     #[must_use]

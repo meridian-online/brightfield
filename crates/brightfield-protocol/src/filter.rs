@@ -150,7 +150,7 @@ impl FilterMatches {
     }
 }
 
-fn bfs_directed(
+pub(crate) fn bfs_directed(
     seeds: &BTreeSet<AssetId>,
     adj: &BTreeMap<AssetId, BTreeSet<AssetId>>,
 ) -> BTreeSet<AssetId> {

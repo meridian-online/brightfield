@@ -979,6 +979,16 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} fitted no graph"
                 );
             }
+            "flip-flow" => {
+                let mut at = Window::crosswalk();
+                let before = at.app.protocol_model().flow();
+                at.confirm(verb);
+                assert_ne!(
+                    at.app.protocol_model().flow(),
+                    before,
+                    "{verb} flipped no graph"
+                );
+            }
             "yank-address" => {
                 let mut at = Window::crosswalk();
                 at.jump_to(1);
