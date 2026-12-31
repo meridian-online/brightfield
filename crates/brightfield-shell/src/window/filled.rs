@@ -8,6 +8,8 @@ use super::{MeridianApp, KEEP_SELECTION_AS_FILTER, RUN_PROTOCOL, SAVE_PROTOCOL};
 /// two facts: whether there is something for it to take, and whether the window can offer it now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Screen {
+    /// Nothing is open: the window draws the front door.
+    pub front_door: bool,
     /// A brush or a selection narrows the rows and has not been kept as a step.
     pub filter_not_kept: bool,
     /// The command that keeps it can act.
@@ -26,6 +28,8 @@ pub struct Screen {
 /// The button a screen fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filled {
+    /// Open a file, on the front door.
+    OpenFile,
     /// The button that keeps a filter as a step.
     KeepAsStep,
     /// Save.
@@ -44,10 +48,15 @@ pub enum Filled {
 /// 3. A saved step that has not run, or has changed since it ran, fills Run.
 /// 4. Otherwise no button is filled.
 ///
+/// The front door comes before them all: nothing is open, so there is nothing to keep, save or
+/// run, and it fills Open a file.
+///
 /// A line whose button the window cannot offer now does not apply, and the next line is read.
 #[must_use]
 pub const fn filled(screen: Screen) -> Filled {
-    if screen.filter_not_kept && screen.can_keep {
+    if screen.front_door {
+        Filled::OpenFile
+    } else if screen.filter_not_kept && screen.can_keep {
         Filled::KeepAsStep
     } else if screen.unsaved_work && screen.can_save {
         Filled::Save
@@ -65,7 +74,10 @@ impl MeridianApp {
     #[must_use]
     pub fn filled_screen(&self) -> Screen {
         if self.front_door_is_live() {
-            return Screen::default();
+            return Screen {
+                front_door: true,
+                ..Screen::default()
+            };
         }
         let can = |longname: &str| {
             matches!(
@@ -95,6 +107,7 @@ impl MeridianApp {
                 None => self.protocol.doc.model.step_marks().values().any(owed),
             };
         Screen {
+            front_door: false,
             filter_not_kept,
             can_keep: filter_not_kept && can(KEEP_SELECTION_AS_FILTER),
             unsaved_work,
@@ -117,6 +130,7 @@ mod tests {
 
     /// A screen where every line applies and every button can be offered.
     const ALL: Screen = Screen {
+        front_door: false,
         filter_not_kept: true,
         can_keep: true,
         unsaved_work: true,
@@ -124,6 +138,15 @@ mod tests {
         step_to_run: true,
         can_run: true,
     };
+
+    #[test]
+    fn the_front_door_fills_open_a_file() {
+        let screen = Screen {
+            front_door: true,
+            ..Screen::default()
+        };
+        assert_eq!(filled(screen), Filled::OpenFile);
+    }
 
     #[test]
     fn a_filter_not_yet_kept_fills_the_button_that_keeps_it() {

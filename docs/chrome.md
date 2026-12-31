@@ -81,7 +81,7 @@ The shipped arrangement declares seven regions: the title band, the ribbon band,
 - **The bands read `BAND_HEIGHT`,** 36 points each (`spacing::BAND_HEIGHT`), fitting 28-point (`control::CHROME_MD`) chrome controls cleanly, and the title band's and the status band's rows of chrome are drawn straight on the frame.
 - **The thin spine and a collapsed side rail's stub stand straight on the frame.** Neither holds content, so neither is a sheet. The spine's list and graph widths, the open places, the right rail's tabs and the console stand on a sheet.
 - **A control on the frame takes the frame's own fills,** since a change of ink alone is faint on the darker tone. The mark and the document's name take the hover fill and, while pressed, the pressed fill (`surfaces.frame_hover`, `surfaces.frame_active`). Share and Run are the design system's buttons drawn for the frame (`Button::on_frame`). The status band's run status and the two marks the thin spine paints itself, a quarantine diamond and a pending cell, take the hover fill alone. An ordinary step mark on the thin spine keeps the design system's hover fill for a row on a sheet, which is faint on the frame.
-- **The front door stands on sheets too.** Its navigator rail opens at a width of its own (`DOOR_NAVIGATOR_WIDTH`), and its column keeps a narrower padding at its sides (`DOOR_SIDE_PADDING`), so the row of six Datasets cards stands on one row of the default window (`the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen`). The door's rail is a panel of its own, so a width dragged over a document is not narrowed by a visit to the door.
+- **The front door stands on the frame, with its charts on sheets.** It draws no rail: with nothing open there is nothing for one to list, and ⌘B and ⇧⌘B are refused there with their sentence. Its way in (the buttons and the Protocols) is on the frame's own ground at the left, and the large chart and each tile are a sheet at the right, with the frame's gap between them. `the_doors_charts_are_one_large_view_over_one_row_of_tiles` and `the_doors_ways_in_are_on_screen_at_every_size` hold that arrangement at the window's smallest size, its default and 1440 by 909.
 - `tests/two_tones.rs` reads part of this off the pixels of one captured window, a dropped data file at rest with the ribbon collapsed and the console put away, in light and in dark: the first row of pixels of the title band and of the status band in the frame tone, the gaps round the canvas's and the right rail's sheets in the frame tone with the frame showing at their corners, and no pixel in a separator's ink along an edge two regions share. It does not read the hover and pressed fills, the front door, the split, the console's sheet or the open ribbon.
 
 ### The menu bar
@@ -106,14 +106,15 @@ On a narrow window the name, Share and Run keep their room (`on_a_narrow_window_
 
 At most one button on a screen is filled, and it is the next move. `window/filled.rs` holds the rule as a pure function over what the window holds (`filled` over `Screen`), the first of these lines that applies:
 
-1. A filter not yet kept fills the button that keeps it as a step.
-2. A step or change the analyst has made and not saved fills Save. The step made by opening a file does not count, so a file just opened fills nothing.
-3. A saved step that has not run, or has changed since it ran, fills Run.
-4. Otherwise no button is filled.
+1. The front door fills Open a file.
+2. A filter not yet kept fills the button that keeps it as a step.
+3. A step or change the analyst has made and not saved fills Save. The step made by opening a file does not count, so a file just opened fills nothing.
+4. A saved step that has not run, or has changed since it ran, fills Run.
+5. Otherwise no button is filled.
 
 A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws.
 
-Run and `Keep as a step` (in the Column Explorer filter bar) are drawn filled by this rule. Save is not yet drawn as a filled button in the title band, and the rule is built with all four lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. Opening a file fills no button. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
+Open a file, Run and `Keep as a step` (in the Column Explorer filter bar) are drawn filled by this rule. Save is not yet drawn as a filled button in the title band, and the rule is built with all five lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. A file just opened fills no button. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
 
 ### The ribbon's command row
 
@@ -258,7 +259,7 @@ Hugh's, from the design of the look:
 
 Made on Hugh's behalf in that design, each of which can be changed without undoing the rest:
 
-- **The order that decides which button is filled:** keeping a filter, then Save, then Run, the first that applies, so there is never more than one.
+- **The order that decides which button is filled:** Open a file on the front door, then keeping a filter, then Save, then Run, the first that applies, so there is never more than one.
 - **Where each control went.** The console opens from the run status in the status band. A run's progress stands where Run was, and the status band takes over when the run ends. The name stays in the title band and opens both of its fields when pressed. The ribbon is collapsed at rest and drops from a stage's name.
 - **The window has a smallest size, 960 by 640 points,** the size every screen is held to.
 - **Dark follows the same rules,** with its values chosen in the design system.
@@ -283,7 +284,10 @@ Made on Hugh's behalf in the build, each of which can be changed without undoing
 - **The Name and Location fields stand on a ground of the raised tone.** A field's outline is too faint against the frame to be found there.
 - **The `?` sheet is titled "Keys" and names each command by its label,** not its long name, since the label is the name the menus and the palette have taught. Its grouping and filter stay.
 - **The system's reduced-motion setting is read on macOS alone, once a second at most.** The cue asks on every frame it is drawn. No other platform's setting is read, and there the cue moves.
-- **The front door keeps its Datasets cards on one row of the default window.** The gaps round the door's sheet came off the room the row had, so the door's navigator rail opens narrower than a document's and its column keeps a narrower side padding.
+- **The front door shows one real dataset, drawn live, then the analyst's own Protocols.** The large chart is a year of earthquakes on a map centred on the Pacific, composed on a worker when the door is drawn from the file the binary carries (`door_map.rs`), and a click on it opens those earthquakes. Its place is empty until the first map lands, and where one cannot be drawn its committed picture stands there. The tiles show each start's first chart alone, or the graph of the one start that has no chart, not a picture of the window.
+- **The door says one line about files, and no slogan.** The line under its heading names the files it takes. A tile says something of its own only where a click will read the network.
+- **A Protocol's row says how it stands in grey words, and its small spine carries the colour.** A short Protocol has a mark for each step. Past six steps each mark stands for neighbouring steps and shows the one that most needs attention, and a Protocol whose steps cannot be read has one mark for the whole of it. The name has all the width the words leave, and wraps rather than being cut.
+- **Of the door's controls only Open a file shows its key,** since it is the filled one. New Protocol and Keys name theirs on hover.
 
 Left to later pieces of the same look, and unchanged here: the chart shelf's cell keys, the graph's key grammar in the status band and the Details tab's command list still draw their keys; Save is not yet drawn filled in the title band.
 

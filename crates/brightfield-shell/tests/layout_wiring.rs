@@ -336,7 +336,7 @@ fn frames_nobody_rearranged_write_nothing() {
 /// chart pane's way in, which opened a chart into the view already on screen:
 /// recording the id was then the whole of what that click put in the file, so
 /// deleting the line left nothing to save and nothing armed. The door stopped
-/// registering that pane when its start left the Datasets section, so this
+/// registering that pane when its start left the front door, so this
 /// clicks the canvas pane's instead — and opening a Protocol carries the
 /// window across to the protocol view, which is itself an arrangement the file
 /// keeps. The countdown therefore arms either way, and the assertion that
