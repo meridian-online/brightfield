@@ -742,7 +742,7 @@ pub struct SpineListStyle<'a> {
     /// What hovering the head row's New chart chip says, when the chip is
     /// drawn: only where `new-chart` can act.
     pub new_chart: Option<&'a str>,
-    /// Whether the list's filter is open, or `None` where it has none.
+    /// Whether the list's filter is open; absent on a list without a filter.
     pub filter: Option<bool>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,

@@ -1096,9 +1096,9 @@ impl ProtocolModel {
         }
     }
 
-    /// Whether the open list draws this Protocol as a plain list: every step in
-    /// view, with no stage or group headings, where the steps that are not
-    /// plumbing number at most [`AUTO_FOLD_STEP_THRESHOLD`]. It is the count
+    /// Whether the open list draws this Protocol as a plain list: its steps
+    /// joined by a line, without stage or group headings, where the steps that
+    /// are not plumbing number at most [`AUTO_FOLD_STEP_THRESHOLD`]. It is the count
     /// past which a Protocol opens folded.
     #[must_use]
     pub fn lists_plainly(&self) -> bool {

@@ -404,7 +404,7 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
     let model = &drawn[at(MODEL_STEP)];
     assert_eq!(model.role, SpineRole::Model);
     assert!(model.washed, "the model's row is not the selected one");
-    // `customer_segments`, which joins nothing, is listed with the other tables.
+    // `customer_segments` has no join, and is listed with the other tables.
     assert!(
         drawn.iter().all(|r| !r.label.starts_with("NO JOIN")),
         "retired NO JOIN heading must not draw: {drawn:?}"
