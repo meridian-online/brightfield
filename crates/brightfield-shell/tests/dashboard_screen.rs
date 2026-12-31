@@ -153,6 +153,26 @@ fn the_foot_invites_a_drag_only_where_one_filters() {
     let dir = tempfile::tempdir().expect("a folder");
     let win = open(dir.path(), &claimed(STILL), ROOMY);
     assert_eq!(win.app.drag_invite(), None, "no chart here takes a drag");
+
+    // The second chart is filtered by a selection that takes in the one the first one writes.
+    let taken_in = LINKED
+        .replacen(
+            "sel: { select: crossfilter }",
+            "sel: { select: crossfilter }\n  both: { select: intersect, include: $sel }",
+            1,
+        )
+        .replacen(
+            "- mark: rectY\n        data: { from: orders, filterBy: $sel }",
+            "- mark: rectY\n        data: { from: orders, filterBy: $both }",
+            1,
+        );
+    assert_eq!(taken_in.matches("$both").count(), 1);
+    let dir = tempfile::tempdir().expect("a folder");
+    let win = open(dir.path(), &claimed(&taken_in), ROOMY);
+    assert_eq!(
+        win.app.drag_invite().map(|foot| foot.words),
+        Some("Drag across any chart to filter. Everything else follows.")
+    );
 }
 
 #[test]
@@ -195,4 +215,61 @@ fn the_grid_of_the_table_has_no_claim() {
     assert_eq!(header.claim, None);
     assert_eq!(win.app.drag_invite(), None);
     assert_eq!(win.app.title(), "morning_orders", "named for its Protocol");
+}
+
+/// Save writes a data file's own dashboard under the file's name. Its author then says what it
+/// shows, and opening the Protocol again leads with that.
+#[test]
+fn a_dashboard_saved_over_a_data_file_leads_with_the_claim_written_into_it() {
+    scenes::scratch();
+    let dir = tempfile::tempdir().expect("a folder");
+    let csv = dir.path().join("Morning Orders.csv");
+    std::fs::write(
+        &csv,
+        "order_id,region,amount\n1,North,100\n2,South,250\n3,North,175\n4,West,320\n",
+    )
+    .expect("the data");
+    let mut win = Window::open(Boot::data_file(&csv.to_string_lossy()).expect("it opens"));
+    win.choose("show-chart");
+    win.settle();
+    assert_eq!(win.app.pane_header().and_then(|h| h.claim.clone()), None);
+    win.choose("save-protocol");
+    drop(win);
+    let saved = std::fs::read_dir(dir.path().join("dashboards"))
+        .expect("Save wrote the dashboard")
+        .map(|entry| entry.expect("an entry").path())
+        .next()
+        .expect("a dashboard");
+    let reopened = |text: Option<&str>| {
+        if let Some(text) = text {
+            std::fs::write(&saved, text).expect("the edit");
+        }
+        let manifest = dir.path().join("arcform.yaml");
+        let boot = Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None).expect("reopens");
+        let mut win = Window::open(boot);
+        if !matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }) {
+            win.choose("show-chart");
+            win.settle();
+        }
+        let holds = format!("{:?}", win.app.canvas_holds());
+        let claim = win.app.pane_header().and_then(|h| h.claim.clone());
+        (holds, claim, win.app.title().to_owned())
+    };
+    let (holds, claim, _) = reopened(None);
+    assert_eq!(claim, None, "{holds}: a file's name is no claim");
+
+    let text = std::fs::read_to_string(&saved).expect("the dashboard");
+    let title = text
+        .lines()
+        .find(|line| line.starts_with("  title:"))
+        .expect("a title")
+        .to_owned();
+    let (holds, claim, window) = reopened(Some(&text.replacen(
+        &title,
+        &format!("  title: {CLAIM}\n  description: {LINE}"),
+        1,
+    )));
+    let claim = claim.unwrap_or_else(|| panic!("{holds}, titled {window:?}: no claim"));
+    assert!(claim.line.is_some(), "{holds}: its line is under it");
+    assert_ne!(window, CLAIM, "the window is named for the Protocol");
 }

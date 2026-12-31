@@ -1,9 +1,12 @@
 //! What a dashboard's pane says around its page: the claim at its head, in its author's words, and
 //! the foot that invites a drag.
 
+use brightfield_model::panel_capture::DASHBOARDS_DIR;
 use brightfield_protocol::graph::AssetKind;
 use brightfield_spec::analysis::BrushKind;
-use brightfield_spec::ast::{Component, MarkData, PlotNode, Spec, ValueOrParamRef};
+use brightfield_spec::ast::{
+    selections_holding, Component, MarkData, PlotNode, Spec, ValueOrParamRef,
+};
 use brightfield_spec::layout::collect_plot_nodes;
 use brightfield_workbench::chrome;
 use brightfield_workbench::subject::Claim;
@@ -29,18 +32,26 @@ pub struct InviteDrawn {
     pub band: egui::Rect,
 }
 
-/// `text` on one line, or `None` when it says nothing.
+/// `text` on one line, or `None` when it is blank.
 fn one_line(text: Option<&str>) -> Option<String> {
     let line = text?.split_whitespace().collect::<Vec<_>>().join(" ");
     (!line.is_empty()).then_some(line)
 }
 
+/// `text`'s letters and digits in lower case, which is what a table's name keeps of its file's.
+fn bare(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// The claim `title` and `description` make for a document called `names`.
 ///
 /// A dashboard Brightfield generated is titled with its file's name, which is a name and no claim:
-/// a title that is one of `names`, with or without a file's extension, leaves the header as it is
-/// for any other node. A line with no title stands under the document's own name, the first of
-/// `names`.
+/// a title that is one of `names`, however its words are spaced or cased and with or without a
+/// file's extension, leaves the header as it is for any other node. A line with no title stands
+/// under the document's own name, the first of `names`.
 fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> Option<Claim> {
     let line = one_line(description);
     let title = one_line(title).filter(|title| {
@@ -48,7 +59,8 @@ fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> O
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or(title);
-        !names.iter().any(|name| *name == title || *name == stem)
+        let own = [bare(title), bare(stem)];
+        !names.iter().any(|name| own.contains(&bare(name)))
     });
     let title = match title {
         Some(title) => title,
@@ -96,6 +108,12 @@ fn invitation(spec: &Spec, plots: &[PlotHandle]) -> Option<&'static str> {
             (plot, filters)
         })
         .collect();
+    // A selection takes in the ones it includes, so a chart filtered by it follows them too.
+    let holds = |filter: &str, written: &str| {
+        selections_holding(&spec.params, written)
+            .iter()
+            .any(|name| name == filter)
+    };
     let mut dragged = 0;
     let mut all_follow = true;
     for (i, (plot, _)) in page.iter().enumerate() {
@@ -116,7 +134,7 @@ fn invitation(spec: &Spec, plots: &[PlotHandle]) -> Option<&'static str> {
         let others = page.iter().enumerate().filter(|(j, _)| *j != i);
         let followers = others
             .clone()
-            .filter(|(_, (_, filters))| filters.iter().any(|f| written.contains(f)))
+            .filter(|(_, (_, filters))| filters.iter().any(|f| written.iter().any(|w| holds(f, w))))
             .count();
         if followers > 0 {
             dragged += 1;
@@ -132,6 +150,15 @@ fn invitation(spec: &Spec, plots: &[PlotHandle]) -> Option<&'static str> {
     }
 }
 
+/// What the foot of `pane` says over `doc`, or `None` where the page has no invitation to give or
+/// the pane is too short to give up the band.
+pub(super) fn foot_words(pane: egui::Rect, doc: &ChartDoc) -> Option<&'static str> {
+    if pane.height() < LEAST_BODY + FOOT_BAND_HEIGHT {
+        return None;
+    }
+    invitation(doc.live_dashboard()?.spec(), &doc.composed.plots)
+}
+
 /// Take the foot off the bottom of `pane` and draw the page's invitation in it, handing back what
 /// is left for the pane. The pane keeps the whole of `pane` where the page has none to give.
 pub(super) fn carve_foot(
@@ -140,10 +167,7 @@ pub(super) fn carve_foot(
     doc: &ChartDoc,
     mode: Mode,
 ) -> (egui::Rect, Option<InviteDrawn>) {
-    let words = doc
-        .live_dashboard()
-        .and_then(|live| invitation(live.spec(), &doc.composed.plots));
-    let Some(words) = words.filter(|_| pane.height() >= LEAST_BODY + FOOT_BAND_HEIGHT) else {
+    let Some(words) = foot_words(pane, doc) else {
         return (pane, None);
     };
     let top = pane.bottom() - FOOT_BAND_HEIGHT;
@@ -176,6 +200,19 @@ pub(super) fn carve_foot(
     )
 }
 
+/// Whether `doc` is the dashboard generated behind an opened table, with no file of its own in a
+/// `dashboards/` folder for its author to have written in.
+fn unwritten(doc: &ChartDoc) -> bool {
+    let saved = doc.spec_path.as_deref().is_some_and(|path| {
+        path.ancestors().skip(1).any(|folder| {
+            folder
+                .file_name()
+                .is_some_and(|name| name == DASHBOARDS_DIR)
+        })
+    });
+    doc.supports_plot_placements() && !saved
+}
+
 impl MeridianApp {
     /// Whether the open Protocol's page is a dashboard titled with a claim, on the dashboard itself
     /// or on a table opened from it, whose rows the same page still answers.
@@ -183,9 +220,7 @@ impl MeridianApp {
         let doc = &self.charts.doc;
         match &self.canvas_holds {
             CanvasHolds::Dashboard { .. } => self.claim_for(&self.canvas_holds).is_some(),
-            CanvasHolds::View { node, .. }
-                if doc.composed.plots.len() > 1 && !doc.supports_plot_placements() =>
-            {
+            CanvasHolds::View { node, .. } if doc.composed.plots.len() > 1 && !unwritten(doc) => {
                 let mut names = vec![self.protocol.doc.model.node_label(node)];
                 names.extend(
                     doc.spec_path
@@ -217,7 +252,7 @@ impl MeridianApp {
             CanvasHolds::Chart if doc.composed.plots.len() > 1 => {}
             _ => return None,
         }
-        if doc.supports_plot_placements() {
+        if unwritten(doc) {
             return None;
         }
         let own = doc
@@ -252,8 +287,9 @@ mod tests {
 
     #[test]
     fn a_title_that_names_the_file_is_no_claim() {
-        for title in ["quakes", "quakes.csv", "", "  "] {
-            assert_eq!(claim_of(Some(title), None, &["quakes"]), None, "{title:?}");
+        for title in ["big_quakes", "big_quakes.csv", "Big Quakes.csv", "", "  "] {
+            let claim = claim_of(Some(title), None, &["big_quakes"]);
+            assert_eq!(claim, None, "{title:?}");
         }
     }
 

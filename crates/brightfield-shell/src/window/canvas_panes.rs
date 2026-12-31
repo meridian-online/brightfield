@@ -182,7 +182,11 @@ pub(super) fn draw_canvas_chart_pane(
     let Some(tile) = ws.tile_of(key) else {
         return super::grid_pane::HeaderButtonsDrawn::default();
     };
-    chrome::sheet(ui.painter(), body, mode);
+    // The pane draws its own sheet, which stops above a foot, so a foot needs one under it. Drawn
+    // twice, a sheet's rounded corners come out a shade darker.
+    if super::dashboard_page::foot_words(body, &charts.doc).is_some() {
+        chrome::sheet(ui.painter(), body, mode);
+    }
     let (inside, invite) = super::dashboard_page::carve_foot(ui, body, &charts.doc, mode);
     head.invite = invite;
     let mut node_header = head.header.clone();

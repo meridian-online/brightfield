@@ -1494,7 +1494,8 @@ fn title_font(ui: &egui::Ui, size: f32) -> egui::FontId {
     egui::FontId::new(size, family)
 }
 
-/// The least width a claim is given before the state note beside it gives way.
+/// The least width a claim is given beside the header's controls. The state note gives way to keep
+/// it, and with no note left to drop the claim stands under the controls instead.
 const CLAIM_LEAST_WIDTH: f32 = 240.0;
 
 /// The most rows a claim takes at [`typography::CLAIM_SIZE`]. A longer one
@@ -1506,7 +1507,8 @@ const CLAIM_ROWS: usize = 2;
 const CLAIM_LINE_ROWS: usize = 2;
 
 /// Draw `claim` at the head of a pane: its title between `x.0` and `x.1`,
-/// clear of the controls in `row`, and the line under it across the header.
+/// clear of the controls in `row`, or under them across the header where that
+/// is too narrow, and the line under it across the header.
 fn draw_claim(
     ui: &egui::Ui,
     row: egui::Rect,
@@ -1517,21 +1519,23 @@ fn draw_claim(
 ) {
     let sem = semantic(mode.is_dark());
     let laid = |text: &str, font: egui::FontId, ink: Rgba, width: f32, rows: usize| {
-        let mut job = egui::text::LayoutJob::simple(
-            text.to_owned(),
-            font,
-            colour(ink),
-            width.max(spacing::SPACE_9),
-        );
+        let mut job =
+            egui::text::LayoutJob::simple(text.to_owned(), font, colour(ink), width.max(0.0));
         job.wrap.max_rows = rows;
         ui.painter().layout_job(job)
+    };
+    let across = row.right() - spacing::PANEL_PADDING - x.0;
+    let (top, title_width) = if x.1 - x.0 >= CLAIM_LEAST_WIDTH {
+        (row.top() + spacing::SPACE_4, x.1 - spacing::SPACE_4 - x.0)
+    } else {
+        (row.bottom(), across)
     };
     let title = |size: f32| {
         laid(
             &claim.title,
             title_font(ui, size),
             sem.text.primary,
-            x.1 - spacing::SPACE_4 - x.0,
+            title_width,
             CLAIM_ROWS,
         )
     };
@@ -1542,14 +1546,12 @@ fn draw_claim(
         galley = title(size);
     }
     let mut cut = galley.elided;
-    let title_rect =
-        egui::Rect::from_min_size(egui::pos2(x.0, row.top() + spacing::SPACE_4), galley.size());
+    let title_rect = egui::Rect::from_min_size(egui::pos2(x.0, top), galley.size());
     ui.painter()
         .galley(title_rect.min, galley, colour(sem.text.primary));
     let mut bottom = title_rect.bottom();
     let line = claim.line.as_deref().map(|line| {
-        let width = row.right() - spacing::PANEL_PADDING - x.0;
-        let galley = laid(line, ui_font(), sem.text.secondary, width, CLAIM_LINE_ROWS);
+        let galley = laid(line, ui_font(), sem.text.secondary, across, CLAIM_LINE_ROWS);
         cut |= galley.elided;
         let rect = egui::Rect::from_min_size(
             egui::pos2(x.0, title_rect.bottom() + spacing::SPACE_2),
@@ -1560,11 +1562,16 @@ fn draw_claim(
         bottom = rect.bottom();
         rect
     });
-    let words = line.map_or(title_rect, |line| title_rect.union(line));
-    let response = ui.interact(words, ui.id().with("claim"), egui::Sense::hover());
+    // The title and the line each take the pointer over their own words. One rect round both would
+    // reach over the controls beside the title, and take their hover from them.
+    let id = ui.id().with("claim");
+    let mut response = ui.interact(title_rect, id, egui::Sense::hover());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, true, claim.title.as_str())
     });
+    if let Some(line) = line {
+        response |= ui.interact(line, id.with("line"), egui::Sense::hover());
+    }
     if cut {
         response.on_hover_ui(|ui| {
             ui.set_max_width(CLAIM_HOVER_WIDTH);
