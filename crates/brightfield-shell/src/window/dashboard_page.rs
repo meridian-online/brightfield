@@ -55,10 +55,12 @@ fn bare(text: &str) -> String {
 fn claim_of(title: Option<&str>, description: Option<&str>, names: &[&str]) -> Option<Claim> {
     let line = one_line(description);
     let title = one_line(title).filter(|title| {
-        let stem = std::path::Path::new(title)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(title);
+        // Only one short word after the last dot is an extension. More than that is a sentence.
+        let stem = title
+            .rsplit_once('.')
+            .filter(|(_, end)| (1..=10).contains(&end.len()))
+            .filter(|(_, end)| end.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map_or(title.as_str(), |(stem, _)| stem);
         let own = [bare(title), bare(stem)];
         !names.iter().any(|name| own.contains(&bare(name)))
     });
@@ -290,6 +292,14 @@ mod tests {
         for title in ["big_quakes", "big_quakes.csv", "Big Quakes.csv", "", "  "] {
             let claim = claim_of(Some(title), None, &["big_quakes"]);
             assert_eq!(claim, None, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_starts_with_the_files_name_is_a_claim() {
+        for title in ["Orders. Where they come from", "Returns/Orders"] {
+            let claim = claim_of(Some(title), None, &["orders"]).expect("a claim");
+            assert_eq!(claim.title, title);
         }
     }
 

@@ -141,6 +141,36 @@ fn the_claim_leads_and_every_header_control_stays() {
     }
 }
 
+/// A canvas too narrow for the claim beside the buttons puts it under them, and the buttons keep
+/// their row.
+#[test]
+fn a_claim_under_the_controls_leaves_new_chart_on_their_row() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = open(dir.path(), &claimed(LINKED), ROOMY);
+    let mut stacked = 0;
+    for width in [900.0, 840.0, 780.0, 720.0, 660.0] {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 640.0));
+        win.settle();
+        let header = win.app.pane_header().expect("a header").clone();
+        if !header.claim.expect("the claim drew").under_controls {
+            continue;
+        }
+        stacked += 1;
+        let switcher = header.switcher.expect("Grid and Chart stay");
+        let title = header.title.expect("the claim is the title");
+        let new_chart = win.app.new_chart_button_drawn().map(|button| button.rect);
+        let new_chart = new_chart.unwrap_or_else(|| panic!("{width}: New chart is gone"));
+        assert!(
+            new_chart.right() <= switcher.left() && new_chart.bottom() <= title.top(),
+            "{width}: {new_chart:?}, {switcher:?} and {title:?} stand apart"
+        );
+    }
+    assert!(
+        stacked > 0,
+        "no width here put the claim under the controls"
+    );
+}
+
 #[test]
 fn the_foot_invites_a_drag_only_where_one_filters() {
     let dir = tempfile::tempdir().expect("a folder");

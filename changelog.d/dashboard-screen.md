@@ -5,4 +5,4 @@
 
 ### Fixed
 
-- Row counts in the status bar's sampled note, a join's orphan rows, the Add layer list, the Excel row limit and report checks now have thousands separators.
+- Row counts in the status bar's sampled note, a join's orphan rows, the Add layer list, the Excel row limit, a check's sample rows, a step's preview, and report tables and checks now have thousands separators.

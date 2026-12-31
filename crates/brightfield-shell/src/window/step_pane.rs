@@ -3325,7 +3325,8 @@ fn status_lead_text(
             if is_check && total_rows == 0 {
                 format!("{scope} \u{b7} 0 failing rows \u{b7} check passes")
             } else {
-                format!("{scope} \u{b7} {total_rows} rows")
+                let rows = crate::column_header::thousands(total_rows);
+                format!("{scope} \u{b7} {rows} rows")
             }
         }
         StepPreviewStatus::ErrorStaleRows(_) => {
@@ -3352,6 +3353,12 @@ struct KeptOperatorSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_previews_row_count_has_thousands_separators() {
+        let lead = status_lead_text(&StepPreviewStatus::Ready, None, 12_345, false);
+        assert_eq!(lead, "final SELECT \u{b7} 12,345 rows");
+    }
 
     #[test]
     fn extract_local_file_signature_clamps_multibyte_utf8_boundary() {

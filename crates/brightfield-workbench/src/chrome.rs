@@ -1455,6 +1455,9 @@ pub struct ClaimDrawn {
     /// Whether the claim or its line was cut short. The hover then says it
     /// whole.
     pub cut: bool,
+    /// Whether the claim stands under the header's controls, with their row to
+    /// themselves, and not beside them.
+    pub under_controls: bool,
     /// Where the header ends and the pane's content may start.
     pub bottom: f32,
 }
@@ -1463,10 +1466,16 @@ impl HeaderDrawn {
     /// Where the header's leading end stops: the right edge of the furthest of
     /// its title or crumbs, its size note, and its state note. Controls placed
     /// between the leading content and the right-aligned activity switcher
-    /// start right of this, so nothing lands on them.
+    /// start right of this, so nothing lands on them. A claim that stands under
+    /// the controls leaves their row clear, so it is not counted.
     #[must_use]
     pub fn leading_end(&self) -> Option<f32> {
+        let under = self
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.under_controls);
         self.title
+            .filter(|_| !under)
             .into_iter()
             .chain(self.size_note)
             .chain(self.state_note)
@@ -1525,10 +1534,11 @@ fn draw_claim(
         ui.painter().layout_job(job)
     };
     let across = row.right() - spacing::PANEL_PADDING - x.0;
-    let (top, title_width) = if x.1 - x.0 >= CLAIM_LEAST_WIDTH {
-        (row.top() + spacing::SPACE_4, x.1 - spacing::SPACE_4 - x.0)
-    } else {
+    let under_controls = x.1 - x.0 < CLAIM_LEAST_WIDTH;
+    let (top, title_width) = if under_controls {
         (row.bottom(), across)
+    } else {
+        (row.top() + spacing::SPACE_4, x.1 - spacing::SPACE_4 - x.0)
     };
     let title = |size: f32| {
         laid(
@@ -1586,6 +1596,7 @@ fn draw_claim(
         line,
         size,
         cut,
+        under_controls,
         bottom: bottom.max(row.bottom()),
     });
 }
