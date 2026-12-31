@@ -694,16 +694,18 @@ fn international_addresses_run_with_the_real_model() {
         "the libpostal pack is not installed in {:?}: run `arc assets pull libpostal` first",
         store
     );
+    // libpostal labels Brooklyn a district of a city this address does not name, so the first
+    // row's city is empty and its borough is in `address_city_district`.
     assert_eq!(
         rows(
             &folder,
-            "SELECT id, address_city, address_postcode, address_country \
+            "SELECT id, address_city_district, address_city, address_postcode, address_country \
              FROM suppliers_addressed ORDER BY id"
         ),
         [
-            "1|brooklyn|11216|usa",
-            "2|paris|75008|france",
-            "3|london|nw1 6xe|united kingdom",
+            "1|brooklyn|-|11216|usa",
+            "2|-|paris|75008|france",
+            "3|-|london|nw1 6xe|united kingdom",
         ]
     );
     std::env::set_var(ASSETS_DIR_VAR, root.join("assets"));
@@ -711,10 +713,14 @@ fn international_addresses_run_with_the_real_model() {
 
 /// A Splink settings file that blocks on postcode and compares names, taking its `m` and `u`
 /// probabilities as given.
+///
+/// The prior is one match in ten pairs, odds of 1 to 9. Names that agree multiply the odds by
+/// 0.9 / 0.05 = 18, which makes them 2 to 1: a probability of 2/3, over the form's threshold of
+/// 0.5. Names that differ multiply them by 0.1 / 0.95, a probability of about 0.01, under it.
 const SPLINK_MODEL: &str = r#"{
   "link_type": "link_only",
   "unique_id_column_name": "unique_id",
-  "probability_two_random_records_match": 0.01,
+  "probability_two_random_records_match": 0.1,
   "blocking_rules_to_generate_predictions": ["l.postcode = r.postcode"],
   "comparisons": [{
     "output_column_name": "name",
@@ -747,7 +753,7 @@ fn saved_splink_form(root: &Path) -> (PathBuf, Window) {
     );
     write_parquet(
         &folder.join("build/right.parquet"),
-        "(10, 'ann', 'x'), (20, 'zed', 'z')",
+        "(10, 'ann', 'x'), (20, 'zed', 'z'), (30, 'cat', 'x')",
     );
     std::fs::create_dir_all(folder.join("models")).expect("models dir");
     std::fs::write(folder.join("models/match.json"), SPLINK_MODEL).expect("the model file");
@@ -856,17 +862,24 @@ fn splink_runs_and_writes_the_scored_pairs() {
     let out = folder.join("build/matches.parquet");
     assert!(out.is_file(), "the run wrote {}", out.display());
     let conn = duckdb::Connection::open_in_memory().expect("an in-memory database");
-    let pairs: Vec<(i64, i64)> = conn
+    let pairs: Vec<(i64, i64, f64)> = conn
         .prepare(&format!(
-            "SELECT unique_id_l, unique_id_r FROM read_parquet('{}') \
+            "SELECT unique_id_l, unique_id_r, match_probability FROM read_parquet('{}') \
              ORDER BY unique_id_l, unique_id_r",
             out.display()
         ))
         .expect("the query prepares")
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .expect("the query runs")
         .map(|row| row.expect("a pair"))
         .collect();
-    // Only the x/x pair shares a postcode, and its names agree, so it is the one pair kept.
-    assert_eq!(pairs, vec![(1, 10)]);
+    // Two pairs share a postcode. The threshold keeps the one whose names agree and drops
+    // `(1, 30)`, whose names differ.
+    let [(1, 10, probability)] = pairs[..] else {
+        panic!("one pair is kept, (1, 10): {pairs:?}");
+    };
+    assert!(
+        (probability - 2.0 / 3.0).abs() < 1e-6,
+        "the pair is scored from the model's own figures: {probability}"
+    );
 }
