@@ -453,6 +453,41 @@ fn a_pair_of_ends_holds_through_a_brush() {
     }
 }
 
+/// **`xyDomain: Fixed` holds both axes at the ends they were first drawn with,
+/// through a filter that narrows the rows, as the two keys it stands for do.**
+#[test]
+fn the_shorthand_for_both_axes_holds_them_through_a_brush() {
+    let narrowed = |attrs: &str| {
+        let source = BRUSHED.replace("ATTRS", attrs);
+        let mut live = LiveDashboard::load_str(&source, None).expect("the spec loads live");
+        let first = live.present().expect("first composite");
+        let ends = |composed: &Composed| [Channel::X, Channel::Y].map(|c| domain(composed, 1, c));
+        let before = ends(&first);
+        let after = live
+            .apply(Interaction::Select {
+                name: "brush".to_string(),
+                contributor: ComponentPath(first.plots[0].path.clone()),
+                predicate: SqlPredicate::Interval {
+                    column: "a".to_string(),
+                    lo: ScalarValue::Float(15.0),
+                    hi: ScalarValue::Float(85.0),
+                    meta: None,
+                },
+            })
+            .expect("the brush re-composites");
+        (before, ends(&after))
+    };
+    let whole = [(4.0, 96.0), (3.0, 97.0)];
+    let fewer = [(20.0, 80.0), (22.0, 71.0)];
+    assert_eq!(narrowed(""), (whole, fewer));
+    assert_eq!(narrowed("    xyDomain: Fixed\n"), (whole, whole));
+    // An axis that writes a domain of its own does not take the shorthand's.
+    assert_eq!(
+        narrowed("    xyDomain: Fixed\n    yDomain: null\n"),
+        (whole, [whole[0], fewer[1]])
+    );
+}
+
 // ---------------------------------------------------------------------------
 // A value that is not two numbers
 // ---------------------------------------------------------------------------

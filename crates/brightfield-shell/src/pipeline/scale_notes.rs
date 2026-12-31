@@ -5,11 +5,13 @@ use brightfield_render::axis::{axis_scale_word, tick_count_applies};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Component, PlotNode, SpecValue};
 use brightfield_spec::layout::{
     literal_attribute, plot_setting_needs, read_axes_settings, read_scale_settings,
-    resolve_plot_clip_in, scale_setting_needs, AxisSide, PlotClip, ScaleReading, ScaleType,
+    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, PlotClip, ScaleReading,
+    ScaleType,
 };
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
 
 /// The warnings for a plot's scale settings that the axis they meet does not
@@ -33,7 +35,15 @@ pub(super) fn inert_scale_settings(
     for (prefix, channel, draws_bands) in [("x", Channel::X, bands[0]), ("y", Channel::Y, bands[1])]
     {
         let settings = read_scale_settings(node, &spec.params, prefix);
-        let own = |ending: &str| node.attributes.contains_key(&format!("{prefix}{ending}"));
+        // The axis's own key asks for something, whatever the plot's asks.
+        let own = |ending: &str| {
+            literal_attribute(node, &spec.params, &format!("{prefix}{ending}")).is_some_and(
+                |value| {
+                    !matches!(value, SpecValue::Null)
+                        && scale_setting_needs(ending, value).is_none()
+                },
+            )
+        };
         let scale = scales.get(channel);
         let band = matches!(scale, Some(Scale::Band { .. }));
         let number = scale.is_some_and(|s| s.number_type().is_some());
@@ -41,7 +51,6 @@ pub(super) fn inert_scale_settings(
         let log = matches!(scale, Some(Scale::Log { .. }));
         let symlog = matches!(scale, Some(Scale::Symlog { .. }));
         let power = matches!(scale, Some(Scale::Pow { .. })) && !sqrt;
-        let padding = settings.padding.is_some() && own("Padding");
         for (ending, written, applies) in [
             ("Range", settings.range.is_some(), true),
             ("Clamp", settings.clamp, !band),
@@ -50,7 +59,7 @@ pub(super) fn inert_scale_settings(
             ("Base", settings.base.is_some(), log),
             ("Constant", settings.constant.is_some(), symlog),
             ("Exponent", settings.exponent.is_some(), power),
-            ("Padding", padding, band),
+            ("Padding", own("Padding"), band),
             (
                 "PaddingInner",
                 settings.padding_inner.is_some(),
@@ -61,7 +70,7 @@ pub(super) fn inert_scale_settings(
                 settings.padding_outer.is_some(),
                 band && draws_bands,
             ),
-            ("Align", settings.align.is_some() && own("Align"), band),
+            ("Align", own("Align"), band),
         ] {
             let attribute = format!("{prefix}{ending}");
             if !written {
@@ -115,7 +124,8 @@ pub(super) fn inert_scale_settings(
 }
 
 /// The warnings for a plot's axis and frame settings that it does not act on:
-/// the settings of an axis on a map, which has no axis, a tick spacing on an axis
+/// the settings of an axis on a map, which has no axis, those that place an axis
+/// an `axisX` or `axisY` mark draws in its stead, a tick spacing on an axis
 /// that does not follow a count of ticks, an `aspectRatio` beside a written
 /// height or over scales it cannot compare, and `clip: sphere` with no globe.
 pub(super) fn inert_frame_settings(
@@ -130,27 +140,57 @@ pub(super) fn inert_frame_settings(
         attribute,
         plot: plot.map(str::to_string),
     };
+    let unused = |attribute: &str, because: String| ParseWarning::FrameSettingUnused {
+        attribute: attribute.to_string(),
+        plot: plot.map(str::to_string),
+        because,
+    };
+    let marked = |kind: MarkKind| {
+        let is_kind = |item: &Component| matches!(item, Component::Mark(mark) if mark.kind == kind);
+        node.items.iter().any(is_kind)
+    };
     let shown = |side: Option<AxisSide>| side.is_some_and(|side| side != AxisSide::Hidden);
     let mut out = Vec::new();
-    for (prefix, axis, channel) in [("x", &axes.x, Channel::X), ("y", &axes.y, Channel::Y)] {
+    for (prefix, axis, channel, mark) in [
+        ("x", &axes.x, Channel::X, MarkKind::AxisX),
+        ("y", &axes.y, Channel::Y, MarkKind::AxisY),
+    ] {
         let own = |ending: &str| node.attributes.contains_key(&format!("{prefix}{ending}"));
+        let placing = [
+            ("TickSize", axis.tick_size.is_some()),
+            ("TickPadding", axis.tick_padding.is_some()),
+            ("TickRotate", axis.tick_rotate.is_some()),
+            ("Line", axis.line == Some(true)),
+            ("LabelAnchor", axis.label_anchor.is_some()),
+            (
+                "LabelArrow",
+                axis.label_arrow
+                    .is_some_and(|arrow| arrow != LabelArrow::None),
+            ),
+            ("LabelOffset", axis.label_offset.is_some()),
+        ];
         if projected {
-            for (ending, written) in [
+            let shown_or_spaced = [
                 ("Axis", shown(axis.side) && own("Axis")),
                 ("TickSpacing", axis.tick_spacing.is_some()),
-                ("TickSize", axis.tick_size.is_some()),
-                ("TickPadding", axis.tick_padding.is_some()),
-                ("TickRotate", axis.tick_rotate.is_some()),
-                ("Line", axis.line == Some(true)),
-                ("LabelAnchor", axis.label_anchor.is_some()),
-                ("LabelArrow", axis.label_arrow.is_some()),
-                ("LabelOffset", axis.label_offset.is_some()),
-            ] {
+            ];
+            for (ending, written) in shown_or_spaced.into_iter().chain(placing) {
                 if written {
                     out.push(on_a_map(format!("{prefix}{ending}")));
                 }
             }
-        } else if let Some(word) = scales
+            continue;
+        }
+        // The mark draws the axis in the plot's place, with options of its own.
+        if axis.side.is_none() && marked(mark) {
+            for (ending, written) in placing {
+                if written {
+                    let because = format!("where an `{}` mark draws the axis", mark.wire_name());
+                    out.push(unused(&format!("{prefix}{ending}"), because));
+                }
+            }
+        }
+        if let Some(word) = scales
             .get(channel)
             .filter(|scale| axis.tick_spacing.is_some() && !tick_count_applies(scale))
             .and_then(axis_scale_word)
@@ -171,11 +211,6 @@ pub(super) fn inert_frame_settings(
         out.push(on_a_map("axis".to_string()));
     }
 
-    let unused = |attribute: &str, because: String| ParseWarning::FrameSettingUnused {
-        attribute: attribute.to_string(),
-        plot: plot.map(str::to_string),
-        because,
-    };
     let ratio = literal_attribute(node, &spec.params, "aspectRatio").is_some_and(|value| {
         !matches!(value, SpecValue::Null | SpecValue::Bool(false))
             && plot_setting_needs("aspectRatio", value).is_none()

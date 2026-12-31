@@ -326,6 +326,62 @@ fn a_scale_setting_on_its_own_axis_says_nothing() {
     }
 }
 
+/// **A plot's `padding` or `align` on two axes of numbers is named by its own
+/// key alone, an axis that writes that key as null or as a word having asked for
+/// nothing.**
+#[test]
+fn an_axis_key_that_asks_for_nothing_is_not_named_for_the_plots() {
+    for (whole, own) in [("padding", "xPadding"), ("align", "yAlign")] {
+        for value in ["null", "wide"] {
+            let attrs = format!("{whole}: 0.4\n{own}: {value}\n");
+            let lines = inert(&compose("n", "n", &attrs));
+            assert_eq!(lines.len(), 1, "`{attrs}`: {lines:?}");
+            assert!(lines[0].contains(&format!("`{whole}`")), "{lines:?}");
+        }
+        let both = inert(&compose("n", "n", &format!("{whole}: 0.4\n{own}: 0.2\n")));
+        assert_eq!(both.len(), 2, "{both:?}");
+    }
+}
+
+/// **A setting that places a plot's own axis is named where an `axisX` or
+/// `axisY` mark draws that axis in its place, and acts where the plot writes a
+/// side and so draws its own beside the mark.**
+#[test]
+fn a_setting_of_an_axis_a_mark_draws_is_named() {
+    let marked = |attrs: &str| {
+        let spec = TEMPLATE
+            .replace("x: X", "x: n")
+            .replace("y: Y", "y: lat\n  - mark: axisX\n  - mark: axisY")
+            .replace("ATTRS", attrs);
+        compose_str(&spec)
+    };
+    let plain = marked("");
+    assert!(inert(&plain).is_empty(), "{:?}", inert(&plain));
+    for key in [
+        "xTickSize: 20",
+        "yTickPadding: 9",
+        "xTickRotate: 30",
+        "yLine: true",
+        "xLabelAnchor: right",
+        "yLabelArrow: up",
+        "xLabelOffset: 20",
+    ] {
+        let asked = marked(&format!("{key}\n"));
+        let lines = inert(&asked);
+        let name = key.split(':').next().expect("a key");
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(
+            lines[0].contains(&format!("`{name}`"))
+                && lines[0].contains(&format!("axis{}", name[..1].to_uppercase())),
+            "{lines:?}"
+        );
+        assert_eq!(points(&asked), points(&plain), "`{key}`");
+    }
+    let beside = marked("xAxis: top\nxTickSize: 20\n");
+    assert!(inert(&beside).is_empty(), "{:?}", inert(&beside));
+    assert_ne!(points(&beside), points(&marked("xAxis: top\n")));
+}
+
 /// **A setting Brightfield cannot use is named with what it needs, once.**
 #[test]
 fn a_scale_setting_of_the_wrong_kind_is_named_once() {
