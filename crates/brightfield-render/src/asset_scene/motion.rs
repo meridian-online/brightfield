@@ -5,8 +5,7 @@
 //! never re-encoded per frame:
 //!
 //! - [`edge_dots_at_time`] samples one dot per routed edge strictly along the
-//!   exact orthogonal polyline returned by [`orthogonal_polyline`], travelling
-//!   in the direction data flows.
+//!   drawn line, bends included, travelling in the direction data flows.
 //! - [`ambient_field_segments`] evaluates the curl of a layered sinusoidal
 //!   scalar potential on a regular viewport grid, yielding batched arrow
 //!   segments painted behind the graph when the ambient-field preference is on.
@@ -14,11 +13,17 @@
 //! Neither layer owns window focus, OS reduced-motion state, or repaint
 //! scheduling: the shell checks those and calls into these pure helpers.
 
-use brightfield_protocol::filter::FilterMatches;
-use brightfield_protocol::graph::StepId;
 use brightfield_protocol::layout::{EdgeRoute, Flow, Layout};
 
-use super::FILTER_DIM_ALPHA;
+use super::Emphasis;
+
+/// The radius an edge turns its corners at, in layout points.
+pub const EDGE_BEND_RADIUS: f64 = 6.0;
+
+/// How many straight pieces a flow dot's track cuts one bend into. At
+/// [`EDGE_BEND_RADIUS`] that keeps the track within a tenth of a point of the
+/// drawn curve.
+const BEND_PIECES: usize = 6;
 
 /// Dot radius in logical points at full (`1.0`) graph scale.
 pub const EDGE_DOT_RADIUS: f32 = 2.2;
@@ -93,9 +98,8 @@ pub fn edge_dot_radius(scale: f32) -> f32 {
 ///
 /// Horizontal flow runs each row-changing hop H-V-H (out to the rounded
 /// midpoint, across to the next row, in); vertical flow transposes to V-H-V.
-/// Both `asset_scene::orthogonal_path` and [`edge_dots_at_time`] consume this
-/// helper so dots stay on their edge strokes
-/// (`flow_dot_stays_on_orthogonal_dogleg_polyline`).
+/// These are the corners before they are rounded: [`bends`] says where the drawn
+/// line leaves and rejoins them.
 #[must_use]
 pub fn orthogonal_polyline(points: &[(f64, f64)], flow: Flow) -> Vec<(f64, f64)> {
     let Some(&(x0, y0)) = points.first() else {
@@ -128,6 +132,68 @@ pub fn orthogonal_polyline(points: &[(f64, f64)], flow: Flow) -> Vec<(f64, f64)>
             }
         }
         prev = (x, y);
+    }
+    out
+}
+
+/// One rounded corner of an edge: the line runs straight to `from`, curves
+/// round `corner` as a quadratic with that control point, and leaves at `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    /// Where the curve starts, on the leg into the corner.
+    pub from: (f64, f64),
+    /// The square corner the curve cuts.
+    pub corner: (f64, f64),
+    /// Where the curve ends, on the leg out of the corner.
+    pub to: (f64, f64),
+}
+
+/// The rounded corners of `polyline` at `radius`, in order. A leg shorter than
+/// two radii gives each of its corners half its length, so two bends never
+/// overlap and the middle of a leg is always on the drawn line
+/// (`the_middle_of_each_leg_stays_on_the_drawn_line`).
+#[must_use]
+pub fn bends(polyline: &[(f64, f64)], radius: f64) -> Vec<Bend> {
+    let toward = |a: (f64, f64), b: (f64, f64), by: f64, len: f64| {
+        (a.0 + (b.0 - a.0) * by / len, a.1 + (b.1 - a.1) * by / len)
+    };
+    polyline
+        .windows(3)
+        .filter_map(|w| {
+            let (a, corner, b) = (w[0], w[1], w[2]);
+            let turn = (corner.0 - a.0) * (b.1 - corner.1) - (corner.1 - a.1) * (b.0 - corner.0);
+            let into = (corner.0 - a.0).hypot(corner.1 - a.1);
+            let out = (b.0 - corner.0).hypot(b.1 - corner.1);
+            let r = radius.min(into / 2.0).min(out / 2.0);
+            (turn.abs() > 1e-9 && r > 0.0).then(|| Bend {
+                from: toward(corner, a, r, into),
+                corner,
+                to: toward(corner, b, r, out),
+            })
+        })
+        .collect()
+}
+
+/// The line an edge is drawn along at full size, as the flow dots walk it:
+/// [`orthogonal_polyline`] with each corner replaced by points on its bend.
+#[must_use]
+pub fn drawn_polyline(points: &[(f64, f64)], flow: Flow) -> Vec<(f64, f64)> {
+    let square = orthogonal_polyline(points, flow);
+    let mut rounded = bends(&square, EDGE_BEND_RADIUS).into_iter().peekable();
+    let mut out = Vec::with_capacity(square.len() * BEND_PIECES);
+    for at in square {
+        match rounded.next_if(|bend| bend.corner == at) {
+            Some(Bend { from, corner, to }) => {
+                out.extend((0..=BEND_PIECES).map(|i| {
+                    let t = i as f64 / BEND_PIECES as f64;
+                    let on = |a: f64, c: f64, b: f64| {
+                        (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * c + t * t * b
+                    };
+                    (on(from.0, corner.0, to.0), on(from.1, corner.1, to.1))
+                }));
+            }
+            None => out.push(at),
+        }
     }
     out
 }
@@ -215,26 +281,28 @@ pub struct EdgeDot {
     pub x: f64,
     /// Layout y coordinate.
     pub y: f64,
-    /// Effective opacity in `[0, 1]`, including end fades and filter dimming.
+    /// Effective opacity in `[0, 1]`, including end fades and its edge's own.
     pub alpha: f32,
     /// Whether this dot sits on an edge belonging to the currently picked step.
     pub picked: bool,
-    /// Whether this dot's edge is dimmed by an active graph filter.
+    /// Whether this dot's edge is faded, by a filter or by a choice whose path
+    /// it is not on.
     pub dimmed: bool,
 }
 
 /// Sample one flow dot for a single `route` at `time_secs`, returning `None` if
 /// the route is shorter than the minimum visible screen length at `scale`.
+/// `faded` is the opacity its edge is drawn at, where that is not full.
 #[must_use]
 pub fn sample_edge_dot(
     route: &EdgeRoute,
     flow: Flow,
     picked: bool,
-    dimmed: bool,
+    faded: Option<f32>,
     scale: f32,
     time_secs: f64,
 ) -> Option<EdgeDot> {
-    let polyline = orthogonal_polyline(&route.points, flow);
+    let polyline = drawn_polyline(&route.points, flow);
     let length = polyline_length(&polyline);
     let scale = f64::from(scale.max(0.0));
     if length * scale < EDGE_DOT_MIN_SCREEN_LENGTH {
@@ -249,28 +317,25 @@ pub fn sample_edge_dot(
     let phase = edge_phase_offset(&route.from, &route.to);
     let u = (t / period + phase).rem_euclid(1.0);
     let (x, y) = sample_polyline(&polyline, u * length)?;
-    let mut alpha = edge_dot_envelope(u);
-    if dimmed {
-        alpha *= FILTER_DIM_ALPHA;
-    }
     Some(EdgeDot {
         x,
         y,
-        alpha,
+        alpha: edge_dot_envelope(u) * faded.unwrap_or(1.0),
         picked,
-        dimmed,
+        dimmed: faded.is_some(),
     })
 }
 
-/// Whether any edge in `layout.lanes` is long enough at `scale` to animate a
-/// flow dot, independent of instantaneous endpoint fade-out, viewport clip, or
+/// Whether any edge in `layout.lanes` data came along is long enough at `scale`
+/// to animate a flow dot, independent of instantaneous endpoint fade-out, viewport clip, or
 /// intermediate node-card occlusion.
 #[must_use]
-pub fn has_animatable_edges(layout: &Layout, scale: f32) -> bool {
+pub fn has_animatable_edges(layout: &Layout, emphasis: Emphasis<'_>, scale: f32) -> bool {
     let scale = f64::from(scale.max(0.0));
     layout.lanes.iter().any(|route| {
-        let polyline = orthogonal_polyline(&route.points, layout.flow);
-        polyline_length(&polyline) * scale >= EDGE_DOT_MIN_SCREEN_LENGTH
+        let polyline = drawn_polyline(&route.points, layout.flow);
+        !emphasis.is_dormant(route)
+            && polyline_length(&polyline) * scale >= EDGE_DOT_MIN_SCREEN_LENGTH
     })
 }
 
@@ -288,32 +353,30 @@ fn occluded_by_node(layout: &Layout, x: f64, y: f64) -> bool {
 }
 
 /// Sample one flow dot per visible edge in `layout.lanes` at `time_secs`,
-/// omitting dots whose position lies strictly inside an intermediate node card.
+/// omitting dots whose position lies strictly inside an intermediate node card
+/// and every dormant edge, since no data came along it.
 ///
 /// Unpicked edges come first and picked-step edges last, matching the draw
 /// order of `asset_scene::render_asset_graph_with_marks`.
 #[must_use]
 pub fn edge_dots_at_time(
     layout: &Layout,
-    picked_step: Option<&StepId>,
-    filter_matches: Option<&FilterMatches>,
+    emphasis: Emphasis<'_>,
     scale: f32,
     time_secs: f64,
 ) -> Vec<EdgeDot> {
-    let is_picked =
-        |route: &EdgeRoute| picked_step.is_some_and(|step| route.vias.iter().any(|s| s == step));
-    let is_dimmed = |route: &EdgeRoute| {
-        filter_matches
-            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
-    };
     let mut dots = Vec::with_capacity(layout.lanes.len());
     for on_top in [false, true] {
-        for route in layout.lanes.iter().filter(|r| is_picked(r) == on_top) {
+        for route in layout
+            .lanes
+            .iter()
+            .filter(|r| emphasis.is_picked(r) == on_top && !emphasis.is_dormant(r))
+        {
             if let Some(dot) = sample_edge_dot(
                 route,
                 layout.flow,
                 on_top,
-                is_dimmed(route),
+                emphasis.edge_fade(route),
                 scale,
                 time_secs,
             ) {
@@ -546,9 +609,10 @@ mod tests {
 
     use brightfield_protocol::filter::FilterMatches;
     use brightfield_protocol::layout::{EdgeRoute, Flow, Layout};
+    use brightfield_protocol::path::GraphPath;
 
     use super::*;
-    use crate::asset_scene::AssetInk;
+    use crate::asset_scene::{AssetInk, FILTER_DIM_ALPHA};
     use crate::ink::ink;
 
     fn sample_route(points: Vec<(f64, f64)>) -> EdgeRoute {
@@ -587,8 +651,8 @@ mod tests {
     #[test]
     fn flow_dot_travels_in_flow_direction_along_horizontal_and_vertical_edges() {
         let h_route = sample_route(vec![(10.0, 20.0), (130.0, 20.0)]);
-        let d0 = sample_edge_dot(&h_route, Flow::Horizontal, false, false, 1.0, 0.0).unwrap();
-        let d1 = sample_edge_dot(&h_route, Flow::Horizontal, false, false, 1.0, 0.25).unwrap();
+        let d0 = sample_edge_dot(&h_route, Flow::Horizontal, false, None, 1.0, 0.0).unwrap();
+        let d1 = sample_edge_dot(&h_route, Flow::Horizontal, false, None, 1.0, 0.25).unwrap();
         assert!(
             d1.x > d0.x,
             "horizontal dot must advance left-to-right: d0.x={}, d1.x={}",
@@ -598,8 +662,8 @@ mod tests {
         assert!((d0.y - 20.0).abs() < 1e-6 && (d1.y - 20.0).abs() < 1e-6);
 
         let v_route = sample_route(vec![(50.0, 10.0), (50.0, 150.0)]);
-        let v0 = sample_edge_dot(&v_route, Flow::Vertical, false, false, 1.0, 0.0).unwrap();
-        let v1 = sample_edge_dot(&v_route, Flow::Vertical, false, false, 1.0, 0.25).unwrap();
+        let v0 = sample_edge_dot(&v_route, Flow::Vertical, false, None, 1.0, 0.0).unwrap();
+        let v1 = sample_edge_dot(&v_route, Flow::Vertical, false, None, 1.0, 0.25).unwrap();
         assert!(
             v1.y > v0.y,
             "vertical dot must advance top-to-bottom: v0.y={}, v1.y={}",
@@ -610,17 +674,26 @@ mod tests {
     }
 
     #[test]
-    fn flow_dot_stays_on_orthogonal_dogleg_polyline() {
+    fn flow_dot_stays_on_the_rounded_line() {
+        use kurbo::{ParamCurveNearest, PathSeg, Point};
         let route = sample_route(vec![(0.0, 0.0), (100.0, 60.0), (220.0, 20.0)]);
         for flow in [Flow::Horizontal, Flow::Vertical] {
-            let poly = orthogonal_polyline(&route.points, flow);
-            for step in 0..20 {
-                let t = step as f64 * 0.23;
-                let dot = sample_edge_dot(&route, flow, false, false, 1.0, t).unwrap();
-                let dist = distance_to_polyline(&poly, dot.x, dot.y);
+            let drawn = crate::asset_scene::rounded_path(&route.points, flow, EDGE_BEND_RADIUS);
+            assert!(
+                drawn.segments().any(|s| matches!(s, PathSeg::Quad(_))),
+                "the route has no bend to follow"
+            );
+            for step in 0..80 {
+                let t = step as f64 * 0.07;
+                let dot = sample_edge_dot(&route, flow, false, None, 1.0, t).unwrap();
+                let at = Point::new(dot.x, dot.y);
+                let dist = drawn
+                    .segments()
+                    .map(|s| s.nearest(at, 1e-6).distance_sq.sqrt())
+                    .fold(f64::INFINITY, f64::min);
                 assert!(
-                    dist < 1e-6,
-                    "dot ({}, {}) drifted {dist} away from {flow:?} polyline at t={t}",
+                    dist < 0.1,
+                    "dot ({}, {}) is {dist} off the {flow:?} line at t={t}",
                     dot.x,
                     dot.y
                 );
@@ -676,13 +749,66 @@ mod tests {
             ..FilterMatches::default()
         };
         let picked = "step_a".to_string();
-        let dots = edge_dots_at_time(&layout, Some(&picked), Some(&filter), 1.0, 0.5);
+        let emphasis = Emphasis {
+            picked_step: Some(&picked),
+            filter_matches: Some(&filter),
+            path: None,
+        };
+        let dots = edge_dots_at_time(&layout, emphasis, 1.0, 0.5);
         assert_eq!(dots.len(), 2);
         // Unpicked route_b comes first and is dimmed; picked route_a comes last.
         assert!(!dots[0].picked && dots[0].dimmed);
         assert!(dots[0].alpha <= FILTER_DIM_ALPHA + 1e-6);
         assert!(dots[1].picked && !dots[1].dimmed);
         assert!(dots[1].alpha > FILTER_DIM_ALPHA);
+
+        // No data came along an edge whose step a condition skipped.
+        let skipped = GraphPath::resting(["step_b".to_string()].into());
+        let emphasis = Emphasis {
+            path: Some(&skipped),
+            ..Emphasis::default()
+        };
+        assert_eq!(edge_dots_at_time(&layout, emphasis, 1.0, 0.5).len(), 1);
+        assert!(has_animatable_edges(&layout, emphasis, 1.0));
+        let both = GraphPath::resting(["step_a".to_string(), "step_b".to_string()].into());
+        let emphasis = Emphasis {
+            path: Some(&both),
+            ..Emphasis::default()
+        };
+        assert!(
+            !has_animatable_edges(&layout, emphasis, 1.0),
+            "a graph with nothing moving asked for another frame"
+        );
+    }
+
+    #[test]
+    fn a_bend_is_six_points_and_shrinks_to_fit_a_short_leg() {
+        let long = [(0.0, 0.0), (50.0, 0.0), (50.0, 80.0), (100.0, 80.0)];
+        let round = bends(&long, EDGE_BEND_RADIUS);
+        assert_eq!(round.len(), 2);
+        assert_eq!((round[0].from, round[0].to), ((44.0, 0.0), (50.0, 6.0)));
+        let short = [(0.0, 0.0), (50.0, 0.0), (50.0, 4.0), (100.0, 4.0)];
+        let tight = bends(&short, EDGE_BEND_RADIUS);
+        assert_eq!(tight[0].to, (50.0, 2.0));
+        assert_eq!(
+            tight[1].from,
+            (50.0, 2.0),
+            "two bends overlap on a short leg"
+        );
+        assert!(bends(&[(0.0, 0.0), (9.0, 0.0), (20.0, 0.0)], 6.0).is_empty());
+    }
+
+    #[test]
+    fn the_middle_of_each_leg_stays_on_the_drawn_line() {
+        let points = [(0.0, 0.0), (32.0, 5.0), (64.0, 200.0)];
+        for flow in [Flow::Horizontal, Flow::Vertical] {
+            let drawn = drawn_polyline(&points, flow);
+            for leg in orthogonal_polyline(&points, flow).windows(2) {
+                let mid = ((leg[0].0 + leg[1].0) / 2.0, (leg[0].1 + leg[1].1) / 2.0);
+                let off = distance_to_polyline(&drawn, mid.0, mid.1);
+                assert!(off < 1e-6, "{flow:?}: {mid:?} is {off} off the line");
+            }
+        }
     }
 
     #[test]
@@ -751,12 +877,12 @@ mod tests {
             view_chips: BTreeMap::new(),
             drawer_rects: BTreeMap::new(),
         };
-        assert!(has_animatable_edges(&layout, 1.0));
+        assert!(has_animatable_edges(&layout, Emphasis::default(), 1.0));
         let mut saw_visible = false;
         let mut saw_occluded = false;
         for step in 0..40 {
             let t = step as f64 * 0.15;
-            let dots = edge_dots_at_time(&layout, None, None, 1.0, t);
+            let dots = edge_dots_at_time(&layout, Emphasis::default(), 1.0, t);
             if dots.is_empty() {
                 saw_occluded = true;
             } else {

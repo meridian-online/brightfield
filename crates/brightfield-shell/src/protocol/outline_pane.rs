@@ -43,8 +43,8 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             EmptyState::new(
                 ICON_OUTLINE,
-                "No assets yet",
-                "This protocol declares no assets, so there is nothing to list. \
+                "No tables yet",
+                "This Protocol has no tables or steps yet, so there is nothing to list. \
                  Open a manifest whose steps build at least one table or file.",
             )
         })

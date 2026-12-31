@@ -422,7 +422,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
         live.app.graph_on_canvas(),
         "the chip did not put the graph on the canvas"
     );
-    let toggle = live.named("flow: vertical ⇄");
+    let toggle = live.named("flow: vertical");
     assert_eq!(toggle.by, NamedBy::Label);
 }
 

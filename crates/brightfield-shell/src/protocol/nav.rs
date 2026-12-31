@@ -574,10 +574,13 @@ impl ProtocolModel {
     /// 1. Blur and clear the search input if focused.
     /// 2. Clear active lineage focus and filter chips.
     /// 3. Close the Steps sheet (`show_sheet`).
+    /// 4. Let go of the choice the graph is drawn round.
     ///
-    /// Returns `false` when search focus, filters, and the Steps sheet are
-    /// inactive, allowing outer window handlers (overlays, panel tiles) to
-    /// handle `Escape`
+    /// The last is no part of [`Self::has_escape_target`]: it changes the graph
+    /// alone, so it never keeps the key from a handler outside it.
+    ///
+    /// Returns `false` when none of them had anything to unwind, allowing outer
+    /// window handlers (overlays, panel tiles) to handle `Escape`
     /// (`escape_unwinds_strictly_search_then_filters_then_sheet_then_outer`).
     pub fn escape_step(&mut self) -> bool {
         if self.filter_search_focused {
@@ -596,7 +599,7 @@ impl ProtocolModel {
             self.show_sheet = false;
             return true;
         }
-        false
+        self.let_go_of_choice()
     }
 
     /// Where the selection's ring belongs on the canvas: the selected asset if

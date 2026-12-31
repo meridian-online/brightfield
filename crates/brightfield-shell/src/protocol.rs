@@ -60,12 +60,14 @@ mod spine;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use brightfield_protocol::contract::SkipReason;
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
 use brightfield_protocol::marks::StepMark;
+use brightfield_protocol::path::GraphPath;
 use brightfield_protocol::{
     fold_graph, ClassificationInput, FoldState, FoldedGraph, ProtocolNav, StepsSheet,
 };
@@ -85,7 +87,7 @@ use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{ColumnList, ListReport};
 
 pub use bare_chart::BareChart;
-pub(crate) use canvas_pane::{graph_grammar_line, CanvasHit};
+pub(crate) use canvas_pane::CanvasHit;
 pub(crate) use filter_bar::{
     draw_graph_filter_header, draw_spine_filter_strip, graph_filter_search_id,
     spine_filter_search_id,
@@ -94,7 +96,7 @@ pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilte
 pub use inspector_pane::{
     condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
     ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI,
-    EDIT_STEP, MEASURES_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    EDIT_STEP, MEASURES_LABEL, NOT_RUN_GLOSS, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
 };
 #[cfg(test)]
 pub(crate) use load::load_manifest;
@@ -227,6 +229,10 @@ pub struct ProtocolModel {
     nav: ProtocolNav,
     sheet: StepsSheet,
     pick: Option<Pick>,
+    /// Whether the reader made [`Self::pick`], rather than the window opening
+    /// on it. Only a choice fades what is off its path in the graph, so a
+    /// Protocol opens with the whole of its path in full ink.
+    chosen: bool,
     flow: Flow,
     show_sheet: bool,
     /// A pending `z` awaiting the second key of its chord: `a`, or a channel's
@@ -476,6 +482,7 @@ impl ProtocolModel {
             nav,
             sheet,
             pick,
+            chosen: false,
             flow,
             show_sheet: false,
             pending_z: false,
@@ -690,8 +697,44 @@ impl ProtocolModel {
     /// Select `step` exclusively, clearing any asset or column-row cursor.
     pub fn select_step(&mut self, step: StepId) {
         self.pick = Some(Pick::Step(step));
+        self.chosen = true;
         self.on_column_row = false;
         self.yank_flash = None;
+    }
+
+    /// The path the graph draws: the one through what the reader chose, and the
+    /// steps a condition skipped in the last run. A choice inside a fold runs
+    /// through the tile it is folded into.
+    #[must_use]
+    pub fn graph_path(&self) -> GraphPath {
+        let skipped = |s: &StepView| {
+            matches!(
+                s.skip_reason_kind(),
+                Some(SkipReason::ConditionNo | SkipReason::UpstreamSkipped)
+            )
+        };
+        let path = GraphPath::resting(
+            self.steps
+                .iter()
+                .filter(|(_, s)| skipped(s))
+                .map(|(step, _)| step.clone())
+                .collect(),
+        );
+        let graph = self.displayed_graph();
+        match self.pick.as_ref().filter(|_| self.chosen) {
+            Some(Pick::Step(step)) => path.through_step(graph, step),
+            Some(Pick::Asset(_)) => match self.selection_site() {
+                Some(site) => path.through_node(graph, &site),
+                None => path,
+            },
+            None => path,
+        }
+    }
+
+    /// Let go of the reader's choice, so the graph stands in full ink again.
+    /// What is selected stays selected. Returns whether there was one.
+    pub fn let_go_of_choice(&mut self) -> bool {
+        std::mem::take(&mut self.chosen)
     }
 
     /// Take the node view (`Grid` or `Report`) that `Enter` asked the window
@@ -1069,6 +1112,7 @@ struct RailGraphKey {
     marks_hash: u64,
     metadata_hash: u64,
     picked_step_hash: u64,
+    path_hash: u64,
     override_hash: u64,
     dev_width: u32,
     dev_height: u32,
@@ -1176,6 +1220,17 @@ fn hash_opt_step(step: Option<&StepId>) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h | 1
+}
+
+/// Digest of the path a graph is drawn with (`0` for none), so raster cache
+/// keys stay `Copy` and a choice made or let go of redraws the graph.
+fn hash_path(path: Option<&GraphPath>) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    path.map_or(0, |path| {
+        let mut h = std::hash::DefaultHasher::new();
+        path.hash(&mut h);
+        h.finish()
+    })
 }
 
 /// Deterministic FNV-1a digest of an [`AssetGraph`]'s nodes and edges, used to
@@ -1406,6 +1461,7 @@ pub struct CanvasKey {
     marks_hash: u64,
     metadata_hash: u64,
     picked_step_hash: u64,
+    path_hash: u64,
     dev_width: u32,
     dev_height: u32,
     dark: bool,
@@ -2109,12 +2165,15 @@ impl ProtocolDoc {
             input.cte_measurements,
             input.warning_badges,
         );
+        // An override's graph is not the one the choice was made in.
+        let path = (input.override_hash == 0).then(|| self.model.graph_path());
         let key = RailGraphKey {
             generation,
             filter_gen,
             marks_hash,
             metadata_hash,
             picked_step_hash,
+            path_hash: hash_path(path.as_ref()),
             override_hash: input.override_hash,
             dev_width: dev.width,
             dev_height: dev.height,
@@ -2139,6 +2198,7 @@ impl ProtocolDoc {
                 row_counts: Some(input.row_counts),
                 cte_measurements: Some(input.cte_measurements),
                 warning_badges: Some(input.warning_badges),
+                path: path.as_ref(),
             };
             brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
@@ -2520,6 +2580,7 @@ impl ProtocolDoc {
                 marks_hash,
                 metadata_hash,
                 picked_step_hash,
+                path_hash: hash_path(Some(&self.model.graph_path())),
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
@@ -2589,6 +2650,7 @@ impl ProtocolDoc {
             )
         };
         // Build the scene under an immutable borrow, then present (mutable host).
+        let path = self.model.graph_path();
         let scene = {
             let mut s = vello::Scene::new();
             let showing = match &self.returns_to {
@@ -2608,6 +2670,7 @@ impl ProtocolDoc {
                 row_counts: Some(&row_counts),
                 cte_measurements: Some(self.model.cte_measurements()),
                 warning_badges: Some(&warning_badges),
+                path: Some(&path),
             };
             let hulls = self.model.stage_hulls();
             brightfield_render::asset_scene::detail::render_asset_graph_at_scale_with_background(
@@ -2813,6 +2876,110 @@ mod tests {
     pub(super) fn model() -> ProtocolModel {
         let inputs = load_protocol_offline(EDGAR).expect("load edgar_gleif");
         ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    /// The nodes of `model`'s graph its path leaves out.
+    fn off_path(model: &ProtocolModel) -> Vec<AssetId> {
+        let path = model.graph_path();
+        let nodes = model.displayed_graph().nodes.keys();
+        nodes
+            .filter(|id| path.leaves_out_node(id))
+            .cloned()
+            .collect()
+    }
+
+    /// The window opens on a selection nobody made, so nothing is faded until
+    /// the reader chooses, and `Escape` lets go of the choice and not of what
+    /// is selected.
+    #[test]
+    fn only_a_choice_fades_what_is_off_its_path() {
+        let mut model = model();
+        model.expand_all_folds();
+        assert!(
+            model.pick.is_some(),
+            "the graph opens with nothing selected"
+        );
+        assert_eq!(off_path(&model), Vec::<AssetId>::new());
+
+        let selected = model.selection_site().expect("a node is selected");
+        model.select_id(selected.clone());
+        let off = off_path(&model);
+        assert!(!off.is_empty(), "choosing {selected} faded nothing");
+        assert!(!off.contains(&selected));
+
+        assert!(model.escape_step(), "Escape had a choice to let go of");
+        assert_eq!(off_path(&model), Vec::<AssetId>::new());
+        assert_eq!(model.selection_site(), Some(selected));
+        assert!(!model.escape_step(), "a second Escape is not kept");
+    }
+
+    #[test]
+    fn choosing_a_step_draws_the_path_through_it() {
+        let mut model = model();
+        model.expand_all_folds();
+        let step = model.graph_full.edges.iter().find_map(|e| e.via.clone());
+        let step = step.expect("a step with an edge");
+        model.select_step(step.clone());
+        let graph = model.displayed_graph();
+        assert_eq!(
+            model.graph_path(),
+            GraphPath::default().through_step(graph, &step)
+        );
+        assert_ne!(model.graph_path(), GraphPath::default());
+    }
+
+    /// The title counts what the graph draws, and says a chart or a dashboard
+    /// before a table.
+    #[test]
+    fn the_graphs_title_goes_from_what_it_reads_to_what_it_is_for() {
+        let graph = |nodes: &[(&str, AssetKind, Option<&str>)], edges: &[(&str, &str)]| {
+            let mut model = model();
+            let some = model.graph_full.nodes.values().next().expect("a node");
+            let some = some.clone();
+            model.graph_full.nodes = nodes
+                .iter()
+                .map(|(id, kind, step)| {
+                    let node = brightfield_protocol::graph::AssetNode {
+                        id: (*id).to_string(),
+                        kind: *kind,
+                        step: step.map(str::to_string),
+                        ..some.clone()
+                    };
+                    ((*id).to_string(), node)
+                })
+                .collect();
+            model.graph_full.edges = edges
+                .iter()
+                .map(|(from, to)| brightfield_protocol::graph::Edge {
+                    from: (*from).to_string(),
+                    to: (*to).to_string(),
+                    via: None,
+                    shield: false,
+                })
+                .collect();
+            model.graph_title()
+        };
+        use AssetKind::{Chart, Dashboard, Dataset, File, Source, Table};
+        let a = ("a.csv", File, None);
+        let b = ("b.csv", File, None);
+        let t = ("t", Table, Some("load"));
+        let reads = [("a.csv", "t"), ("b.csv", "t")];
+        assert_eq!(graph(&[a, b, t], &reads), "From two files to one table");
+        let c = ("c", Chart, None);
+        assert_eq!(graph(&[a, b, t, c], &reads), "From two files to one chart");
+        let d = ("d", Dashboard, None);
+        assert_eq!(
+            graph(&[a, b, t, c, d], &reads),
+            "From two files to one dashboard"
+        );
+        let web = ("https://data.example.org", Source, None);
+        let out = ("out.parquet", Dataset, Some("export"));
+        assert_eq!(
+            graph(&[a, web, t, out], &[("a.csv", "t")]),
+            "From two sources to two results"
+        );
+        assert_eq!(graph(&[t], &[]), "One table");
+        assert_eq!(graph(&[], &[]), "Protocol");
     }
 
     /// A theme switch invalidates the cached DAG raster, and does so through

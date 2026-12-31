@@ -4,14 +4,13 @@
 //! The protocol DAG twin of `scene.rs`: same idiom (Meridian ink via the
 //! `ink` boundary, labels through the `text` module, plain kurbo shapes),
 //! but the input is an [`AssetGraph`] + [`Layout`] instead of data batches.
-//! Node treatments per kind: SOURCE pill, FILE document
-//! silhouette, TABLE card, INTERNAL muted card, DATASET double-ring, family
-//! tile with an `xN` count, opaque chip with a dashed outline, report card with
-//! a left binding bar; any node carrying an issue takes an amber badge. Steps
-//! render as
-//! seam chevrons on their edges; a validation gate is a shield glyph on the
-//! guarded edge, never a node. Edges route orthogonally along the layout's
-//! dummy-node lanes.
+//! Cards are flat planes with no outline. Node treatments per kind: SOURCE
+//! pill, FILE document silhouette, TABLE card, INTERNAL muted card, DATASET
+//! inner ring, family tile with an `xN` count, opaque chip with a dashed
+//! outline, report card with a left binding bar; any node carrying an issue
+//! takes an amber badge. Steps render as seam chevrons on their edges; a
+//! validation gate is a shield glyph beside the guarded edge, never a node.
+//! Edges route along the layout's dummy-node lanes with rounded corners.
 //!
 //! Every colour is resolved for the caller's mode through [`AssetInk`], which
 //! reads the same [`mod@meridian_design::semantic`] layer the workbench chrome
@@ -30,12 +29,13 @@ use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::FilterMatches;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{
-    family_pill_and_label_rects, family_warning_rect, is_open_card, pill_width, tile_summary,
-    EdgeRoute, Flow, Layout, ViewChip, CARD_META_GAP, CARD_META_HEIGHT, CARD_PAD_X, CARD_PAD_Y,
-    CARD_ROW_GAP, CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT, MAX_VISIBLE_KIND_PILLS, PILL_GAP,
-    PILL_HEIGHT, TILE_STACK_OFFSET,
+    card_lead_width, family_pill_and_label_rects, family_warning_rect, is_open_card, pill_width,
+    tile_summary, EdgeRoute, Flow, Layout, ViewChip, CARD_META_GAP, CARD_META_HEIGHT, CARD_PAD_X,
+    CARD_PAD_Y, CARD_ROW_GAP, CARD_TITLE_HEIGHT, DRAWER_STRIP_HEIGHT, MAX_VISIBLE_KIND_PILLS,
+    PILL_GAP, PILL_HEIGHT, TILE_STACK_OFFSET,
 };
-use brightfield_protocol::stage::{KindBadge, ResolvedStage};
+use brightfield_protocol::path::GraphPath;
+use brightfield_protocol::stage::KindBadge;
 use meridian_design::marks::{MarkShape, StepMark};
 
 use crate::ink::ink;
@@ -66,33 +66,37 @@ pub enum CanvasBackground {
 /// — the panel's chrome and the raster inside it now ask the same layer the
 /// same question, so they cannot drift.
 ///
+/// **Colour marks state only**: a step that ran, changed since it ran, is
+/// running or failed, and a warning, each with a shape of its own as well. What
+/// kind of thing a node is, how many it stands for and where its controls are
+/// take warm greys. The one blue is the reader's own choice.
+///
 /// Where a slot names the thing being painted, the semantic layer is used and
-/// the field says which slot. Three values sit off the semantic layer's named
-/// slots and take the mode's raw gray scale instead — the crate docs sanction
-/// exactly that ("drop to a raw scale only when the thing being coloured
-/// genuinely has no semantic name yet"), and each says why at the field. In
-/// light mode every field resolves to the byte-identical value its `const`
-/// predecessor held, which is why this change moves no light-mode pixel.
+/// the field says which slot. The rest take the mode's raw gray scale — the
+/// crate docs sanction exactly that ("drop to a raw scale only when the thing
+/// being coloured genuinely has no semantic name yet"), and each says why at
+/// the field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AssetInk {
-    /// Canvas behind the graph — the app plane, one step away from the node
-    /// cards so cards read as cards.
+    /// Canvas behind the graph — the sheet the pane stands on, so the graph has
+    /// no ground of its own to see.
     pub canvas: Color,
-    /// Node card fill — the raised reading surface.
+    /// Node card fill, a step off [`Self::canvas`] and the card's whole edge:
+    /// a card takes no outline. Gray step 2 in light and step 3 in dark, the
+    /// first step of each that reads against the sheet.
     pub node_fill: Color,
-    /// Quiet card border (sources, files). Gray step 5 (index 4): **below**
-    /// the semantic border band (6–8) on purpose. A card hairline that repeats
-    /// at every node in a dense DAG reads as a lattice at the band's weight —
-    /// the same argument `Borders::divider` makes for gridlines, one step
-    /// quieter still.
+    /// Quiet rule inside a card (a dashboard's head, a document's fold, a
+    /// drawer's divider) and the dashed outline of a statement that could not
+    /// be read. Gray step 5 (index 4), **below** the semantic border band.
     pub node_border: Color,
-    /// Stronger border for TABLE cards — the secondary ink, because a TABLE's
-    /// edge is doing the work of a label here, not of a hairline.
-    pub table_border: Color,
-    /// Edge ink — the default hairline (`borders.subtle`).
+    /// The stronger rule inside a card: a report's spine, and the ring that
+    /// says a dataset is what the Protocol publishes. The secondary ink.
+    pub rule: Color,
+    /// Edge ink — the secondary ink, because the path from source to answer is
+    /// what the graph is read for.
     pub edge: Color,
-    /// Accent (Dataset double-ring, shield, family count) — the focus border,
-    /// the one accent, exactly as `chrome::tone_colour` resolves `Tone::Accent`.
+    /// The one accent, for what the reader has chosen — the focus border,
+    /// exactly as `chrome::tone_colour` resolves `Tone::Accent`.
     pub accent: Color,
     /// Issue badge on any node carrying an issue (and warning pills): the
     /// Warning role's resting solid.
@@ -107,21 +111,21 @@ pub struct AssetInk {
     /// [`Self::issue`] it does not move with the mode, because a bright solid
     /// and the ink chosen to sit on it are both paints rather than planes.
     pub badge_glyph: Color,
-    /// Muted fill for INTERNAL statement intermediates — the sunken plane.
-    pub internal_fill: Color,
-    /// Chip fill for degraded statements. Gray step 3 (index 2): one step up
-    /// from [`Self::internal_fill`], so a degraded chip reads as *more*
-    /// recessed than a plain intermediate. The semantic layer has no slot for
-    /// "the next step up from sunken".
+    /// The plane under a card's face: the back card of a stack and a closed
+    /// drawer's strip. One gray step past [`Self::node_fill`] in light and one
+    /// before it in dark, so it recedes in both.
+    pub under_fill: Color,
+    /// Fill of the kind and column-count chips on a card, and of the card of a
+    /// statement that could not be read: one gray step past
+    /// [`Self::node_fill`] in both modes.
     pub chip_fill: Color,
     /// Primary label ink.
     pub label: Color,
     /// Muted label ink (internal/chip labels) — `text.placeholder`, which is
     /// the same step as chrome's `ink_muted` this replaces.
     pub muted_label: Color,
-    /// Skipped-seam tint. Gray step 7 (index 6): the only status tint with no
-    /// reserved status colour, and it must sit clearly above [`Self::edge`]
-    /// (step 6) without becoming ink.
+    /// Skipped-seam tint, and the ink of an edge no data came along. Gray step
+    /// 9 (index 8): quieter than [`Self::edge`], and still a line to follow.
     pub skipped: Color,
     /// The hairline round a **view chip** the canvas is not showing —
     /// `borders.subtle`, the default hairline, because an unfilled chip is a
@@ -140,15 +144,11 @@ pub struct AssetInk {
     pub chip_label: Color,
     /// The word on the showing chip — `tabs.active_foreground`.
     pub chip_active_label: Color,
-    /// Neutral stage pill ink resolved from `meridian_design::semantic(dark).stages.custom`.
+    /// Neutral stage word ink resolved from `meridian_design::semantic(dark).stages.custom`.
     /// Colour in Brightfield means only what kind of column something is;
     /// stages are told apart by word and symbol, so each stage shares this one
     /// contrast-gated warm grey.
     pub stage_foreground: Color,
-    /// Neutral stage pill background resolved from `stages.custom.background`.
-    pub stage_background: Color,
-    /// Neutral stage pill border resolved from `stages.custom.border`.
-    pub stage_border: Color,
     /// Idle flow-direction dot ink on resting edges: chrome token
     /// (`text.muted`, Radix warm grey step 10), never from the series palette.
     pub flow_dot: Color,
@@ -159,6 +159,16 @@ pub struct AssetInk {
 
 /// Opacity applied to non-matching nodes and incident edges during active filtering.
 pub const FILTER_DIM_ALPHA: f32 = 0.22;
+
+/// Opacity of a node or edge that is not on the chosen step's path. Higher than
+/// [`FILTER_DIM_ALPHA`]: a filter asks for the rest to go, and a choice only
+/// asks which way the path runs, so the rest stays readable.
+pub const PATH_DIM_ALPHA: f32 = 0.38;
+
+/// The width an edge is drawn at.
+const EDGE_WIDTH: f64 = 1.75;
+/// The width an edge of the chosen step is drawn at.
+const PICKED_EDGE_WIDTH: f64 = 2.0;
 
 /// Execution-status tints for a seam — the reserved Meridian status inks,
 /// **fixed across modes by definition** (`viz::STATUS`: "reserved, never
@@ -181,57 +191,42 @@ impl AssetInk {
             meridian_design::scales::GRAY_LIGHT
         };
         Self {
-            canvas: ink(sem.surfaces.app),
-            node_fill: ink(sem.surfaces.raised),
+            canvas: ink(sem.surfaces.raised),
+            node_fill: ink(gray[if dark { 2 } else { 1 }]),
             node_border: ink(gray[4]),
-            table_border: ink(sem.text.secondary),
-            edge: ink(sem.borders.subtle),
+            rule: ink(sem.text.secondary),
+            edge: ink(sem.text.secondary),
             accent: ink(sem.borders.focus),
             issue: ink(sem.role(meridian_design::Role::Warning).background.base),
             badge_glyph: ink(sem.role(meridian_design::Role::Warning).foreground.base),
-            internal_fill: ink(sem.surfaces.sunken),
-            chip_fill: ink(gray[2]),
+            under_fill: ink(gray[if dark { 1 } else { 2 }]),
+            chip_fill: ink(gray[if dark { 3 } else { 2 }]),
             label: ink(sem.text.primary),
             muted_label: ink(sem.text.placeholder),
-            skipped: ink(gray[6]),
+            skipped: ink(gray[8]),
             chip_border: ink(sem.borders.subtle),
             chip_active_fill: ink(sem.tabs.active_background),
             chip_active_border: ink(sem.borders.default_),
             chip_label: ink(sem.tabs.foreground),
             chip_active_label: ink(sem.tabs.active_foreground),
             stage_foreground: ink(sem.stages.custom.foreground),
-            stage_background: ink(sem.stages.custom.background),
-            stage_border: ink(sem.stages.custom.border),
             flow_dot: ink(sem.text.muted),
             ambient_field: ink(sem.borders.focus),
         }
     }
 
-    /// Resolve `(foreground, background, border)` for a stage.
-    ///
-    /// Colour in Brightfield means only what kind of column something is, so
-    /// each stage shares the one neutral contrast-gated ink from
-    /// `meridian_design::semantic(dark).stages.custom`
-    /// (`stage_ink_uses_neutral_custom_token_for_every_stage`).
-    #[must_use]
-    pub fn stage_ink(&self, _stage: &ResolvedStage) -> (Color, Color, Color) {
-        (
-            self.stage_foreground,
-            self.stage_background,
-            self.stage_border,
-        )
-    }
-
-    /// The ink a seam chevron takes for its execution status — the two-channel
-    /// rule (execution status is its own colour channel). `NotRun` falls back
-    /// to the quiet edge ink, so unmeasured never reads green.
-    fn status(self, status: SeamStatus) -> Color {
-        match status {
-            SeamStatus::Ok => STATUS_OK,
-            SeamStatus::Running => STATUS_RUNNING,
-            SeamStatus::Skipped => self.skipped,
-            SeamStatus::Failed => STATUS_FAILED,
-            SeamStatus::NotRun => self.edge,
+    /// The ink a seam chevron takes for its step's state: the ink of the mark
+    /// on the card it leads to, so an edited step's chevron and card agree.
+    /// `NotRun` falls back to the edge's own ink, so unmeasured never reads
+    /// green, and a step with no mark goes by the run's own status.
+    fn seam(self, status: SeamStatus, mark: Option<StepMark>, dark: bool) -> Color {
+        match (mark, status) {
+            (Some(StepMark::Failed), _) | (None, SeamStatus::Failed) => STATUS_FAILED,
+            (Some(StepMark::NotRun) | None, SeamStatus::Skipped) => self.skipped,
+            (Some(StepMark::NotRun), _) | (None, SeamStatus::NotRun) => self.edge,
+            (Some(mark), _) => ink(meridian_design::marks::glyph(mark, dark).ink),
+            (None, SeamStatus::Ok) => STATUS_OK,
+            (None, SeamStatus::Running) => STATUS_RUNNING,
         }
     }
 
@@ -284,6 +279,77 @@ pub struct GraphMarks<'a> {
     pub cte_measurements: Option<&'a BTreeMap<AssetId, CteMeasurement>>,
     /// Optional amber warning badge labels keyed by asset id.
     pub warning_badges: Option<&'a BTreeMap<AssetId, String>>,
+    /// The path of what the reader has chosen, whose rest is faded, and the
+    /// edges no data came along, which are dashed.
+    pub path: Option<&'a GraphPath>,
+}
+
+impl<'a> GraphMarks<'a> {
+    /// What stands out of the graph and what is faded in it.
+    #[must_use]
+    pub fn emphasis(&self) -> Emphasis<'a> {
+        Emphasis {
+            picked_step: self.picked_step,
+            filter_matches: self.filter_matches,
+            path: self.path,
+        }
+    }
+}
+
+/// What stands out of the graph and what is faded in it, answered once for the
+/// three drawings and the flow dots over them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Emphasis<'a> {
+    /// See [`GraphMarks::picked_step`].
+    pub picked_step: Option<&'a StepId>,
+    /// See [`GraphMarks::filter_matches`].
+    pub filter_matches: Option<&'a FilterMatches>,
+    /// See [`GraphMarks::path`].
+    pub path: Option<&'a GraphPath>,
+}
+
+impl Emphasis<'_> {
+    /// Whether the chosen step runs along `route`.
+    #[must_use]
+    pub fn is_picked(&self, route: &EdgeRoute) -> bool {
+        self.picked_step
+            .is_some_and(|step| route.vias.iter().any(|s| s == step))
+    }
+
+    /// Whether no data came along `route` in the last run.
+    #[must_use]
+    pub fn is_dormant(&self, route: &EdgeRoute) -> bool {
+        self.path.is_some_and(|p| p.is_dormant(&route.vias))
+    }
+
+    /// The opacity a node is faded to, or `None` for one drawn in full. An
+    /// active filter decides alone, so a match is never faded for being off a
+    /// path the reader chose before filtering.
+    #[must_use]
+    pub fn node_fade(&self, id: &AssetId) -> Option<f32> {
+        match self.filter_matches.filter(|m| m.active) {
+            Some(m) => (!m.visible_matches.contains(id)).then_some(FILTER_DIM_ALPHA),
+            None => self
+                .path
+                .is_some_and(|p| p.leaves_out_node(id))
+                .then_some(PATH_DIM_ALPHA),
+        }
+    }
+
+    /// The opacity an edge is faded to, by the same rule as
+    /// [`Self::node_fade`].
+    #[must_use]
+    pub fn edge_fade(&self, route: &EdgeRoute) -> Option<f32> {
+        match self.filter_matches.filter(|m| m.active) {
+            Some(m) => m
+                .is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield)
+                .then_some(FILTER_DIM_ALPHA),
+            None => self
+                .path
+                .is_some_and(|p| p.leaves_out_edge(&route.from, &route.to))
+                .then_some(PATH_DIM_ALPHA),
+        }
+    }
 }
 
 struct NodeVisual<'a> {
@@ -518,9 +584,9 @@ fn draw_drawer_footer(
 ) {
     let strip = Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
     let fill = if in_part {
-        palette.part_plane(palette.internal_fill)
+        palette.part_plane(palette.under_fill)
     } else {
-        palette.internal_fill
+        palette.under_fill
     };
     scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &strip);
     let mut divider = BezPath::new();
@@ -555,7 +621,7 @@ fn draw_drawer_footer(
         rect.x + rect.width - pad_x,
         baseline,
         PILL_TEXT_SIZE,
-        palette.accent,
+        palette.chip_label,
         TextAnchor::End,
     );
 }
@@ -588,21 +654,40 @@ fn node_clip_rect(rect: &brightfield_protocol::layout::Rect) -> Rect {
     )
 }
 
-/// Orthogonal polyline through the route's waypoints. Horizontal flow runs each
-/// hop H-V-H (out along the flow to the midpoint, across to the next row, in);
-/// Vertical flow transposes to V-H-V (down to the midpoint, across to the next
-/// column, in) — the same lane discipline, rotated a quarter turn.
-fn orthogonal_path(points: &[(f64, f64)], flow: Flow) -> BezPath {
+/// The line through the route's waypoints. Horizontal flow runs each hop H-V-H
+/// (out along the flow to the midpoint, across to the next row, in); Vertical
+/// flow transposes to V-H-V (down to the midpoint, across to the next column,
+/// in) — the same lane discipline, rotated a quarter turn. Each corner is
+/// rounded at `radius`, which a caller drawing at a scale scales too.
+fn rounded_path(points: &[(f64, f64)], flow: Flow, radius: f64) -> BezPath {
     let mut path = BezPath::new();
-    let polyline = motion::orthogonal_polyline(points, flow);
-    let Some(&first) = polyline.first() else {
+    let square = motion::orthogonal_polyline(points, flow);
+    let Some((&first, rest)) = square.split_first() else {
         return path;
     };
     path.move_to(first);
-    for &pt in &polyline[1..] {
-        path.line_to(pt);
+    let mut bends = motion::bends(&square, radius).into_iter().peekable();
+    for &at in rest {
+        match bends.next_if(|bend| bend.corner == at) {
+            Some(bend) => {
+                path.line_to(bend.from);
+                path.quad_to(bend.corner, bend.to);
+            }
+            None => path.line_to(at),
+        }
     }
     path
+}
+
+/// The stroke an edge takes: solid where data came along it, dashed where a
+/// condition skipped the step it belongs to.
+fn edge_stroke(width: f64, dormant: bool) -> Stroke {
+    let stroke = Stroke::new(width);
+    if dormant {
+        stroke.with_dashes(0.0, [5.0, 4.0])
+    } else {
+        stroke
+    }
 }
 
 /// A small double chevron at (`cx`, `cy`) pointing along the flow — right for
@@ -627,7 +712,7 @@ fn draw_chevron(scene: &mut Scene, cx: f64, cy: f64, flow: Flow, colour: Color) 
 }
 
 /// The gate-as-shield glyph near the guarded edge's target.
-fn draw_shield(scene: &mut Scene, cx: f64, cy: f64, accent: Color) {
+fn draw_shield(scene: &mut Scene, cx: f64, cy: f64, colour: Color) {
     let (w, h) = (9.0, 11.0);
     let mut shield = BezPath::new();
     shield.move_to((cx - w / 2.0, cy - h / 2.0));
@@ -636,15 +721,16 @@ fn draw_shield(scene: &mut Scene, cx: f64, cy: f64, accent: Color) {
     shield.line_to((cx, cy + h / 2.0));
     shield.line_to((cx - w / 2.0, cy + h / 6.0));
     shield.close_path();
-    scene.fill(Fill::NonZero, Affine::IDENTITY, accent, None, &shield);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &shield);
 }
 
 /// The chevron site on the route's middle segment. The right-pointing glyph
-/// must land on a HORIZONTAL run: for a row-changing segment `orthogonal_path`
+/// must land on a HORIZONTAL run: for a row-changing segment [`rounded_path`]
 /// draws an H-V-H detour (horizontal at `a.y` to `mid_x`, vertical, horizontal
 /// in at `b.y`), and the raw midpoint would sit on the vertical run. Place it
 /// mid-way along the FIRST horizontal leg instead, so it always reads along the
-/// flow direction.
+/// flow direction. A bend takes at most half a leg, so the middle of one is on
+/// the drawn line however short it is.
 fn route_midpoint(points: &[(f64, f64)], flow: Flow) -> (f64, f64) {
     let seg = (points.len() - 1) / 2;
     let (a, b) = (points[seg], points[seg + 1]);
@@ -655,7 +741,7 @@ fn route_midpoint(points: &[(f64, f64)], flow: Flow) -> (f64, f64) {
                 (((a.0 + b.0) / 2.0).round(), ((a.1 + b.1) / 2.0).round())
             } else {
                 // Row-changing: sit on the first horizontal leg (a.y, a.0..mid_x),
-                // matching orthogonal_path's `mid_x = round((a.0 + b.0) / 2)`.
+                // matching rounded_path's `mid_x = round((a.0 + b.0) / 2)`.
                 let mid_x = ((a.0 + b.0) / 2.0).round();
                 (((a.0 + mid_x) / 2.0).round(), a.1.round())
             }
@@ -666,7 +752,7 @@ fn route_midpoint(points: &[(f64, f64)], flow: Flow) -> (f64, f64) {
                 (((a.0 + b.0) / 2.0).round(), ((a.1 + b.1) / 2.0).round())
             } else {
                 // Column-changing: sit on the first vertical leg (a.x, a.1..mid_y),
-                // matching orthogonal_path's `mid_y = round((a.1 + b.1) / 2)`.
+                // matching rounded_path's `mid_y = round((a.1 + b.1) / 2)`.
                 let mid_y = ((a.1 + b.1) / 2.0).round();
                 (a.0.round(), ((a.1 + mid_y) / 2.0).round())
             }
@@ -674,22 +760,38 @@ fn route_midpoint(points: &[(f64, f64)], flow: Flow) -> (f64, f64) {
     }
 }
 
+/// How one edge is drawn.
+struct EdgeVisual {
+    /// The chevron's ink, from [`AssetInk::seam`].
+    seam: Color,
+    /// Whether the chosen step runs along it.
+    picked: bool,
+    /// Whether no data came along it in the last run.
+    dormant: bool,
+}
+
+/// How far back from an edge's end its shield stands, and how far to its side.
+/// Both are nine points, which puts it beside the straight run into the arrow
+/// and past the bend before it.
+const SHIELD_SET: f64 = 9.0;
+
 fn draw_edge(
     scene: &mut Scene,
     route: &EdgeRoute,
     flow: Flow,
-    seam_status: SeamStatus,
-    picked: bool,
+    visual: &EdgeVisual,
     palette: AssetInk,
 ) {
-    let path = orthogonal_path(&route.points, flow);
-    let (edge_colour, stroke_w) = if picked {
-        (palette.pick_edge(), 2.0)
+    let path = rounded_path(&route.points, flow, motion::EDGE_BEND_RADIUS);
+    let (edge_colour, stroke_w) = if visual.picked {
+        (palette.pick_edge(), PICKED_EDGE_WIDTH)
+    } else if visual.dormant {
+        (palette.skipped, EDGE_WIDTH)
     } else {
-        (palette.edge, 1.0)
+        (palette.edge, EDGE_WIDTH)
     };
     scene.stroke(
-        &Stroke::new(stroke_w),
+        &edge_stroke(stroke_w, visual.dormant),
         Affine::IDENTITY,
         edge_colour,
         None,
@@ -700,14 +802,14 @@ fn draw_edge(
         let mut head = BezPath::new();
         match flow {
             Flow::Horizontal => {
-                head.move_to((tx - 5.0, ty - 3.0));
+                head.move_to((tx - 5.0, ty - 3.5));
                 head.line_to((tx, ty));
-                head.line_to((tx - 5.0, ty + 3.0));
+                head.line_to((tx - 5.0, ty + 3.5));
             }
             Flow::Vertical => {
-                head.move_to((tx - 3.0, ty - 5.0));
+                head.move_to((tx - 3.5, ty - 5.0));
                 head.line_to((tx, ty));
-                head.line_to((tx + 3.0, ty - 5.0));
+                head.line_to((tx + 3.5, ty - 5.0));
             }
         }
         scene.stroke(
@@ -720,22 +822,19 @@ fn draw_edge(
     }
     if route.via.is_some() {
         let (cx, cy) = route_midpoint(&route.points, flow);
-        let chevron_colour = if picked {
+        let chevron_colour = if visual.picked {
             palette.pick_edge()
         } else {
-            palette.status(seam_status)
+            visual.seam
         };
         draw_chevron(scene, cx, cy, flow, chevron_colour);
     }
     if route.shield {
-        // Shield sits just before the target so the guard reads as "what
-        // flows IN here is checked" — left of the entry horizontally, above it
+        // The shield stands just before the target so the guard reads as "what
+        // flows IN here is checked" — above the line horizontally, left of it
         // vertically.
         if let Some(&(tx, ty)) = route.points.last() {
-            match flow {
-                Flow::Horizontal => draw_shield(scene, tx - 14.0, ty - 9.0, palette.accent),
-                Flow::Vertical => draw_shield(scene, tx - 9.0, ty - 14.0, palette.accent),
-            }
+            draw_shield(scene, tx - SHIELD_SET, ty - SHIELD_SET, palette.rule);
         }
     }
 }
@@ -865,6 +964,78 @@ fn draw_hidden_matches_pill(
     Some(mx)
 }
 
+/// The outline of a card on the chosen step's part. Any other card has none:
+/// its fill is its edge.
+fn draw_part_outline(
+    scene: &mut Scene,
+    shape: &impl kurbo::Shape,
+    in_part: bool,
+    palette: AssetInk,
+) {
+    if in_part {
+        scene.stroke(
+            &Stroke::new(1.5),
+            Affine::IDENTITY,
+            palette.part_border(),
+            None,
+            shape,
+        );
+    }
+}
+
+/// Draw a card's title row at `title_y`: its leading glyph, then its name. The
+/// glyph is its step's state mark, or a plain square for a file or a source no
+/// step makes, which has no state to show.
+fn draw_card_title(
+    scene: &mut Scene,
+    node: &AssetNode,
+    (x, title_y, w): (f64, f64, f64),
+    mark: Option<meridian_design::marks::MarkGlyph>,
+    colour: Color,
+    palette: AssetInk,
+) {
+    let cy = title_y + CARD_TITLE_HEIGHT / 2.0;
+    let lead = card_lead_width(node);
+    let glyph_x = x + CARD_PAD_X + 4.5;
+    if let Some(mark) = mark {
+        draw_step_mark(scene, glyph_x, cy, mark);
+    } else if lead > 0.0 {
+        let half = f64::from(meridian_design::control::STEP_MARK) / 2.0;
+        let square = RoundedRect::new(glyph_x - half, cy - half, glyph_x + half, cy + half, 1.0);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, palette.rule, None, &square);
+    }
+    let title = fit_label(&node.label, (w - 2.0 * CARD_PAD_X - lead + 12.0).max(20.0));
+    draw_text(
+        scene,
+        &title,
+        x + CARD_PAD_X + lead,
+        cy + BASELINE_NUDGE,
+        LABEL_SIZE,
+        colour,
+        TextAnchor::Start,
+    );
+}
+
+/// Draw the stage a card belongs to as a quiet word over its title.
+fn draw_stage_word(
+    scene: &mut Scene,
+    node: &AssetNode,
+    (x, y, room): (f64, f64, f64),
+    palette: AssetInk,
+) {
+    if let Some(stage) = &node.stage {
+        draw_text(
+            scene,
+            &fit_text(&stage.display_label(), room + 12.0, PILL_PX_PER_CHAR),
+            x,
+            y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
+            PILL_TEXT_SIZE,
+            palette.stage_foreground,
+            TextAnchor::Start,
+        );
+    }
+}
+
 fn draw_folded_tile(
     scene: &mut Scene,
     node: &AssetNode,
@@ -879,17 +1050,6 @@ fn draw_folded_tile(
             base
         }
     };
-    let (base_border, base_width) = if node.kind == AssetKind::StageTile {
-        (palette.table_border, 1.1)
-    } else {
-        (palette.node_border, 1.0)
-    };
-    let (border_colour, border_width) = if visual.in_part {
-        (palette.part_border(), 1.5)
-    } else {
-        (base_border, base_width)
-    };
-
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
     let fw = w - TILE_STACK_OFFSET;
     let fh = h - TILE_STACK_OFFSET;
@@ -903,17 +1063,11 @@ fn draw_folded_tile(
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
-        fill_for(palette.internal_fill),
+        fill_for(palette.under_fill),
         None,
         &back,
     );
-    scene.stroke(
-        &Stroke::new(border_width),
-        Affine::IDENTITY,
-        border_colour,
-        None,
-        &back,
-    );
+    draw_part_outline(scene, &back, visual.in_part, palette);
     let front = RoundedRect::new(x, y, x + fw, y + fh, 5.0);
     scene.fill(
         Fill::NonZero,
@@ -922,31 +1076,16 @@ fn draw_folded_tile(
         None,
         &front,
     );
-    scene.stroke(
-        &Stroke::new(border_width),
-        Affine::IDENTITY,
-        border_colour,
-        None,
-        &front,
-    );
+    draw_part_outline(scene, &front, visual.in_part, palette);
 
     let eyebrow_y = y + CARD_PAD_Y;
-    if let Some(stage) = &node.stage {
-        let (fg, bg, border) = palette.stage_ink(stage);
-        let label = stage.display_label();
-        let sw = pill_width(&label).min((fw - 2.0 * CARD_PAD_X - 36.0).max(36.0));
-        draw_pill(
-            scene,
-            (x + CARD_PAD_X, eyebrow_y, sw),
-            &label,
-            PillStyle {
-                fill: bg,
-                border: Some(border),
-                fg,
-                radius: PILL_HEIGHT / 2.0,
-            },
-        );
-    }
+    let stage_room = (fw - 2.0 * CARD_PAD_X - 36.0).max(36.0);
+    draw_stage_word(
+        scene,
+        node,
+        (x + CARD_PAD_X, eyebrow_y, stage_room),
+        palette,
+    );
     let count = node.family_count.unwrap_or(node.tile_steps.len());
     if count > 0 {
         draw_text(
@@ -955,21 +1094,19 @@ fn draw_folded_tile(
             x + fw - CARD_PAD_X,
             eyebrow_y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
             PILL_TEXT_SIZE,
-            palette.accent,
+            palette.chip_label,
             TextAnchor::End,
         );
     }
 
     let title_y = eyebrow_y + PILL_HEIGHT + CARD_ROW_GAP;
-    let title = fit_label(&node.label, (fw - 2.0 * CARD_PAD_X + 12.0).max(20.0));
-    draw_text(
+    draw_card_title(
         scene,
-        &title,
-        x + CARD_PAD_X,
-        title_y + CARD_TITLE_HEIGHT / 2.0 + BASELINE_NUDGE,
-        LABEL_SIZE,
+        node,
+        (x, title_y, fw),
+        visual.mark,
         palette.label,
-        TextAnchor::Start,
+        palette,
     );
 
     let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
@@ -1033,27 +1170,11 @@ fn draw_open_card(
             base
         }
     };
-    let border_for = |base_colour: Color, base_width: f64| {
-        if visual.in_part {
-            (palette.part_border(), 1.5)
-        } else {
-            (base_colour, base_width)
-        }
-    };
-
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
     let base_fill = match node.kind {
-        AssetKind::Internal => palette.internal_fill,
         AssetKind::Opaque => palette.chip_fill,
         _ => palette.node_fill,
     };
-    let (base_border, base_width) = match node.kind {
-        AssetKind::Dataset => (palette.accent, 1.4),
-        AssetKind::Table | AssetKind::Report => (palette.table_border, 1.2),
-        AssetKind::Internal => (palette.node_border, 0.8),
-        _ => (palette.node_border, 1.0),
-    };
-    let (border_colour, border_width) = border_for(base_border, base_width);
     let radius = match node.kind {
         AssetKind::Dataset => 6.0,
         AssetKind::Internal | AssetKind::Opaque => 3.0,
@@ -1082,18 +1203,11 @@ fn draw_open_card(
         draw_drawer_footer(scene, d_rect, &drawer.label, visual.in_part, palette);
     }
 
-    if node.kind == AssetKind::Opaque {
-        let dashed = Stroke::new(border_width).with_dashes(0.0, [3.0, 2.0]);
-        scene.stroke(&dashed, Affine::IDENTITY, border_colour, None, &card);
-    } else {
-        scene.stroke(
-            &Stroke::new(border_width),
-            Affine::IDENTITY,
-            border_colour,
-            None,
-            &card,
-        );
+    if node.kind == AssetKind::Opaque && !visual.in_part {
+        let dashed = Stroke::new(1.0).with_dashes(0.0, [3.0, 2.0]);
+        scene.stroke(&dashed, Affine::IDENTITY, palette.node_border, None, &card);
     }
+    draw_part_outline(scene, &card, visual.in_part, palette);
     if node.kind == AssetKind::Dataset {
         let inner_bottom = active_drawer.map_or(y + h - 3.0, |d| d.y - 3.0);
         if inner_bottom > y + 6.0 {
@@ -1101,7 +1215,7 @@ fn draw_open_card(
             scene.stroke(
                 &Stroke::new(1.0),
                 Affine::IDENTITY,
-                palette.accent,
+                palette.rule,
                 None,
                 &inner,
             );
@@ -1110,76 +1224,38 @@ fn draw_open_card(
         let spine_bottom = active_drawer.map_or(y + h - 5.0, |d| d.y - 4.0);
         if spine_bottom > y + 6.0 {
             let mut spine = BezPath::new();
-            spine.move_to((x + 4.0, y + 5.0));
-            spine.line_to((x + 4.0, spine_bottom));
+            spine.move_to((x + 3.0, y + 5.0));
+            spine.line_to((x + 3.0, spine_bottom));
             scene.stroke(
                 &Stroke::new(2.0),
                 Affine::IDENTITY,
-                palette.accent,
+                palette.rule,
                 None,
                 &spine,
             );
         }
-    } else if node.kind == AssetKind::File {
-        let fold = 6.0;
-        let mut crease = BezPath::new();
-        crease.move_to((x + w - fold, y));
-        crease.line_to((x + w - fold, y + fold));
-        crease.line_to((x + w, y + fold));
-        scene.stroke(
-            &Stroke::new(border_width),
-            Affine::IDENTITY,
-            border_colour,
-            None,
-            &crease,
-        );
     }
 
     let eyebrow_y = y + CARD_PAD_Y;
-    let mut cursor_x = x + CARD_PAD_X;
-    if let Some(stage) = &node.stage {
-        let (fg, bg, border) = palette.stage_ink(stage);
-        let label = stage.display_label();
-        let sw = pill_width(&label).min((w - 2.0 * CARD_PAD_X).max(36.0));
-        draw_pill(
-            scene,
-            (cursor_x, eyebrow_y, sw),
-            &label,
-            PillStyle {
-                fill: bg,
-                border: Some(border),
-                fg,
-                radius: PILL_HEIGHT / 2.0,
-            },
-        );
-        cursor_x += sw + PILL_GAP;
-    }
-    if node.kind != AssetKind::Source {
-        if let Some(mark) = visual.mark {
-            let cell = f64::from(meridian_design::control::STEP_MARK_CELL);
-            draw_step_mark(
-                scene,
-                cursor_x + cell / 3.0,
-                eyebrow_y + PILL_HEIGHT / 2.0,
-                mark,
-            );
-        }
-    }
+    draw_stage_word(
+        scene,
+        node,
+        (x + CARD_PAD_X, eyebrow_y, w - 2.0 * CARD_PAD_X),
+        palette,
+    );
 
     let title_y = eyebrow_y + PILL_HEIGHT + CARD_ROW_GAP;
     let label_colour = match node.kind {
         AssetKind::Source | AssetKind::Internal | AssetKind::Opaque => palette.muted_label,
         _ => palette.label,
     };
-    let title = fit_label(&node.label, (w - 2.0 * CARD_PAD_X + 12.0).max(20.0));
-    draw_text(
+    draw_card_title(
         scene,
-        &title,
-        x + CARD_PAD_X,
-        title_y + CARD_TITLE_HEIGHT / 2.0 + BASELINE_NUDGE,
-        LABEL_SIZE,
+        node,
+        (x, title_y, w),
+        visual.mark,
         label_colour,
-        TextAnchor::Start,
+        palette,
     );
 
     let meta_y = title_y + CARD_TITLE_HEIGHT + CARD_META_GAP;
@@ -1268,13 +1344,6 @@ fn draw_node(
             base
         }
     };
-    let border_for = |base_colour: Color, base_width: f64| {
-        if in_part {
-            (palette.part_border(), 1.5)
-        } else {
-            (base_colour, base_width)
-        }
-    };
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
     // **The label is centred in what the chip row leaves, not in the card.**
     // `layout::node_height` grew this card by `VIEW_CHIP_BAND` so the chips
@@ -1289,30 +1358,22 @@ fn draw_node(
     };
     let (cx, cy) = (x + w / 2.0, y + (h - band) / 2.0);
     let mut label_colour = palette.label;
+    let card = |radius: f64| RoundedRect::new(x, y, x + w, y + h, radius);
+    let plane = |scene: &mut Scene, shape: &RoundedRect, fill: Color| {
+        scene.fill(Fill::NonZero, Affine::IDENTITY, fill_for(fill), None, shape);
+        draw_part_outline(scene, shape, in_part, palette);
+    };
+    let rule = |scene: &mut Scene, line: &BezPath, width: f64, colour: Color| {
+        scene.stroke(&Stroke::new(width), Affine::IDENTITY, colour, None, line);
+    };
     match node.kind {
         AssetKind::Source => {
-            let pill = RoundedRect::new(x, y, x + w, y + h, h / 2.0);
-            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &pill,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &pill,
-            );
+            plane(scene, &card(h / 2.0), palette.node_fill);
             label_colour = palette.muted_label;
         }
         AssetKind::File => {
             // Document silhouette: a rect with a folded top-right corner.
             let fold = 8.0;
-            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
             let mut doc = BezPath::new();
             doc.move_to((x, y));
             doc.line_to((x + w - fold, y));
@@ -1327,98 +1388,33 @@ fn draw_node(
                 None,
                 &doc,
             );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &doc,
-            );
+            draw_part_outline(scene, &doc, in_part, palette);
             let mut crease = BezPath::new();
             crease.move_to((x + w - fold, y));
             crease.line_to((x + w - fold, y + fold));
             crease.line_to((x + w, y + fold));
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &crease,
-            );
+            rule(scene, &crease, 1.0, palette.node_border);
         }
-        AssetKind::Table => {
-            let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
-            let (border_colour, border_width) = border_for(palette.table_border, 1.2);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &card,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &card,
-            );
-        }
+        AssetKind::Table => plane(scene, &card(4.0), palette.node_fill),
         AssetKind::Internal => {
-            let card = RoundedRect::new(x, y, x + w, y + h, 3.0);
-            let (border_colour, border_width) = border_for(palette.node_border, 0.8);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.internal_fill),
-                None,
-                &card,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &card,
-            );
+            plane(scene, &card(3.0), palette.node_fill);
             label_colour = palette.muted_label;
         }
         AssetKind::Dataset => {
-            // Double ring: the sink is THE artefact.
-            let outer = RoundedRect::new(x, y, x + w, y + h, 6.0);
+            // A ring inside the card: the sink is THE artefact.
+            plane(scene, &card(6.0), palette.node_fill);
             let inner = RoundedRect::new(x + 3.0, y + 3.0, x + w - 3.0, y + h - 3.0, 4.0);
-            let (border_colour, border_width) = border_for(palette.accent, 1.4);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &outer,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &outer,
-            );
             scene.stroke(
                 &Stroke::new(1.0),
                 Affine::IDENTITY,
-                palette.accent,
+                palette.rule,
                 None,
                 &inner,
             );
         }
         AssetKind::StageTile | AssetKind::GroupTile => unreachable!("handled above"),
         AssetKind::Family => {
-            // A stacked back card hints at the collapsed instances, with border
-            // tinted from the family's resolved stage when classified.
-            let base_border = node
-                .stage
-                .as_ref()
-                .map_or(palette.node_border, |stage| palette.stage_ink(stage).2);
-            let (border_colour, border_width) = border_for(base_border, 1.0);
+            // A stacked back card hints at the collapsed instances.
             let fw = w - TILE_STACK_OFFSET;
             let fh = h - TILE_STACK_OFFSET;
             let back = RoundedRect::new(
@@ -1428,35 +1424,9 @@ fn draw_node(
                 y + h,
                 5.0,
             );
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.internal_fill),
-                None,
-                &back,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &back,
-            );
+            plane(scene, &back, palette.under_fill);
             let front = RoundedRect::new(x, y, x + fw, y + fh, 5.0);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &front,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &front,
-            );
+            plane(scene, &front, palette.node_fill);
 
             // Top eyebrow band: `×N` count on the left, optional `N matches`
             // pill on the right, strictly above the dedicated label band below.
@@ -1480,7 +1450,7 @@ fn draw_node(
                     eyebrow_x,
                     pill_rect.y + PILL_HEIGHT / 2.0 + PILL_BASELINE_NUDGE,
                     PILL_TEXT_SIZE,
-                    palette.accent,
+                    palette.chip_label,
                     TextAnchor::Start,
                 );
             }
@@ -1526,87 +1496,37 @@ fn draw_node(
             return;
         }
         AssetKind::Opaque => {
-            // Recessed chip with a dashed outline; any issue badge is drawn below.
-            let chip = RoundedRect::new(x, y, x + w, y + h, 3.0);
-            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.chip_fill),
-                None,
-                &chip,
-            );
-            let dashed = Stroke::new(border_width).with_dashes(0.0, [3.0, 2.0]);
-            scene.stroke(&dashed, Affine::IDENTITY, border_colour, None, &chip);
+            // A chip with a dashed outline; any issue badge is drawn below.
+            let chip = card(3.0);
+            plane(scene, &chip, palette.chip_fill);
+            if !in_part {
+                let dashed = Stroke::new(1.0).with_dashes(0.0, [3.0, 2.0]);
+                scene.stroke(&dashed, Affine::IDENTITY, palette.node_border, None, &chip);
+            }
             label_colour = palette.muted_label;
         }
         AssetKind::Dashboard | AssetKind::Chart => {
-            // A page silhouette: a card with a header rule across its top, the
-            // band a composed page's panes hang under. The table's card is the
-            // same size and a heavier ink; this one is drawn in the file's
-            // weight, because it is a thing made from the table, not a
-            // relation other steps read.
-            let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
-            let (border_colour, border_width) = border_for(palette.node_border, 1.0);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &card,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &card,
-            );
-            // A chart is one plot, not a page of panes, so it keeps the card
-            // and leaves the band off.
+            // A dashboard is a page silhouette: a card with a header rule
+            // across its top, the band a composed page's panes hang under. A
+            // chart is one plot, not a page of panes, so it keeps the card and
+            // leaves the band off.
+            plane(scene, &card(4.0), palette.node_fill);
             if node.kind == AssetKind::Dashboard {
                 let head = 7.0;
-                let mut rule = BezPath::new();
-                rule.move_to((x, y + head));
-                rule.line_to((x + w, y + head));
-                scene.stroke(
-                    &Stroke::new(border_width),
-                    Affine::IDENTITY,
-                    border_colour,
-                    None,
-                    &rule,
-                );
+                let mut line = BezPath::new();
+                line.move_to((x, y + head));
+                line.line_to((x + w, y + head));
+                rule(scene, &line, 1.0, palette.node_border);
             }
         }
         AssetKind::Report => {
-            // Bound document silhouette: rounded card with the stronger border
-            // and a vertical spine rule along the left margin.
-            let card = RoundedRect::new(x, y, x + w, y + h, 4.0);
-            let (border_colour, border_width) = border_for(palette.table_border, 1.2);
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                fill_for(palette.node_fill),
-                None,
-                &card,
-            );
-            scene.stroke(
-                &Stroke::new(border_width),
-                Affine::IDENTITY,
-                border_colour,
-                None,
-                &card,
-            );
+            // Bound document silhouette: a card with a vertical spine rule
+            // along its left margin.
+            plane(scene, &card(4.0), palette.node_fill);
             let mut spine = BezPath::new();
             spine.move_to((x + 4.0, y + 5.0));
             spine.line_to((x + 4.0, y + h - 5.0));
-            scene.stroke(
-                &Stroke::new(2.0),
-                Affine::IDENTITY,
-                palette.accent,
-                None,
-                &spine,
-            );
+            rule(scene, &spine, 2.0, palette.rule);
         }
     }
     // Any node that carries an issue (partial SQL lineage, unmaterialised run
@@ -1785,6 +1705,7 @@ pub fn render_asset_graph_with_status(
         row_counts: None,
         cte_measurements: None,
         warning_badges: None,
+        path: None,
     };
     render_asset_graph_with_marks(scene, layout, graph, &graph_marks, dark);
 }
@@ -1793,8 +1714,8 @@ pub fn render_asset_graph_with_status(
 /// `marks.status`, drawing each step-produced node's state mark from
 /// `marks.marks` via [`meridian_design::marks::glyph`], highlighting any
 /// `marks.picked_step` lanes in a second pass along with their part nodes, and
-/// dimming non-matching nodes and incident edges in place when
-/// `marks.filter_matches` is active.
+/// fading in place what [`Emphasis`] says is filtered out or off the chosen
+/// path.
 ///
 /// A step-produced node whose step has no entry in `marks.marks` falls back to
 /// [`StepMark::NotRun`]. Source nodes and unproduced input files carry no step
@@ -1843,51 +1764,37 @@ pub fn render_asset_graph_with_marks_and_background(
             &canvas,
         );
     }
-    let is_picked_lane = |route: &EdgeRoute| {
-        marks
-            .picked_step
-            .is_some_and(|step| route.vias.iter().any(|s| s == step))
-    };
-    let is_node_dimmed = |id: &AssetId| {
-        marks
-            .filter_matches
-            .is_some_and(|m| m.active && !m.visible_matches.contains(id))
-    };
-    let is_edge_dimmed = |route: &EdgeRoute| {
-        marks
-            .filter_matches
-            .is_some_and(|m| m.is_edge_dimmed(&route.from, &route.to, &route.vias, route.shield))
-    };
+    let emphasis = marks.emphasis();
     let part_nodes = picked_part_nodes(layout, graph, marks.picked_step);
     let paint_edge = |scene: &mut Scene, route: &EdgeRoute, picked: bool| {
-        let seam_status = route
-            .via
-            .as_ref()
+        let via = route.via.as_ref();
+        let status = via
             .and_then(|v| marks.status.get(v))
             .copied()
             .unwrap_or(SeamStatus::NotRun);
-        let dimmed = is_edge_dimmed(route);
-        if dimmed {
-            if let Some(clip) = edge_clip_rect(route) {
-                scene.push_layer(
-                    Fill::NonZero,
-                    Mix::Normal,
-                    FILTER_DIM_ALPHA,
-                    Affine::IDENTITY,
-                    &clip,
-                );
-                draw_edge(scene, route, layout.flow, seam_status, picked, palette);
-                scene.pop_layer();
-                return;
-            }
+        let mark = via.and_then(|v| marks.marks.get(v)).copied();
+        let visual = EdgeVisual {
+            seam: palette.seam(status, mark, dark),
+            picked,
+            dormant: emphasis.is_dormant(route),
+        };
+        let layer = emphasis.edge_fade(route).zip(edge_clip_rect(route));
+        if let Some((alpha, clip)) = &layer {
+            scene.push_layer(Fill::NonZero, Mix::Normal, *alpha, Affine::IDENTITY, clip);
         }
-        draw_edge(scene, route, layout.flow, seam_status, picked, palette);
+        draw_edge(scene, route, layout.flow, &visual, palette);
+        if layer.is_some() {
+            scene.pop_layer();
+        }
     };
-    for route in layout.lanes.iter().filter(|r| !is_picked_lane(r)) {
-        paint_edge(scene, route, false);
-    }
-    for route in layout.lanes.iter().filter(|r| is_picked_lane(r)) {
-        paint_edge(scene, route, true);
+    for on_top in [false, true] {
+        for route in layout
+            .lanes
+            .iter()
+            .filter(|r| emphasis.is_picked(r) == on_top)
+        {
+            paint_edge(scene, route, on_top);
+        }
     }
     for (id, rect) in &layout.positions {
         if let Some(node) = graph.nodes.get(id) {
@@ -1896,13 +1803,8 @@ pub fn render_asset_graph_with_marks_and_background(
                 .showing
                 .filter(|(node, _)| *node == id)
                 .map(|(_, label)| label);
-            let mark = (node.kind != AssetKind::Source)
-                .then_some(node.step.as_ref())
-                .flatten()
-                .map(|step| {
-                    let m = marks.marks.get(step).copied().unwrap_or(StepMark::NotRun);
-                    meridian_design::marks::glyph(m, dark)
-                });
+            let mark = detail::shown_mark(node, marks.marks)
+                .map(|m| meridian_design::marks::glyph(m, dark));
             let hidden_matches = marks
                 .filter_matches
                 .filter(|m| m.active)
@@ -1921,19 +1823,19 @@ pub fn render_asset_graph_with_marks_and_background(
                     .and_then(|m| m.get(id).map(String::as_str)),
                 hidden_matches,
             };
-            if is_node_dimmed(id) {
-                let clip = node_clip_rect(rect);
+            let fade = emphasis.node_fade(id);
+            if let Some(alpha) = fade {
                 scene.push_layer(
                     Fill::NonZero,
                     Mix::Normal,
-                    FILTER_DIM_ALPHA,
+                    alpha,
                     Affine::IDENTITY,
-                    &clip,
+                    &node_clip_rect(rect),
                 );
-                draw_node(scene, node, rect, visual, palette);
+            }
+            draw_node(scene, node, rect, visual, palette);
+            if fade.is_some() {
                 scene.pop_layer();
-            } else {
-                draw_node(scene, node, rect, visual, palette);
             }
         }
     }
@@ -1941,6 +1843,8 @@ pub fn render_asset_graph_with_marks_and_background(
 
 #[cfg(test)]
 mod tests {
+    use brightfield_protocol::stage::ResolvedStage;
+
     use super::*;
     use brightfield_protocol::graph::build_graph;
     use brightfield_protocol::layout::{
@@ -2157,7 +2061,7 @@ steps:
 
     #[test]
     fn vertical_scene_renders_and_transposes_the_path() {
-        // The vertical layout draws real geometry, and orthogonal_path routes
+        // The vertical layout draws real geometry, and rounded_path routes
         // V-H-V (a mid-run at a shared x), never the horizontal H-V-H.
         use brightfield_protocol::layout::Flow;
         let yaml = r"
@@ -2217,37 +2121,28 @@ steps:
         }
     }
 
-    /// The light palette is **exactly** the thirteen `const Color`s this struct
-    /// replaced, value for value.
-    ///
-    /// This is the whole light-mode-is-untouched claim, and it is checkable
-    /// rather than asserted in a commit message: the right-hand sides here are
-    /// the literal token expressions the deleted constants held. Any of them
-    /// drifting is a light baseline that moves.
+    /// The light palette is these tokens, value for value: any of them drifting
+    /// is a light baseline that moves.
     #[test]
-    fn pds_light_palette_matches_the_const_palette_it_replaced() {
+    fn pds_light_palette_is_these_tokens() {
         use meridian_design::chrome::INK_LIGHT;
         use meridian_design::scales::{AMBER_LIGHT, GRAY_LIGHT};
         let p = AssetInk::for_mode(false);
-        assert_eq!(p.canvas, ink(INK_LIGHT.page), "canvas");
-        assert_eq!(p.node_fill, ink(INK_LIGHT.surface), "node_fill");
+        assert_eq!(p.canvas, ink(INK_LIGHT.surface), "canvas");
+        assert_eq!(p.node_fill, ink(GRAY_LIGHT[1]), "node_fill");
         assert_eq!(p.node_border, ink(GRAY_LIGHT[4]), "node_border");
-        assert_eq!(p.table_border, ink(INK_LIGHT.ink_secondary), "table_border");
-        assert_eq!(p.edge, ink(GRAY_LIGHT[5]), "edge");
+        assert_eq!(p.rule, ink(INK_LIGHT.ink_secondary), "rule");
+        assert_eq!(p.edge, ink(INK_LIGHT.ink_secondary), "edge");
         assert_eq!(p.accent, ink(INK_LIGHT.focus), "accent");
         assert_eq!(p.issue, ink(AMBER_LIGHT[8]), "issue");
-        // badge_glyph is the ONE field that deliberately does not match the
-        // const it replaced. The old `BADGE_GLYPH_COLOUR` was the near-white
-        // surface tone, which measures 2.47:1 on amber step 9; the Warning
-        // role's own foreground measures 6.45:1, and the design crate names it
-        // as the badge ink twice. Everything else here is byte-parity, so this
-        // exception is stated rather than quietly dropped from the list.
+        // Not the near-white surface tone, which measures 2.47:1 on amber step
+        // 9: the Warning role's own foreground, at 6.45:1.
         assert_ne!(p.badge_glyph, ink(INK_LIGHT.surface), "badge_glyph");
-        assert_eq!(p.internal_fill, ink(GRAY_LIGHT[1]), "internal_fill");
+        assert_eq!(p.under_fill, ink(GRAY_LIGHT[2]), "under_fill");
         assert_eq!(p.chip_fill, ink(GRAY_LIGHT[2]), "chip_fill");
         assert_eq!(p.label, ink(INK_LIGHT.ink_primary), "label");
         assert_eq!(p.muted_label, ink(INK_LIGHT.ink_muted), "muted_label");
-        assert_eq!(p.skipped, ink(GRAY_LIGHT[6]), "skipped");
+        assert_eq!(p.skipped, ink(GRAY_LIGHT[8]), "skipped");
     }
 
     /// Every mode-dependent field actually moves, and `badge_glyph` — the one
@@ -2264,10 +2159,10 @@ steps:
             ("canvas", l.canvas, d.canvas),
             ("node_fill", l.node_fill, d.node_fill),
             ("node_border", l.node_border, d.node_border),
-            ("table_border", l.table_border, d.table_border),
+            ("rule", l.rule, d.rule),
             ("edge", l.edge, d.edge),
             ("accent", l.accent, d.accent),
-            ("internal_fill", l.internal_fill, d.internal_fill),
+            ("under_fill", l.under_fill, d.under_fill),
             ("chip_fill", l.chip_fill, d.chip_fill),
             ("label", l.label, d.label),
             ("muted_label", l.muted_label, d.muted_label),
@@ -2785,6 +2680,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 };
                 render_asset_graph_with_marks(&mut scene, &l, &graph, &graph_marks, dark);
                 let enc = scene.encoding();
@@ -3021,6 +2917,7 @@ steps:
             row_counts: None,
             cte_measurements: None,
             warning_badges: None,
+            path: None,
         };
         render_asset_graph_with_marks(&mut rest_scene, &layout, &graph, &rest_marks, false);
         assert_eq!(
@@ -3049,6 +2946,7 @@ steps:
             row_counts: None,
             cte_measurements: None,
             warning_badges: None,
+            path: None,
         };
         render_asset_graph_with_marks(&mut picked_scene, &layout, &graph, &picked_marks, false);
         assert_eq!(layout, layout_before, "picking must not alter layout");
@@ -3078,8 +2976,8 @@ steps:
         assert_eq!(count_u32(rest_data, pick_edge_px), 0);
         assert_eq!(
             count_u32(picked_data, pick_edge_px),
-            7,
-            "picked lane (line, arrowhead, two chevron strokes) + doc/crease + table border use pick/part ink"
+            6,
+            "picked lane (line, arrowhead, two chevron strokes) + file and table outlines use pick/part ink"
         );
         assert_eq!(count_u32(rest_data, edge_px), 8);
         assert_eq!(
@@ -3140,6 +3038,7 @@ steps:
             row_counts: None,
             cte_measurements: None,
             warning_badges: None,
+            path: None,
         };
         render_asset_graph_with_marks(&mut check_scene, &layout, &graph, &check_marks, false);
         assert_eq!(
@@ -3154,34 +3053,190 @@ steps:
         );
     }
 
+    /// A four-node path (`in.csv` to `raw` to `kept`, and `raw` to `aside`) with
+    /// one node of each kind that used to be told apart by blue beside it.
+    fn small_path() -> AssetGraph {
+        use brightfield_protocol::graph::Edge;
+        let node = |id: &str, kind: AssetKind, step: Option<&str>| {
+            let node = AssetNode {
+                id: id.to_string(),
+                kind,
+                label: id.to_string(),
+                step: step.map(str::to_string),
+                family_count: (kind == AssetKind::Family).then_some(3),
+                issue: None,
+                stage: None,
+                group: None,
+                kinds: Vec::new(),
+                plumbing_drawer: None,
+                tile_steps: Vec::new(),
+                tile_group_count: None,
+            };
+            (id.to_string(), node)
+        };
+        let edge = |from: &str, to: &str, step: &str| Edge {
+            from: from.to_string(),
+            to: to.to_string(),
+            via: Some(step.to_string()),
+            shield: step == "keep",
+        };
+        AssetGraph {
+            protocol: "demo".to_string(),
+            nodes: [
+                node("in.csv", AssetKind::File, None),
+                node("raw", AssetKind::Table, Some("load")),
+                node("kept", AssetKind::Dataset, Some("keep")),
+                node("aside", AssetKind::Table, Some("set_aside")),
+                node("brief", AssetKind::Report, None),
+                node("parts", AssetKind::Family, None),
+            ]
+            .into(),
+            seams: BTreeMap::new(),
+            edges: vec![
+                edge("in.csv", "raw", "load"),
+                edge("raw", "kept", "keep"),
+                edge("raw", "aside", "set_aside"),
+            ],
+            first_producers: BTreeMap::new(),
+        }
+    }
+
+    /// `small_path` drawn at `scale` with each step marked as `marks` says.
+    fn draw_small_path(
+        path: Option<&GraphPath>,
+        filter: Option<&FilterMatches>,
+        marks: &[(&str, StepMark)],
+        scale: f32,
+        dark: bool,
+    ) -> Scene {
+        let graph = small_path();
+        let layout = compute_layout(&graph, &LayoutConfig::default());
+        let marks = marks.iter().map(|(s, m)| (s.to_string(), *m)).collect();
+        let mut scene = Scene::new();
+        detail::render_asset_graph_at_scale(
+            &mut scene,
+            &layout,
+            &graph,
+            &GraphMarks {
+                status: &BTreeMap::new(),
+                marks: &marks,
+                showing: None,
+                picked_step: None,
+                filter_matches: filter,
+                row_counts: None,
+                cte_measurements: None,
+                warning_badges: None,
+                path,
+            },
+            &[],
+            scale,
+            dark,
+        );
+        scene
+    }
+
+    /// How many draws in `scene` carry `word`.
+    fn draws(scene: &Scene, word: u32) -> usize {
+        let data = &scene.encoding().draw_data;
+        data.iter().filter(|&&w| w == word).count()
+    }
+
     #[test]
-    fn stage_ink_uses_neutral_custom_token_for_every_stage() {
-        use brightfield_protocol::stage::ResolvedStage;
-
-        let cases = [
-            ResolvedStage::Acquire,
-            ResolvedStage::Shape,
-            ResolvedStage::Join,
-            ResolvedStage::Model,
-            ResolvedStage::Publish,
-            ResolvedStage::Custom("audit".to_string()),
-        ];
-
+    fn a_graph_at_rest_has_no_colour_until_a_step_has_a_state() {
         for dark in [false, true] {
             let p = AssetInk::for_mode(dark);
-            let neutral = meridian_design::semantic(dark).stages.custom;
-            let expected = (
-                ink(neutral.foreground),
-                ink(neutral.background),
-                ink(neutral.border),
+            let coloured = |scene: &Scene| {
+                [p.accent, p.issue, STATUS_OK, STATUS_FAILED]
+                    .into_iter()
+                    .chain(
+                        [StepMark::Ok, StepMark::Stale, StepMark::Failed]
+                            .map(|m| ink(meridian_design::marks::glyph(m, dark).ink)),
+                    )
+                    .map(|c| draws(scene, packed(c)))
+                    .sum::<usize>()
+            };
+            let unrun = draw_small_path(None, None, &[], 1.0, dark);
+            assert_eq!(coloured(&unrun), 0, "dark={dark}: colour with no state");
+            let edited = [("load", StepMark::Ok), ("keep", StepMark::Stale)];
+            let ran = draw_small_path(None, None, &edited, 1.0, dark);
+            assert!(coloured(&ran) > 0, "dark={dark}: the states drew no colour");
+            assert_eq!(draws(&ran, packed(p.accent)), 0, "dark={dark}: blue");
+        }
+    }
+
+    /// A step edited since a good run: the run's own status still says it went
+    /// well, and the card's mark says it changed. The chevron goes by the mark.
+    #[test]
+    fn a_chevron_takes_the_ink_of_the_mark_it_leads_to() {
+        for dark in [false, true] {
+            let p = AssetInk::for_mode(dark);
+            let of = |m| ink(meridian_design::marks::glyph(m, dark).ink);
+            let ok = SeamStatus::Ok;
+            assert_eq!(p.seam(ok, Some(StepMark::Stale), dark), of(StepMark::Stale));
+            assert_eq!(p.seam(ok, Some(StepMark::NotRun), dark), p.edge);
+            let skipped = SeamStatus::Skipped;
+            assert_eq!(p.seam(skipped, Some(StepMark::Ok), dark), of(StepMark::Ok));
+            assert_eq!(p.seam(skipped, Some(StepMark::NotRun), dark), p.skipped);
+            assert_eq!(p.seam(SeamStatus::NotRun, None, dark), p.edge);
+        }
+    }
+
+    #[test]
+    fn what_is_off_the_chosen_path_is_faded_in_each_drawing() {
+        let graph = small_path();
+        let resting = GraphPath::default();
+        let chosen = GraphPath::default().through_node(&graph, &"kept".to_string());
+        // `aside` and its edge, `brief` and `parts`.
+        let full = draw_small_path(Some(&chosen), None, &[], 1.0, false);
+        assert_eq!(draws(&full, PATH_DIM_ALPHA.to_bits()), 4);
+        let rest = draw_small_path(Some(&resting), None, &[], 1.0, false);
+        assert_eq!(draws(&rest, PATH_DIM_ALPHA.to_bits()), 0);
+        // The smaller drawing fades an edge's ink in place of a layer.
+        let names = draw_small_path(Some(&chosen), None, &[], 0.5, false);
+        assert_eq!(draws(&names, PATH_DIM_ALPHA.to_bits()), 3);
+
+        // A filter decides alone: its match is in full though off the path.
+        let filter = FilterMatches {
+            active: true,
+            visible_matches: BTreeSet::from(["aside".to_string()]),
+            ..FilterMatches::default()
+        };
+        let filtered = draw_small_path(Some(&chosen), Some(&filter), &[], 1.0, false);
+        assert_eq!(draws(&filtered, PATH_DIM_ALPHA.to_bits()), 0);
+        assert_eq!(
+            draws(&filtered, FILTER_DIM_ALPHA.to_bits()),
+            graph.nodes.len() - 1 + graph.edges.len()
+        );
+    }
+
+    #[test]
+    fn an_edge_no_data_came_along_is_dashed() {
+        let taken = rounded_path(&[(0.0, 0.0), (90.0, 0.0)], Flow::Horizontal, 6.0);
+        assert_eq!(taken.segments().count(), 1);
+        assert!(edge_stroke(1.0, false).dash_pattern.is_empty());
+        assert!(!edge_stroke(1.0, true).dash_pattern.is_empty());
+        let dormant = GraphPath::resting(["set_aside".to_string()].into());
+        for scale in [1.0, 0.5] {
+            let solid = draw_small_path(None, None, &[], scale, false);
+            let dashed = draw_small_path(Some(&dormant), None, &[], scale, false);
+            assert!(
+                dashed.encoding().path_data.len() > solid.encoding().path_data.len(),
+                "at {scale}: the skipped step's edge is drawn solid"
             );
-            for stage in &cases {
-                assert_eq!(
-                    p.stage_ink(stage),
-                    expected,
-                    "each stage shares neutral stages.custom ink: stage={stage:?} dark={dark}"
-                );
-            }
+        }
+    }
+
+    #[test]
+    fn a_fork_turns_its_corners_and_ends_where_the_route_does() {
+        use kurbo::{ParamCurve, PathSeg, Point};
+        let points = [(0.0, 0.0), (64.0, 40.0)];
+        for flow in [Flow::Horizontal, Flow::Vertical] {
+            let path = rounded_path(&points, flow, motion::EDGE_BEND_RADIUS);
+            let segments: Vec<PathSeg> = path.segments().collect();
+            let turns = segments.iter().filter(|s| matches!(s, PathSeg::Quad(_)));
+            assert_eq!(turns.count(), 2, "{flow:?}");
+            assert_eq!(segments[0].start(), Point::new(0.0, 0.0));
+            assert_eq!(segments.last().unwrap().end(), Point::new(64.0, 40.0));
         }
     }
 
@@ -3189,7 +3244,7 @@ steps:
     fn render_folded_tiles_open_stage_cards_and_dimmed_filter_in_both_modes() {
         use brightfield_protocol::filter::FilterMatches;
         use brightfield_protocol::graph::Edge;
-        use brightfield_protocol::stage::{KindBadge, PlumbingDrawer, PlumbingKind, ResolvedStage};
+        use brightfield_protocol::stage::{KindBadge, PlumbingDrawer, PlumbingKind};
 
         let stage_id = "stage.demo.acquire".to_string();
         let group_id = "group.demo.shape.clean".to_string();
@@ -3346,6 +3401,7 @@ steps:
                 row_counts: Some(&row_counts),
                 cte_measurements: None,
                 warning_badges: Some(&warning_badges),
+                path: None,
             };
             render_asset_graph_with_marks(
                 &mut unfiltered,
@@ -3365,6 +3421,7 @@ steps:
                 row_counts: Some(&row_counts),
                 cte_measurements: None,
                 warning_badges: Some(&warning_badges),
+                path: None,
             };
             render_asset_graph_with_marks(&mut filtered, &layout, &graph, &filtered_marks, dark);
 
@@ -3384,16 +3441,6 @@ steps:
             );
 
             let p = AssetInk::for_mode(dark);
-            let (_, acquire_bg, _) = p.stage_ink(&ResolvedStage::Acquire);
-            let (_, model_bg, _) = p.stage_ink(&ResolvedStage::Model);
-            assert!(
-                filtered.encoding().draw_data.contains(&packed(acquire_bg)),
-                "dark={dark}: Acquire stage pill fill painted"
-            );
-            assert!(
-                filtered.encoding().draw_data.contains(&packed(model_bg)),
-                "dark={dark}: Model stage pill fill painted"
-            );
             assert!(
                 filtered.encoding().draw_data.contains(&packed(p.issue)),
                 "dark={dark}: amber warning badge painted"
@@ -3506,6 +3553,7 @@ steps:
                 row_counts: None,
                 cte_measurements: None,
                 warning_badges: None,
+                path: None,
             },
             false,
         );
@@ -3524,6 +3572,7 @@ steps:
                 row_counts: None,
                 cte_measurements: None,
                 warning_badges: None,
+                path: None,
             },
             false,
         );
@@ -3674,6 +3723,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -3692,19 +3742,12 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: Some(&warning_badges),
+                    path: None,
                 },
                 dark,
             );
 
             let p = AssetInk::for_mode(dark);
-            let (_, _, acquire_border) = p.stage_ink(&ResolvedStage::Acquire);
-            assert!(
-                warned
-                    .encoding()
-                    .draw_data
-                    .contains(&packed(acquire_border)),
-                "dark={dark}: Family tile border must carry its stage border ink"
-            );
             assert!(
                 warned.encoding().draw_data.contains(&packed(p.issue)),
                 "dark={dark}: Family tile warning badge must paint palette.issue ink"
@@ -3880,6 +3923,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -3898,6 +3942,7 @@ steps:
                     row_counts: None,
                     cte_measurements: Some(&cte_measurements),
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -4093,6 +4138,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -4110,6 +4156,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -4145,6 +4192,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -4162,6 +4210,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 dark,
             );
@@ -4186,6 +4235,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 &[],
                 0.4,
@@ -4205,6 +4255,7 @@ steps:
                     row_counts: None,
                     cte_measurements: None,
                     warning_badges: None,
+                    path: None,
                 },
                 &[],
                 0.4,
@@ -4267,6 +4318,7 @@ steps:
                         row_counts: None,
                         cte_measurements: None,
                         warning_badges,
+                        path: None,
                     },
                     dark,
                 );

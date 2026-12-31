@@ -318,7 +318,10 @@ impl PanelProblem {
                 format!("Brightfield cannot show {} yet.", features.join(", "))
             }
             Self::UnreadableTable { from, reason } => {
-                format!("The table {from} could not be read from the Protocol's database: {reason}")
+                format!(
+                    "The table {from} could not be read from the Protocol's database. Run the \
+                     Protocol to make the table again. The database said: {reason}"
+                )
             }
             Self::Failed(reason) => reason.clone(),
         }

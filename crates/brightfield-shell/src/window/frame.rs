@@ -1524,7 +1524,6 @@ impl MeridianApp {
             self.close_stale_retype();
             self.declare_format_offer();
             let held_ref_joins = self.declare_column_reference_joins(&ctx);
-            let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
@@ -1726,10 +1725,7 @@ impl MeridianApp {
             let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
                 self.pane_title_of(STEPS)
             } else {
-                crumbs
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| self.pane_title_of(graph))
+                self.protocol.doc.model.graph_title()
             };
             // What a view of a node is named after: the **table**, not the
             // crumb line's leaf. That names the document — the file that

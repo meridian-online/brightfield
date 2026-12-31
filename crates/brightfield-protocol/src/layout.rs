@@ -232,6 +232,24 @@ pub const PILL_HEIGHT: f64 = 16.0;
 /// Height reserved for a card or tile title line.
 pub const CARD_TITLE_HEIGHT: f64 = 16.0;
 
+/// Room a card's leading glyph takes left of its title: its step's state mark,
+/// or the plain square of a file no step makes.
+pub const CARD_LEAD_WIDTH: f64 = 14.0;
+
+/// The room `node`'s title gives its leading glyph on an open card or a folded
+/// tile: [`CARD_LEAD_WIDTH`], or nothing where there is no glyph to draw.
+#[must_use]
+pub fn card_lead_width(node: &AssetNode) -> f64 {
+    let leads = node.step.is_some()
+        || !node.tile_steps.is_empty()
+        || matches!(node.kind, AssetKind::Source | AssetKind::File);
+    if leads {
+        CARD_LEAD_WIDTH
+    } else {
+        0.0
+    }
+}
+
 /// Gap between the title line and the metadata/summary line.
 pub const CARD_META_GAP: f64 = 2.0;
 
@@ -403,7 +421,9 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
                 0.0
             }
             + count_w;
-        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let title_w = 2.0 * CARD_PAD_X
+            + card_lead_width(node)
+            + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
         let summary = tile_summary(node);
         let summary_w = 2.0 * CARD_PAD_X
             + summary.chars().count() as f64 * PILL_PX_PER_CHAR
@@ -423,20 +443,10 @@ fn node_width(node: &AssetNode, chips: &[String]) -> f64 {
             .stage
             .as_ref()
             .map_or(0.0, |s| pill_width(&s.display_label()));
-        let mark_w = if node.kind != AssetKind::Source && node.step.is_some() {
-            f64::from(meridian_design::control::STEP_MARK_CELL)
-        } else {
-            0.0
-        };
-        let eyebrow_w = 2.0 * CARD_PAD_X
-            + stage_w
-            + if stage_w > 0.0 && mark_w > 0.0 {
-                PILL_GAP
-            } else {
-                0.0
-            }
-            + mark_w;
-        let title_w = 2.0 * CARD_PAD_X + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
+        let eyebrow_w = 2.0 * CARD_PAD_X + stage_w;
+        let title_w = 2.0 * CARD_PAD_X
+            + card_lead_width(node)
+            + node.label.chars().count().min(30) as f64 * PX_PER_CHAR;
         let kinds_w = 2.0 * CARD_PAD_X + kind_pill_row_width(&node.kinds);
         let drawer_w = node.plumbing_drawer.as_ref().map_or(0.0, |d| {
             // Room for disclosure triangle + gap + label + gap + "Expand".

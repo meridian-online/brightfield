@@ -246,12 +246,13 @@ A channel's expression or transform has a module in two crates (`docs/channel-tr
 
 ## The protocol crate's grouping and filtering modules
 
-In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) support `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
+In `crates/brightfield-protocol/src/`, three pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) stand beside `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
 
 | Module | Holds |
 | --- | --- |
 | `stage.rs` | `ResolvedStage`, `KindBadge`, `PlumbingDrawer`, `GraphClassification`, `ClassificationInput`, and `classify_graph` (four-tier stage resolution via authored `stage:`, `arc::spec::default_stage_for_operator` with mid-pipeline vs terminal `parquet_export` refinement, SQL/structural rules, and synthetic artefact defaults; automatic kind badges; and outcome-first plumbing drawer detection). |
 | `filter.rs` | `LineageDirection`, `FilterState`, `FilterSignals`, `FilterMatches`, `evaluate_filter`, and `step_matches_filter` (non-destructive search, stage/kind/warning filtering, and directed lineage BFS over the full uncollapsed graph projected onto `FoldedGraph`). |
+| `path.rs` | `GraphPath`: the path through a chosen node or step (what feeds it and what it feeds), which nodes and edges it leaves out, and which edges a skipped step left dormant. |
 
 ## The protocol view's modules
 
@@ -260,7 +261,7 @@ In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed b
 | Module | Holds |
 | --- | --- |
 | `bare_chart.rs` | `BareChart`, and what the navigator, Run log and Problems say over a chart opened with no Protocol behind it. |
-| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
+| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, and canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`). |
 | `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
 | `filter_bar.rs` | `FilterBarDrawn`, `SpineFilterDrawn`, the Graph canvas quick-chip filter header and contextual one-click lineage strip, and the compact Spine filter toggle and inline filter strip. |
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |

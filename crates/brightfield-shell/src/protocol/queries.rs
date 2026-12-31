@@ -1613,6 +1613,7 @@ impl ProtocolModel {
     /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
     /// leaves a column for a spine row ([`Self::on_column_row`]).
     pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
+        self.chosen = id.is_some();
         self.pick = id.map(super::Pick::Asset);
         self.on_column_row = false;
     }
