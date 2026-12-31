@@ -72,7 +72,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `filled.rs` | Which button the window fills: the rule's lines as a pure function (`filled` over `Screen`), and the window's reading of itself for it. |
 | `filter_condition.rs` | A saved filter's condition as the Step section's field edits it: read out of the step's SQL buffer, put back into it, and handed to the grid's preview. |
 | `frame.rs` | One frame of the window: `MeridianApp::draw`, with the tab strip set before it renders and read back after. |
-| `front_door.rs` | The front door: what the window draws while nothing is open, its Datasets cards, its Protocols section and its navigator body. |
+| `front_door.rs` | The front door: what the window draws while nothing is open. Its way in on the left (the buttons, the usage card, the Protocols with their small spines) and its charts on the right (the map drawn live and the tiles under it). |
 | `grants.rs` | The folders the window asks for: the Protocols-folder question and the folder grants an open, a move or the sources browser needs. |
 | `grid_pane.rs` | The grid pane: a table's grid on the canvas, the grid of a node the window does not hold, the header's title and notes, and a selection kept as a filter. |
 | `join_workbench.rs` | The window's side of the collapsible Join Profile workbench: Model-edge and Grid draft/committed docking, async `JoinProfileWorker` polling, Spine warning marks, diagnostic tabs and read-only sub-grids, and schema-guarded in-place rewrites. |

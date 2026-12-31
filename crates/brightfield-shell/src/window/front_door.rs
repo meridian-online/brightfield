@@ -1,7 +1,8 @@
-//! The front door: what the window draws while nothing is open. Its measures
-//! and words, the Datasets cards and the Protocols section's Recents and tree
-//! of the Protocols folder, a row's rename, the door's navigator body, and the
-//! records a test reads the door back through.
+//! The front door: what the window draws while nothing is open. On the left,
+//! straight on the frame, the ways in and the analyst's own Protocols; on the
+//! right, on sheets, one real dataset drawn live over a row of chart tiles.
+//! Its measures and words, a Protocol row's rename, and the records a test
+//! reads the door back through.
 
 use std::path::PathBuf;
 
@@ -9,7 +10,7 @@ use brightfield_workbench::{chrome, PaneKey, Recent, Request, RunState};
 use meridian_design::{radius, semantic, spacing};
 use meridian_egui::{NotificationId, Severity, Toast};
 
-use crate::protocol::{mono_font, ui_font};
+use crate::protocol::ui_font;
 
 use super::protocol_folder::{Move, DOOR_RENAME_UNDER_A_RUN, MOVE_PROTOCOL_BANNER, OPEN_WRITING};
 use super::{
@@ -20,224 +21,113 @@ use super::{
 // The front door's own measures.
 // ---------------------------------------------------------------------------
 
-/// The line under the Welcome heading.
+/// The line under the Welcome heading: what opens here, and where it is read.
 ///
-/// The product's own voice — chosen copy, no longer the neutral placeholder
-/// this slot shipped with. Changing these words is a copy decision, not a
-/// refactor.
-pub const TAGLINE: &str = "Watch insight assemble.";
+/// One plain line, and the only one the door says about files. The format
+/// names are the ones a reader recognises; what this build opens is
+/// [`crate::data_file::OPENABLE_EXTENSIONS`], and `--help` names each of them.
+pub const DROP_LINE: &str = "Drop a CSV, Parquet, Excel, DuckDB, or SQLite file or folder to \
+                             inspect tables and charts locally.";
 
-/// What the Start zone promises an opened data file becomes.
-///
-/// Every clause is a claim about behaviour, not a description of a screen: the
-/// table is the Data pane reading the file's own rows, and *a chart for every
-/// column it can draw one for* is [`crate::dashboard::Dashboard::of`]'s walk —
-/// a tile per column, plus the columns it declines and why.
-///
-/// **The format names are copy, and nothing pins them to the list.** What this
-/// build opens is [`crate::data_file::OPENABLE_EXTENSIONS`], and `--help` is
-/// held to every spelling on it by
-/// `the_help_names_every_extension_this_build_opens` — this sentence is not.
-/// Whether the door should name each spelling or keep the format names a
-/// reader recognises is the copy decision below, not a defect to close here.
-///
-/// It read *a first look drawn from it* until the generator shipped. That was
-/// true of the single chart this route used to draw and understates a
-/// dashboard of one tile per column, on the one screen that describes the
-/// feature to a stranger. `the_door_promises_what_the_generator_draws` in
-/// `tests/scripted_open.rs` runs the generator over a real table and holds
-/// this sentence to what came back, so a build whose generator stopped
-/// drawing a tile per column reddens rather than going on promising one.
-///
-/// Changing these words is a copy decision, not a refactor — as [`TAGLINE`].
-pub const OPEN_FILE_PROMISE: &str = "A CSV, Parquet or Excel file, a folder of them, or a DuckDB \
-                                     or SQLite database on this machine. One table opens as a \
-                                     table you can read and a chart for every column it can draw \
-                                     one for; several open as a model of how they relate. \
-                                     Nothing is uploaded.";
+/// What the door says at its foot.
+pub const NOTHING_UPLOADED: &str = "Nothing is uploaded.";
 
-/// The front door's content column, in logical points: **every** shipped
-/// start's card and the gaps between them, so the Datasets row sets the
-/// measure and everything above it aligns to the gallery.
-///
-/// Derived from [`crate::starts::STARTS`] rather than written as a number,
-/// because the number was four and the set is five: at a hard-coded
-/// four-card column the fifth card wrapped to a second row, the Protocols
-/// section below it fell past the bottom of the default window, and the
-/// section that is empty on every first launch was invisible on every first
-/// launch. `a_first_run_populates_datasets_and_states_what_protocols_will_hold`
-/// is what holds it on screen — it fails if the set grows past what one row of
-/// the default window can hold, which is a decision about the door rather than
-/// something for this constant to absorb silently.
-pub(super) const DOOR_COLUMN_WIDTH: f32 = {
-    let cards = crate::starts::on_door_count();
-    let by_cards = cards as f32 * CARD_WIDTH + (cards - 1) as f32 * spacing::SECTION_GAP;
-    // The other thing the column has to hold is a Protocols row, whose three
-    // fields are placed against its two edges and a fixed measure between:
-    // narrower than this and the run state runs into the time. Taking the
-    // wider of the two is what lets the Datasets set shrink — which it did,
-    // when the generated starts left the door — without the section below it
-    // collapsing as a side effect nobody was looking at.
-    let by_rows = PROTOCOL_ROW_NAME_WIDTH + DOOR_ROW_TAIL;
-    if by_cards > by_rows {
-        by_cards
-    } else {
-        by_rows
-    }
-};
+/// The door's filled button: the picker for a file, a folder or a database.
+pub const OPEN_A_FILE: &str = "Open a file";
 
-/// What the door leaves between its column and its sheet's left and right
-/// edges, where the window is too narrow for the column to stand centred with
-/// room to spare.
-///
-/// Less than [`chrome::view_padding`], which it keeps above and below: at the
-/// default window the Datasets row takes the sheet's whole width but this, and
-/// a wider padding wrapped the sixth card to a second row.
-pub(super) const DOOR_SIDE_PADDING: f32 = spacing::SPACE_2;
+/// The door's button for a new, empty Protocol.
+const NEW_PROTOCOL_LABEL: &str = "New Protocol";
 
-/// What the door's navigator rail opens at, outer, in logical points: the
-/// navigator's own default, or what the default window has left once the
-/// door's column, its side padding and the gaps round its sheet are taken out,
-/// whichever is less.
-///
-/// The door's row of cards is sized to stand on one row of the default window
-/// (`DOOR_COLUMN_WIDTH`), and the rail beside it holds two lines of words, so
-/// the rail is what gives way. [`spacing::SPACE_1`] is kept spare, so the row's
-/// last card is not laid out against the exact edge.
-/// `the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen` holds it.
-pub const DOOR_NAVIGATOR_WIDTH: f32 = {
-    let door = DOOR_COLUMN_WIDTH
-        + 2.0 * DOOR_SIDE_PADDING
-        + spacing::SPACE_1
-        + chrome::sheet_inset()
-        + chrome::region_gap();
-    let left = brightfield_workbench::persist::DEFAULT_WINDOW_SIZE[0] - door;
-    if left < brightfield_workbench::arrangement::NAVIGATOR_RAIL_WIDTH {
-        left
-    } else {
-        brightfield_workbench::arrangement::NAVIGATOR_RAIL_WIDTH
-    }
-};
+/// How much of the window's width the door's charts take; the rest is the
+/// column of ways in beside them.
+const CHARTS_SHARE: f32 = 0.58;
 
-/// What a Protocols row needs to the right of its name: the run state, the
-/// gap between the two, and the relative time set against the column's right
-/// edge.
-///
-/// The two measures are the widest string each field ever draws, in the mono
-/// face they draw in: `RunState::label`'s longest is *stale · upstream
-/// edited* and `relative_time`'s is a day count. They are stated here rather
-/// than measured, because the door's column is a `const` read before any
-/// frame exists and there is no painter to measure with — and
-/// `the_longest_run_state_and_time_fit_the_doors_row` is the test that turns
-/// a wrong figure red instead of leaving it to a reader of the screen.
-const DOOR_ROW_TAIL: f32 = DOOR_ROW_STATE_WIDTH + spacing::SPACE_7 + DOOR_ROW_WHEN_WIDTH;
+/// The widest the column of ways in is drawn, in points. A wider window gives
+/// the rest to the charts.
+const WAYS_IN_MAX_WIDTH: f32 = 640.0;
 
-/// Room for the widest run-state label.
-const DOOR_ROW_STATE_WIDTH: f32 = 180.0;
+/// The widest a line of the ways in is set, in points.
+const WAYS_IN_MEASURE: f32 = 520.0;
 
-/// Room for the widest relative time.
-const DOOR_ROW_WHEN_WIDTH: f32 = 84.0;
+/// The window width under which the ways in take a narrower margin.
+const ROOMY_WIDTH: f32 = 1200.0;
 
-/// The mark's side on the front door, beside the greeting.
-///
-/// Set against the greeting and the tagline together rather than against the
-/// heading alone — see the cluster in `MeridianApp::front_door_ui`.
-const DOOR_MARK_SIDE: f32 = spacing::SPACE_9;
+/// The size of the door's one large word, Welcome.
+const WELCOME_SIZE: f32 = 34.0;
 
-/// The curated section's heading: the datasets chosen for this build.
-///
-/// One of the door's two section names. The pair replaces the door's earlier
-/// *Explore* and *Continue*, and the argument those had — verbs invite,
-/// container nouns file, so spend the inviting verb on real data — stands as
-/// reasoning and loses on the facts: these sections hold the product's own
-/// primitives, Datasets and Protocols, and a screen naming one thing while the
-/// product names another is the harder thing to unpick later.
-pub const DATASETS_SECTION: &str = "Datasets";
+/// The mark's side on the front door, above the greeting.
+const DOOR_MARK_SIDE: f32 = 54.0;
 
-/// The analyst's own section's heading — the other of the two.
-pub const PROTOCOLS_SECTION: &str = "Protocols";
+/// The widest a page the canvas draws with nothing on it sets its words, in points.
+pub(super) const EMPTY_CANVAS_WIDTH: f32 = 1016.0;
 
-/// What the Datasets heading says about itself, beside it.
-pub const DATASETS_NOTE: &str = "curated for this build";
+/// The words over the analyst's own Protocols, once there are some.
+pub const PROTOCOLS_SECTION: &str = "Pick up where you left off";
 
-/// What the Protocols heading says about itself on a **first run**, when the
-/// section below it is empty and has to state what it will hold rather than
-/// hold it.
-pub const PROTOCOLS_NOTE_EMPTY: &str = "your own work, once there is some";
+/// The words over the same place on a first run, when nothing is under them yet.
+pub const PROTOCOLS_SECTION_EMPTY: &str = "Your Protocols";
 
-/// What the Protocols heading says once there is something under it.
-pub const PROTOCOLS_NOTE: &str = "pick up where you left off";
+/// The name of the document's navigator rail when it has no pane to name it.
+pub(super) const NAVIGATOR_NAME: &str = "Protocol";
 
-/// What the door's navigator rail calls itself on its strip.
-///
-/// The region's own noun rather than a pane title: with no document open
-/// there is no pane, and the rail is standing to say what will be in it.
-pub const NAVIGATOR_DOOR_NAME: &str = "Protocol";
-
-/// The door navigator's first line: that there is no Protocol yet.
-pub const NAVIGATOR_DOOR_TITLE: &str = "No Protocol yet.";
-
-/// The door navigator's second line: what will be in the rail, in the order
-/// the rail will list it, so the shape is learned before there is one to read.
-pub const NAVIGATOR_DOOR_BODY: &str =
-    "Open a data file and its spine stands here: the file, the step that read it, \
-     the table, and the table's views.";
-
-/// The empty Protocols section's own words — the first-run half of the door,
-/// and the case the whole front door exists for: a section that is empty on
-/// every first launch has to say what will fill it, or it reads as a feature
-/// that is broken rather than one you have not used.
+/// What stands in the place of the analyst's own Protocols on a first run: a
+/// place that is empty on every first launch says what will fill it.
 pub const PROTOCOLS_EMPTY_TITLE: &str = "Nothing here yet.";
 
-/// The line under [`PROTOCOLS_EMPTY_TITLE`]: what to do about it, and what
-/// the thing it produces is called.
-///
-/// The first clause is what this build does — taking a Datasets card records
-/// it and the row appears here — and the second is the model it is naming,
-/// which [`the Protocol being the container of record`] settles. Both halves
-/// matter: an empty state that only names the concept teaches nothing about
-/// the next click.
-///
-/// [`the Protocol being the container of record`]: crate::starts
+/// The line under [`PROTOCOLS_EMPTY_TITLE`]: what puts something there.
 pub const PROTOCOLS_EMPTY_BODY: &str =
-    "Opening a Dataset above puts it here. A Protocol is what an analysis is saved as.";
+    "What you open is listed here. A Protocol is what an analysis is saved as.";
 
-/// What a Datasets card promises its click lands on, at the card's foot: the
-/// door's standing promise that a starter opens onto a rendered result rather
-/// than onto an instrument to fill in.
-///
-/// It is on the cards and not on the Protocols rows, and the asymmetry is the
-/// point: a card has to say what the thing becomes when you take it, and a row
-/// already *is* the thing. The promise the two sections share is not a
-/// sentence printed twice but the route — both raise the same
-/// [`Request::Open`] into the same private `MeridianApp::open_start`, which is
-/// what `either_route_to_the_same_subject_leaves_the_same_window` holds. That
-/// test walks the shipped starts and skips the one
-/// [`crate::starts::Start::remote`] declares — taking its card reads an
-/// `https://` source, which a hermetic suite cannot do — so what carries the
-/// claim is the starts this binary opens on its own, and the remote one is
-/// outside it.
-pub const DOOR_ENTRY_PROMISE: &str = "opens on a rendered result";
-
-/// One Protocols row's minimum height, in logical points — the preview row of
-/// the density ladder, which is what a single-line row carrying a name, a
-/// state and a time needs to stay readable at the door's type size. Multi-line
-/// wrapped names expand the row height so no line is clipped vertically.
+/// One Protocols row's minimum height, in logical points. A name that wraps
+/// makes its row taller, so no line of it is clipped.
 const PROTOCOL_ROW_HEIGHT: f32 = spacing::ROW_PREVIEW;
 
-/// Minimum front-door column width required to place the inline telemetry
-/// opt-in card beside the Welcome and Start controls rather than stacked below
-/// Start. Keeping the card beside Welcome and Start on standard desktop widths
-/// prevents it from pushing the bottom Protocols section onto the window edge.
-const TELEMETRY_BESIDE_MIN_WIDTH: f32 = 820.0;
+/// The room a row's small spine has, in points, whatever it draws, so the
+/// names beside it line up.
+const SMALL_SPINE_WIDTH: f32 = 56.0;
 
-/// How much of a Protocols row the name gets before the run state starts.
-///
-/// A fixed measure rather than a proportion of the column, so the three
-/// columns line up down the section whatever the names are; a name longer than
-/// this wraps onto additional lines and grows the row's vertical height rather
-/// than pushing the state sideways or clipping vertically.
-const PROTOCOL_ROW_NAME_WIDTH: f32 = 260.0;
+/// The most marks a small spine draws. A Protocol of more steps than this
+/// shows them in this many runs of neighbours, each marked by the step in it
+/// that most needs attention.
+const SMALL_SPINE_MARKS: usize = 6;
+
+/// The radius of a small spine's mark, in points.
+const SMALL_SPINE_RADIUS: f32 = 3.5;
+
+/// The room between a tile's edge and what it holds, in points.
+const TILE_INSET: f32 = spacing::SPACE_4;
+
+/// A tile's picture, its width over its height: the shipped pictures' own.
+const TILE_PICTURE_SHAPE: f32 = 1.6;
+
+/// A readout as long as any a tile draws while its data arrives.
+const LONGEST_READOUT: &str = "888.8 MB of 888.8 MB";
+
+/// A tile's words, laid out for its width.
+struct TileWords {
+    /// The width they were laid out for.
+    width: f32,
+    title: std::sync::Arc<egui::Galley>,
+    line: std::sync::Arc<egui::Galley>,
+    /// What is said under the line, for a start read over the network.
+    foot: Option<std::sync::Arc<egui::Galley>>,
+    /// The height kept for the foot, whatever it says now.
+    foot_room: f32,
+}
+
+impl TileWords {
+    fn height(&self) -> f32 {
+        let foot = if self.foot_room > 0.0 {
+            spacing::SPACE_1 + self.foot_room
+        } else {
+            0.0
+        };
+        self.title.size().y + spacing::SPACE_1 + self.line.size().y + foot
+    }
+}
+
+/// The least room a row's name is given before its words give way.
+const ROW_NAME_FLOOR: f32 = 96.0;
 
 /// One row the front door's Protocols section drew, with the text it drew.
 ///
@@ -256,18 +146,16 @@ const PROTOCOL_ROW_NAME_WIDTH: f32 = 260.0;
 /// baselines are what hold it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DoorRow {
-    /// The start id a click on this row reopens — the same id a Datasets card
-    /// for the same subject raises, which is what makes the two routes one.
+    /// The start id a click on this row reopens: the same id the tile for the
+    /// same subject raises, which is what makes the two routes one.
     pub id: String,
     /// The Protocol's name, as drawn.
     pub name: String,
-    /// Its run state, as drawn — [`RunState::label`]'s words rather than a
-    /// second vocabulary coined here.
-    ///
-    /// [`RunState::label`]: brightfield_workbench::RunState::label
+    /// How it stands, as drawn at the row's right: *ran today*, *changed since
+    /// it last ran*. See [`row_words`].
     pub state: String,
-    /// When it was last opened, as drawn: *2m ago*, *yesterday*, *4 days ago*.
-    pub when: String,
+    /// The marks of its small spine, in the order they were drawn.
+    pub spine: Vec<RunState>,
     /// Where the row was laid out, in window-space logical points — where a
     /// test aims the click.
     pub rect: egui::Rect,
@@ -275,84 +163,18 @@ pub struct DoorRow {
     pub in_tree: bool,
 }
 
-/// One gallery card's outer width.
-///
-/// Sized so the door's six cards and their five gaps lie on one row of the
-/// door's content column at the default 1280-point window. That column is
-/// not the window: the door's navigator rail, the gaps round the door's sheet
-/// and [`DOOR_SIDE_PADDING`] come off it, and [`DOOR_NAVIGATOR_WIDTH`] is
-/// worked out so that what is left holds `6 × 156 + 5 × 16 = 1016` with 2
-/// points spare. A wider card narrows that rail, down to its floor.
-/// `the_doors_datasets_row_is_one_row_and_all_of_it_is_on_screen` is what
-/// holds it.
-const CARD_WIDTH: f32 = 156.0;
-
-/// The thumbnail's drawn height: the card's width less its two insets, at the
-/// shipped thumbnails' own 16:10. Derived from [`CARD_WIDTH`] so the ratio
-/// holds whenever the width changes.
-const CARD_IMAGE_HEIGHT: f32 = (CARD_WIDTH - 2.0 * spacing::SPACE_2) / 1.6;
-
-/// One gallery card's outer height: the image and its insets, room for a
-/// three-line label and a five-line summary, and two grid rows at the foot for
-/// [`DOOR_ENTRY_PROMISE`], which wraps to two lines at the card's measure. A
-/// label that wraps past that is clipped by the card's own rect rather than
-/// pushing the gallery apart.
-const CARD_HEIGHT: f32 = 220.0 + 2.0 * spacing::ROW_GRID;
-
-/// One front-door zone heading: the settled name, set apart from the zone's
-/// content by weight and tone rather than by size — the door has exactly one
-/// large word on it, and it is Welcome.
-fn door_zone_heading(ui: &mut egui::Ui, name: &str, sem: &semantic::Semantic) {
-    ui.add_space(spacing::SECTION_GAP);
+/// The empty Protocols section: what will fill it, in two lines on the frame.
+fn door_empty_protocols(ui: &mut egui::Ui, sem: &semantic::Semantic) {
     ui.label(
-        egui::RichText::new(name)
+        egui::RichText::new(PROTOCOLS_EMPTY_TITLE)
             .font(ui_font())
-            .strong()
+            .color(chrome::colour(sem.text.primary)),
+    );
+    ui.add_space(spacing::SPACE_1);
+    ui.label(
+        egui::RichText::new(PROTOCOLS_EMPTY_BODY)
+            .font(ui_font())
             .color(chrome::colour(sem.text.secondary)),
-    );
-    ui.add_space(spacing::SPACE_2);
-}
-
-/// The empty Protocols section: a bordered box saying what will fill it.
-///
-/// A box rather than two bare lines, because the section has to read as
-/// *present and empty* rather than as the page having stopped — the whole
-/// point of drawing the heading on a first run at all.
-fn door_empty_protocols(ui: &mut egui::Ui, width: f32, sem: &semantic::Semantic) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(width, EMPTY_PROTOCOLS_HEIGHT),
-        egui::Sense::hover(),
-    );
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_stroke(
-        rect,
-        radius::CONTROL,
-        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
-        egui::StrokeKind::Inside,
-    );
-    let left = rect.min.x + spacing::SPACE_5;
-    let wrap = width - 2.0 * spacing::SPACE_5;
-    let title = painter.layout(
-        PROTOCOLS_EMPTY_TITLE.to_string(),
-        ui_font(),
-        chrome::colour(sem.text.primary),
-        wrap,
-    );
-    let title_pos = egui::pos2(left, rect.min.y + spacing::SPACE_5);
-    painter.galley(title_pos, title.clone(), chrome::colour(sem.text.primary));
-    let body = painter.layout(
-        PROTOCOLS_EMPTY_BODY.to_string(),
-        egui::TextStyle::Small.resolve(ui.style()),
-        chrome::colour(sem.text.secondary),
-        wrap,
-    );
-    painter.galley(
-        egui::pos2(left, title_pos.y + title.size().y + spacing::SPACE_3),
-        body,
-        chrome::colour(sem.text.secondary),
     );
 }
 
@@ -369,44 +191,117 @@ fn drawn_glyphs(galley: &egui::Galley) -> String {
         .collect()
 }
 
-/// The door navigator's body: the two lines, set at the rail's top rather
-/// than centred in it.
-///
-/// Top-set because the rail is a list everywhere else in this window and a
-/// list starts at the top; a centred block would read as a placeholder for the
-/// rail rather than as the rail with nothing in it yet.
-pub(super) fn door_empty_navigator(ui: &egui::Ui, rect: egui::Rect, sem: &semantic::Semantic) {
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let painter = ui.painter().with_clip_rect(rect);
-    let left = rect.min.x + spacing::SPACE_5;
-    let wrap = (rect.width() - 2.0 * spacing::SPACE_5).max(0.0);
-    let title = painter.layout(
-        NAVIGATOR_DOOR_TITLE.to_string(),
-        ui_font(),
-        chrome::colour(sem.text.primary),
-        wrap,
-    );
-    let title_pos = egui::pos2(left, rect.min.y + spacing::SPACE_5);
-    painter.galley(title_pos, title.clone(), chrome::colour(sem.text.primary));
-    let body = painter.layout(
-        NAVIGATOR_DOOR_BODY.to_string(),
-        egui::TextStyle::Small.resolve(ui.style()),
-        chrome::colour(sem.text.muted),
-        wrap,
-    );
-    painter.galley(
-        egui::pos2(left, title_pos.y + title.size().y + spacing::SPACE_3),
-        body,
-        chrome::colour(sem.text.muted),
-    );
+/// `size` points of the titles' weight, or of the body family on a context the
+/// design system's fonts were not installed on.
+fn title_font(ui: &egui::Ui, size: f32) -> egui::FontId {
+    let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
+    let family = if ui.fonts(|f| f.families().contains(&semibold)) {
+        semibold
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::FontId::new(size, family)
 }
 
-/// The empty Protocols box's height: two lines and the padding around them,
-/// stated as the arithmetic rather than as a tuned number so a change to
-/// either term is a visible edit here.
-const EMPTY_PROTOCOLS_HEIGHT: f32 = 2.0 * spacing::SPACE_5 + 2.0 * spacing::ROW_GRID;
+/// What a Protocols row says of itself at its right.
+///
+/// A Protocol whose record says when it ran says that, and one opened from a
+/// shipped start, which keeps no record of its own, says when it was opened.
+/// What needs doing comes before when: a changed or a failed Protocol says so
+/// and not how long ago.
+#[must_use]
+pub fn row_words(run: RunState, ran_at: Option<u64>, opened_at: Option<u64>, now: u64) -> String {
+    match run {
+        RunState::Fresh => match (ran_at, opened_at) {
+            (Some(ran), _) => format!("ran {}", relative_time(now, ran)),
+            (None, Some(opened)) => format!("opened {}", relative_time(now, opened)),
+            (None, None) => "ran".to_string(),
+        },
+        RunState::StaleOwnEdit | RunState::StaleUpstream => "changed since it last ran".to_string(),
+        RunState::Failed => "its last run failed".to_string(),
+        RunState::Previewed => "previewed, not run".to_string(),
+        RunState::NeverRun => "not run yet".to_string(),
+    }
+}
+
+/// How much a step's state asks for attention, least first: which of several
+/// neighbouring steps one mark of a small spine stands for.
+const fn urgency(run: RunState) -> u8 {
+    match run {
+        RunState::Fresh => 0,
+        RunState::Previewed | RunState::NeverRun => 1,
+        RunState::StaleOwnEdit | RunState::StaleUpstream => 2,
+        RunState::Failed => 3,
+    }
+}
+
+/// The marks a small spine draws for `steps`: one each up to
+/// [`SMALL_SPINE_MARKS`], and past that the steps shared out among that many. A Protocol whose steps
+/// cannot be read, or that has none, has one mark for the whole of it, `run`.
+fn small_spine(steps: &[RunState], run: RunState) -> Vec<RunState> {
+    if steps.is_empty() {
+        return vec![run];
+    }
+    let marks = steps.len().min(SMALL_SPINE_MARKS);
+    (0..marks)
+        .filter_map(|i| {
+            let from = i * steps.len() / marks;
+            let to = (i + 1) * steps.len() / marks;
+            steps[from..to].iter().copied().max_by_key(|s| urgency(*s))
+        })
+        .collect()
+}
+
+/// How far in a tree row at `depth` starts in a column `width` points wide: its
+/// folder's indent, short of the point where its name and its words would no
+/// longer have [`ROW_NAME_FLOOR`] each and would be drawn over one another.
+fn row_indent(depth: usize, width: f32) -> f32 {
+    let needed = SMALL_SPINE_WIDTH + 2.0 * (ROW_NAME_FLOOR + spacing::SPACE_5);
+    tree_indent(depth).min((width - needed).max(0.0))
+}
+
+/// Paint a row's small spine: its marks on one line from `left`, a ring for a
+/// step not run and a disc for one that has.
+fn paint_small_spine(
+    painter: &egui::Painter,
+    left: egui::Pos2,
+    marks: &[RunState],
+    mode: crate::design::Mode,
+) {
+    let sem = semantic(mode.is_dark());
+    let gap = if marks.len() > 1 {
+        ((SMALL_SPINE_WIDTH - 2.0 * SMALL_SPINE_RADIUS) / (marks.len() - 1) as f32)
+            .min(spacing::SPACE_6)
+    } else {
+        0.0
+    };
+    let centre = |i: usize| left + egui::vec2(SMALL_SPINE_RADIUS + i as f32 * gap, 0.0);
+    let line = egui::Stroke::new(1.0, chrome::colour(sem.text.muted));
+    for i in 1..marks.len() {
+        painter.line_segment(
+            [
+                centre(i - 1) + egui::vec2(SMALL_SPINE_RADIUS, 0.0),
+                centre(i) - egui::vec2(SMALL_SPINE_RADIUS, 0.0),
+            ],
+            line,
+        );
+    }
+    for (i, mark) in marks.iter().enumerate() {
+        let ink = chrome::tone_colour(mark.tone(), mode);
+        match mark {
+            RunState::NeverRun | RunState::Previewed => {
+                painter.circle_stroke(
+                    centre(i),
+                    SMALL_SPINE_RADIUS - 0.75,
+                    egui::Stroke::new(1.5, chrome::colour(sem.text.muted)),
+                );
+            }
+            _ => {
+                painter.circle_filled(centre(i), SMALL_SPINE_RADIUS, ink);
+            }
+        }
+    }
+}
 
 /// How long ago `then` was, from `now`, in the words a Protocols row draws:
 /// *just now*, *17m ago*, *5h ago*, *yesterday*, *4 days ago*, *3 weeks ago*,
@@ -463,25 +358,16 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
     }
 }
 
-/// The words over the door's Recents, drawn when the tree is drawn beneath them.
-pub const RECENTS_HEADING: &str = "Recent";
-
-/// The words over the door's tree of the Protocols folder, drawn when Recents are drawn above it.
+/// The words over the door's tree of the Protocols folder, drawn when recent Protocols are drawn
+/// above it.
 pub const TREE_HEADING: &str = "In the Protocols folder";
 
 /// One line of the door's tree, flattened for drawing: a group's name, or a Protocol, each with
 /// how many groups deep it is.
 #[derive(Clone, Debug)]
 enum TreeLine {
-    Group {
-        depth: usize,
-        name: String,
-    },
-    Protocol {
-        depth: usize,
-        dir: PathBuf,
-        run: RunState,
-    },
+    Group { depth: usize, name: String },
+    Protocol { depth: usize, dir: PathBuf },
 }
 
 /// Flatten `nodes`, the tree under `parent`, into `out` depth first, leaving out what is no
@@ -512,7 +398,6 @@ fn tree_lines(
                     out.push(TreeLine::Protocol {
                         depth,
                         dir: dir.clone(),
-                        run: RunState::NeverRun,
                     });
                 }
             }
@@ -523,6 +408,12 @@ fn tree_lines(
 /// How far a line of the tree `depth` groups deep is set in from the column's edge.
 fn tree_indent(depth: usize) -> f32 {
     depth as f32 * spacing::SPACE_6
+}
+
+/// `at` in seconds since the epoch.
+fn seconds(at: Option<std::time::SystemTime>) -> Option<u64> {
+    at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
 }
 
 /// The Protocol folder a door row's id names, when it names a Protocol's `arcform.yaml` on disk:
@@ -540,8 +431,8 @@ pub(super) fn protocol_dir_of(id: &str) -> Option<PathBuf> {
     .flatten()
 }
 
-/// The words over one half of the door's Protocols section, Recents or the tree: quieter than the
-/// section's own heading, which they sit under.
+/// The words over the tree of the Protocols folder: quieter than the section's own heading, which
+/// they sit under.
 fn door_part_heading(ui: &mut egui::Ui, name: &str, sem: &semantic::Semantic) {
     ui.label(
         egui::RichText::new(name)
@@ -634,6 +525,17 @@ struct DoorColumn<'a> {
     width: f32,
     /// The colours of the window's theme.
     sem: &'a semantic::Semantic,
+    /// The time the frame reads, in seconds since the epoch.
+    now: u64,
+}
+
+/// One Protocols row to draw: what it reopens, and how it stands.
+struct RowToDraw {
+    recent: Recent,
+    /// What its row says of itself.
+    words: String,
+    /// The state of each of its steps, in run order.
+    steps: Vec<RunState>,
 }
 
 /// Which Start controls were clicked on the current front-door frame.
@@ -680,13 +582,15 @@ impl MeridianApp {
             .map(|(_, r)| *r)
     }
 
-    /// What the front door drew at the foot of the card for the start `id`,
+    /// What the front door drew at the foot of the tile for the start `id`,
     /// in the last frame this window drew.
     ///
-    /// [`DOOR_ENTRY_PROMISE`] for a card at rest, and the fetch readout for a
-    /// card whose start is opening over the network — the glyphs the painter
-    /// was handed, so a readout that was computed and not drawn is not
+    /// A start that opens over the network has a foot
+    /// (`a_tile_that_opens_over_the_network_says_so`): [`REMOTE_MARK`] at rest, and the fetch readout while it opens. They are the glyphs the
+    /// painter was handed, so a readout that was computed and not drawn is not
     /// reported here as though it had been.
+    ///
+    /// [`REMOTE_MARK`]: crate::starts::REMOTE_MARK
     #[must_use]
     pub fn front_door_card_foot(&self, id: &str) -> Option<&str> {
         self.door_card_feet
@@ -695,8 +599,8 @@ impl MeridianApp {
             .map(|(_, text)| text.as_str())
     }
 
-    /// Which sections the last frame's front door drew, in the order it drew
-    /// them, and where each heading landed.
+    /// The headings the last frame's front door drew over the analyst's own
+    /// Protocols, and where each landed.
     ///
     /// Empty on a frame the door did not draw — the same answer
     /// [`MeridianApp::front_door_card_rect`] gives, and for the same reason:
@@ -818,52 +722,88 @@ impl MeridianApp {
         self.door_runs.clear();
     }
 
-    /// The run state the door draws for the Protocol in `dir`, its newest whole run's, and when
-    /// that run was recorded in seconds since the epoch: read the first time a row asks after the
-    /// door was shown, and kept while it stays shown.
-    fn door_run_state(&mut self, dir: &std::path::Path) -> (RunState, Option<u64>) {
-        *self.door_runs.entry(dir.to_path_buf()).or_insert_with(|| {
-            let (state, ran_at) = crate::door_tree::door_state(dir);
-            let ran_at = ran_at
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
-            (state, ran_at)
-        })
+    /// What the door reads of the Protocol in `dir`: read the first time a row asks after the door
+    /// was shown, and kept while it stays shown.
+    fn door_reading(&mut self, dir: &std::path::Path) -> crate::door_tree::Reading {
+        self.door_runs
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| crate::door_tree::door_state(dir))
+            .clone()
+    }
+
+    /// The row the door draws for `recent`.
+    ///
+    /// A row naming a Protocol on disk says what its newest run record says now, rather than what
+    /// was remembered when it was last opened or saved: a run that landed since, with no save
+    /// after it, is what the row is for. Staleness the window recorded is kept while no whole run
+    /// has been recorded since it was remembered: an edit saved after the run is still not run,
+    /// though the run's record says fresh.
+    fn recent_row(&mut self, mut recent: Recent, now: u64) -> RowToDraw {
+        let Some(dir) = protocol_dir_of(&recent.id) else {
+            let steps = crate::starts::find(&recent.id)
+                .and_then(|start| start.protocol.as_ref())
+                .and_then(crate::starts::ShippedProtocol::manifest)
+                .map(|manifest| crate::door_tree::steps_as(manifest, recent.run))
+                .unwrap_or_default();
+            return RowToDraw {
+                words: row_words(recent.run, None, Some(recent.opened_at), now),
+                recent,
+                steps,
+            };
+        };
+        let mut read = self.door_reading(&dir);
+        let ran_at = seconds(read.ran_at);
+        if recent.run.is_stale() && ran_at.is_none_or(|ran| recent.opened_at >= ran) {
+            if read.steps.iter().all(|s| *s == RunState::Fresh) {
+                if let Some(last) = read.steps.last_mut() {
+                    *last = recent.run;
+                }
+            }
+        } else {
+            recent.run = read.run;
+        }
+        RowToDraw {
+            words: row_words(recent.run, ran_at, Some(recent.opened_at), now),
+            recent,
+            steps: read.steps,
+        }
+    }
+
+    /// The front door's live map, for a test and for a capture that waits on it.
+    #[must_use]
+    pub fn front_door_map(&self) -> &crate::door_map::DoorMap {
+        &self.door_map
+    }
+
+    /// Whether the front door is drawn and its map is still being composed. A
+    /// map under way when the door is left is not waited for, since nothing
+    /// draws it.
+    #[must_use]
+    pub fn front_door_map_awaited(&self) -> bool {
+        self.front_door_is_live() && self.door_map.is_pending()
     }
 
     // -----------------------------------------------------------------------
     // The front door
     // -----------------------------------------------------------------------
 
-    /// Draw the front door into the central panel: what the window shows when
+    /// Draw the front door over the whole of `ui`: what the window shows when
     /// nothing is open anywhere, in place of a dock of empty instruments.
     ///
-    /// **Welcome**, the **Start** verb spine, and then two sections:
-    /// [`DATASETS_SECTION`] — the curated starts this build ships — and
-    /// [`PROTOCOLS_SECTION`] — the analyst's own recent work, drawn from
-    /// [`SavedLayout::recents`]. The greeting never flips; the morph is in
-    /// which section leads and what is under the Protocols heading. There is
-    /// no dismissal anywhere because there is nothing to dismiss: content
-    /// outcompetes the door, and the door comes back only when the window is
-    /// emptied.
+    /// Two halves. The left one stands straight on the frame and holds the
+    /// ways in and the analyst's own Protocols. The right one is sheets: the
+    /// earthquakes of a year drawn live, the first thing seen, over a row of
+    /// chart tiles, one for each other start the door offers.
     ///
-    /// **The empty half is the one that matters.** A first launch has no
-    /// recents, which is the blank state the front door exists to prevent, so
-    /// the section is drawn *present and speaking* rather than omitted —
-    /// [`PROTOCOLS_EMPTY_TITLE`] and [`PROTOCOLS_EMPTY_BODY`]. A section that
-    /// appears once it has content and not before teaches a stranger nothing
-    /// about what the product saves.
-    /// `a_first_run_populates_datasets_and_states_what_protocols_will_hold`
-    /// is what holds the heading and both sentences on a first-run frame.
+    /// There is no dismissal because there is nothing to dismiss: content
+    /// replaces the door, and the door comes back only when the window is
+    /// emptied.
     ///
     /// Everything a click does here goes out through `requests` as the same
     /// [`Request::Open`] an empty pane's button raises, into the same
-    /// [`MeridianApp::open_start`]. The door owns no route of its own, and
-    /// that is what makes a Protocols row and the Datasets card for the same
-    /// subject leave the window in the same state rather than in two states a
-    /// test can tell apart.
-    ///
-    /// [`SavedLayout::recents`]: brightfield_workbench::SavedLayout::recents
+    /// [`MeridianApp::open_start`]. The door owns no route of its own, so a
+    /// Protocols row and the tile for the same subject leave the window in the
+    /// same state.
     pub(super) fn front_door_ui(&mut self, ui: &mut egui::Ui, requests: &mut Vec<Request>) {
         // Cold launch stays modal-free in both editions: the managed edition defers asking where
         // the Protocols folder is until first Save or New Protocol, staging opened raw data files
@@ -888,20 +828,27 @@ impl MeridianApp {
         self.door_help = None;
         self.door_open_file = None;
         self.door_new_protocol = None;
+        self.door_telemetry_rects = None;
         self.affordances.clear();
         self.ensure_door_thumbs(ui.ctx());
 
-        let sem = semantic(self.mode.is_dark());
-        let help_key = self.overlay_keys.help;
-        // Cloned out before the closure below borrows `self` mutably — a
-        // `TextureHandle` is a refcounted name, so this is a bump rather than
-        // a copy of the raster.
-        let mark = self.mark.clone();
-        // The rows this door will draw, read out of the layout before the
-        // closure below borrows `self` mutably — and filtered to what this
-        // build can reopen. A recent naming a start this binary no longer
-        // ships would draw a row whose click does nothing, which is worse
-        // than a shorter list.
+        let whole = ui.max_rect();
+        let charts = (whole.width() * CHARTS_SHARE).max(whole.width() - WAYS_IN_MAX_WIDTH);
+        let split = (whole.max.x - charts).round();
+        let ways_in = whole.with_max_x(split);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(ways_in), |ui| {
+            self.door_ways_in(ui, whole.width() >= ROOMY_WIDTH, requests);
+        });
+        let margin = chrome::sheet_margin(chrome::WindowSides::RIGHT.at_the_foot());
+        self.door_charts(ui, whole.with_min_x(split) - margin, requests);
+    }
+
+    /// The rows the door draws: the recents this build can reopen, the
+    /// Protocols made from the analyst's own files after them, and the lines
+    /// of the Protocols folder's tree.
+    fn door_listing(&mut self, now: u64) -> (Vec<RowToDraw>, Vec<TreeLine>) {
+        // A recent naming a start this binary no longer ships would draw a row whose click does
+        // nothing, which is worse than a shorter list.
         let mut recents: Vec<Recent> = self
             .layout
             .live()
@@ -910,8 +857,6 @@ impl MeridianApp {
             .filter(|r| reopenable(&r.id))
             .cloned()
             .collect();
-        // The Protocols made from the analyst's own files, after the recents, each reopening
-        // into the model pane over the model its folder holds.
         for dir in crate::own_files::listed() {
             let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
             if recents.iter().any(|r| r.id == id) {
@@ -919,26 +864,13 @@ impl MeridianApp {
             }
             recents.push(own_protocol_recent(&dir, id));
         }
-        // A row naming a Protocol on disk says what its newest run record says now, rather than
-        // what was remembered when it was last opened or saved: a run that landed since, with no
-        // save after it, is what the row is for.
-        //
-        // Staleness the window recorded is kept while no whole run has been recorded since it was
-        // remembered: an edit saved after the run is still not run, though the run's record says
-        // fresh.
-        for recent in &mut recents {
-            if let Some(dir) = protocol_dir_of(&recent.id) {
-                let (read, ran_at) = self.door_run_state(&dir);
-                let still_stale =
-                    recent.run.is_stale() && ran_at.is_none_or(|ran| recent.opened_at >= ran);
-                if !still_stale {
-                    recent.run = read;
-                }
-            }
-        }
-        // The tree of the Protocols folder, read on the first door frame after the door was
-        // hidden. A Protocol whose folder has gone since, deleted or moved in the Finder, loses
-        // its row on this frame without the whole tree being read again.
+        let rows = recents
+            .into_iter()
+            .map(|recent| self.recent_row(recent, now))
+            .collect();
+        // The tree is read on the first door frame after the door was hidden. A Protocol whose
+        // folder has gone since, deleted or moved in the Finder, loses its row on this frame
+        // without the whole tree being read again.
         let root = crate::protocols_dir::root_now();
         let tree = self
             .door_tree
@@ -946,228 +878,159 @@ impl MeridianApp {
             .clone();
         let mut lines = Vec::new();
         tree_lines(&tree, &root, 0, &mut lines);
-        let tree: Vec<TreeLine> = lines
-            .into_iter()
-            .map(|line| match line {
-                TreeLine::Protocol { depth, dir, .. } => {
-                    let (run, _) = self.door_run_state(&dir);
-                    TreeLine::Protocol { depth, dir, run }
-                }
-                group => group,
-            })
-            .collect();
+        (rows, lines)
+    }
+
+    /// The door's left half: the greeting, the buttons, the usage card while
+    /// it is unanswered, and the analyst's own Protocols, scrolling together
+    /// over the line at the door's foot.
+    fn door_ways_in(&mut self, ui: &mut egui::Ui, roomy: bool, requests: &mut Vec<Request>) {
+        let sem = semantic(self.mode.is_dark());
         let now = now_secs();
-        let mut open_help = false;
-        let mut open_file = false;
-        let mut new_protocol = false;
+        let (rows, tree) = self.door_listing(now);
+        let area = ui.max_rect();
+        let side = if roomy {
+            spacing::SPACE_9 + spacing::SPACE_5
+        } else {
+            spacing::SPACE_7
+        };
 
-        egui::ScrollArea::vertical()
-            .id_salt("bf-front-door")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let width = DOOR_COLUMN_WIDTH.min(ui.available_width());
-                let pad = ((ui.available_width() - width) / 2.0).max(0.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        ui.add_space(spacing::SECTION_GAP);
+        let foot = area.with_min_y(area.max.y - spacing::BAND_HEIGHT);
+        ui.painter().with_clip_rect(foot).text(
+            egui::pos2(foot.min.x + spacing::SPACE_5, foot.center().y),
+            egui::Align2::LEFT_CENTER,
+            NOTHING_UPLOADED,
+            ui_font(),
+            chrome::colour(sem.text.secondary),
+        );
 
-                        self.door_telemetry_rects = None;
-                        let show_telemetry = self.telemetry.shows_front_door_card()
-                            && !self.onboarding_prompt_blocks_telemetry_card();
-                        let telemetry_beside =
-                            show_telemetry && width >= TELEMETRY_BESIDE_MIN_WIDTH;
-
-                        let mut start_clicks = DoorStartClicks::default();
-                        if telemetry_beside {
-                            let card_width = (width * 0.45).clamp(400.0, 460.0);
-                            let left_width = (width - card_width - spacing::PANE_GAP).max(320.0);
-                            ui.horizontal_top(|ui| {
-                                let saved_spacing_x = ui.spacing().item_spacing.x;
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.x = saved_spacing_x;
-                                    ui.set_width(left_width);
-                                    start_clicks = self.draw_door_welcome_and_start(
-                                        ui,
-                                        mark.as_ref(),
-                                        help_key,
-                                        sem,
-                                    );
-                                });
-                                let opening_protocols_sheet = start_clicks.new_protocol
-                                    && crate::protocols_dir::granted_root().is_none()
-                                    && self.can_ask_protocols_folder();
-                                if !opening_protocols_sheet {
-                                    ui.add_space(spacing::PANE_GAP);
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.x = saved_spacing_x;
-                                        ui.set_width(card_width);
-                                        self.draw_door_telemetry_card(ui, card_width);
-                                    });
-                                }
-                            });
-                        } else {
-                            start_clicks =
-                                self.draw_door_welcome_and_start(ui, mark.as_ref(), help_key, sem);
-                            let opening_protocols_sheet = start_clicks.new_protocol
+        let mut clicks = DoorStartClicks::default();
+        let list = area.with_max_y(foot.min.y);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("bf-front-door")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let width = (ui.available_width() - 2.0 * side).min(WAYS_IN_MEASURE);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(side);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(spacing::CONTROL_GAP, 0.0);
+                            ui.set_width(width);
+                            ui.add_space(
+                                (area.height() * 0.08)
+                                    .clamp(spacing::SPACE_6, spacing::SPACE_9 + spacing::SPACE_7),
+                            );
+                            clicks = self.door_greeting(ui, sem);
+                            let asking_folder = clicks.new_protocol
                                 && crate::protocols_dir::granted_root().is_none()
                                 && self.can_ask_protocols_folder();
-                            if show_telemetry && !opening_protocols_sheet {
-                                ui.add_space(spacing::SECTION_GAP);
+                            if self.telemetry.shows_front_door_card()
+                                && !self.onboarding_prompt_blocks_telemetry_card()
+                                && !asking_folder
+                            {
+                                ui.add_space(spacing::PANE_GAP);
                                 self.draw_door_telemetry_card(ui, width);
                             }
-                        }
-                        open_file = start_clicks.open_file;
-                        new_protocol = start_clicks.new_protocol;
-                        open_help = start_clicks.open_help;
-
-                        // The morph, and the whole of it: which section leads.
-                        // A returning analyst's own work is what they came
-                        // for, so it goes above the catalogue; a first run has
-                        // nothing to lead with, so the catalogue carries the
-                        // door and Protocols states what it will hold. The
-                        // greeting above is the same either way: it does not
-                        // flip to "Welcome back", which is a deliberate
-                        // departure from the Zed precedent the rest of this
-                        // door follows.
-                        if recents.is_empty() && tree.is_empty() {
-                            self.datasets_section(ui, width, sem, requests);
-                            self.protocols_section(
-                                ui,
-                                DoorColumn { width, sem },
-                                &recents,
-                                &tree,
-                                now,
-                                requests,
-                            );
-                        } else {
-                            self.protocols_section(
-                                ui,
-                                DoorColumn { width, sem },
-                                &recents,
-                                &tree,
-                                now,
-                                requests,
-                            );
-                            self.datasets_section(ui, width, sem, requests);
-                        }
-                        ui.add_space(spacing::SECTION_GAP);
+                            ui.add_space(spacing::SPACE_8);
+                            let column = DoorColumn { width, sem, now };
+                            self.protocols_section(ui, column, &rows, &tree, requests);
+                            ui.add_space(spacing::SECTION_GAP);
+                        });
                     });
                 });
-            });
+        });
 
-        if open_help {
+        if clicks.open_help {
             self.open_help(ui.ctx());
         }
-        if new_protocol {
+        if clicks.new_protocol {
             self.ask_new_protocol();
         }
         // Latched, not acted on: the dialog blocks on the operating system and
         // the `Ui` borrow is still live here. `draw` takes it after the frame. Set, never
         // cleared, here: Cmd+O may have asked earlier in the same frame.
-        if open_file {
+        if clicks.open_file {
             self.pick_requested = true;
         }
     }
 
-    /// Draw the Welcome cluster (mark, greeting, tagline) and the Start verb
-    /// spine. Called full-width when no telemetry card shares the top band, or
-    /// in the left column beside the telemetry card on wide viewports.
-    fn draw_door_welcome_and_start(
-        &mut self,
-        ui: &mut egui::Ui,
-        mark: Option<&egui::TextureHandle>,
-        help_key: Option<&str>,
-        sem: &semantic::Semantic,
-    ) -> DoorStartClicks {
+    /// The mark, the greeting and its one line, and the three buttons.
+    ///
+    /// Open a file is the window's one filled button here, with its key beside
+    /// it. The other two are quiet and name their keys on a hover, as any
+    /// control at rest does.
+    fn door_greeting(&mut self, ui: &mut egui::Ui, sem: &semantic::Semantic) -> DoorStartClicks {
         let mut clicks = DoorStartClicks::default();
-        // Welcome — invariant, whatever the sections below do
-        // — with the mark to its left, on the baseline block
-        // rather than above it: the greeting and the tagline
-        // are one cluster and the mark is set against both,
-        // which is what `DOOR_MARK_SIDE` is measured from.
-        ui.horizontal(|ui| {
-            let (mark_rect, _) = ui.allocate_exact_size(
-                egui::vec2(DOOR_MARK_SIDE, DOOR_MARK_SIDE),
-                egui::Sense::hover(),
-            );
-            crate::brand::paint(
-                ui.painter(),
-                mark,
-                mark_rect,
-                chrome::colour(sem.text.primary),
-            );
-            ui.add_space(spacing::SPACE_4);
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Welcome")
-                        .text_style(egui::TextStyle::Heading)
-                        .color(chrome::colour(sem.text.primary)),
-                );
-                ui.add_space(spacing::SPACE_2);
-                ui.label(
-                    egui::RichText::new(TAGLINE)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.muted)),
-                );
-            });
-        });
-
-        // Start — the verb spine. Only verbs that work from
-        // here: the help sheet opens on any view, and its
-        // keystroke is the registry's, printed rather than
-        // claimed.
-        //
-        // **Open leads it**, and it is the one verb here that
-        // does not open something this binary already carries.
-        // Everything else on this door — every Datasets card,
-        // every Protocols row — resolves to a start compiled
-        // into the executable, which is a fine first click and
-        // a poor second one: the product's own promise is that
-        // you open a file and the picture is already there.
-        // This control is the pointing route to that promise
-        // and `names_a_data_file` is the typed one; both end in
-        // `data_file::open_any` for a folder, workbook or
-        // database, while the typed route opens a single flat
-        // file with `data_file::open` directly, and neither is
-        // the other's shorthand. It is deliberately NOT a
-        // `Request::Open`, because that carries a `&'static
-        // str` start id and a file the user chose is neither
-        // static nor a start.
-        door_zone_heading(ui, "Start", sem);
-        let open = ui.button(egui::RichText::new("Open…").font(ui_font()));
-        self.door_open_file = Some(open.rect);
-        if open.clicked() {
-            clicks.open_file = true;
-        }
-        ui.add_space(spacing::SPACE_2);
+        let (mark_rect, _) = ui.allocate_exact_size(
+            egui::vec2(DOOR_MARK_SIDE, DOOR_MARK_SIDE),
+            egui::Sense::hover(),
+        );
+        crate::brand::paint(
+            ui.painter(),
+            self.mark.as_ref(),
+            mark_rect,
+            chrome::colour(sem.text.primary),
+        );
+        ui.add_space(spacing::SPACE_6);
         ui.label(
-            egui::RichText::new(OPEN_FILE_PROMISE)
-                .font(ui_font())
+            egui::RichText::new("Welcome")
+                .font(title_font(ui, WELCOME_SIZE))
+                .color(chrome::colour(sem.text.primary)),
+        );
+        ui.add_space(spacing::SPACE_3);
+        ui.label(
+            egui::RichText::new(DROP_LINE)
+                .font(egui::FontId::proportional(
+                    meridian_design::typography::CARD_TITLE_SIZE,
+                ))
                 .color(chrome::colour(sem.text.secondary)),
         );
-        ui.add_space(spacing::CONTROL_GAP);
-        // New Protocol asks where, then makes an empty Protocol there: a
-        // deliberate make, unlike an open, which makes its Protocol in the
-        // Protocols folder and asks nothing.
-        let new = ui.button(egui::RichText::new("New Protocol\u{2026}").font(ui_font()));
-        self.door_new_protocol = Some(new.rect);
-        if new.clicked() {
-            clicks.new_protocol = true;
-        }
-        ui.add_space(spacing::CONTROL_GAP);
-        // The button says the name of the sheet it opens.
-        let help_label = match help_key {
-            Some(k) => format!("{}  {k}", super::KEYS_SHEET_TITLE),
-            None => super::KEYS_SHEET_TITLE.to_string(),
-        };
-        let help = ui.button(egui::RichText::new(help_label).font(ui_font()));
-        self.door_help = Some(help.rect);
-        if help.clicked() {
-            clicks.open_help = true;
-        }
+        ui.add_space(spacing::SPACE_6);
+
+        let key = crate::inspector::command_key;
+        let (open_key, new_key) = (key("open"), key("new-protocol"));
+        let help_key = self.overlay_keys.help;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(spacing::CONTROL_GAP, spacing::CONTROL_GAP);
+            let mut open = meridian_egui::Button::new(OPEN_A_FILE);
+            if self.filled_button() == super::Filled::OpenFile {
+                open = open.weight(meridian_egui::Weight::Primary);
+            }
+            if let Some(key) = open_key.as_deref() {
+                open = open.keystroke(key);
+            }
+            let open = meridian_egui::button(ui, open);
+            self.door_open_file = Some(open.response.rect);
+            clicks.open_file = open.clicked;
+
+            let quiet = |ui: &mut egui::Ui, name: &str, key: Option<&str>| {
+                let drawn = meridian_egui::button(
+                    ui,
+                    meridian_egui::Button::new(name)
+                        .weight(meridian_egui::Weight::Quiet)
+                        .on_frame(),
+                );
+                if let Some(key) = key {
+                    drawn
+                        .response
+                        .clone()
+                        .on_hover_text(format!("{name}  {key}"));
+                }
+                (drawn.response.rect, drawn.clicked)
+            };
+            // New Protocol asks where, then makes an empty Protocol there: a
+            // deliberate make, unlike an open, which makes its Protocol in the
+            // Protocols folder and asks nothing.
+            let (rect, clicked) = quiet(ui, NEW_PROTOCOL_LABEL, new_key.as_deref());
+            self.door_new_protocol = Some(rect);
+            clicks.new_protocol = clicked;
+            // The button says the name of the sheet it opens.
+            let (rect, clicked) = quiet(ui, super::KEYS_SHEET_TITLE, help_key);
+            self.door_help = Some(rect);
+            clicks.open_help = clicked;
+        });
         clicks
     }
 
@@ -1202,219 +1065,132 @@ impl MeridianApp {
         }
     }
 
-    /// The Datasets section: the curated starts, as a wrapping row of cards.
+    /// The analyst's own Protocols: the recent ones, most recent first, and
+    /// then the tree of the Protocols folder, its groups nested. On a first
+    /// run, what will be listed.
     ///
-    /// A card carries [`DOOR_ENTRY_PROMISE`] under its summary, which
-    /// `a_first_run_populates_datasets_and_states_what_protocols_will_hold`
-    /// reads back off a rendered first-run frame.
-    fn datasets_section(
-        &mut self,
-        ui: &mut egui::Ui,
-        width: f32,
-        sem: &semantic::Semantic,
-        requests: &mut Vec<Request>,
-    ) {
-        self.door_section_heading(ui, DATASETS_SECTION, DATASETS_NOTE, width, sem);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(spacing::SECTION_GAP, spacing::SECTION_GAP);
-            for start in crate::starts::on_door() {
-                self.door_card(ui, start, sem, requests);
-            }
-        });
-    }
-
-    /// The Protocols section: the analyst's own recent work, most recent
-    /// first — or, on a first run, what it will hold.
-    ///
-    /// The empty arm is not a fallback. It is the state this section is in on
-    /// every first launch of every install, so it is drawn as deliberately as
-    /// the populated one, and the section's heading is present in both — a
-    /// Protocols heading that is absent until there is something under it is
-    /// the failure this arm exists to make impossible.
-    ///
-    /// Recents first, and then the tree of the Protocols folder, its groups nested and its
-    /// Protocols as leaves. Each half is headed only when both are drawn, so a door with only
-    /// recents reads as it did before the tree was there.
+    /// The empty arm is the state this place is in on every first launch of
+    /// every install, so it is drawn as deliberately as the populated one.
     fn protocols_section(
         &mut self,
         ui: &mut egui::Ui,
         column: DoorColumn<'_>,
-        recents: &[Recent],
+        rows: &[RowToDraw],
         tree: &[TreeLine],
-        now: u64,
         requests: &mut Vec<Request>,
     ) {
-        let DoorColumn { width, sem } = column;
-        let note = if recents.is_empty() && tree.is_empty() {
-            PROTOCOLS_NOTE_EMPTY
+        let sem = column.sem;
+        let empty = rows.is_empty() && tree.is_empty();
+        let name = if empty {
+            PROTOCOLS_SECTION_EMPTY
         } else {
-            PROTOCOLS_NOTE
+            PROTOCOLS_SECTION
         };
-        self.door_section_heading(ui, PROTOCOLS_SECTION, note, width, sem);
-        if recents.is_empty() && tree.is_empty() {
-            door_empty_protocols(ui, width, sem);
+        let heading = ui.label(
+            egui::RichText::new(name)
+                .font(title_font(ui, meridian_design::typography::CARD_TITLE_SIZE))
+                .color(chrome::colour(sem.text.primary)),
+        );
+        self.door_sections.push((name, heading.rect));
+        ui.add_space(spacing::SPACE_4);
+        if empty {
+            door_empty_protocols(ui, sem);
             return;
         }
-        let headed = !recents.is_empty() && !tree.is_empty();
-        if headed {
-            door_part_heading(ui, RECENTS_HEADING, sem);
+        for row in rows {
+            self.door_row(ui, column, row, None, requests);
         }
-        for recent in recents {
-            self.door_row(ui, column, recent, now, None, requests);
-        }
-        if headed {
-            ui.add_space(spacing::SPACE_4);
+        if !rows.is_empty() && !tree.is_empty() {
+            ui.add_space(spacing::SPACE_5);
             door_part_heading(ui, TREE_HEADING, sem);
         }
         for line in tree {
             match line {
-                TreeLine::Group { depth, name } => door_group_row(ui, width, *depth, name, sem),
-                TreeLine::Protocol { depth, dir, run } => {
-                    let recent = Recent {
-                        id: remembered_id(
-                            &dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy(),
-                        ),
-                        name: display_name(dir),
-                        run: *run,
-                        grid_sort: Default::default(),
-                        opened_at: 0,
+                TreeLine::Group { depth, name } => {
+                    door_group_row(ui, column.width, *depth, name, sem);
+                }
+                TreeLine::Protocol { depth, dir } => {
+                    let read = self.door_reading(dir);
+                    let id =
+                        remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
+                    let row = RowToDraw {
+                        words: row_words(read.run, seconds(read.ran_at), None, column.now),
+                        steps: read.steps,
+                        recent: Recent {
+                            id,
+                            name: display_name(dir),
+                            run: read.run,
+                            grid_sort: Default::default(),
+                            opened_at: 0,
+                        },
                     };
-                    self.door_row(ui, column, &recent, now, Some(*depth), requests);
+                    self.door_row(ui, column, &row, Some(*depth), requests);
                 }
             }
         }
     }
 
-    /// One section heading: the noun, what it says about itself beside it, and
-    /// a rule across the column.
+    /// One Protocols row: its small spine, its name and how it stands, the
+    /// whole row clickable, raising the same [`Request::Open`] the tile for
+    /// the same subject raises.
     ///
-    /// Records the heading's rect and its position in the draw order, which is
-    /// what [`MeridianApp::front_door_sections`] answers — so *which sections
-    /// the door drew, and in what order* is read off the frame rather than
-    /// recomputed from the layout the frame was drawn from.
-    fn door_section_heading(
-        &mut self,
-        ui: &mut egui::Ui,
-        name: &'static str,
-        note: &str,
-        width: f32,
-        sem: &semantic::Semantic,
-    ) {
-        ui.add_space(spacing::SECTION_GAP);
-        let heading = ui
-            .horizontal(|ui| {
-                let label = ui.label(
-                    egui::RichText::new(name)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.primary)),
-                );
-                ui.add_space(spacing::SPACE_3);
-                ui.label(
-                    egui::RichText::new(note)
-                        .text_style(egui::TextStyle::Small)
-                        .color(chrome::colour(sem.text.muted)),
-                );
-                label.rect
-            })
-            .inner;
-        self.door_sections.push((name, heading));
-        ui.add_space(spacing::SPACE_2);
-        let (rule, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
-        ui.painter().hline(
-            rule.x_range(),
-            rule.center().y,
-            (1.0, chrome::colour(sem.borders.subtle)),
-        );
-        ui.add_space(spacing::SPACE_4);
-    }
-
-    /// One Protocols row: the Protocol's name, the run state it was last seen
-    /// in, and when that was — the whole row clickable, raising the same
-    /// [`Request::Open`] its Datasets card raises.
-    ///
-    /// `depth` is `None` for a row of Recents, and for a row of the tree how many groups deep its
-    /// Protocol is: the row is indented that far, and draws no time, since the tree says where a
-    /// Protocol is rather than when it was opened.
+    /// `depth` is `None` for a recent row, and for a row of the tree how many
+    /// groups deep its Protocol is: the row is indented that far.
     fn door_row(
         &mut self,
         ui: &mut egui::Ui,
         column: DoorColumn<'_>,
-        recent: &Recent,
-        now: u64,
+        row: &RowToDraw,
         depth: Option<usize>,
         requests: &mut Vec<Request>,
     ) {
-        let DoorColumn { width, sem } = column;
+        let DoorColumn { width, sem, .. } = column;
+        let recent = &row.recent;
         let in_tree = depth.is_some();
-        let indent = depth.map_or(0.0, tree_indent);
-        // Laid out ahead of allocating the row rect and ahead of the visibility
-        // test: multi-line Protocol names expand the row's height so no line is
-        // clipped vertically, and a row scrolled past the bottom of the column
-        // still answers [`MeridianApp::front_door_rows`] with the text it put
-        // on screen. egui keys its galley cache on the layout job, so a row
-        // nobody sees costs a lookup rather than fresh shaping after the first
-        // frame.
-        let tone = chrome::tone_colour(recent.run.tone(), self.mode);
+        let indent = depth.map_or(0.0, |depth| row_indent(depth, width));
+        let name_left = indent + SMALL_SPINE_WIDTH + spacing::SPACE_5;
+        // Laid out ahead of the row's rect and of the visibility test: a name that wraps makes its
+        // row taller, and a row scrolled out of sight still answers
+        // [`MeridianApp::front_door_rows`] with the text it would put on screen.
+        //
+        // The words come first, on one line, and the name takes all the room they leave. In a
+        // column too narrow for both, the words are the ones cut.
+        let ink = chrome::colour(sem.text.primary);
+        let quiet = chrome::colour(sem.text.secondary);
+        let mut job = egui::text::LayoutJob::single_section(
+            row.words.clone(),
+            egui::TextFormat::simple(ui_font(), quiet),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (width - name_left - ROW_NAME_FLOOR - spacing::SPACE_5).max(ROW_NAME_FLOOR),
+        );
+        let words = ui.painter().layout_job(job);
+        let name_width =
+            (width - name_left - words.size().x - spacing::SPACE_5).max(ROW_NAME_FLOOR);
         let name = ui.painter().layout(
             recent.name.clone(),
-            ui_font(),
-            chrome::colour(sem.text.primary),
-            (PROTOCOL_ROW_NAME_WIDTH - spacing::SPACE_4 - indent).max(spacing::SPACE_9),
+            egui::FontId::proportional(meridian_design::typography::CARD_TITLE_SIZE),
+            ink,
+            name_width,
         );
-        // The time is laid out first because it is the field set against the
-        // right edge, and the run state between the two gets what is left.
-        let when = ui.painter().layout_no_wrap(
-            if in_tree {
-                String::new()
-            } else {
-                relative_time(now, recent.opened_at)
-            },
-            mono_font(),
-            chrome::colour(sem.text.muted),
-        );
-        // The run state in the reader's own comparison face, and in
-        // `RunState::label`'s words rather than a second vocabulary coined
-        // here — `a_door_with_recents_lists_every_one_of_them_most_recent_first`
-        // compares this string against the enum's own label.
-        //
-        // Wrapped to the room between the name's fixed measure and the time
-        // rather than to that measure again. The two were the same number
-        // while the column was five cards wide and the difference never
-        // showed; at a two-card column the longest state — the two-word one —
-        // ran under the time and the row read as one string. A width derived
-        // from the row is right at both.
-        //
-        // Truncated rather than wrapped. The state and time stay on one line
-        // centred vertically inside the row, so `DOOR_ROW_STATE_WIDTH` makes
-        // truncation unreachable for the labels this build has while stopping
-        // any longer string from spilling sideways.
-        let state_room = (width - PROTOCOL_ROW_NAME_WIDTH - when.size().x - spacing::SPACE_7)
-            .max(spacing::SPACE_9);
-        let mut job = egui::text::LayoutJob::single_section(
-            recent.run.label().to_string(),
-            egui::TextFormat::simple(mono_font(), tone),
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(state_room);
-        let state = ui.painter().layout_job(job);
         let row_height = PROTOCOL_ROW_HEIGHT.max(name.size().y + 2.0 * spacing::SPACE_2);
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
-        // Off the galleys, not off `recent` — which is what makes [`DoorRow`]'s
-        // claim about itself true. The strings a test reads back are the ones
-        // handed to the painter at these three positions, so painting one
-        // field and recording another is a difference the read-back can see.
-        //
-        // Off the galleys' **glyphs**, not their source text: `Galley::text`
-        // returns the job's string, which a truncated galley still holds in
-        // full, so a record built from it reports a state the reader cannot
-        // see. `the_longest_run_state_and_time_fit_the_doors_row` is the test
-        // that turns a state too wide for its room red, and it can only do so
-        // over what was drawn.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("{}, {}", recent.name, row.words),
+            )
+        });
+        let spine = small_spine(&row.steps, row.recent.run);
+        // Off the galleys' glyphs, not off `row`: what a test reads back is what the painter was
+        // handed, and words cut short read back cut short.
         self.door_rows.push(DoorRow {
             id: recent.id.clone(),
             name: drawn_glyphs(&name),
-            state: drawn_glyphs(&state),
-            when: drawn_glyphs(&when),
+            state: drawn_glyphs(&words),
+            spine: spine.clone(),
             rect,
             in_tree,
         });
@@ -1437,56 +1213,52 @@ impl MeridianApp {
                 self.open_door_rename(&recent.id, in_tree);
             }
         }
-        if renaming {
-            self.door_rename_field(ui, rect.with_min_x(rect.min.x + indent), &recent.id);
-        }
         if ui.is_rect_visible(rect) {
-            let painter = ui.painter().with_clip_rect(rect);
+            // The fill reaches past the text at both ends, so the text itself keeps the column's
+            // edges.
+            let ground = rect.expand2(egui::vec2(spacing::SPACE_4, 0.0));
             if response.hovered() {
-                painter.rect_filled(rect, radius::NONE, chrome::colour(door_row_hover(sem)));
+                ui.painter().rect_filled(
+                    ground,
+                    radius::CONTROL,
+                    chrome::colour(door_row_hover(sem)),
+                );
             }
             let mid = rect.center().y;
+            let painter = ui
+                .painter()
+                .with_clip_rect(ground.intersect(ui.clip_rect()));
+            paint_small_spine(
+                &painter,
+                egui::pos2(rect.min.x + indent, mid),
+                &spine,
+                self.mode,
+            );
             if !renaming {
                 painter.galley(
-                    egui::pos2(
-                        rect.min.x + spacing::SPACE_4 + indent,
-                        mid - name.size().y / 2.0,
-                    ),
+                    egui::pos2(rect.min.x + name_left, mid - name.size().y / 2.0),
                     name,
-                    chrome::colour(sem.text.primary),
+                    ink,
                 );
             }
             painter.galley(
-                egui::pos2(
-                    rect.min.x + PROTOCOL_ROW_NAME_WIDTH,
-                    mid - state.size().y / 2.0,
-                ),
-                state,
-                tone,
-            );
-            painter.galley(
-                egui::pos2(
-                    rect.max.x - spacing::SPACE_4 - when.size().x,
-                    mid - when.size().y / 2.0,
-                ),
-                when,
-                chrome::colour(sem.text.muted),
+                egui::pos2(rect.max.x - words.size().x, mid - words.size().y / 2.0),
+                words,
+                quiet,
             );
         }
+        if renaming {
+            let field = egui::Rect::from_min_size(
+                egui::pos2(rect.min.x + name_left - spacing::SPACE_4, rect.min.y),
+                egui::vec2(name_width + spacing::SPACE_4, rect.height()),
+            );
+            self.door_rename_field(ui, field, &recent.id);
+        }
         if response.clicked() && !renaming {
-            // Two kinds of row, because there are two kinds of thing a window
-            // can have been. A shipped start is leaked into the request queue
-            // as a `&'static str`, which is what `Request::Open` carries, and
-            // raises the same static the card beside it raises —
-            // `either_route_to_the_same_subject_leaves_the_same_window` walks
-            // the shipped set and compares the two windows. A saved Protocol is
-            // a path, which is neither static nor a start, so it is latched for
-            // after the frame exactly as the file picker is; `Request::Open`
-            // cannot carry it and widening that enum would be widening a
-            // vocabulary the workbench publishes to every shell.
-            //
-            // The filter in `front_door_ui` has already dropped a recent that
-            // is neither, so a row that is drawn is a row that reopens.
+            // Two kinds of row, because there are two kinds of thing a window can have been. A
+            // shipped start raises the same static id the tile beside it raises. A saved Protocol
+            // is a path, which is neither static nor a start, so it is latched for after the frame
+            // as the file picker is. The listing has already dropped a recent that is neither.
             if let Some(start) = crate::starts::find(&recent.id) {
                 requests.push(Request::Open(start.id));
             } else {
@@ -1508,7 +1280,7 @@ impl MeridianApp {
                 rect.min.x + spacing::SPACE_2,
                 rect.center().y - field_height / 2.0,
             ),
-            egui::vec2(PROTOCOL_ROW_NAME_WIDTH - spacing::SPACE_4, field_height),
+            egui::vec2(rect.width() - 2.0 * spacing::SPACE_2, field_height),
         );
         let text_id = ui.id().with(("door-rename", id));
         let output = egui::TextEdit::singleline(&mut open.text)
@@ -1528,133 +1300,263 @@ impl MeridianApp {
         }
     }
 
-    /// One gallery card: the start's pre-rendered thumbnail, its label and
-    /// its one-line summary, the whole card clickable.
+    /// The door's right half, over `area`: the live map on its sheet, and the
+    /// tiles in one row under it.
     ///
-    /// A card is also recorded under the pane its start fills in
-    /// [`Self::affordances`] — on a door frame it *is* where the way in that
-    /// fills that pane was drawn, so [`MeridianApp::affordance_rect`] keeps
-    /// one answer across both arrangements of the same affordance.
-    fn door_card(
+    /// The tiles are as tall as their words need at the width they have, and
+    /// the map takes the rest.
+    fn door_charts(&mut self, ui: &mut egui::Ui, area: egui::Rect, requests: &mut Vec<Request>) {
+        if area.width() <= 0.0 || area.height() <= 0.0 {
+            return;
+        }
+        let gap = chrome::region_gap();
+        let led_by = crate::starts::USGS_EARTHQUAKES;
+        let tiles: Vec<_> = crate::starts::on_door()
+            .filter(|start| start.id != led_by)
+            .collect();
+        let count = tiles.len().max(1) as f32;
+        let tile_width = ((area.width() - gap * (count - 1.0)) / count).floor();
+        let laid: Vec<TileWords> = tiles
+            .iter()
+            .map(|start| self.tile_words(ui, start, tile_width - 2.0 * TILE_INSET))
+            .collect();
+        let words = laid.iter().map(TileWords::height).fold(0.0, f32::max);
+        let picture = (tile_width - 2.0 * TILE_INSET) / TILE_PICTURE_SHAPE;
+        let tile_height = (TILE_INSET + picture + spacing::SPACE_4 + words + TILE_INSET).ceil();
+        let row = area.with_min_y((area.max.y - tile_height).max(area.min.y));
+
+        if let Some(start) = crate::starts::find(led_by) {
+            let sheet = area.with_max_y((row.min.y - gap).max(area.min.y));
+            self.door_lead(ui, start, sheet, requests);
+        }
+        for (i, (start, words)) in tiles.into_iter().zip(laid).enumerate() {
+            let left = row.min.x + i as f32 * (tile_width + gap);
+            // The last tile takes what rounding left, so its edge is the map's.
+            let right = if i + 1 == count as usize {
+                row.max.x
+            } else {
+                left + tile_width
+            };
+            let rect =
+                egui::Rect::from_min_max(egui::pos2(left, row.min.y), egui::pos2(right, row.max.y));
+            self.door_tile(ui, start, rect, words, requests);
+        }
+    }
+
+    /// The door's large view: the earthquakes start, its map drawn live.
+    ///
+    /// Until the first map lands its place is empty, and where one cannot be
+    /// drawn, in a window with no canvas or after a failure, the start's
+    /// committed picture stands there.
+    fn door_lead(
         &mut self,
         ui: &mut egui::Ui,
         start: &'static crate::starts::Start,
-        sem: &semantic::Semantic,
+        sheet: egui::Rect,
         requests: &mut Vec<Request>,
     ) {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(CARD_WIDTH, CARD_HEIGHT), egui::Sense::click());
-        // **The foot's words, decided before the card is drawn.** A card at
-        // rest carries the promise; the card whose start is fetching carries
-        // what has arrived, which is the one line on this surface that is
-        // about the window rather than about the start. It replaces the
-        // promise rather than being added under it: the card's height is
-        // `CARD_HEIGHT`, two grid rows of which are this line wrapped, so a
-        // third line here would draw over the card's summary — and
-        // `no_two_texts_are_drawn_into_one_place` is what would say so.
-        let foot = self
+        let sem = semantic(self.mode.is_dark());
+        let response = self.door_sheet(ui, start, sheet, requests);
+        let words = start.door_words();
+        let painter = ui.painter().with_clip_rect(sheet);
+        let wrap = (sheet.width() - 2.0 * spacing::SPACE_6).max(0.0);
+        let title = painter.layout(
+            words.title.to_string(),
+            title_font(ui, meridian_design::typography::TITLE_SIZE),
+            chrome::colour(sem.text.primary),
+            wrap,
+        );
+        let line = painter.layout(
+            words.line.to_string(),
+            ui_font(),
+            chrome::colour(sem.text.secondary),
+            wrap,
+        );
+        let at = sheet.min + egui::vec2(spacing::SPACE_6, spacing::SPACE_5);
+        let line_at = at + egui::vec2(0.0, title.size().y + spacing::SPACE_1);
+        let head = line_at.y + line.size().y + spacing::SPACE_5;
+        painter.galley(at, title, chrome::colour(sem.text.primary));
+        painter.galley(line_at, line, chrome::colour(sem.text.secondary));
+
+        let map = sheet.with_min_y(head.min(sheet.max.y));
+        if map.height() > 0.0 && map.width() > 0.0 {
+            let mode = self.mode;
+            let live = self.charts.doc.canvas_host().is_some();
+            let drawn =
+                self.door_map
+                    .texture(ui.ctx(), self.charts.doc.canvas_host(), map.size(), mode);
+            // The sheet's foot is rounded, and so is what meets it.
+            let round = chrome::sheet_foot_corners();
+            if let Some((id, part)) = drawn {
+                painter.add(
+                    egui::epaint::RectShape::filled(map, round, egui::Color32::WHITE)
+                        .with_texture(id, part),
+                );
+            } else if !live || self.door_map.has_failed() {
+                if let Some(picture) = self.door_thumb(start.id) {
+                    let part = crate::door_map::covering(picture.size_vec2(), map.size());
+                    painter.add(
+                        egui::epaint::RectShape::filled(map, round, egui::Color32::WHITE)
+                            .with_texture(picture.id(), part),
+                    );
+                }
+            }
+        }
+        self.door_sheet_edge(ui, sheet, &response);
+    }
+
+    /// One tile under the map: the start's chart, its name and what the chart
+    /// shows, and for a start read over the network, that it is.
+    fn door_tile(
+        &mut self,
+        ui: &mut egui::Ui,
+        start: &'static crate::starts::Start,
+        rect: egui::Rect,
+        words: TileWords,
+        requests: &mut Vec<Request>,
+    ) {
+        let sem = semantic(self.mode.is_dark());
+        let response = self.door_sheet(ui, start, rect, requests);
+        // Off the galley's glyphs rather than off the string it was made from,
+        // for the reason `door_row` records its fields that way.
+        if let Some(foot) = &words.foot {
+            self.door_card_feet.push((start.id, drawn_glyphs(foot)));
+        }
+        let painter = ui.painter().with_clip_rect(rect);
+        let inside = rect.shrink(TILE_INSET);
+        // The picture is the width the words were laid out for, which on the
+        // last tile is less than its room by what rounding left, so the words
+        // of every tile start on one line.
+        let picture = egui::Rect::from_min_size(
+            inside.min,
+            egui::vec2(words.width, words.width / TILE_PICTURE_SHAPE),
+        );
+        if let Some(thumb) = self.door_thumb(start.id) {
+            painter.image(
+                thumb.id(),
+                picture,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        let ink = chrome::colour(sem.text.primary);
+        let quiet = chrome::colour(sem.text.secondary);
+        let mut at = egui::pos2(inside.min.x, picture.max.y + spacing::SPACE_4);
+        let title_height = words.title.size().y;
+        painter.galley(at, words.title, ink);
+        at.y += title_height + spacing::SPACE_1;
+        let line_height = words.line.size().y;
+        painter.galley(at, words.line, quiet);
+        at.y += line_height + spacing::SPACE_1;
+        if let Some(foot) = words.foot {
+            painter.galley(at, foot, quiet);
+        }
+        self.door_sheet_edge(ui, rect, &response);
+    }
+
+    /// The words of `start`'s tile, laid out `wrap` points wide.
+    ///
+    /// The foot is the one line on the door that is about the window rather
+    /// than about the start: while the start is being fetched it says how much
+    /// has arrived. Its room is what the longest readout takes, so the tiles
+    /// and the map over them keep their size while a readout counts up.
+    fn tile_words(
+        &self,
+        ui: &egui::Ui,
+        start: &'static crate::starts::Start,
+        wrap: f32,
+    ) -> TileWords {
+        let sem = semantic(self.mode.is_dark());
+        let quiet = chrome::colour(sem.text.secondary);
+        let small = egui::FontId::proportional(meridian_design::typography::CHART_LABEL_SIZE);
+        let words = start.door_words();
+        let lay =
+            |text: String, font: egui::FontId, ink| ui.painter().layout(text, font, ink, wrap);
+        let fetching = self
             .fetching
             .as_ref()
             .filter(|pending| pending.id == start.id)
             .and_then(|pending| pending.fetch.as_ref())
-            .map_or_else(
-                || DOOR_ENTRY_PROMISE.to_string(),
-                crate::remote::Fetch::readout,
-            );
-        // Laid out ahead of the visibility test, for the reason `door_row`
-        // lays its three galleys out there: a card scrolled past the bottom of
-        // the column still has to answer
-        // [`MeridianApp::front_door_card_foot`] with the text it put on the
-        // screen, and a galley built inside the branch would leave that answer
-        // to whichever string the push below happened to name.
-        // Wrapped to the card's text measure, not laid out on one line: at six
-        // cards to a row the measure is narrower than the promise, and an
-        // unwrapped line is clipped mid-word by the card's own rect.
-        let promise = ui.painter().layout(
-            foot,
-            egui::FontId::monospace(meridian_design::typography::CHART_LABEL_SIZE),
-            chrome::colour(sem.text.muted),
-            CARD_WIDTH - 2.0 * spacing::SPACE_4,
-        );
-        // Off the galley's glyphs rather than off `foot`, for the reason
-        // `door_row` records its three fields that way: what is answered is
-        // what the painter was handed at this position.
-        self.door_card_feet.push((start.id, drawn_glyphs(&promise)));
-        if ui.is_rect_visible(rect) {
-            let painter = ui.painter().with_clip_rect(rect);
-            painter.rect_filled(rect, radius::CONTROL, chrome::colour(sem.surfaces.raised));
-            let edge = if response.hovered() {
-                sem.borders.strong
-            } else {
-                sem.borders.subtle
-            };
-            painter.rect_stroke(
-                rect,
-                radius::CONTROL,
-                egui::Stroke::new(1.0, chrome::colour(edge)),
-                egui::StrokeKind::Inside,
-            );
-
-            let img_rect = egui::Rect::from_min_size(
-                rect.min + egui::vec2(spacing::SPACE_2, spacing::SPACE_2),
-                egui::vec2(CARD_WIDTH - 2.0 * spacing::SPACE_2, CARD_IMAGE_HEIGHT),
-            );
-            if let Some(tex) = self
-                .door_thumbs
-                .iter()
-                .find(|(id, _)| *id == start.id)
-                .map(|(_, t)| t.id())
-            {
-                painter.image(
-                    tex,
-                    img_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            }
-
-            let text_left = rect.min.x + spacing::SPACE_4;
-            let wrap = CARD_WIDTH - 2.0 * spacing::SPACE_4;
-            let title = painter.layout(
-                start.label.to_string(),
+            .map(crate::remote::Fetch::readout);
+        let foot = start
+            .remote
+            .then(|| fetching.unwrap_or_else(|| crate::starts::REMOTE_MARK.to_string()));
+        TileWords {
+            width: wrap,
+            title: lay(
+                words.title.to_string(),
                 ui_font(),
                 chrome::colour(sem.text.primary),
-                wrap,
-            );
-            let title_pos = egui::pos2(text_left, img_rect.max.y + spacing::SPACE_4);
-            painter.galley(title_pos, title.clone(), chrome::colour(sem.text.primary));
-            let summary = painter.layout(
-                start.summary.to_string(),
-                egui::TextStyle::Small.resolve(ui.style()),
-                chrome::colour(sem.text.muted),
-                wrap,
-            );
-            painter.galley(
-                egui::pos2(text_left, title_pos.y + title.size().y + spacing::SPACE_1),
-                summary,
-                chrome::colour(sem.text.muted),
-            );
-            // The promise, at the card's foot: one constant, shared with the
-            // Protocols section, so a reader comparing the two sections is
-            // comparing one sentence with itself.
-            painter.galley(
-                egui::pos2(text_left, rect.max.y - spacing::SPACE_4 - promise.size().y),
-                promise,
-                chrome::colour(sem.text.muted),
-            );
+            ),
+            line: lay(words.line.to_string(), small.clone(), quiet),
+            foot_room: if start.remote {
+                lay(LONGEST_READOUT.to_string(), small.clone(), quiet)
+                    .size()
+                    .y
+            } else {
+                0.0
+            },
+            foot: foot.map(|foot| lay(foot, small, quiet)),
         }
+    }
 
+    /// Paint a start's sheet and take its click, recording where it was drawn.
+    ///
+    /// It is also recorded under the pane its start fills in
+    /// [`Self::affordances`], when it is the start that pane's own empty state
+    /// would offer, so [`MeridianApp::affordance_rect`] keeps one answer
+    /// wherever the way in was drawn.
+    fn door_sheet(
+        &mut self,
+        ui: &egui::Ui,
+        start: &'static crate::starts::Start,
+        rect: egui::Rect,
+        requests: &mut Vec<Request>,
+    ) -> egui::Response {
+        let response = ui.interact(
+            rect,
+            ui.id().with(("front-door-start", start.id)),
+            egui::Sense::click(),
+        );
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, start.label));
+        chrome::sheet(ui.painter(), rect, self.mode);
         self.door_cards.push((start.id, rect));
-        // The card is recorded under the pane it fills when it is the one that
-        // pane's own empty state would offer — `for_pane` hands an empty
-        // pane the FIRST start that fills it, so a second start for the same
-        // pane is on the gallery and not on that button.
         if crate::starts::for_pane(start.fills).map(|s| s.id) == Some(start.id) {
             self.affordances.push((PaneKey::new(start.fills), rect));
         }
         if response.clicked() {
             requests.push(Request::Open(start.id));
         }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Outline a start's sheet while the pointer is over it or the keyboard is
+    /// on it, over whatever was painted on it. At rest it has no outline, as
+    /// no sheet has.
+    fn door_sheet_edge(&self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) {
+        let sem = semantic(self.mode.is_dark());
+        let edge = if response.has_focus() {
+            sem.borders.focus
+        } else if response.hovered() {
+            sem.borders.strong
+        } else {
+            return;
+        };
+        ui.painter().rect_stroke(
+            rect,
+            radius::PANEL,
+            egui::Stroke::new(1.0, chrome::colour(edge)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// The committed picture of the start `id`, in the window's theme.
+    fn door_thumb(&self, id: &str) -> Option<&egui::TextureHandle> {
+        self.door_thumbs
+            .iter()
+            .find(|(start, _)| *start == id)
+            .map(|(_, texture)| texture)
     }
 
     /// Decode the shipped thumbnails into textures for the active [`Self::mode`],
@@ -1692,25 +1594,67 @@ impl MeridianApp {
     }
 }
 
-/// The fill under a hovered row of the door's Protocol list, which is the row F2 renames. The
-/// door stands on a sheet, so it is the tone a row on a sheet takes under the pointer.
+/// The fill under a hovered row of the door's Protocol list, which is the row F2 renames. The list
+/// stands straight on the frame, so it is the tone a control on the frame takes under the pointer.
 fn door_row_hover(sem: &semantic::Semantic) -> meridian_design::colour::Rgba {
-    sem.rows.hover_background
+    sem.surfaces.frame_hover
 }
 
 #[cfg(test)]
 mod tests {
-    use super::relative_time;
+    use super::{
+        relative_time, row_indent, small_spine, tree_indent, ROW_NAME_FLOOR, SMALL_SPINE_MARKS,
+        SMALL_SPINE_WIDTH,
+    };
+    use brightfield_workbench::RunState;
+    use meridian_design::spacing;
 
-    /// A hovered row of the door's list shows against the sheet the door stands on, in light and
-    /// in dark: the raised tone under it would be no fill at all.
+    /// A small spine marks each step of a short Protocol, and of a long one no more than it has
+    /// room for, with a failed step never hidden among the ones that ran.
     #[test]
-    fn a_hovered_door_row_shows_against_the_sheet() {
+    fn a_small_spine_keeps_the_step_that_needs_attention() {
+        let short = [RunState::Fresh, RunState::StaleOwnEdit];
+        assert_eq!(small_spine(&short, RunState::StaleOwnEdit), short);
+        assert_eq!(small_spine(&[], RunState::Failed), [RunState::Failed]);
+        for failed in 0..40 {
+            let mut steps = vec![RunState::Fresh; 40];
+            steps[failed] = RunState::Failed;
+            let marks = small_spine(&steps, RunState::Failed);
+            assert_eq!(marks.len(), SMALL_SPINE_MARKS);
+            assert_eq!(
+                marks.iter().filter(|m| **m == RunState::Failed).count(),
+                1,
+                "step {failed} of 40 failed: {marks:?}"
+            );
+        }
+    }
+
+    /// However deep a Protocol is filed, its row leaves room for its name and its words side by
+    /// side, and a shallow one keeps its folder's indent.
+    #[test]
+    fn a_deep_row_keeps_room_for_its_name_and_its_words() {
+        for width in [300.0, 418.0, 485.0] {
+            for depth in 0..=16 {
+                let name_left = row_indent(depth, width) + SMALL_SPINE_WIDTH + spacing::SPACE_5;
+                let room = width - name_left;
+                assert!(
+                    room >= 2.0 * ROW_NAME_FLOOR + spacing::SPACE_5,
+                    "depth {depth} in {width} points leaves {room}"
+                );
+            }
+            assert_eq!(row_indent(1, width), tree_indent(1));
+        }
+    }
+
+    /// A hovered row of the door's list shows against the frame it stands on, in light and in
+    /// dark.
+    #[test]
+    fn a_hovered_door_row_shows_against_the_frame() {
         for dark in [false, true] {
             let sem = meridian_design::semantic(dark);
             assert_ne!(
                 super::door_row_hover(sem),
-                sem.surfaces.raised,
+                sem.surfaces.frame,
                 "dark: {dark}"
             );
         }

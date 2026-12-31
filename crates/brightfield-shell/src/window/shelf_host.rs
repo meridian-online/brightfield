@@ -697,6 +697,7 @@ impl MeridianApp {
         if self.charts.doc.undo_shelf_edit().is_none() {
             return false;
         }
+        self.settle_started_change();
         self.rebind_shelf();
         true
     }

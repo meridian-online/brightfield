@@ -719,6 +719,8 @@ impl MeridianApp {
     /// runner to ask. The pieces after it are not tried.
     pub fn record_pending(&mut self) -> Result<Vec<String>, String> {
         use crate::app::PendingWork;
+        // A step whose chart is still loading is one of those pending.
+        self.charts.doc.settle_shelf_keep();
         let pending = self.charts.doc.pending_in_order();
         let waiting_steps: Vec<crate::app::WaitingChartStep> = self
             .charts
