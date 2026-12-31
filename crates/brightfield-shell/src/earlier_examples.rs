@@ -184,7 +184,7 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::ONLINE_RETAIL,
         7,
-        "10fd562349d9bf08b574073ca032da3e8b3e87a9406a717ec241d75f54c5e11a",
+        "8410574f5a476fa8a93f740b4d274c7d627205115f62e7b1abfc4eddc4aeb4c0",
     ),
     (
         starts::EPOCH_AI_MODELS,
@@ -224,7 +224,7 @@ pub const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::EPOCH_AI_MODELS,
         8,
-        "7e8f472011ce4a0b3bf03432c65f5a6648ff69fd75111a53b2911060029be2ff",
+        "6f78335f4488886f35bbbde7402872ecfd23c67c9b76d37cb432c34b9cb20e14",
     ),
 ];
 

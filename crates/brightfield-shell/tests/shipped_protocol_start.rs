@@ -2233,7 +2233,9 @@ fn gallery_dashboards_open_with_no_banner() {
 /// **Every shipped gallery dashboard draws its headline once**: its panel spec
 /// carries it under `meta.title`, which the pane draws as the page's claim, and
 /// neither a concat-level `title:` nor any chart's own title says it again. The
-/// first chart's title says what that chart plots.
+/// first chart's title says what that chart plots, and carries the data's
+/// credit where its licence asks for one, since a picture of the chart holds
+/// the chart's title and not the page's claim.
 #[test]
 fn every_gallery_dashboard_draws_its_headline_once() {
     let mut checked = 0;
@@ -2281,6 +2283,13 @@ fn every_gallery_dashboard_draws_its_headline_once() {
             "{}: hero plot should say what it plots",
             start.id
         );
+        if matches!(start.id, starts::ONLINE_RETAIL | starts::EPOCH_AI_MODELS) {
+            assert!(
+                hero_title.is_some_and(|t| t.contains("CC BY 4.0")),
+                "{}: a picture of the first chart needs the data's credit",
+                start.id
+            );
+        }
         let claim = meta_title.unwrap_or_default();
         for (_, plot) in &plots {
             if let Some(brightfield_spec::ast::SpecValue::String(title)) =
