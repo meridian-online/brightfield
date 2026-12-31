@@ -702,24 +702,30 @@ impl ProtocolModel {
         self.yank_flash = None;
     }
 
-    /// The path the graph draws: the one through what the reader chose, and the
-    /// steps a condition skipped in the last run. A choice inside a fold runs
-    /// through the tile it is folded into.
-    #[must_use]
-    pub fn graph_path(&self) -> GraphPath {
+    /// The path of a graph with nothing chosen: the steps a condition skipped in
+    /// the last run.
+    fn resting_path(&self) -> GraphPath {
         let skipped = |s: &StepView| {
             matches!(
                 s.skip_reason_kind(),
                 Some(SkipReason::ConditionNo | SkipReason::UpstreamSkipped)
             )
         };
-        let path = GraphPath::resting(
+        GraphPath::resting(
             self.steps
                 .iter()
                 .filter(|(_, s)| skipped(s))
                 .map(|(step, _)| step.clone())
                 .collect(),
-        );
+        )
+    }
+
+    /// The path the graph on the canvas draws: the resting one, and the one
+    /// through what the reader chose. A choice inside a fold runs through the
+    /// tile it is folded into.
+    #[must_use]
+    pub fn graph_path(&self) -> GraphPath {
+        let path = self.resting_path();
         let graph = self.displayed_graph();
         match self.pick.as_ref().filter(|_| self.chosen) {
             Some(Pick::Step(step)) => path.through_step(graph, step),
@@ -2184,8 +2190,10 @@ impl ProtocolDoc {
             input.cte_measurements,
             input.warning_badges,
         );
-        // An override's graph is not the one the choice was made in.
-        let path = (input.override_hash == 0).then(|| self.model.graph_path());
+        // The rail is a way to move about, where each click selects, so it does
+        // not fade round the choice. An override's graph is not this Protocol's,
+        // so its steps are not looked up here.
+        let path = (input.override_hash == 0).then(|| self.model.resting_path());
         let key = RailGraphKey {
             generation,
             filter_gen,
