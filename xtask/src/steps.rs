@@ -521,8 +521,6 @@ fn run_monitored_with(
     let deadline = Instant::now() + timeout;
     let mut last_lock_check: Option<Instant> = None;
     let mut locked_since: Option<Instant> = None;
-    // The tests that had failed for another reason when the screen locked.
-    let mut failed_before_lock: Vec<String> = Vec::new();
     // The tests that had failed when the screen was last seen unlocked.
     let mut failed_unlocked: Vec<FailedTest> = Vec::new();
     let logged = || {
@@ -573,9 +571,6 @@ fn run_monitored_with(
                     let failed_so_far =
                         failed_tests(&tee.as_ref().map_or_else(logged, |t| t.so_far()));
                     if is_locked() {
-                        if locked_since.is_none() {
-                            failed_before_lock = failed_for_real(failed_so_far, &failed_unlocked);
-                        }
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
                             terminate_process_tree(&mut child);
@@ -583,17 +578,19 @@ fn run_monitored_with(
                                 let _ =
                                     tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
                             }
-                            // A test that failed before the lock is a real
-                            // failure, so the reason leaves out the marker
-                            // that would put the whole step down to the lock.
-                            if !failed_before_lock.is_empty() {
+                            // A test that failed for another reason, before
+                            // the lock or since, is a real failure, so the
+                            // reason leaves out the marker that would put the
+                            // whole step down to the lock.
+                            let real = failed_for_real(failed_so_far, &failed_unlocked);
+                            if !real.is_empty() {
                                 return Err(with_failing_tests(
                                     format!(
                                         "`{shown}` had failed tests, then was stopped after \
                                          the Mac's screen stayed locked for {}",
                                         wall(locked_grace)
                                     ),
-                                    &failed_before_lock,
+                                    &real,
                                 ));
                             }
                             return Err(format!(
@@ -1843,8 +1840,8 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
     found
 }
 
-/// The tests in `now`, read when the screen was first seen locked, that failed
-/// for another reason than the lock. One whose cause is not printed yet counts
+/// The tests in `now`, read while the screen is locked, that failed for another
+/// reason than the lock. One whose cause is not printed yet counts
 /// when it was already in `unlocked`, read while the screen was last seen
 /// unlocked: the lock can come a few seconds before it is seen.
 fn failed_for_real(now: Vec<FailedTest>, unlocked: &[FailedTest]) -> Vec<String> {
@@ -2642,7 +2639,7 @@ error: doctest failed, to rerun pass `-p three --doc`
                 "tests",
                 OutputCapture::Tee,
                 Duration::from_secs(20),
-                Duration::from_millis(50),
+                Duration::from_millis(900),
                 Duration::from_millis(10),
                 Duration::from_millis(500),
                 Duration::from_millis(200),
@@ -2660,6 +2657,12 @@ error: doctest failed, to rerun pass `-p three --doc`
         let running = stopped("test a::early ... FAILED\\n");
         assert!(!screen_lock::reason_is_screen_locked(&running), "{running}");
         assert!(running.contains("a::early"), "{running}");
+        // So does one that fails while the lock's grace runs.
+        let later = stopped(
+            "\"; sleep 1.2; printf '%b' \"        FAIL [   0.1s] (1/9) app::gpu a::later\\n    assertion\\n",
+        );
+        assert!(!screen_lock::reason_is_screen_locked(&later), "{later}");
+        assert!(later.contains("app::gpu a::later"), "{later}");
         let lock = stopped(&format!(
             "        FAIL [   0.1s] (1/9) app::gpu a::window\\n    {}\\n",
             marker
