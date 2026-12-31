@@ -846,6 +846,9 @@ pub struct MeridianApp {
     /// closed, the Protocol runs again or another document opens
     /// ([`MeridianApp::run_changes`]).
     run_changes: Option<crate::run_changes::RunChanges>,
+    /// The resolved folder of that run, and how many previews of it had started when the run
+    /// landed ([`crate::preview_writes::started_in`]).
+    run_changes_as_of: (PathBuf, u64),
     /// Where the last frame drew that sheet, if it did.
     run_changes_drawn: Option<crate::run_changes::RunChangesDrawn>,
     /// Whether the last frame's canvas was too short for that sheet, so that Share is filled
@@ -1959,6 +1962,7 @@ impl MeridianApp {
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             run_changes: None,
+            run_changes_as_of: (PathBuf::new(), 0),
             run_changes_drawn: None,
             run_changes_left_out: false,
             report_view_revision: 0,

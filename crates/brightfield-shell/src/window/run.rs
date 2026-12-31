@@ -1025,14 +1025,18 @@ impl MeridianApp {
 
     /// What the last run of this Protocol changed in the data, while the canvas is headed by it:
     /// from a run this window took landing well until its sheet is closed, the Protocol runs
-    /// again or another document opens. `None` over the front door and the model pane, which
-    /// draw no such sheet.
+    /// again, a preview makes its tables again, or another document opens. `None` over the front
+    /// door and the model pane, which draw no such sheet.
     #[must_use]
     pub fn run_changes(&self) -> Option<&crate::run_changes::RunChanges> {
         self.run_changes
             .as_ref()
             .filter(|_| self.draws_the_rails())
             .filter(|changes| self.held_protocol_dir().as_ref() == Some(&changes.dir))
+            .filter(|_| {
+                let (dir, previews) = &self.run_changes_as_of;
+                crate::preview_writes::started_in(dir) == *previews
+            })
     }
 
     /// Where the last frame drew the sheet that says it.
@@ -1181,6 +1185,9 @@ impl MeridianApp {
                             self.put_the_log_away();
                         }
                         self.run_changes = changes;
+                        let dir = run_dir.canonicalize().unwrap_or_else(|_| run_dir.clone());
+                        let previews = crate::preview_writes::started_in(&dir);
+                        self.run_changes_as_of = (dir, previews);
                     }
                     if run_succeeded {
                         let mut pruned_steps = Vec::new();

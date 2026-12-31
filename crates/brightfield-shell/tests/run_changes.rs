@@ -315,3 +315,67 @@ fn reloading_the_data_puts_the_sheet_away() {
     reload(&mut several);
     assert_eq!(several.app.model_grid_table(), Some("customers"));
 }
+
+/// Opening a join nobody has made yet makes its table, and the rest with it, without a Run. The
+/// counts of the run before then speak for tables that have been made again since.
+#[test]
+fn making_a_join_after_a_run_puts_the_sheet_away() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = crate::support::scenes::own_files();
+    let ctx = win.ctx.clone();
+    let join = win
+        .app
+        .model_pane()
+        .expect("the folder opens on its model")
+        .model
+        .relationships
+        .first()
+        .expect("the model has a join")
+        .name
+        .clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".to_string())));
+    win.settle();
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+
+    assert!(
+        win.app
+            .open_model_in_grid(&ctx, &Selection::Relationship(join)),
+        "{}",
+        win.said()
+    );
+    win.settle();
+    assert_eq!(win.app.run_changes(), None, "{}", win.said());
+    assert_eq!(win.app.run_changes_drawn(), None);
+    assert_eq!(win.app.filled_button(), Filled::None);
+}
+
+/// Saving the model makes the tables the sheet speaks for again, and going to the model and back
+/// without a save does not.
+#[test]
+fn saving_the_model_puts_the_sheet_away() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = crate::support::scenes::own_files();
+    let ctx = win.ctx.clone();
+    let customers = Selection::Dataset("customers".to_string());
+    assert!(win.app.open_model_in_grid(&ctx, &customers));
+    win.settle();
+    run(&mut win);
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+
+    assert!(win.app.back_to_model());
+    assert!(win.app.open_model_in_grid(&ctx, &customers));
+    win.settle();
+    assert!(win.app.run_changes_drawn().is_some(), "{}", win.said());
+
+    assert!(win.app.back_to_model());
+    let pane = win.app.model_pane_mut().expect("the model is back");
+    let model = pane.model.clone();
+    pane.save_model(model).expect("the model saves");
+    assert!(win.app.open_model_in_grid(&ctx, &customers));
+    win.settle();
+    assert_eq!(win.app.run_changes(), None, "{}", win.said());
+    assert_eq!(win.app.filled_button(), Filled::None);
+}
