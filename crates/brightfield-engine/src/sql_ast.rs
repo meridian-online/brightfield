@@ -1131,7 +1131,8 @@ pub fn views_made(sql: &str) -> Vec<String> {
 
 /// Whether the table a statement of `sql` makes may not be the one a run's
 /// record counts by its bare name: `CREATE ... IF NOT EXISTS` leaves one it
-/// finds in place, and one in a schema other than `main` is not counted.
+/// finds in place, and a temporary one or one in a schema other than `main` is
+/// not counted.
 pub(crate) fn makes_a_table_not_counted(sql: &str) -> bool {
     let tokens = lex_sql(sql);
     split_statements(sql).iter().any(|range| {
@@ -1142,7 +1143,7 @@ pub(crate) fn makes_a_table_not_counted(sql: &str) -> bool {
                 [schema] => schema.eq_ignore_ascii_case("main"),
                 _ => false,
             };
-            header.is_if_not_exists || !in_main
+            header.is_if_not_exists || header.is_temp || !in_main
         })
     })
 }
