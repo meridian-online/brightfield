@@ -5,12 +5,13 @@ use brightfield_render::axis::{axis_scale_word, tick_count_applies};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
-use brightfield_spec::ast::{Component, PlotNode, SpecValue};
+use brightfield_spec::ast::{Component, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    literal_attribute, plot_setting_needs, read_axes_settings, read_scale_settings,
-    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, PlotClip, ScaleReading,
-    ScaleType,
+    is_facet_setting, literal_attribute, plot_setting_needs, read_axes_settings,
+    read_facet_settings, read_scale_settings, resolve_mark_facets, resolve_plot_clip_in,
+    scale_setting_needs, AxisSide, LabelArrow, MarkFacets, PlotClip, ScaleReading, ScaleType,
 };
+use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
 
@@ -145,10 +146,7 @@ pub(super) fn inert_frame_settings(
         plot: plot.map(str::to_string),
         because,
     };
-    let marked = |kind: MarkKind| {
-        let is_kind = |item: &Component| matches!(item, Component::Mark(mark) if mark.kind == kind);
-        node.items.iter().any(is_kind)
-    };
+    let marked = |kind| has_mark(node, kind);
     let shown = |side: Option<AxisSide>| side.is_some_and(|side| side != AxisSide::Hidden);
     let mut out = Vec::new();
     for (prefix, axis, channel, mark) in [
@@ -231,6 +229,128 @@ pub(super) fn inert_frame_settings(
     {
         let because = "as `sphere` on a chart that draws no globe".to_string();
         out.push(unused("clip", because));
+    }
+    out
+}
+
+/// The marks that draw an axis's ticks or its gridlines.
+const DRAWN_ALONG_AN_AXIS: [MarkKind; 8] = [
+    MarkKind::AxisX,
+    MarkKind::AxisY,
+    MarkKind::AxisFx,
+    MarkKind::AxisFy,
+    MarkKind::GridX,
+    MarkKind::GridY,
+    MarkKind::GridFx,
+    MarkKind::GridFy,
+];
+
+fn has_mark(node: &PlotNode, kind: MarkKind) -> bool {
+    let is_kind = |item: &Component| matches!(item, Component::Mark(mark) if mark.kind == kind);
+    node.items.iter().any(is_kind)
+}
+
+/// The notes for a plot's settings for its small charts that nothing acts on:
+/// each one on a chart with none, those of a side the chart is not split along,
+/// those of names an `axisFx` or `axisFy` mark draws, and the place of a title
+/// that is not written. A setting written as `null` or `false` asks for nothing.
+///
+/// A mark's `facetAnchor` on a chart with no small charts is named as well, and
+/// so is what an axis or grid mark says of rows it has none of, or of an
+/// interval its rows take the place of.
+pub(super) fn inert_facet_settings(
+    plot: Option<&str>,
+    node: &PlotNode,
+    spec: &Spec,
+) -> Vec<ParseWarning> {
+    let unused = |attribute: &str, because: String| ParseWarning::FrameSettingUnused {
+        attribute: attribute.to_string(),
+        plot: plot.map(str::to_string),
+        because,
+    };
+    let asks = |key: &str| {
+        literal_attribute(node, &spec.params, key)
+            .is_some_and(|value| !matches!(value, SpecValue::Null | SpecValue::Bool(false)))
+            && plot_attribute_support(key) == Support::Read
+    };
+    let split = |side: fn(&MarkFacets) -> bool| {
+        node.items.iter().any(
+            |item| matches!(item, Component::Mark(mark) if side(&resolve_mark_facets(mark, node))),
+        )
+    };
+    let (across, down) = (split(|f| f.fx.is_some()), split(|f| f.fy.is_some()));
+    let settings = read_facet_settings(node, &spec.params);
+    let mut out = Vec::new();
+    for key in node
+        .attributes
+        .keys()
+        .filter(|key| is_facet_setting(key) && asks(key))
+    {
+        let (split, side, mark, missing) = if key.starts_with("fx") {
+            (across, &settings.x, MarkKind::AxisFx, "columns")
+        } else if key.starts_with("fy") {
+            (down, &settings.y, MarkKind::AxisFy, "rows")
+        } else {
+            if !across && !down {
+                out.push(unused(key, "on a chart with no small charts".to_string()));
+            }
+            continue;
+        };
+        if !split {
+            let because = if across || down {
+                format!("on small charts with no {missing}")
+            } else {
+                "on a chart with no small charts".to_string()
+            };
+            out.push(unused(key, because));
+            continue;
+        }
+        let placing = matches!(
+            &key[2..],
+            "TickSize" | "TickPadding" | "TickRotate" | "Label" | "LabelAnchor" | "LabelOffset"
+        );
+        if placing && side.axis.side.is_none() && has_mark(node, mark) {
+            let because = format!("where an `{}` mark draws the axis", mark.wire_name());
+            out.push(unused(key, because));
+        } else if key[2..].starts_with("Label") && key.len() > 7 && side.title().is_none() {
+            let label = format!("without `{}Label`", &key[..2]);
+            out.push(unused(key, label));
+        }
+    }
+    for item in &node.items {
+        let Component::Mark(mark) = item else {
+            continue;
+        };
+        let written = |key: &str| {
+            mark.options.get(key).is_some_and(|value| {
+                !matches!(value, ValueOrParamRef::Value(SpecValue::Null))
+                    && mark_option_support(mark.kind.wire_name(), key) == Support::Read
+            })
+        };
+        let mut idle = |key: &str, because: &str| out.push(unused(key, because.to_string()));
+        if !across && !down && written("facetAnchor") {
+            idle("facetAnchor", "on a chart with no small charts");
+        }
+        if !DRAWN_ALONG_AN_AXIS.contains(&mark.kind) {
+            continue;
+        }
+        // An interval places the ticks of a mark whose rows do not, and the rest
+        // say which of its rows are ticks.
+        let rows_place = matches!(mark.data, Some(MarkData::Inline(_)))
+            || ["x", "y", "fx", "fy"].iter().any(|&key| {
+                mark.options.contains_key(key)
+                    && mark.kind.wire_name()[4..].eq_ignore_ascii_case(key)
+            });
+        if mark.data.is_none() {
+            for key in ["select", "sort", "reverse", "z"]
+                .into_iter()
+                .filter(|key| written(key))
+            {
+                idle(key, "on an axis or grid mark with no `data`");
+            }
+        } else if rows_place && written("interval") {
+            idle("interval", "on an axis or grid mark with `data`");
+        }
     }
     out
 }

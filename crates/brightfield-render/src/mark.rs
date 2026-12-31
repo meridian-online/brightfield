@@ -60,9 +60,10 @@ pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub use arrow_mark::ArrowRenderer;
 pub(crate) use axis_mark::{
-    plot_axis_ticks, render_axis_geometry, render_axis_mark_on_panel, render_axis_mark_title_only,
-    render_facet_axis_mark, render_facet_grid_mark, resolve_axis_anchor, titled_with_arrow,
-    AxisDrawing, AxisLook, AxisOwner, AxisPlace, LabelBoxes, MarkTitle,
+    facet_ticks, format_band_tick_label, plot_axis_ticks, render_axis_geometry,
+    render_axis_mark_on_panel, render_axis_mark_title_only, render_facet_axis_mark,
+    render_facet_grid_mark, resolve_axis_anchor, titled_with_arrow, AxisDrawing, AxisLook,
+    AxisOwner, AxisPlace, LabelBoxes, MarkTitle, PanelChoice,
 };
 pub use axis_mark::{AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use bar::stacked_extent;
@@ -1601,8 +1602,19 @@ pub(crate) fn select_row_indices(
             group_cols.push(column_as_labels(batch, col));
         }
     }
+    // An axis mark draws its ticks one apart from another, so the order `sort` and
+    // `reverse` put its rows in shows only in which of them is first or last.
+    let mut ordered = candidates.to_vec();
+    if channel_map.axis_mark().is_some() {
+        if let Some(keys) = stack::RowSortKeys::of(batch, channel_map) {
+            ordered.sort_by(|&a, &b| keys.cmp_rows(a, b));
+        }
+        if channel_map.style().reverse {
+            ordered.reverse();
+        }
+    }
     let mut groups: BTreeMap<Vec<Option<String>>, Vec<usize>> = BTreeMap::new();
-    for &row in candidates {
+    for row in ordered {
         let key: Vec<Option<String>> = group_cols
             .iter()
             .map(|col| col.as_ref().and_then(|vals| vals[row].clone()))

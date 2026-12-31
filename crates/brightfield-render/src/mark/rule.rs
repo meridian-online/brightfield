@@ -2,6 +2,7 @@
 
 use arrow::record_batch::RecordBatch;
 use kurbo::{BezPath, Line};
+use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
@@ -207,6 +208,38 @@ pub(super) fn rule_segments(
     Some(out)
 }
 
+/// Draw `markers` on the straight `line` of `row`, in the line's colour and the
+/// page's.
+pub(super) fn draw_line_markers(
+    scene: &mut Scene,
+    paint: &Paint,
+    markers: &Markers,
+    line: &Line,
+    row: usize,
+    (colour, page): (Color, Color),
+) {
+    if markers.is_empty() {
+        return;
+    }
+    let mut path = BezPath::new();
+    path.move_to(line.p0);
+    path.line_to(line.p1);
+    let line_ink = paint.marker_colour(colour, row);
+    let page_ink = paint.marker_colour(page, row);
+    let of = |ink| match ink {
+        MarkerInk::Line => line_ink,
+        MarkerInk::Page => page_ink,
+    };
+    for marker in markers.shapes(&path, paint.width(row)) {
+        paint.draw_marker(
+            scene,
+            &marker,
+            marker.fill.map(of),
+            marker.stroke.map(|(ink, _)| of(ink)),
+        );
+    }
+}
+
 impl MarkRenderer for RuleRenderer {
     fn render(
         &self,
@@ -238,26 +271,7 @@ impl MarkRenderer for RuleRenderer {
                 |stroke| stroke.colour(row),
             );
             paint.stroke(scene, row, &line, colour);
-            if !markers.is_empty() {
-                let mut path = BezPath::new();
-                path.move_to(line.p0);
-                path.line_to(line.p1);
-                let width = paint.width(row);
-                let line_ink = paint.marker_colour(colour, row);
-                let page_ink = paint.marker_colour(page, row);
-                let of = |ink| match ink {
-                    MarkerInk::Line => line_ink,
-                    MarkerInk::Page => page_ink,
-                };
-                for marker in markers.shapes(&path, width) {
-                    paint.draw_marker(
-                        scene,
-                        &marker,
-                        marker.fill.map(of),
-                        marker.stroke.map(|(ink, _)| of(ink)),
-                    );
-                }
-            }
+            draw_line_markers(scene, &paint, &markers, &line, row, (colour, page));
         }
     }
 

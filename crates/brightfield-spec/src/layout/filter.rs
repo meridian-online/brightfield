@@ -86,6 +86,14 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::TextX
             | MarkKind::TextY
             | MarkKind::Geo
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
     )
 }
 
@@ -155,6 +163,14 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
         | MarkKind::RuleY
         | MarkKind::TickX
         | MarkKind::TickY
+        | MarkKind::AxisX
+        | MarkKind::AxisY
+        | MarkKind::AxisFx
+        | MarkKind::AxisFy
+        | MarkKind::GridX
+        | MarkKind::GridY
+        | MarkKind::GridFx
+        | MarkKind::GridFy
         | MarkKind::Link
         | MarkKind::Arrow => false,
         MarkKind::ErrorbarX | MarkKind::ErrorbarY => true,

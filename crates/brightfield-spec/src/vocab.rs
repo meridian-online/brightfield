@@ -879,6 +879,9 @@ const AXIS_X_KEYS: &[&str] = &[
     "anchor",
     "color",
     "frameAnchor",
+    "interval",
+    "reverse",
+    "z",
     "inset",
     "insetTop",
     "insetBottom",
@@ -911,6 +914,9 @@ const AXIS_Y_KEYS: &[&str] = &[
     "anchor",
     "color",
     "frameAnchor",
+    "interval",
+    "reverse",
+    "z",
     "inset",
     "insetLeft",
     "insetRight",
@@ -942,6 +948,13 @@ const AXIS_Y_KEYS: &[&str] = &[
 const GRID_X_KEYS: &[&str] = &[
     "anchor",
     "color",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+    "reverse",
+    "z",
     "inset",
     "insetTop",
     "insetBottom",
@@ -953,6 +966,13 @@ const GRID_X_KEYS: &[&str] = &[
 const GRID_Y_KEYS: &[&str] = &[
     "anchor",
     "color",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+    "reverse",
+    "z",
     "inset",
     "insetLeft",
     "insetRight",
@@ -1144,8 +1164,20 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
                 | "lineY"
                 | "errorbarX"
                 | "errorbarY"
+                | "axisX"
+                | "axisY"
+                | "axisFx"
+                | "axisFy"
+                | "gridX"
+                | "gridY"
         ),
-        "text" => !matches!(mark, "text" | "textX" | "textY"),
+        // A `gridFx` or `gridFy` mark draws one line for each panel with rows,
+        // whichever of the rows it is.
+        "reverse" | "z" => matches!(mark, "gridFx" | "gridFy"),
+        "text" => !matches!(
+            mark,
+            "text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy"
+        ),
         "type" => !matches!(mark, "regressionX" | "regressionY"),
         "stroke" => PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
@@ -1169,8 +1201,9 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
 /// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
 /// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
-/// kind which can be split ([`crate::layout::mark_kind_splits`]), or `filter`
-/// on a row-level kind ([`crate::layout::mark_kind_filters`]).
+/// kind which can be split ([`crate::layout::mark_kind_splits`]), `facetAnchor`
+/// on one a split plot can hold ([`crate::layout::mark_kind_takes_facet_anchor`]),
+/// or `filter` on a row-level kind ([`crate::layout::mark_kind_filters`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     if mark_passes_over(mark, key) {
@@ -1183,6 +1216,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
         || MarkKind::from_wire(mark).is_some_and(|kind| mark_reads_style(kind, key))
         || (crate::layout::FACET_OPTION_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
+        || (key == "facetAnchor"
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_takes_facet_anchor))
         || (key == crate::layout::MARK_FILTER_KEY
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
         || (key == "select"

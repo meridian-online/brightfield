@@ -9,6 +9,7 @@ use brightfield_spec::layout::{
 use indexmap::IndexMap;
 
 use crate::channel::Channel;
+use crate::facet::HeldPanels;
 
 use super::colour::{diverging_stops, is_own_diverging_range};
 use super::{ramp_at, Scale, ScaleSet};
@@ -155,6 +156,9 @@ pub struct PinnedDomains {
     /// stroke of a plot with no colour of names on its fill. See
     /// [`apply_colour_pin`].
     pub colour_names: Option<(Channel, Vec<String>)>,
+    /// The small charts the plot had when it was first drawn, where its
+    /// `fxDomain` or `fyDomain` is `Fixed`.
+    pub panels: HeldPanels,
 }
 
 /// A colour scale's pinned domain: the two ends of a ramp, a diverging scale's
@@ -1130,6 +1134,7 @@ mod tests {
             x: true,
             y: true,
             colour: false,
+            ..FixedDomains::default()
         };
         let scales_at = |lo: f64, hi: f64| {
             let mut s = ScaleSet::new();
@@ -1166,6 +1171,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(
@@ -1215,6 +1221,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(
@@ -1331,6 +1338,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         let mut later = ramps(4.0, 5.0);
@@ -1359,6 +1367,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         assert_eq!(pins.colour, None);
@@ -1411,6 +1420,7 @@ mod tests {
                 x: false,
                 y: true,
                 colour: false,
+                ..FixedDomains::default()
             },
         );
         assert_eq!(pins.x, None, "x was not requested");
@@ -1530,6 +1540,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         for channel in [Channel::Fill, Channel::Stroke] {
             let mut first = ScaleSet::new();
@@ -1573,6 +1584,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(Channel::Fill, names(&["a", "b"]));

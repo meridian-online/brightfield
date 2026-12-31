@@ -887,13 +887,14 @@ fn opt_f64(options: &IndexMap<String, ValueOrParamRef<SpecValue>>, key: &str) ->
 /// Emits a one-row AggregateScalar with regr_* aggregates. When `z` or a
 /// non-constant `stroke` names a column, wraps in an Aggregation with that
 /// grouping (one row per group), ordered deterministically by group keys.
-/// `z: null` suppresses grouping. A colour written out (`stroke: steelblue`)
+/// `z: null` suppresses grouping. A mark split by `fx` or `fy` has a fit for each
+/// of its panels as well. A colour written out (`stroke: steelblue`)
 /// is the ink of one line. The lowerer rejects polynomial/exponential
 /// regression upfront.
 pub struct RegressionLowerer;
 
 impl MarkLower for RegressionLowerer {
-    fn lower(&self, mark: &Mark, _ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         // Reject non-linear regression types.
         if let Some(t) = opt_string(&mark.options, "type") {
             if t != "linear" {
@@ -999,6 +1000,9 @@ impl MarkLower for RegressionLowerer {
                 }
             }
         }
+        let held: Vec<&str> = group_by.iter().map(String::as_str).collect();
+        let panels = ctx.facet_keys(&held);
+        group_by.extend(panels);
         if !group_by.is_empty() {
             let keys = group_by.iter().map(|k| (k.clone(), SortDir::Asc)).collect();
             return Ok(QueryPlan::Order {
@@ -3078,6 +3082,25 @@ impl MarkLower for HexgridLowerer {
     }
 }
 
+/// Lowerer for the frame mark, which has no rows: one row, holding the `fx` and
+/// `fy` values of the panels the mark is drawn in where it writes them.
+pub struct FrameLowerer;
+
+impl MarkLower for FrameLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        let mut columns = vec!["1 AS __bf_hexgrid".to_string()];
+        for (key, column) in [("fx", &ctx.facets.fx), ("fy", &ctx.facets.fy)] {
+            if let (Some(column), Some(ValueOrParamRef::Value(value))) =
+                (column, mark.options.get(key))
+            {
+                let value = crate::emit::param_literal(value);
+                columns.push(format!("{value} AS {}", quoted_name(column)));
+            }
+        }
+        Ok(QueryPlan::Singleton { columns })
+    }
+}
+
 /// Lowerer for explicit axis and grid marks (`axisX`/`axisY`/`axisFx`/`axisFy`,
 /// `gridX`/`gridY`/`gridFx`/`gridFy`). Emits a trivial singleton query when
 /// no `data:` is supplied, or delegates to `SimpleLowerer` when explicit data
@@ -3270,7 +3293,7 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (MarkKind::Hexbin, Box::new(HexbinLowerer)),
         // Hexgrid and frame — decorative dataless marks; emit a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
-        (MarkKind::Frame, Box::new(HexgridLowerer)),
+        (MarkKind::Frame, Box::new(FrameLowerer)),
         // Explicit axis and grid marks — dataless by default, lowering `data:`
         // when provided.
         (MarkKind::AxisX, Box::new(AxisGridLowerer)),
@@ -4290,6 +4313,29 @@ mod tests {
             }
             other => panic!("expected ordered Aggregation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_split_regression_fits_each_panel() {
+        let mark = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("sport".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let mut ctx = make_ctx();
+        ctx.facets.fx = Some("sex".to_string());
+        ctx.facets.fy = Some("sport".to_string());
+        let QueryPlan::Order { input, .. } = RegressionLowerer.lower(&mark, &ctx).unwrap() else {
+            panic!("the fits are in order");
+        };
+        let QueryPlan::Aggregation { group_by, .. } = *input else {
+            panic!("a fit is an aggregate");
+        };
+        assert_eq!(group_by, ["\"sex\"", "\"sport\""]);
     }
 
     #[test]

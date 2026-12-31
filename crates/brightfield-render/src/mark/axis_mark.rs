@@ -14,23 +14,32 @@ mod placed;
 mod ticks;
 
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::layout::{AxisTitle, FrameAnchor, FrameEdge, DEFAULT_TICK_SIZE};
-use kurbo::{Rect, Stroke};
+use brightfield_spec::layout::{
+    AxisSettings, AxisTitle, FrameAnchor, FrameEdge, DEFAULT_TICK_SIZE,
+};
+use kurbo::{Line, Rect, Stroke};
+use peniko::Color;
 use vello::Scene;
 
+use crate::axis::Tick;
 use crate::channel::{AxisMarkKind, AxisMarkOptions, Channel, ChannelMap};
 use crate::facet::FacetGrid;
 use crate::grid::{render_x_grid_span, render_y_grid_span};
 use crate::ink::ChartInk;
+use crate::marker::Markers;
 use crate::paint::Paint;
 use crate::scale::{Scale, ScaleSet};
 
-use super::{column_as_f64, mark_side_insets, HighlightState, MarkRenderer};
+use super::rule::draw_line_markers;
+use super::{
+    column_as_f64, filter_rows_for_mark, mark_side_insets, HighlightState, MarkFilterRows,
+    MarkRenderer,
+};
 use ticks::{filter_and_format_facet_ticks, resolve_ticks};
 
 pub(crate) use geometry::{render_axis_geometry, AxisDrawing, AxisLook, AxisOwner, LabelBoxes};
 pub(crate) use placed::{titled_with_arrow, AxisPlace};
-pub(crate) use ticks::plot_axis_ticks;
+pub(crate) use ticks::{format_band_tick_label, plot_axis_ticks};
 
 /// Default stroke width for explicit gridlines (matches `grid.rs`).
 const GRID_STROKE_WIDTH: f64 = 0.5;
@@ -198,6 +207,19 @@ impl PositionalMark<'_> {
     }
 }
 
+/// The rows of an axis mark that its `filter:` and `select:` keep, with the texts
+/// of its ticks beside them. `None` when they keep none, so it has no ticks.
+fn kept_rows(batch: &RecordBatch, channel_map: &ChannelMap) -> Option<(RecordBatch, ChannelMap)> {
+    match filter_rows_for_mark(batch, channel_map) {
+        MarkFilterRows::Unfiltered => Some((batch.clone(), channel_map.clone())),
+        MarkFilterRows::Filtered { batch, rows } if !rows.is_empty() => {
+            let remapped = channel_map.with_rows(&rows);
+            Some((batch, remapped.unwrap_or_else(|| channel_map.clone())))
+        }
+        MarkFilterRows::Filtered { .. } | MarkFilterRows::MissingColumn(_) => None,
+    }
+}
+
 /// Draw an explicit `axisX` or `axisY` mark against a single panel's `scales`.
 pub(crate) fn render_axis_mark_on_panel(
     scene: &mut Scene,
@@ -210,14 +232,17 @@ pub(crate) fn render_axis_mark_on_panel(
     let Some((x0, x1, y0, y1)) = plot_frame(scales) else {
         return;
     };
-    let frame = Rect::new(x0, y0, x1, y1);
+    let kept = kept_rows(batch, channel_map);
+    let (batch, channel_map) = kept
+        .as_ref()
+        .map_or((batch, channel_map), |(batch, map)| (batch, map));
     PositionalMark {
         batch,
         channel_map,
         scales,
         kind,
-        frame,
-        draws_ticks: true,
+        frame: Rect::new(x0, y0, x1, y1),
+        draws_ticks: kept.is_some(),
         title,
     }
     .render(scene);
@@ -257,7 +282,58 @@ pub(crate) fn render_axis_mark_title_only(
     .render(scene);
 }
 
-/// Draw an explicit `axisFx` or `axisFy` mark along a [`FacetGrid`]'s columns or rows.
+/// The names of `grid`'s panels as the ticks of the axis or grid mark `kind`:
+/// each at the middle of its column or row, the ones `axis`, `batch` and `mark`
+/// ask for, in the format `axis` writes. A tick's `value` is its column or row.
+/// `mark` is `None` for the names a plot draws itself.
+pub(crate) fn facet_ticks(
+    grid: &FacetGrid,
+    kind: AxisMarkKind,
+    batch: &RecordBatch,
+    axis: &AxisSettings,
+    mark: Option<&ChannelMap>,
+) -> Vec<Tick> {
+    let kept = mark.map(|map| kept_rows(batch, map));
+    let (batch, mark) = match &kept {
+        Some(Some((batch, map))) => (batch, Some(map)),
+        Some(None) => return Vec::new(),
+        None => (batch, None),
+    };
+    let across = matches!(kind, AxisMarkKind::AxisFx | AxisMarkKind::GridFx);
+    let facets = mark.map(ChannelMap::facets);
+    let column = facets.and_then(|f| if across { &f.fx } else { &f.fy }.as_deref());
+    let (columns, rows) = grid.drawn();
+    let (first, last) = (
+        grid.panel_rect(0, 0),
+        grid.panel_rect(columns - 1, rows - 1),
+    );
+    let (names, positions, length): (Vec<&str>, Vec<f64>, f64) = if across {
+        let middles = (0..columns).map(|col| grid.panel_rect(col, 0).center().x);
+        (grid.column_names(), middles.collect(), last.x1 - first.x0)
+    } else {
+        let middles = (0..rows).map(|row| grid.panel_rect(0, row).center().y);
+        (grid.row_names(), middles.collect(), last.y1 - first.y0)
+    };
+    filter_and_format_facet_ticks(&names, &positions, length.abs(), batch, axis, mark, column)
+}
+
+/// Whether a mark is drawn in the panel at a column and a row, or `None` for a
+/// mark that says nothing of it, which runs along the whole grid.
+pub(crate) type PanelChoice<'a> = Option<&'a dyn Fn(usize, usize) -> bool>;
+
+/// The ticks of `ticks`, one a column or one a row, whose panel in the `at`th row
+/// or column `panels` takes.
+fn ticks_in(ticks: &[Tick], across: bool, at: usize, panels: PanelChoice<'_>) -> Vec<Tick> {
+    let takes = |tick: &&Tick| {
+        let along = tick.value as usize;
+        let (column, row) = if across { (along, at) } else { (at, along) };
+        panels.is_none_or(|panels| panels(column, row))
+    };
+    ticks.iter().filter(takes).cloned().collect()
+}
+
+/// Draw an explicit `axisFx` or `axisFy` mark along a [`FacetGrid`]'s columns or
+/// rows, or beside each panel `panels` takes. Its title is drawn once.
 pub(crate) fn render_facet_axis_mark(
     scene: &mut Scene,
     grid: &FacetGrid,
@@ -265,6 +341,7 @@ pub(crate) fn render_facet_axis_mark(
     batch: &RecordBatch,
     kind: AxisMarkKind,
     ink: ChartInk,
+    panels: PanelChoice<'_>,
 ) {
     let default_opts = AxisMarkOptions::default();
     let opts = channel_map
@@ -275,60 +352,69 @@ pub(crate) fn render_facet_axis_mark(
         return;
     }
     let first = grid.panel_rect(0, 0);
-    let last = grid.panel_rect(columns - 1, rows - 1);
-    let frame = (first.x0, last.x1, first.y0, last.y1);
-    let (raw_names, positions, axis_len): (Vec<&str>, Vec<f64>, f64) =
-        if kind == AxisMarkKind::AxisFx {
-            let names = grid.column_names();
-            let pos: Vec<f64> = (0..names.len())
-                .map(|col| grid.panel_rect(col, 0).center().x)
-                .collect();
-            (names, pos, (last.x1 - first.x0).abs())
-        } else {
-            let names = grid.row_names();
-            let pos: Vec<f64> = (0..names.len())
-                .map(|row| grid.panel_rect(0, row).center().y)
-                .collect();
-            (names, pos, (last.y1 - first.y0).abs())
-        };
-    let ticks = filter_and_format_facet_ticks(&raw_names, &positions, axis_len, batch, &opts.axis);
+    let whole = first.union(grid.panel_rect(columns - 1, rows - 1));
+    let ticks = facet_ticks(grid, kind, batch, &opts.axis, Some(channel_map));
     if ticks.is_empty() && opts.axis.label == AxisTitle::Derive {
         return;
     }
     let edge = resolve_axis_anchor(kind, channel_map);
-    let frame = Rect::new(frame.0, frame.2, frame.1, frame.3);
     let (width, height) = (grid.outer().width, grid.outer().height);
-    render_axis_geometry(
-        scene,
-        &AxisDrawing {
-            place: AxisPlace {
-                edge,
-                frame: inset_frame(frame, edge, channel_map),
-                outer: Rect::new(0.0, 0.0, width, height),
-                settings: &opts.axis,
-                default_tick_size: 0.0,
+    let mut draw = |frame: Rect, ticks: &[Tick], title: Option<&str>| {
+        render_axis_geometry(
+            scene,
+            &AxisDrawing {
+                place: AxisPlace {
+                    edge,
+                    frame: inset_frame(frame, edge, channel_map),
+                    outer: Rect::new(0.0, 0.0, width, height),
+                    settings: &opts.axis,
+                    default_tick_size: 0.0,
+                },
+                look: AxisLook {
+                    options: opts,
+                    channel_map,
+                    batch,
+                    ink,
+                },
+                owner: AxisOwner::FacetMark,
+                scale: None,
+                ticks,
+                draws_ticks: !ticks.is_empty(),
+                title,
+                titled: false,
+                title_reserves: (0.0, 0.0),
+                tile_width: effective_tile_width(Some(width), frame.x1),
+                label_boxes: None,
             },
-            look: AxisLook {
-                options: opts,
-                channel_map,
-                batch,
-                ink,
-            },
-            owner: AxisOwner::FacetMark,
-            scale: None,
-            ticks: &ticks,
-            draws_ticks: !ticks.is_empty(),
-            title: mark_title(opts, None),
-            titled: false,
-            title_reserves: (0.0, 0.0),
-            tile_width: effective_tile_width(Some(width), frame.x1),
-            label_boxes: None,
-        },
-    );
+        );
+    };
+    let title = mark_title(opts, None);
+    if panels.is_none() {
+        draw(whole, &ticks, title);
+        return;
+    }
+    let across = kind == AxisMarkKind::AxisFx;
+    for at in 0..if across { rows } else { columns } {
+        let ticks = ticks_in(&ticks, across, at, panels);
+        if ticks.is_empty() {
+            continue;
+        }
+        let ends = if across {
+            [(0, at), (columns - 1, at)]
+        } else {
+            [(at, 0), (at, rows - 1)]
+        };
+        let [start, end] = ends.map(|(column, row)| grid.panel_rect(column, row));
+        draw(start.union(end), &ticks, None);
+    }
+    if title.is_some() {
+        draw(whole, &[], title);
+    }
 }
 
 /// Draw an explicit `gridFx` or `gridFy` mark across a [`FacetGrid`], honouring
-/// `ticks`, `tickSpacing`, `inset*`, `x1`/`x2`/`y1`/`y2`, and `anchor`.
+/// `ticks`, `tickSpacing`, `inset*`, `x1`/`x2`/`y1`/`y2`, and `anchor`: one line
+/// through every panel of a column or row, or one in each that `panels` takes.
 pub(crate) fn render_facet_grid_mark(
     scene: &mut Scene,
     grid: &FacetGrid,
@@ -336,7 +422,7 @@ pub(crate) fn render_facet_grid_mark(
     batch: &RecordBatch,
     scales: &ScaleSet,
     kind: AxisMarkKind,
-    ink: ChartInk,
+    panels: PanelChoice<'_>,
 ) {
     let default_opts = AxisMarkOptions::default();
     let opts = channel_map
@@ -346,134 +432,101 @@ pub(crate) fn render_facet_grid_mark(
     if columns == 0 || rows == 0 {
         return;
     }
+    let ticks = facet_ticks(grid, kind, batch, &opts.axis, Some(channel_map));
+    if ticks.is_empty() {
+        return;
+    }
     let first = grid.panel_rect(0, 0);
     let last = grid.panel_rect(columns - 1, rows - 1);
     let (il, it, ir, ib) = mark_side_insets(channel_map);
-    let stroke_colour = channel_map
-        .colour_in(Channel::Stroke, ink)
-        .or_else(|| opts.color_in(ink))
-        .unwrap_or(ink.grid);
-    let paint = Paint::of(channel_map, batch, Stroke::new(GRID_STROKE_WIDTH));
-    let style = channel_map.style();
+    let anchor = channel_map.style().anchor;
+    let line = GridStroke::of(channel_map, batch, opts, scales.ink());
 
-    if kind == AxisMarkKind::GridFx {
-        let names = grid.column_names();
-        let positions: Vec<f64> = (0..columns)
-            .map(|col| grid.panel_rect(col, 0).center().x)
-            .collect();
-        let ticks = filter_and_format_facet_ticks(
-            &names,
-            &positions,
-            (last.x1 - first.x0).abs(),
-            batch,
-            &opts.axis,
-        );
-        if ticks.is_empty() {
-            return;
-        }
-        let y_scale = scales.get(Channel::Y);
-        if rows > 1
-            && has_opposite_grid_bound(
-                batch,
-                channel_map,
-                y_scale,
-                (Channel::Y1, Channel::Y2, Channel::Y),
-                (FrameEdge::Top, FrameEdge::Bottom),
-                style.anchor,
-            )
-        {
-            let Some((y0, y1)) = clamped_grid_span(
-                (first.y0 + it, first.y1 - ib),
-                y_scale,
-                (Channel::Y1, Channel::Y2, Channel::Y),
-                (FrameEdge::Top, FrameEdge::Bottom),
-                batch,
-                channel_map,
-                style.anchor,
-            ) else {
-                return;
-            };
-            for row in 0..rows {
-                let dy = grid.offset(0, row).y;
-                render_x_grid_span(scene, &ticks, (y0 + dy, y1 + dy), |s, line| {
-                    paint.stroke(s, 0, line, stroke_colour);
-                });
-            }
-        } else {
-            let Some((y0, y1)) = clamped_grid_span(
-                (first.y0 + it, last.y1 - ib),
-                y_scale,
-                (Channel::Y1, Channel::Y2, Channel::Y),
-                (FrameEdge::Top, FrameEdge::Bottom),
-                batch,
-                channel_map,
-                style.anchor,
-            ) else {
-                return;
-            };
-            render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
-                paint.stroke(s, 0, line, stroke_colour);
-            });
-        }
+    let across = kind == AxisMarkKind::GridFx;
+    let (along, scale, channels, edges) = if across {
+        (
+            rows,
+            scales.get(Channel::Y),
+            (Channel::Y1, Channel::Y2, Channel::Y),
+            (FrameEdge::Top, FrameEdge::Bottom),
+        )
     } else {
-        let names = grid.row_names();
-        let positions: Vec<f64> = (0..rows)
-            .map(|row| grid.panel_rect(0, row).center().y)
-            .collect();
-        let ticks = filter_and_format_facet_ticks(
-            &names,
-            &positions,
-            (last.y1 - first.y0).abs(),
-            batch,
-            &opts.axis,
-        );
-        if ticks.is_empty() {
-            return;
-        }
-        let x_scale = scales.get(Channel::X);
-        if columns > 1
-            && has_opposite_grid_bound(
-                batch,
-                channel_map,
-                x_scale,
-                (Channel::X1, Channel::X2, Channel::X),
-                (FrameEdge::Left, FrameEdge::Right),
-                style.anchor,
-            )
-        {
-            let Some((x0, x1)) = clamped_grid_span(
-                (first.x0 + il, first.x1 - ir),
-                x_scale,
-                (Channel::X1, Channel::X2, Channel::X),
-                (FrameEdge::Left, FrameEdge::Right),
-                batch,
-                channel_map,
-                style.anchor,
-            ) else {
-                return;
-            };
-            for col in 0..columns {
-                let dx = grid.offset(col, 0).x;
-                render_y_grid_span(scene, &ticks, (x0 + dx, x1 + dx), |s, line| {
-                    paint.stroke(s, 0, line, stroke_colour);
-                });
-            }
+        (
+            columns,
+            scales.get(Channel::X),
+            (Channel::X1, Channel::X2, Channel::X),
+            (FrameEdge::Left, FrameEdge::Right),
+        )
+    };
+    // A bound is a place in a panel, so a bounded line stops in each of them.
+    let bounded = has_opposite_grid_bound(batch, channel_map, scale, channels, edges, anchor);
+    let by_panel = panels.is_some() || (along > 1 && bounded);
+    let end = if by_panel { first } else { last };
+    let raw = if across {
+        (first.y0 + it, end.y1 - ib)
+    } else {
+        (first.x0 + il, end.x1 - ir)
+    };
+    let Some((lo, hi)) = clamped_grid_span(raw, scale, channels, edges, batch, channel_map, anchor)
+    else {
+        return;
+    };
+    let mut draw = |ticks: &[Tick], span: (f64, f64)| {
+        if across {
+            render_x_grid_span(scene, ticks, span, |s, at| line.draw(s, at));
         } else {
-            let Some((x0, x1)) = clamped_grid_span(
-                (first.x0 + il, last.x1 - ir),
-                x_scale,
-                (Channel::X1, Channel::X2, Channel::X),
-                (FrameEdge::Left, FrameEdge::Right),
-                batch,
-                channel_map,
-                style.anchor,
-            ) else {
-                return;
-            };
-            render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
-                paint.stroke(s, 0, line, stroke_colour);
-            });
+            render_y_grid_span(scene, ticks, span, |s, at| line.draw(s, at));
         }
+    };
+    if !by_panel {
+        draw(&ticks, (lo, hi));
+        return;
+    }
+    for at in 0..along {
+        let by = if across {
+            grid.offset(0, at).y
+        } else {
+            grid.offset(at, 0).x
+        };
+        draw(&ticks_in(&ticks, across, at, panels), (lo + by, hi + by));
+    }
+}
+
+/// The stroke of a grid mark's lines, and the markers at their ends.
+struct GridStroke {
+    paint: Paint,
+    markers: Markers,
+    colour: Color,
+    page: Color,
+}
+
+impl GridStroke {
+    fn of(
+        channel_map: &ChannelMap,
+        batch: &RecordBatch,
+        options: &AxisMarkOptions,
+        ink: ChartInk,
+    ) -> Self {
+        let style = channel_map.style();
+        Self {
+            paint: Paint::of(channel_map, batch, Stroke::new(GRID_STROKE_WIDTH)),
+            markers: Markers {
+                start: style.marker_start,
+                mid: style.marker_mid,
+                end: style.marker_end,
+            },
+            colour: channel_map
+                .colour_in(Channel::Stroke, ink)
+                .or_else(|| options.color_in(ink))
+                .unwrap_or(ink.grid),
+            page: ink.background,
+        }
+    }
+
+    fn draw(&self, scene: &mut Scene, line: &Line) {
+        self.paint.stroke(scene, 0, line, self.colour);
+        let colours = (self.colour, self.page);
+        draw_line_markers(scene, &self.paint, &self.markers, line, 0, colours);
     }
 }
 
@@ -592,12 +645,7 @@ fn render_grid_geometry(
     if ticks.is_empty() {
         return;
     }
-    let ink = scales.ink();
-    let stroke_colour = channel_map
-        .colour_in(Channel::Stroke, ink)
-        .or_else(|| opts.color_in(ink))
-        .unwrap_or(ink.grid);
-    let paint = Paint::of(channel_map, batch, Stroke::new(GRID_STROKE_WIDTH));
+    let stroke = GridStroke::of(channel_map, batch, opts, scales.ink());
     let (il, it, ir, ib) = mark_side_insets(channel_map);
     let style = channel_map.style();
 
@@ -613,9 +661,7 @@ fn render_grid_geometry(
         ) else {
             return;
         };
-        render_x_grid_span(scene, &ticks, (y0, y1), |s, line| {
-            paint.stroke(s, 0, line, stroke_colour);
-        });
+        render_x_grid_span(scene, &ticks, (y0, y1), |s, line| stroke.draw(s, line));
     } else {
         let Some((x0, x1)) = clamped_grid_span(
             (fx0 + il, fx1 - ir),
@@ -628,9 +674,7 @@ fn render_grid_geometry(
         ) else {
             return;
         };
-        render_y_grid_span(scene, &ticks, (x0, x1), |s, line| {
-            paint.stroke(s, 0, line, stroke_colour);
-        });
+        render_y_grid_span(scene, &ticks, (x0, x1), |s, line| stroke.draw(s, line));
     }
 }
 

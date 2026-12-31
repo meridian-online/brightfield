@@ -120,7 +120,16 @@ fn acts_on_nothing(mark: &str, key: &str) -> bool {
         // `tension`.
         "markerMid" => matches!(
             mark,
-            "tickX" | "tickY" | "ruleX" | "ruleY" | "errorbarX" | "errorbarY"
+            "tickX"
+                | "tickY"
+                | "ruleX"
+                | "ruleY"
+                | "errorbarX"
+                | "errorbarY"
+                | "gridX"
+                | "gridY"
+                | "gridFx"
+                | "gridFy"
         ),
         "tension" => mark == "link",
         // The column makes the axis a rule crosses from end to end, so another
@@ -224,6 +233,7 @@ fn beside(key: &str) -> &'static str {
         "sweep" => "bend: 20",
         "order" | "reverse" => "z: d",
         "facet" => "fx: d",
+        "facetAnchor" => "split: over",
         "preserveAspectRatio" => "width: 40, height: 10",
         "weight" => "pixelSize: 20",
         "round" => "unit: 1.5",
@@ -268,7 +278,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "x1" | "y1" | "x2" | "y2" => &["m", "a", "b"],
         "text" => &["d"],
         "geometry" => &["shape"],
-        "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }"],
+        "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }", "'-n'"],
         "filterBy" => &["$p"],
         "thresholds" => &["3"],
         "bins" => &["4"],
@@ -277,7 +287,8 @@ fn values(key: &str) -> &'static [&'static str] {
         "label" => &["value", "percent", "'Axis Title'"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
-        "filter" => &["{ sql: a % 2 = 1 }"],
+        "facetAnchor" => &["left", "top"],
+        "filter" => &["{ sql: a % 2 = 1 }", "{ sql: c = 'p' }"],
         "frameAnchor" => &["top-left", "bottom-right"],
         "length" | "width" | "height" => &["30"],
         "rotate" => &["45"],
@@ -506,6 +517,13 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
             None => kept.push((key, value)),
         }
     }
+    // Two options of the probe's own: a mark written with no `data`, and one on a
+    // plot that two frames split into two columns and two rows.
+    let mut own = |name: &str| {
+        let at = kept.iter().position(|(key, _)| *key == name);
+        at.map(|at| kept.remove(at)).is_some()
+    };
+    let (dataless, split_over) = (own("dataless"), own("split"));
     let written: String = kept
         .iter()
         .map(|(key, value)| format!("    {key}: {value}\n"))
@@ -543,8 +561,14 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
                     "lineWidth" | "lineHeight" | "textOverflow" | "fontWeight"
                 )
             });
+        // A probe that gives the mark rows of its own splits both by one column.
+        let shared = kept
+            .iter()
+            .any(|&(k, v)| matches!(k, "fx" | "fy") && v == "c");
         let facet_col = if multi_word {
             "lbl"
+        } else if shared {
+            "c"
         } else if matches!(mark, "axisFx" | "gridFx") {
             "a"
         } else {
@@ -556,10 +580,23 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
             "fy"
         };
         format!("  - {{ mark: dot, data: {{ from: t }}, x: a, y: b, {facet_ch}: {facet_col} }}\n")
+    } else if dataless {
+        // Its ticks are along the axis of another mark's rows.
+        "  - { mark: dot, data: { from: t }, x: a, y: b }\n".to_string()
     } else {
         String::new()
     };
-    format!("params:\n  p: {{ select: single }}\n{data}plot:\n{sibling}  - mark: {mark}\n    data: {{ from: t }}\n{written}{plot}")
+    let frames = if split_over {
+        "  - { mark: frame, fx: u, fy: p }\n  - { mark: frame, fx: v, fy: q }\n"
+    } else {
+        ""
+    };
+    let from = if dataless {
+        ""
+    } else {
+        "    data: { from: t }\n"
+    };
+    format!("params:\n  p: {{ select: single }}\n{data}plot:\n{sibling}{frames}  - mark: {mark}\n{from}{written}{plot}")
 }
 
 fn pairs(written: &'static str) -> Vec<(&'static str, &'static str)> {
@@ -719,12 +756,60 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if matches!(mark, "dot" | "dotX" | "dotY") && key == "rotate" {
                 with.push(("symbol", "triangle"));
             }
+            // An axis's ticks are at an interval where no row places them, and are
+            // put in order and in series for `select` to pick from.
+            let axis_or_grid = mark.starts_with("axis") || mark.starts_with("grid");
+            if axis_or_grid && key == "interval" {
+                with.retain(|(name, _)| !matches!(*name, "x" | "y"));
+                with.push(("dataless", "true"));
+            }
+            if axis_or_grid && matches!(key, "sort" | "reverse" | "z") {
+                with.push(("select", "last"));
+            }
+            // A facet axis or grid mark reads the panels its rows name, each of
+            // `c`'s two holding several of them.
+            let own = match mark {
+                "axisFx" | "gridFx" => Some(("fx", "c")),
+                "axisFy" | "gridFy" => Some(("fy", "c")),
+                _ => None,
+            };
+            if matches!(
+                key,
+                "filter" | "select" | "sort" | "reverse" | "z" | "text" | "facet"
+            ) {
+                with.extend(own);
+            }
+            // Which of a panel's rows is picked shows in the text of its name.
+            if own.is_some()
+                && mark.starts_with("axis")
+                && matches!(key, "select" | "sort" | "reverse" | "z")
+            {
+                with.push(("text", "lbl"));
+            }
+            // A frame names a panel by its value.
+            if mark == "frame" && matches!(key, "fx" | "fy" | "facet") {
+                with.push(("split", "over"));
+            }
             with.extend(pairs(beside(key)));
+            // In series of one row each, the pick has nothing to choose between.
+            if own.is_some() && key == "reverse" {
+                with.retain(|(name, _)| *name != "z");
+            }
+            if mark == "frame" && key == "facet" {
+                with.push(("fx", "u"));
+            }
             // The plot drops the rows a `filter` or `select` leaves out before
             // the mark is asked to draw them.
-            let split = FACET_OPTION_KEYS.contains(&key) || matches!(key, "filter" | "select");
+            let split = FACET_OPTION_KEYS.contains(&key)
+                || matches!(key, "filter" | "select" | "facetAnchor")
+                || (axis_or_grid && matches!(key, "sort" | "reverse" | "z"));
+            let tried = match (mark, key) {
+                ("frame", "fx") => &["u"][..],
+                ("frame", "fy") => &["p"][..],
+                _ => values(key),
+            };
             let without = drawn(&chart(mark, &with), split).unwrap_or_default();
-            !values(key).iter().any(|&value| {
+            !tried.iter().any(|&value| {
                 let mut set = with.clone();
                 set.push((key, value));
                 drawn(&chart(mark, &set), split).is_some_and(|scene| scene != without)

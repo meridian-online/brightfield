@@ -1375,9 +1375,12 @@ impl Walker {
     /// Say, once in a file for each name, that a setting is left out on purpose
     /// ([`crate::support::exception_for`]).
     fn note_setting_left_out(&mut self, name: &str) {
-        let Some(reason) = crate::support::exception_for(name) else {
-            return;
-        };
+        if let Some(reason) = crate::support::exception_for(name) {
+            self.note_left_out(name, reason);
+        }
+    }
+
+    fn note_left_out(&mut self, name: &str, reason: crate::support::ExceptionReason) {
         let note = ParseWarning::SettingLeftOut {
             setting: name.to_string(),
             reason,
@@ -1446,15 +1449,16 @@ impl Walker {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
             };
+            let excepted = crate::support::mark_exception_for(mark_name, key);
             // `sort` has a diagnostic of its own, `UnconsumedSort`.
-            if matches!(key, "mark" | "data" | "sort")
+            if excepted.is_none() && matches!(key, "mark" | "data" | "sort")
                 || consumed
                 || is_drawn_unasked(mark_name, key, val)
             {
                 continue;
             }
-            if crate::support::exception_for(key).is_some() {
-                self.note_setting_left_out(key);
+            if let Some(reason) = excepted {
+                self.note_left_out(key, reason);
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {
@@ -1774,13 +1778,22 @@ impl Walker {
 }
 
 /// The plot attributes that set an axis, colour-legend, or plot label.
-const PLOT_LABEL_KEYS: [&str; 4] = ["xLabel", "yLabel", "colorLabel", "title"];
+const PLOT_LABEL_KEYS: [&str; 7] = [
+    "xLabel",
+    "yLabel",
+    "fxLabel",
+    "fyLabel",
+    "facetLabel",
+    "colorLabel",
+    "title",
+];
 
 /// The plot attributes that set an axis's target tick count.
-const PLOT_TICK_COUNT_KEYS: [&str; 2] = ["xTicks", "yTicks"];
+const PLOT_TICK_COUNT_KEYS: [&str; 4] = ["xTicks", "yTicks", "fxTicks", "fyTicks"];
 
 /// The plot attributes that set an axis's tick format.
-const PLOT_TICK_FORMAT_KEYS: [&str; 2] = ["xTickFormat", "yTickFormat"];
+const PLOT_TICK_FORMAT_KEYS: [&str; 4] =
+    ["xTickFormat", "yTickFormat", "fxTickFormat", "fyTickFormat"];
 
 /// The plot attributes that set a colour, whose values
 /// [`ParseWarning::UnreadColourKey`] judges.
@@ -1793,8 +1806,8 @@ const PLOT_COLOUR_KEYS: [&str; 5] = [
 ];
 
 /// The plot attributes that switch gridlines on or off: the bare `grid` for
-/// both axes, and each axis's own key.
-const PLOT_GRID_KEYS: [&str; 3] = ["grid", "xGrid", "yGrid"];
+/// both axes, `facetGrid` for both sides of small charts, and each one's own key.
+const PLOT_GRID_KEYS: [&str; 6] = ["grid", "xGrid", "yGrid", "facetGrid", "fxGrid", "fyGrid"];
 
 /// The plot attributes that carry an axis to zero or to round ends: each
 /// axis's own `Zero` and `Nice` key.
@@ -1802,7 +1815,7 @@ const PLOT_AXIS_END_KEYS: [&str; 4] = ["xZero", "xNice", "yZero", "yNice"];
 
 /// The plot attributes that run an axis from high to low: each axis's own
 /// `Reverse` key.
-const PLOT_AXIS_REVERSE_KEYS: [&str; 2] = ["xReverse", "yReverse"];
+const PLOT_AXIS_REVERSE_KEYS: [&str; 4] = ["xReverse", "yReverse", "fxReverse", "fyReverse"];
 
 /// Whether a `xTicks` / `yTicks` value is one [`ParseWarning::InvalidTickCount`]
 /// should stay silent about: a count or a list of values, as

@@ -344,6 +344,14 @@ pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping)
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
     ) {
         return false;
     }
@@ -741,6 +749,26 @@ pub(super) fn consumed_option_shape_is_readable(
     // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
+        // A frame has no rows, and names the value of the panel it is drawn in.
+        "fx" | "fy" if mark_name == "frame" => {
+            return maybe_lift(val).is_none()
+                && match val {
+                    serde_yaml::Value::String(name) => !name.is_empty(),
+                    serde_yaml::Value::Bool(_) | serde_yaml::Value::Number(_) => true,
+                    _ => false,
+                }
+        }
+        // The texts of an axis's ticks are a column's or a list, and a value to
+        // set by hand is one text for them all.
+        "text" if mark_name.starts_with("axis") => {
+            return maybe_lift(val).is_none()
+                && (matches!(
+                    val,
+                    serde_yaml::Value::Null
+                        | serde_yaml::Value::Sequence(_)
+                        | serde_yaml::Value::String(_)
+                ) || names_a_transform(val))
+        }
         "fx" | "fy" => {
             return maybe_lift(val).is_none()
                 && (val.as_str().is_some_and(|s| !s.is_empty()) || names_a_transform(val))

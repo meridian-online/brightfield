@@ -1,9 +1,10 @@
-//! **An axis attribute brightfield does not read is named in the warning
-//! banner, with the plot that carries it, and the plot still draws.**
+//! **A plot attribute brightfield does not read, or that has nothing to act on,
+//! is named in the warning banner with the plot that carries it, and the plot
+//! still draws.**
 //!
-//! A plot's attributes are an open bag, so `xTickRotate: 45` was carried and
-//! dropped without a word: the analyst saw unrotated ticks and could not tell
-//! a typing mistake from a gap in brightfield.
+//! A plot's attributes are an open bag, so a key nothing reads would be carried
+//! and dropped without a word, and an analyst could not tell a typing mistake
+//! from a gap in brightfield.
 //!
 //! Each arm composes a spec through the same load the window runs and reads
 //! `Composed::diagnostics`, which is what the banner draws, one line per
@@ -93,11 +94,9 @@ fn points(composed: &Composed) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// **`xTickRotate: 45` turns the tick labels and the banner says nothing, and
-/// `fxTickRotate: 45` draws the chart as it was and is named with the plot that
-/// carries it, by its `name:`.**
+/// **`xTickRotate: 45` turns the tick labels and the banner says nothing.**
 #[test]
-fn a_tick_rotation_is_drawn_on_x_and_named_on_a_facet_axis() {
+fn a_tick_rotation_is_drawn() {
     let unset = compose("");
     assert!(
         said(&unset).is_empty(),
@@ -113,89 +112,58 @@ fn a_tick_rotation_is_drawn_on_x_and_named_on_a_facet_axis() {
     };
     assert_ne!(runs(&turned), runs(&unset), "the labels turn");
     assert!(said(&turned).is_empty(), "{:?}", said(&turned));
-
-    let rotated = compose("fxTickRotate: 45");
-    assert_eq!(
-        points(&rotated),
-        points(&unset),
-        "the plot draws as it does without the key"
-    );
-    let lines = said(&rotated);
-    assert_eq!(lines.len(), 1, "one line for one unread key; got {lines:?}");
-    assert_eq!(
-        lines[0],
-        "rotated: The axis setting `fxTickRotate` is not supported yet, so Brightfield drew this \
-         chart without it."
-    );
 }
 
-/// **A facet axis's attribute draws, and the banner names it and its plot: the
-/// schema declares `fxLabel` and `fyTickFormat`, and no resolver reads either.
-/// A `null` is named as an `x` or `y` name set to `null` is, and a name that
-/// starts as a facet axis's does and is not in the schema says nothing.**
+/// **A setting for small charts on a chart that has none draws the chart as it
+/// was, and the banner says so with the key and the plot. One that asks for
+/// nothing (`null`) says nothing, and nor does a name the schema does not
+/// declare.**
 #[test]
-fn a_facet_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
+fn a_facet_setting_on_a_chart_with_no_small_charts_is_named_and_changes_nothing() {
     let unset = compose("");
-    for attrs in ["fxLabel: Region", "fyTickFormat: '%b'", "fxLabel: null"] {
+    for attrs in [
+        "fxTickRotate: 45",
+        "fxLabel: Region",
+        "fyTickFormat: '%b'",
+        "facetGrid: true",
+        "facetLabel: Region",
+        "facetMargin: 40",
+        "fxDomain: Fixed",
+        "fyInsetTop: 9",
+    ] {
         let key = attrs.split(':').next().expect("a key");
         let asked = compose(attrs);
-        assert_eq!(
-            points(&asked),
-            points(&unset),
-            "`{attrs}`: the plot draws as it does without the key"
-        );
+        assert_eq!(points(&asked), points(&unset), "`{attrs}`");
         let lines = said(&asked);
-        assert_eq!(lines.len(), 1, "one line for `{attrs}`; got {lines:?}");
         assert!(
-            lines[0].contains(&format!("`{key}`")) && lines[0].starts_with("rotated: "),
-            "the line names the key and the plot; got {:?}",
-            lines[0]
-        );
-    }
-    let lines = said(&compose("yAxis: null"));
-    assert!(lines.is_empty(), "`yAxis: null` is read; got {lines:?}");
-    let lines = said(&compose("fxFlavour: 1\nfxyDomain: Fixed"));
-    assert!(
-        lines.is_empty(),
-        "a name the schema does not declare says nothing; got {lines:?}"
-    );
-}
-
-/// **A bare axis attribute draws, and the banner names it and its plot: the
-/// schema declares `facetGrid` and `facetLabel`, a rule counting a name by an
-/// `x` or `y` and a capital letter leaves them out, and the layout resolvers
-/// read both as they read an unset plot
-/// (`the_read_list_is_what_the_layout_resolvers_read`).** `axis` and
-/// `xyDomain: Fixed`, bare names too, are read and say nothing.
-#[test]
-fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
-    let unset = compose("");
-    for attrs in ["axis: both", "axis: null", "xyDomain: Fixed"] {
-        let lines = said(&compose(attrs));
-        assert!(lines.is_empty(), "`{attrs}` is read; got {lines:?}");
-    }
-    for attrs in ["facetGrid: true", "facetLabel: Region"] {
-        let key = attrs.split(':').next().expect("a key");
-        let asked = compose(attrs);
-        assert_eq!(
-            points(&asked),
-            points(&unset),
-            "`{attrs}`: the plot draws as it does without the key"
-        );
-        let lines = said(&asked);
-        assert_eq!(lines.len(), 1, "one line for `{attrs}`; got {lines:?}");
-        assert!(
-            lines[0].contains(&format!("`{key}`"))
+            lines.len() == 1
                 && lines[0].starts_with("rotated: ")
-                && lines[0].contains("is not supported yet"),
-            "the line names the key and the plot; got {:?}",
-            lines[0]
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains("has no effect on a chart with no small charts"),
+            "`{attrs}`: {lines:?}"
         );
     }
-    let lines = said(&compose("xyDomains: Fixed\naxes: both"));
-    assert!(
-        lines.is_empty(),
-        "a name the schema does not declare says nothing; got {lines:?}"
+    for attrs in [
+        "fxLabel: null",
+        "yAxis: null",
+        "axis: both",
+        "axis: null",
+        "xyDomain: Fixed",
+        "fxFlavour: 1\nfxyDomain: Fixed\nxyDomains: Fixed\naxes: both",
+    ] {
+        let lines = said(&compose(attrs));
+        assert!(lines.is_empty(), "`{attrs}` says nothing; got {lines:?}");
+    }
+}
+
+/// **A line along the names of small charts is one Observable Plot does not
+/// draw either, and the banner says the setting changes nothing.**
+#[test]
+fn a_line_along_the_names_is_named_as_changing_nothing() {
+    let lines = said(&compose("fxLine: true"));
+    assert_eq!(
+        lines,
+        ["The setting `fxLine` changes nothing in a Mosaic chart, so it changes nothing here."]
     );
 }
 
@@ -203,8 +171,8 @@ fn a_bare_axis_attribute_draws_and_the_banner_names_it_and_its_plot() {
 #[test]
 fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
     for (top, bottom, carrier, other) in [
-        ("    fxTickRotate: 45", "", "Chart 1: ", "Chart 2"),
-        ("", "    fxTickRotate: 45", "Chart 2: ", "Chart 1"),
+        ("    opacityClamp: true", "", "Chart 1: ", "Chart 2"),
+        ("", "    opacityClamp: true", "Chart 2: ", "Chart 1"),
     ] {
         let lines = said(&stacked("", top, bottom));
         assert!(
@@ -218,11 +186,11 @@ fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
 /// plot that inherits it; a plot that sets it too is named for its own.**
 #[test]
 fn a_plot_defaults_key_is_named_once_where_it_is_written() {
-    let lines = said(&stacked("  fyAxis: right", "", ""));
+    let lines = said(&stacked("  opacityClamp: true", "", ""));
     assert!(
         lines.len() == 1
             && lines[0].contains("under `plotDefaults:`")
-            && lines[0].contains("`fyAxis`"),
+            && lines[0].contains("`opacityClamp`"),
         "one line, naming `plotDefaults:` and the key; got {lines:?}"
     );
     assert!(
@@ -230,7 +198,11 @@ fn a_plot_defaults_key_is_named_once_where_it_is_written() {
         "no plot is named for an inherited key: {lines:?}"
     );
 
-    let lines = said(&stacked("  fyAxis: right", "", "    fyAxis: left"));
+    let lines = said(&stacked(
+        "  opacityClamp: true",
+        "",
+        "    opacityClamp: false",
+    ));
     assert_eq!(
         lines.len(),
         2,

@@ -8,11 +8,15 @@
 
 use std::path::PathBuf;
 
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_vello_only;
 use brightfield_shell::navigation::{pan, AxisLock, AxisRefusal};
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_sql::ir::ScalarValue;
 
 use crate::support::harness::said;
 
@@ -232,19 +236,138 @@ fn a_split_chart_offers_no_gesture_that_would_read_the_wrong_place() {
         .is_empty());
     assert!(said(&whole).is_empty(), "{:?}", said(&whole));
 
-    let split = dots("fx: g", brush);
-    let plot = &split.plots[0];
-    assert!(plot.gestures.is_empty() && plot.hover.is_none());
-    let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
-    assert_eq!(
-        refused,
-        [("x", AxisRefusal::Split), ("y", AxisRefusal::Split)]
-    );
-    let lines = said(&split);
+    // The settings that move or reorder the small charts change none of it.
+    for settings in [
+        "",
+        "\nfxReverse: true\nfxPadding: 0.3\nfacetMargin: 50",
+        "\nfxDomain: [west, none, north]\nfxRange: [600, 60]\nfxAxis: bottom",
+    ] {
+        let split = dots("fx: g", &format!("{brush}{settings}"));
+        let plot = &split.plots[0];
+        assert!(plot.gestures.is_empty() && plot.hover.is_none());
+        let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
+        assert_eq!(
+            refused,
+            [("x", AxisRefusal::Split), ("y", AxisRefusal::Split)]
+        );
+        let lines = said(&split);
+        assert!(
+            lines.len() == 1 && lines[0].contains("`intervalX`"),
+            "{lines:?}"
+        );
+    }
+}
+
+/// **`fxReverse` draws the small charts from the last value to the first, each
+/// with its own rows.**
+#[test]
+fn reversed_small_charts_keep_their_own_rows() {
+    let picture = Picture::of(dots("fx: g", "fxReverse: true"), "reversed");
+    let [west, south, north] = [0, 1, 2].map(|i| picture.red(i, 3));
+    assert!(inked(&west, 0.88, 0.06) && !inked(&west, 0.06, 0.06));
+    assert!(inked(&south, 0.27, 0.27) && !inked(&south, 0.88, 0.94));
+    assert!(inked(&north, 0.06, 0.06) && inked(&north, 0.88, 0.94));
+}
+
+/// **`fxDomain: Fixed` keeps the small charts of the first draw while another
+/// chart's brush empties two of them.** Without it the one left fills the chart.
+#[test]
+fn a_fixed_set_of_small_charts_outlasts_a_filter() {
+    for (attrs, keeps) in [("fxDomain: Fixed", true), ("", false)] {
+        let spec = DOTS
+            .replace("{ from: pts }", "{ from: pts, filterBy: $brush }")
+            .replace("SPLIT", "fx: g")
+            .replace("ATTRS", attrs)
+            + "params: { brush: { select: crossfilter } }\nxDomain: [0, 100]\nyDomain: [0, 100]\n";
+        let mut live = LiveDashboard::load_str(&spec, None).expect("the spec loads");
+        live.present().expect("the first draw");
+        let filtered = live
+            .apply(Interaction::Select {
+                name: "brush".to_string(),
+                contributor: ComponentPath("elsewhere".to_string()),
+                predicate: SqlPredicate::Interval {
+                    column: "b".to_string(),
+                    lo: ScalarValue::Float(20.0),
+                    hi: ScalarValue::Float(30.0),
+                    meta: None,
+                },
+            })
+            .expect("the brush draws again");
+        assert!(said(&filtered).is_empty(), "{:?}", said(&filtered));
+        let picture = Picture::of(filtered, "fixed");
+        let [first, middle, last] = [0, 1, 2].map(|i| picture.red(i, 3));
+        assert!(last.is_empty(), "south's dot is on the left of its chart");
+        if keeps {
+            assert!(first.is_empty() && inked(&middle, 0.27, 0.25), "{middle:?}");
+        } else {
+            assert!(middle.is_empty() && !first.is_empty(), "{first:?}");
+        }
+    }
+}
+
+/// **A `facetAnchor` with no small charts to choose from is named**, and one
+/// that has them is not.
+#[test]
+fn a_facet_anchor_on_a_whole_chart_is_named() {
+    let anchored = "facetAnchor: top";
+    assert!(said(&dots(&format!("fx: g\n    {anchored}"), "")).is_empty());
+    let lines = said(&dots(anchored, ""));
     assert!(
-        lines.len() == 1 && lines[0].contains("`intervalX`"),
+        lines.len() == 1
+            && lines[0].contains("`facetAnchor`")
+            && lines[0].contains("on a chart with no small charts"),
         "{lines:?}"
     );
+}
+
+/// **A setting of a side the chart is not split along, one a mark draws instead,
+/// and a title's place with no title are each named; the ones that act are not.**
+#[test]
+fn a_facet_setting_with_nothing_to_act_on_is_named() {
+    for attrs in [
+        "fxAxis: bottom\nfxTickRotate: 45\nfxLabel: Region\nfxLabelAnchor: left",
+        "facetGrid: true\nfacetMargin: 40\nfxPadding: 0.2\nfxInset: 5\nfxDomain: [south]",
+        "fyLabel: null\nfyGrid: false",
+    ] {
+        let lines = said(&dots("fx: g", attrs));
+        assert!(lines.is_empty(), "`{attrs}`: {lines:?}");
+    }
+    let names = "\n  - { mark: axisFx }";
+    for (marks, attrs, key, because) in [
+        (
+            "",
+            "fyTickSize: 4",
+            "fyTickSize",
+            "on small charts with no rows",
+        ),
+        ("", "fxLabelOffset: 9", "fxLabelOffset", "without `fxLabel`"),
+        (
+            "\n  - { mark: axisX, select: last }",
+            "",
+            "select",
+            "on an axis or grid mark with no `data`",
+        ),
+        (
+            "\n  - { mark: axisX, data: [20, 60], interval: 5 }",
+            "",
+            "interval",
+            "on an axis or grid mark with `data`",
+        ),
+        (
+            names,
+            "fxTickSize: 4",
+            "fxTickSize",
+            "where an `axisFx` mark draws the axis",
+        ),
+    ] {
+        let lines = said(&dots(&format!("fx: g{marks}"), attrs));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains(because),
+            "`{attrs}`: {lines:?}"
+        );
+    }
 }
 
 #[test]

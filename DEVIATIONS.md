@@ -117,12 +117,12 @@ or symlog axis leave the ends as written, and the banner says so.
 A row past an end the file wrote is counted at that end, for a dot
 (DEV-0015).
 
-Two positions are still NOT read, and a spec using one gets a domain
-inferred from the rows it is currently drawing: the facet axes
-`fxDomain` / `fyDomain`, and any spelling of `Fixed` other than the
-exact string. The warning banner names `fxDomain` / `fyDomain` as keys
-this build does not read; a spelling of `Fixed` that is not the exact
-string is named as not being two numbers.
+`fxDomain` and `fyDomain` hold the small charts of the first draw in the
+same way, or list the values that have one (DEV-0021).
+
+A spelling of `Fixed` other than the exact string is not read: the domain
+is inferred from the rows the plot is currently drawing, and the warning
+banner names the value as not being two numbers.
 
 One brightfield-local rule sits on top: pan and zoom are offered on
 any plot with a continuous positional scale, and an axis the reader
@@ -134,15 +134,6 @@ until the navigation is reset.
 rather than improved on: resolving an unfiltered extent instead would
 make a spec render differently here than in Mosaic, which is the one
 thing `Fixed` exists to prevent.
-
-The remaining unread positions are scoped by what the renderer can act
-on rather than by what the parser accepts: a split plot draws a panel
-for each value its rows hold and nothing yet holds a panel whose rows
-have gone, so `fxDomain` / `fyDomain` are named (DEV-0021). `plotDefaults`
-no longer belongs on this list — it reaches a plot's attributes as a
-whole, key-agnostic bag rather than a chosen few, so `Fixed` written
-there is read exactly like a value the plot set itself, not one key
-honoured while the rest of the block stayed dark.
 
 Navigation takes precedence because the two instructions come from
 different people about different events. `Fixed` is the author saying
@@ -426,28 +417,6 @@ had nothing to act on.
 
 **Conformance layers suppressed:** 3
 
-## DEV-0014 — plot attributes: `facetGrid` and `facetLabel`, named rather than read
-
-**Mosaic behaviour.** Mosaic hands these plot attributes to Observable Plot. `facetGrid` and
-`facetLabel` set the default gridlines and label of the facet axes.
-
-
-**Brightfield behaviour.** The plot is drawn as the same file draws it without the key, and the
-warning banner names the key as one this build does not read, with the
-key first and then the plot, whatever it is set to. A key set under
-`plotDefaults` is named once, there, and not at each plot that inherits
-it.
-
-
-**Rationale.** The schema rule that decides which plot attributes are axis attributes
-counted a name by an `x` or `y` before a capital letter, so these two were
-neither read nor named: a chart that set one differed from its file and
-the explorer was told nothing. They are named until a chart needs one
-read, which is a change of its own.
-
-
-**Conformance layers suppressed:** 3
-
 ## DEV-0015 — axes — a count of the rows past an end the file fixed (`xDomain`, `yDomain`, `xyDomain` as two numbers)
 
 **Mosaic behaviour.** Mosaic hands two numbers at `xDomain`, `yDomain` or `xyDomain` to
@@ -570,17 +539,25 @@ reason DEV-0005 gives for the positional pins.
 
 ## DEV-0021 — small multiples — a plot split by `fx` and `fy` on its marks
 
-**Mosaic behaviour.** Mosaic hands `fx` and `fy` to Observable Plot on any mark. Plot draws a panel for each value, shares x and y between them, draws a mark that names neither in every panel, and labels the split with the column's name. Brushes, highlights and tips work in each panel. `fxDomain: Fixed` and `fyDomain: Fixed` keep the panels while a filter empties some of them, and `facetGrid`, `facetLabel` and the other `fx` and `fy` attributes style the split.
+**Mosaic behaviour.** Mosaic hands `fx` and `fy` to Observable Plot on any mark. Plot draws a panel for each value, shares x and y between them, draws a mark that names neither in every panel, and labels the split with the column's name. Brushes, highlights and tips work in each panel.
+
+Panels stand a tenth of a step apart. A name may run over its neighbour or off the chart, and where the plot's own axis is put on the same side the two are drawn over each other. A `facetMargin` wider than the plot's margin moves the panels' sizes and not their places, so the last ones run past the chart's own margin. `fxTicks` and `fxTickSpacing` choose no names unless `fxTicks` is a list.
 
 
-**Brightfield behaviour.** Dot, line, area, bar, cell, rect, rule and text marks are split. Panels share x and y, and a mark that names neither column, or sets `facet: null`, is drawn whole in every panel. A mark of another kind is drawn whole in every panel and its `fx` or `fy` is named as not supported yet, as are both on a plot with a map projection or a `geo`, `hexbin` or `hexgrid` mark, which is not split.
+**Brightfield behaviour.** Dot, line, area, bar, cell, rect, rule, text and regression marks are split, as are frames, axes and grids. Panels share x and y, and a mark that names neither column, or sets `facet: null`, is drawn whole in every panel, empty ones included, unless its `facetAnchor` says which. An axis mark with no `facetAnchor` and no rows of its own stands along the whole edge of the grid, and not beside the last panel with rows. A mark of another kind is drawn whole in every panel and its `fx` or `fy` is named as not supported yet, as are both on a plot with a map projection or a `geo`, `hexbin` or `hexgrid` mark, which is not split.
 
-Panels run in ascending order of the value. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows, and the column's own name is not drawn. Panels too small to read are left out and a note counts them. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
+Panels run in ascending order of the value, or in the order `fxDomain` lists. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows. The column's own name is not drawn; `fxLabel`, `fyLabel` and `facetLabel` write a title. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
 
-Brushes and clicks, pan and zoom, the hover readout and named regions are off on a split plot. A brush or click is named in a note, and a pan or zoom says why it did not move. A filter from another plot does narrow a split one, and a panel it empties is dropped, since `fxDomain: Fixed` and `fyDomain: Fixed` are named rather than read, as the other `fx`, `fy` and `facet` attributes are.
+A plot that sets no padding, `Align` or `Round` for its panels has gaps of a tenth of a panel, no less than 8 pixels and no more than 24. One that sets any has them where Plot puts them, unrounded unless `fxRound` is `true`. Panels too small to read are left out and a note counts them. A range is kept on the chart.
+
+Names stand clear of the plot's own axis on the same side, and a name too long for its place is cut short. `facetMargin` settings are the least room the panels leave round them. A number in `fxTicks`, and `fxTickSpacing`, thin the names as they do an `axisFx` mark's.
+
+Brushes and clicks, pan and zoom, the hover readout and named regions are off on a split plot. A brush or click is named in a note, and a pan or zoom says why it did not move. A filter from another plot does narrow a split one, and a panel it empties is dropped unless `fxDomain` or `fyDomain` is `Fixed` or lists it.
 
 
 **Rationale.** A split chart is read by comparing panels on one pair of scales, and that part is drawn as Mosaic draws it. What reads a pointer back into data needs to know which panel it is over, so it is refused until it does, because a brush that filtered by the wrong panel's rows would look like it had worked.
+
+A name drawn over an axis or off the chart cannot be read, so the names give way.
 
 
 **Affected specs:** facet-interval.yaml
@@ -729,5 +706,16 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Rationale.** Rows past the ends of a written domain are drawn in that room, and a brush drawn over them keeps them.
+
+
+## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, and picks on a facet grid mark
+
+**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked.
+
+
+**Brightfield behaviour.** The chart is drawn as it is without them, and a note names each one a file sets, once.
+
+
+**Rationale.** The chart is Mosaic's own. The note tells an author who expected a line that none is coming.
 
 

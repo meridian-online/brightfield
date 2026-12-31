@@ -1,11 +1,11 @@
-//! **The register records that a tick format on an axis of names, and the two
-//! bare facet attributes the schema declares, are named in the banner and not
-//! read, and `DEVIATIONS.md` carries both.**
+//! **The register records that a tick format on an axis of names is named in the
+//! banner, and that two settings of small charts change nothing, and
+//! `DEVIATIONS.md` carries both.**
 //!
 //! A band axis prints its names, so a number or date format on one has nothing to
-//! act on, and `facetGrid` and `facetLabel` are plot attributes no resolver
-//! reads. brightfield draws the chart as the file draws it
-//! without the key and names the key. A difference nobody wrote down is one the
+//! act on, and Observable Plot draws no line along the names of small charts.
+//! brightfield draws the chart as the file draws it without the key and names the
+//! key. A difference nobody wrote down is one the
 //! next reader meets as a bug.
 //!
 //! The drift gate in `generate_deviations.rs` holds `DEVIATIONS.md` equal to a
@@ -17,12 +17,23 @@ use std::path::PathBuf;
 use brightfield_conformance::deviations::{load_deviations, Deviation};
 
 const NAMES_SURFACE: &str = "a tick format (`xTickFormat`, `yTickFormat`) of either kind";
-const BARE_SURFACE: &str = "named rather than read";
+const NO_EFFECT_SURFACE: &str = "settings that change nothing in a Mosaic chart";
 
-/// The two keys the schema declares and the banner names.
-/// The entry names each, so a key added to the banner without the register fails
-/// here.
-const BARE_KEYS: [&str; 2] = ["`facetGrid`", "`facetLabel`"];
+/// The keys the banner says change nothing. The entry names each, so a key added
+/// to the banner without the register fails here.
+const NO_EFFECT_KEYS: [&str; 2] = ["`fxLine`", "`fyLine`"];
+
+/// The mark options the banner says change nothing, on a mark that takes each.
+const NO_EFFECT_MARK_OPTIONS: [(&str, &str); 8] = [
+    ("axisX", "marker"),
+    ("axisY", "markerStart"),
+    ("axisFx", "markerMid"),
+    ("axisFy", "markerEnd"),
+    ("gridFx", "select"),
+    ("gridFy", "sort"),
+    ("gridFx", "reverse"),
+    ("gridFy", "z"),
+];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -72,24 +83,30 @@ fn a_format_on_an_axis_of_names_is_recorded_as_named_and_not_applied() {
 }
 
 #[test]
-fn the_bare_axis_attributes_are_recorded_as_named_and_not_read() {
-    let entry = entry(BARE_SURFACE);
-    for key in BARE_KEYS {
+fn the_settings_that_change_nothing_are_recorded() {
+    let entry = entry(NO_EFFECT_SURFACE);
+    for key in NO_EFFECT_KEYS {
+        let bare = key.trim_matches('`');
+        assert_eq!(
+            brightfield_spec::support::exception_for(bare).map(|reason| reason.deviation_id()),
+            Some(entry.id.as_str()),
+            "{key} is left out for the reason the entry gives"
+        );
         assert!(
             entry.surface.contains(key),
             "the entry names {key}: {}",
             entry.surface
         );
     }
-    let brightfield = flat(&entry.brightfield_behaviour);
-    assert!(
-        brightfield.contains("names the key as one this build does not read"),
-        "brightfield names each key as one it does not read: {brightfield}"
-    );
-    assert!(
-        brightfield.contains("`plotDefaults` is named once"),
-        "a key under `plotDefaults` is named once: {brightfield}"
-    );
+    let mosaic = flat(&entry.mosaic_behaviour);
+    for (mark, key) in NO_EFFECT_MARK_OPTIONS {
+        assert_eq!(
+            brightfield_spec::support::mark_exception_for(mark, key).map(|r| r.deviation_id()),
+            Some(entry.id.as_str()),
+            "{key} on {mark} is left out for the reason the entry gives"
+        );
+        assert!(mosaic.contains(&format!("`{key}`")), "{key}: {mosaic}");
+    }
 }
 
 #[test]
@@ -97,7 +114,7 @@ fn the_generated_document_carries_both_entries() {
     let doc = std::fs::read_to_string(repo_root().join("DEVIATIONS.md")).expect("DEVIATIONS.md");
     for (surface, what) in [
         (NAMES_SURFACE, "a tick format on an axis of names"),
-        (BARE_SURFACE, "the two bare facet attributes"),
+        (NO_EFFECT_SURFACE, "the settings that change nothing"),
     ] {
         let id = entry(surface).id;
         assert!(

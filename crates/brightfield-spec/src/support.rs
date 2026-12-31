@@ -37,6 +37,11 @@ pub enum ExceptionReason {
     /// It picks a typeface or a variant of one, and Brightfield draws in the
     /// faces it ships so that a chart looks the same on each machine.
     Typeface,
+    /// Observable Plot takes it and draws the same chart without it.
+    NoEffect,
+    /// Observable Plot takes it on this axis or grid mark, which has nothing for
+    /// it to act on, and draws the same mark without it.
+    NoEffectOnAxis,
 }
 
 impl ExceptionReason {
@@ -47,6 +52,7 @@ impl ExceptionReason {
             Self::WebPage => "DEV-0026",
             Self::BrowserDrawing => "DEV-0027",
             Self::Typeface => "DEV-0028",
+            Self::NoEffect | Self::NoEffectOnAxis => "DEV-0034",
         }
     }
 }
@@ -69,8 +75,20 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
     ("target", ExceptionReason::WebPage),
 ];
 
+/// The plot attributes Observable Plot takes and draws nothing for: small charts
+/// have no line along their names.
+const NO_EFFECT: &[&str] = &["fxLine", "fyLine"];
+
+/// The options an axis mark takes from the marks it is made of and draws nothing
+/// for: a tick is not a line with ends. A grid mark draws rules, which have.
+const NO_EFFECT_ON_AXIS: &[&str] = &["marker", "markerEnd", "markerMid", "markerStart"];
+
+/// The options `gridFx` and `gridFy` draw nothing for: each says which of a
+/// panel's rows is drawn, and any of them is the same line.
+const NO_EFFECT_ON_FACET_GRID: &[&str] = &["reverse", "select", "sort", "z"];
+
 /// The plot attributes a resolver reads that are not an axis's: the plot's
-/// size, shape, name, margins and clip, its colour scale, its opacity scale's ends, range
+/// size, shape, name, margins and clip, its small charts' margins, its colour scale, its opacity scale's ends, range
 /// and form, its symbol scale's names and shapes, its radius ends, its length
 /// scale and its projection. The axis attributes read are
 /// [`READ_AXIS_ATTRIBUTES`].
@@ -85,6 +103,11 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "colorReverse",
     "colorScale",
     "colorScheme",
+    "facetMargin",
+    "facetMarginBottom",
+    "facetMarginLeft",
+    "facetMarginRight",
+    "facetMarginTop",
     "height",
     "inset",
     "lengthScale",
@@ -125,11 +148,29 @@ fn without_axis(name: &str) -> String {
 /// The reason `name` is left undrawn on purpose, when it is.
 #[must_use]
 pub fn exception_for(name: &str) -> Option<ExceptionReason> {
+    if NO_EFFECT.contains(&name) {
+        return Some(ExceptionReason::NoEffect);
+    }
     let bare = without_axis(name);
     EXCEPTIONS
         .iter()
         .find(|(exception, _)| *exception == bare)
         .map(|(_, reason)| *reason)
+}
+
+/// The reason the option `key` is left undrawn on purpose on the mark a spec
+/// writes as `mark`, when it is.
+#[must_use]
+pub fn mark_exception_for(mark: &str, key: &str) -> Option<ExceptionReason> {
+    let silent = match mark {
+        "axisX" | "axisY" | "axisFx" | "axisFy" => NO_EFFECT_ON_AXIS,
+        "gridFx" | "gridFy" => NO_EFFECT_ON_FACET_GRID,
+        _ => &[],
+    };
+    if silent.contains(&key) {
+        return Some(ExceptionReason::NoEffectOnAxis);
+    }
+    exception_for(key)
 }
 
 /// What Brightfield does with the plot attribute `name`.
@@ -158,7 +199,7 @@ pub fn mark_option_support(mark: &str, key: &str) -> Support {
     // the rest.
     if mark_option_is_consumed_by(mark, key) {
         Support::Read
-    } else if let Some(reason) = exception_for(key) {
+    } else if let Some(reason) = mark_exception_for(mark, key) {
         Support::Exception(reason)
     } else {
         Support::NotDrawnYet
@@ -186,6 +227,31 @@ mod tests {
         }
         for name in ["xLabel", "style2", "fill", "xyDomain", "fx", "x"] {
             assert!(exception_for(name).is_none(), "{name}");
+        }
+    }
+
+    /// A grid line has ends for a marker and a tick has none, and which of a
+    /// panel's rows is drawn shows in a name and not in a line.
+    #[test]
+    fn an_option_is_an_exception_on_the_axis_marks_it_cannot_change() {
+        let none = Support::Exception(ExceptionReason::NoEffectOnAxis);
+        for (mark, key) in [
+            ("axisX", "marker"),
+            ("axisFy", "markerEnd"),
+            ("gridFx", "sort"),
+        ] {
+            assert_eq!(mark_option_support(mark, key), none, "{mark} {key}");
+        }
+        for (mark, key) in [
+            ("gridX", "marker"),
+            ("gridFx", "markerEnd"),
+            ("axisFx", "sort"),
+        ] {
+            assert_eq!(
+                mark_option_support(mark, key),
+                Support::Read,
+                "{mark} {key}"
+            );
         }
     }
 

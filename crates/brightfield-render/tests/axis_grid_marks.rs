@@ -4,20 +4,20 @@
 
 use brightfield_engine::{concat_batches, Engine, RecordBatch};
 use brightfield_render::channel::ChannelMap;
-use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
+use brightfield_render::facet::{FacetGrid, FacetValues, HeldPanels, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::layout::ChartLayout;
 use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer};
 use brightfield_render::scale::{ColourOverride, PinnedDomain, PinnedDomains};
 use brightfield_render::scene::{
-    axes_drawn, draw_plot, plot_axis_targets, ChartData, DrawnPlot, PlotOptions, UnsampledDomains,
+    draw_plot, plot_axis_targets, small_charts, ChartData, DrawnPlot, PlotOptions, UnsampledDomains,
 };
 use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::ast::{Component, PlotNode};
 use brightfield_spec::layout::{
-    read_axes_settings, resolve_plot_clip_in, resolve_plot_insets, resolve_plot_margins, AxisEnds,
-    DomainReading,
+    read_axes_settings, read_facet_settings, resolve_plot_clip_in, resolve_plot_insets,
+    resolve_plot_margins, AxisEnds, DomainReading,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
@@ -140,10 +140,6 @@ fn render_spec_inner(
         }
     }
 
-    let facet_values = FacetValues::of(
-        batches.iter().zip(&maps).map(|(b, m)| (b, m.facets())),
-        &MeasuredFacets::default(),
-    );
     let registry = default_renderers();
     let renderers: Vec<&dyn MarkRenderer> = kinds
         .iter()
@@ -172,12 +168,15 @@ fn render_spec_inner(
             })
             .collect()
     };
-    let axes_drawn = axes_drawn(
+    let facet_values = small_charts(
         &entries_in(layout).iter().collect::<Vec<_>>(),
+        &MeasuredFacets::default(),
+        plot.map(|p| read_facet_settings(p, &parsed.spec.params))
+            .unwrap_or_default(),
+        &HeldPanels::default(),
         &axes_settings,
     );
     let facet_grid = facet_values.map(|values| {
-        let values = values.beside_axes(&axes_settings, axes_drawn);
         let grown = ChartLayout::with_margins_and_insets(
             layout.width,
             layout.height,
@@ -1500,4 +1499,222 @@ fn a_plots_clip_says_what_its_marks_are_held_inside() {
         scene_fingerprint(&render_spec(&spec).0.scene)
     };
     assert_ne!(globe("clip: sphere\n"), globe("clip: frame\n"));
+}
+
+/// Six rows in two halves, whose labels are not their places.
+const ROWS: &str = "data:
+  t:
+    - { x: 1, y: 2, l: p, g: a, h: u, s: '1' }
+    - { x: 3, y: 9, l: q, g: a, h: v, s: '3' }
+    - { x: 5, y: 4, l: r, g: b, h: u, s: '5' }
+    - { x: 7, y: 1, l: s, g: b, h: v, s: '7' }
+    - { x: 9, y: 6, l: t, g: b, h: u, s: '9' }
+";
+
+/// The chart of `ROWS` with `mark` over its dots, which `split` may split.
+fn over_rows(split: &str, mark: &str) -> Scene {
+    render_spec(&format!(
+        "{ROWS}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y{split} }}\n  - {mark}\n\
+         xDomain: [0, 10]\nyDomain: [0, 10]\nyAxis: null\nxGrid: false\nyGrid: false\n"
+    ))
+    .0
+    .scene
+}
+
+/// **An axis or grid mark over a table takes its ticks and their texts from the
+/// rows it keeps**: each option draws what a list of the same ticks does.
+#[test]
+fn an_axis_marks_rows_are_filtered_picked_and_named() {
+    for (split, mark, at) in [
+        ("", "axisX", "x: x"),
+        ("", "gridX", "x: x"),
+        (", fx: x", "axisFx", "fx: x"),
+        (", fx: x", "gridFx", "fx: x"),
+    ] {
+        let drawn = |options: &str| {
+            let mark = format!("{{ mark: {mark}, data: {{ from: t }}, {at}{options} }}");
+            scene_fingerprint(&over_rows(split, &mark))
+        };
+        let listed = |ticks: &str| {
+            let mark = format!("{{ mark: {mark}, ticks: [{ticks}] }}");
+            scene_fingerprint(&over_rows(split, &mark))
+        };
+        assert_eq!(drawn(""), listed("1, 3, 5, 7, 9"), "{mark}");
+        for (options, ticks) in [
+            (", filter: { sql: x > 4 }", "5, 7, 9"),
+            (", select: last", "9"),
+            (", select: first", "1"),
+            (", select: last, reverse: true", "1"),
+            (", select: first, sort: y", "7"),
+            (", select: first, sort: '-y'", "3"),
+            (", filter: { sql: x < 6 }, select: last", "5"),
+        ] {
+            // Each value of `fx` is a panel of its own, and a pick is a panel's.
+            if split.is_empty() || !options.contains("select") {
+                assert_eq!(drawn(options), listed(ticks), "{mark}{options}");
+            }
+        }
+        if split.is_empty() {
+            assert_eq!(drawn(", select: last, z: g"), listed("3, 9"), "{mark}");
+        }
+    }
+    for (split, mark, at) in [("", "axisX", "x: x"), (", fx: x", "axisFx", "fx: x")] {
+        let labels = |mark: &str| -> Vec<Vec<u32>> {
+            let scene = over_rows(split, mark);
+            texts(&scene)
+                .into_iter()
+                .map(|(_, glyphs)| glyphs)
+                .collect()
+        };
+        let over = |options: &str| {
+            labels(&format!(
+                "{{ mark: {mark}, data: {{ from: t }}, {at}{options} }}"
+            ))
+        };
+        let plain = over("");
+        assert_eq!(
+            over(", text: s"),
+            plain,
+            "{mark}: the same text by another name"
+        );
+        let named = over(", text: l");
+        assert_eq!(named.len(), plain.len());
+        assert_ne!(named, plain, "{mark}");
+        let one = over(", text: l, filter: { sql: x = 7 }");
+        let listed = labels(&format!("{{ mark: {mark}, ticks: [7], text: [s] }}"));
+        assert_eq!(one, listed, "{mark}: the text of the row that is kept");
+        let bare = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: null }}"));
+        assert_eq!(bare.len() + 5, plain.len(), "{mark}: no labels");
+        let short = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: [p] }}"));
+        assert_eq!(
+            short.len(),
+            bare.len() + 1,
+            "{mark}: one text for two ticks"
+        );
+    }
+}
+
+/// **`interval` puts a tick at each step along the axis of a mark with no
+/// data**, on numbers, dates and names, and gives way to `ticks`.
+#[test]
+fn an_interval_puts_a_tick_at_each_step() {
+    let same = |split: &str, a: &str, b: &str| {
+        let [a_, b_] = [a, b].map(|mark| scene_fingerprint(&over_rows(split, mark)));
+        assert_eq!(a_, b_, "{a} and {b}");
+    };
+    for mark in ["axisX", "gridX"] {
+        same(
+            "",
+            &format!("{{ mark: {mark}, interval: 4 }}"),
+            &format!("{{ mark: {mark}, ticks: [0, 4, 8] }}"),
+        );
+        same(
+            "",
+            &format!("{{ mark: {mark}, interval: 4, ticks: [1] }}"),
+            &format!("{{ mark: {mark}, ticks: [1] }}"),
+        );
+    }
+    for mark in ["axisFx", "gridFx"] {
+        same(
+            ", fx: x",
+            &format!("{{ mark: {mark}, interval: 3 }}"),
+            &format!("{{ mark: {mark}, ticks: [3, 9] }}"),
+        );
+    }
+    let days = |mark: &str| {
+        let spec = format!(
+            "data:\n  t:\n    - {{ d: {{ date: '2024-01-15' }}, y: 1 }}\n    \
+             - {{ d: {{ date: '2024-04-10' }}, y: 2 }}\nplot:\n  \
+             - {{ mark: dot, data: {{ from: t }}, x: d, y: y }}\n  - {mark}\n"
+        );
+        scene_fingerprint(&render_spec(&spec).0.scene)
+    };
+    assert_eq!(
+        days("{ mark: gridX, interval: month }"),
+        days("{ mark: gridX, ticks: ['2024-02-01', '2024-03-01', '2024-04-01'] }")
+    );
+    // More steps than an axis draws leave it the ticks it has of its own.
+    same("", "{ mark: gridX, interval: 0.0001 }", "{ mark: gridX }");
+}
+
+/// **A grid mark's lines wear the markers a rule's do**, one at each end.
+#[test]
+fn a_grid_marks_lines_wear_markers() {
+    let shapes = |split: &str, mark: &str| over_rows(split, mark).encoding().draw_tags.len();
+    for (split, mark) in [
+        ("", "gridX"),
+        ("", "gridY"),
+        (", fx: g", "gridFx"),
+        (", fy: g", "gridFy"),
+    ] {
+        let ticks = if split.is_empty() {
+            "ticks: [2, 6]"
+        } else {
+            "ticks: [a, b]"
+        };
+        let plain = shapes(split, &format!("{{ mark: {mark}, {ticks} }}"));
+        let one = shapes(
+            split,
+            &format!("{{ mark: {mark}, {ticks}, markerStart: dot }}"),
+        );
+        let both = shapes(split, &format!("{{ mark: {mark}, {ticks}, marker: dot }}"));
+        assert_eq!((one - plain, both - plain), (2, 4), "{mark}");
+    }
+}
+
+/// **An axis mark over a table that names `fx` has each panel's own ticks**, and
+/// `facet: null` gives every panel all of them.
+#[test]
+fn an_axis_mark_is_split_by_its_own_rows() {
+    let labels = |options: &str| {
+        let mark = format!("{{ mark: axisX, data: {{ from: t }}, x: x{options} }}");
+        texts(&over_rows(", fx: g", &mark)).len()
+    };
+    let names = labels(", filter: { sql: x < 0 }");
+    assert_eq!(labels(", fx: g") - names, 5);
+    assert_eq!(labels("") - names, 10);
+    assert_eq!(labels(", fx: g, facet: null") - names, 10);
+}
+
+/// **A frame's `fx` names the panel it is drawn in**, and a name no row has is
+/// a panel of its own.
+#[test]
+fn a_frame_is_drawn_in_the_panel_it_names() {
+    let strokes = |mark: &str| over_rows(", fx: g, fy: h", mark).encoding().draw_tags.len();
+    let none = strokes("{ mark: frame, facetAnchor: empty }");
+    let every = strokes("{ mark: frame }") - none;
+    assert_eq!(every, 4);
+    assert_eq!(strokes("{ mark: frame, fx: a }") - none, 2);
+    assert_eq!(strokes("{ mark: frame, fx: a, fy: v }") - none, 1);
+    assert_eq!(strokes("{ mark: frame, fx: a, facet: null }") - none, 4);
+    let scene = over_rows(", fx: g", "{ mark: frame, fx: other }");
+    let plain = over_rows(", fx: g", "{ mark: frame }");
+    assert!(
+        texts(&scene).len() > texts(&plain).len(),
+        "a panel of its own"
+    );
+}
+
+/// **A regression split by `fx` fits each panel's own rows.**
+#[test]
+fn a_regression_fits_each_panel() {
+    let lines = |options: &str| {
+        let mark =
+            format!("{{ mark: regressionY, data: {{ from: t }}, x: x, y: y, ci: 0{options} }}");
+        scene_fingerprint(&over_rows(", fx: g", &mark))
+    };
+    let whole = lines("");
+    let split = lines(", fx: g");
+    assert_ne!(whole.2, split.2);
+    // The fit of a panel is the fit of its rows alone.
+    let half = |rows: &str| {
+        let mark = format!(
+            "{{ mark: regressionY, data: {{ from: t, filter: \"{rows}\" }}, x: x, y: y, ci: 0, fx: g }}"
+        );
+        scene_fingerprint(&over_rows(", fx: g", &mark)).2.len()
+    };
+    let none = scene_fingerprint(&over_rows(", fx: g", "{ mark: frame, facetAnchor: empty }")).2;
+    let one = half("g = 'a'") - none.len();
+    assert_eq!(split.2.len() - none.len(), 2 * one);
+    assert_eq!(lines(", fx: g, facet: null"), whole);
 }

@@ -265,6 +265,84 @@ files.aspects = Object.fromEntries([
   {xDomain: ['a', 'b', 'c', 'd'], xType: 'band', yDomain: ['p', 'q'], yType: 'band', aspectRatio: 1}
 ].map((written) => [JSON.stringify(written), shaped(written)]));
 
+// Small charts: where each panel stands, in the order it is drawn, and how far
+// out the names hang. Plot rounds a scale of panels unless it is told not to, so
+// a case that does not ask for it says so.
+const facetCase = (written) => {
+  const split = Object.keys(written).some((key) => key.startsWith('fy')) ? 'fy' : 'fx';
+  const own = {round: false};
+  for (const [key, value] of Object.entries(written)) {
+    if (key.startsWith(split)) own[key[2].toLowerCase() + key.slice(3)] = value;
+  }
+  const rows = ['a', 'b', 'c'].map((k, i) => ({k, x: i, y: i}));
+  const svg = Plot.plot({
+    ...FRAME, padding: written.padding, [split]: own,
+    marks: [Plot.frame(), Plot.dot(rows, {x: 'x', y: 'y', [split]: 'k'})]
+  });
+  const scale = svg.scale(split);
+  const label = svg.querySelector(`g[aria-label="${split}-axis tick label"] text`);
+  let [x, y] = [0, 0];
+  for (let at = label; at !== svg; at = at.parentNode) {
+    const found = /translate\(([-\d.]+),?\s*([-\d.]+)?\)/.exec(at.getAttribute('transform') ?? '');
+    if (found) [x, y] = [x + Number(found[1]), y + Number(found[2] ?? 0)];
+  }
+  // The names stand below or at the left where no axis of x or y is drawn.
+  const side = own.axis ?? (split === 'fx' ? 'bottom' : 'left');
+  const out = {top: 20 - y, bottom: y - 170, right: x - 280, left: 40 - x}[side];
+  return {[split]: {
+    panels: scale.domain.map((k) => [k, scale.apply(k), scale.bandwidth]), nameOffset: out
+  }};
+};
+files.facets = Object.fromEntries([
+  {}, {fxPadding: 0.3}, {fxPaddingInner: 0.4, fxPaddingOuter: 0.2}, {fxPaddingOuter: 0.5, fxAlign: 0},
+  {fxPadding: 0.2, fxRound: true}, {fxPadding: 0.2, fxRange: [60, 207]},
+  {fxPadding: 0.2, fxRange: [207, 60]}, {fxPadding: 0.2, fxInset: 10},
+  {fxPadding: 0.2, fxInset: 10, fxInsetRight: 25}, {fxPadding: 0.2, fxReverse: true},
+  {fxPadding: 0.2, fxReverse: true, fxRange: [207, 60]}, {fxPadding: 0.2, fxDomain: ['c', 'a']},
+  {fxPadding: 0.2, fxDomain: ['b', 'z', 'a'], fxReverse: true}, {padding: 0.3}, {padding: 0.3, fxPadding: 0.1},
+  {fyPadding: 0.3}, {fyPaddingInner: 0.2, fyPaddingOuter: 0.4, fyAlign: 1},
+  {fyPadding: 0.2, fyInsetTop: 12, fyInsetBottom: 5}, {fyPadding: 0.2, fyReverse: true},
+  {fyPadding: 0.2, fyRange: [30, 150]}, {fxPadding: 0.1, fxTickSize: 6}, {fxPadding: 0.1, fxTickPadding: 4},
+  {fxPadding: 0.1, fxTickRotate: -45}, {fxPadding: 0.1, fxTickRotate: 90, fxTickSize: 6},
+  {fyPadding: 0.1, fyTickSize: 8}, {fyPadding: 0.1, fyTickRotate: 90},
+  {fxPadding: 0.1, fxTickSize: 6, fxTickPadding: 2, fxAxis: 'top'},
+  {fyPadding: 0.1, fyTickPadding: 12, fyAxis: 'right'}
+].map((written) => [JSON.stringify(written), facetCase(written)]));
+
+// Which of three panels by two, with rows in four, a frame and an x axis are
+// drawn in for each facetAnchor. A panel is its column, then its row.
+const anchorCase = (facetAnchor) => {
+  const rows = [['a', 'p'], ['b', 'p'], ['b', 'q'], ['c', 'q']].map(([i, j], x) => ({i, j, x, y: x}));
+  const marks = {
+    frame: Plot.frame({facetAnchor, ariaLabel: 'probe'}),
+    axisX: Plot.axisX({facetAnchor, tickSize: 0, label: null, ariaLabel: 'probe'})
+  };
+  return Object.fromEntries(Object.entries(marks).map(([name, mark]) => {
+    const svg = Plot.plot({
+      ...FRAME, axis: null, marks: [Plot.dot(rows, {x: 'x', y: 'y', fx: 'i', fy: 'j'}), mark]
+    });
+    const [fx, fy] = [svg.scale('fx'), svg.scale('fy')];
+    const places = [...svg.querySelectorAll('[aria-label^="probe"]')]
+      .flatMap((g) => [g, ...g.querySelectorAll('[transform]')])
+      .map((at) => /^translate\(([-\d.]+),([-\d.]+)\)$/.exec(at.getAttribute('transform') ?? ''))
+      .filter(Boolean).map((found) => [Number(found[1]), Number(found[2])]);
+    const panels = [];
+    for (const [row, j] of fy.domain.entries()) {
+      for (const [column, i] of fx.domain.entries()) {
+        const at = [fx.apply(i) - FRAME.marginLeft, fy.apply(j) - FRAME.marginTop];
+        if (places.some(([x, y]) => Math.abs(x - at[0]) < 0.1 && Math.abs(y - at[1]) < 0.1)) {
+          panels.push([column, row]);
+        }
+      }
+    }
+    return [name, panels];
+  }));
+};
+files.facet_anchors = Object.fromEntries([
+  null, 'top', 'right', 'bottom', 'left', 'top-left', 'top-right', 'bottom-left', 'bottom-right',
+  'top-empty', 'right-empty', 'bottom-empty', 'left-empty', 'empty'
+].map((written) => [JSON.stringify(written), anchorCase(written)]));
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

@@ -344,29 +344,6 @@ pub struct AxisMarkConfig {
     pub options: AxisMarkOptions,
 }
 
-/// Whether the plot explicitly enabled, disabled, or left unset its implicit axis
-/// for a facet scale (`fxAxis`, `fyAxis`, `axis`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ImplicitAxisState {
-    /// Neither the axis-specific key nor `axis` was explicitly set.
-    #[default]
-    Unset,
-    /// Explicitly disabled (`null` or `false`).
-    Off,
-    /// Explicitly requested (`top`, `bottom`, `left`, `right`, `both`, or `true`).
-    On,
-}
-
-/// What a plot says of its facet axes, so an `axisFx` or `axisFy` mark stands in
-/// for the plot's own unless the plot asks for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PlotAxisOverrides {
-    /// State of `fxAxis` (falling back to `axis`).
-    pub fx: ImplicitAxisState,
-    /// State of `fyAxis` (falling back to `axis`).
-    pub fy: ImplicitAxisState,
-}
-
 /// Parse an axis/grid mark's options, resolving `$param` references via `params`.
 fn parse_axis_mark_options(
     kind: AxisMarkKind,
@@ -426,42 +403,6 @@ fn parse_axis_mark_options(
         text_stroke_width: val("textStrokeWidth")
             .and_then(numeric_str)
             .filter(|w| *w >= 0.0),
-    }
-}
-
-/// Read plot-level `fxAxis`/`fyAxis`/`axis` overrides from a [`PlotNode`].
-fn read_plot_axis_overrides(
-    plot: &PlotNode,
-    params: &IndexMap<String, ParamNode>,
-) -> PlotAxisOverrides {
-    let resolved = |key: &str| match plot.attributes.get(key)? {
-        SpecValue::Param(r) => match params.get(&r.0)? {
-            ParamNode::Value(v) => Some(v),
-            _ => None,
-        },
-        v => Some(v),
-    };
-    let axis_state = |own: &str, sides: &[&str]| -> ImplicitAxisState {
-        let Some(v) = resolved(own).or_else(|| resolved("axis")) else {
-            return ImplicitAxisState::Unset;
-        };
-        match v {
-            SpecValue::Null | SpecValue::Bool(false) => ImplicitAxisState::Off,
-            SpecValue::Bool(true) => ImplicitAxisState::On,
-            SpecValue::String(s) => {
-                let lower = s.trim().to_ascii_lowercase();
-                if lower == "both" || sides.iter().any(|side| *side == lower) {
-                    ImplicitAxisState::On
-                } else {
-                    ImplicitAxisState::Unset
-                }
-            }
-            _ => ImplicitAxisState::Unset,
-        }
-    };
-    PlotAxisOverrides {
-        fx: axis_state("fxAxis", &["top", "bottom"]),
-        fy: axis_state("fyAxis", &["left", "right"]),
     }
 }
 
@@ -534,7 +475,6 @@ pub struct ChannelMap {
     grid_cell_size: (Option<f64>, Option<f64>),
     style: MarkStyle,
     axis_mark: Option<AxisMarkConfig>,
-    plot_axis_overrides: PlotAxisOverrides,
 }
 
 /// The range each opacity option's column is held to, clear at the first end and
@@ -1151,12 +1091,6 @@ impl ChannelMap {
         self.axis_mark = Some(config);
     }
 
-    /// Plot-level implicit axis/grid overrides read from the enclosing plot.
-    #[must_use]
-    pub fn plot_axis_overrides(&self) -> PlotAxisOverrides {
-        self.plot_axis_overrides
-    }
-
     /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
     pub fn set_opacity(&mut self, opacity: f64) {
         self.opacity = Some(opacity.clamp(0.0, 1.0));
@@ -1535,6 +1469,13 @@ impl ChannelMap {
                     }
                     ValueOrParamRef::Value(SpecValue::String(col)) => {
                         cm.insert(*ch, col.clone());
+                    }
+                    // An axis mark's `text: null` draws its ticks and no labels.
+                    ValueOrParamRef::Value(SpecValue::Null)
+                        if *ch == Channel::Text
+                            && AxisMarkKind::from_mark_kind(mark.kind).is_some() =>
+                    {
+                        cm.set_literal_texts(Vec::new());
                     }
                     ValueOrParamRef::Value(SpecValue::Array(items)) if *ch == Channel::Text => {
                         let texts = items.iter().map(spec_value_as_label).collect();
@@ -2165,9 +2106,6 @@ impl ChannelMap {
                 kind,
                 options: parse_axis_mark_options(kind, mark, params),
             });
-        }
-        if let Some(plot) = plot {
-            cm.plot_axis_overrides = read_plot_axis_overrides(plot, params);
         }
         cm.row_select = mark_kind_row_selects(mark.kind)
             .then_some(cm.style.select)

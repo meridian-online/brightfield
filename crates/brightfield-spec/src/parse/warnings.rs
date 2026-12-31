@@ -326,10 +326,7 @@ pub enum ParseWarning {
     },
 
     /// A plot, or `plotDefaults:`, set an axis attribute Mosaic's schema
-    /// declares and this build does not read: `fxDomain`, `fyTickRotate`, or one
-    /// of the bare names that carry no `x` or `y` of their own (`facetGrid`,
-    /// `facetLabel`).
-    /// The plot draws as it does without the key. This names the key and the
+    /// declares and this build does not read. The plot draws as it does without the key. This names the key and the
     /// plot that carries it, so an author can tell a gap in Brightfield from a
     /// typing mistake and trust the rest of the chart.
     ///
@@ -834,9 +831,16 @@ pub enum ParseWarning {
 
 /// The axis a plot attribute belongs to, as a reader sees it: `xTicks` is the
 /// horizontal axis's and `yTicks` the vertical's. A key for both (`xyDomain`)
-/// or for neither (`grid`, `inset`) is the plain "axis".
+/// or for neither (`grid`, `inset`) is the plain "axis". Small charts have an axis
+/// of names for their columns (`fx`) and one for their rows (`fy`).
 fn axis_name(attribute: &str) -> &'static str {
-    if attribute.starts_with("xy") {
+    if attribute.starts_with("fx") {
+        "small charts' column axis"
+    } else if attribute.starts_with("fy") {
+        "small charts' row axis"
+    } else if attribute.starts_with("facet") {
+        "small charts' axis"
+    } else if attribute.starts_with("xy") {
         "axis"
     } else if attribute.starts_with('x') {
         "horizontal axis"
@@ -855,7 +859,11 @@ fn label_words(attribute: &str) -> (String, &'static str) {
         "colorLabel" => ("colour legend title".to_string(), "used the column's name"),
         other => (
             format!("{} title", axis_name(other)),
-            "used the column's name",
+            if other.starts_with('f') {
+                "left it out"
+            } else {
+                "used the column's name"
+            },
         ),
     }
 }
@@ -889,6 +897,28 @@ fn scale_setting_words(attribute: &str) -> String {
         "aspectRatio" => return "The chart's aspect ratio".to_string(),
         "clip" => return "The chart's clip setting".to_string(),
         "margins" => return "The chart's margins".to_string(),
+        "facetGrid" | "facetLabel" | "fxGrid" | "fyGrid" | "fxLabel" | "fyLabel" | "fxTicks"
+        | "fyTicks" | "fxTickFormat" | "fyTickFormat" | "fxReverse" | "fyReverse" => {
+            let part = match attribute
+                .trim_start_matches("facet")
+                .trim_start_matches(['f', 'x', 'y'])
+            {
+                "Grid" => "gridlines",
+                "Label" => "title",
+                "Ticks" => "ticks",
+                "TickFormat" => "tick format",
+                _ => "reversal",
+            };
+            return format!("The {} {part}", axis_name(attribute));
+        }
+        "fxDomain" => return "The small charts' list of columns".to_string(),
+        "fyDomain" => return "The small charts' list of rows".to_string(),
+        key if key.starts_with("fxInset") || key.starts_with("fyInset") => {
+            return format!("The {} inset", axis_name(attribute));
+        }
+        key if key.starts_with("facetMargin") => {
+            return "The small charts' margin".to_string();
+        }
         _ => {}
     }
     let words = match crate::layout::positional_scale_setting(attribute) {
@@ -1153,6 +1183,16 @@ impl fmt::Display for ParseWarning {
                     f,
                     "The setting `{setting}` tells a web browser how to draw, so it changes \
                      nothing here."
+                ),
+                ExceptionReason::NoEffect => write!(
+                    f,
+                    "The setting `{setting}` changes nothing in a Mosaic chart, so it changes \
+                     nothing here."
+                ),
+                ExceptionReason::NoEffectOnAxis => write!(
+                    f,
+                    "The setting `{setting}` changes nothing on the axis or grid mark that sets \
+                     it in a Mosaic chart, so it changes nothing here."
                 ),
                 ExceptionReason::Typeface => write!(
                     f,

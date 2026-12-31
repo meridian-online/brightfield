@@ -12,7 +12,7 @@ use brightfield_render::axis::{
     AxisKind, PlotAxes,
 };
 use brightfield_render::channel::{Channel, ChannelMap};
-use brightfield_render::facet::{missing_split_column, FacetGrid, FacetValues, MeasuredFacets};
+use brightfield_render::facet::{missing_split_column, FacetGrid, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
@@ -30,12 +30,11 @@ use brightfield_render::scale::{
     ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::scene::{
-    at_axis_ends, axes_drawn, axes_of_numbers, axis_ends_apply, axis_keys_apply,
-    colour_categories_apply, colour_override_applies, colour_reverse_applies, complete_ramps,
-    compose_dashboard, draw_plot_with_counting, layer_has_rows_to_draw,
-    plot_axis_parts_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions,
-    RampExtent, UnsampledDomains,
+    at_axis_ends, axes_of_numbers, axis_ends_apply, axis_keys_apply, colour_categories_apply,
+    colour_override_applies, colour_reverse_applies, complete_ramps, compose_dashboard,
+    draw_plot_with_counting, layer_has_rows_to_draw, plot_axis_parts_with_rows_past,
+    resolve_pinned_scales_and_rows_past, small_charts, unrestorable_under_sampling,
+    why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions, RampExtent, UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
@@ -47,13 +46,13 @@ use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, data_domains_in, grid_switch, literal_attribute,
     param_held_axis_warnings, param_held_colour_warnings, placed_concat_titles_with,
-    placed_plots_with, read_axes_settings, read_domains_in, resolve_axis_ends_in,
-    resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
-    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
-    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_plot_insets,
-    resolve_plot_stack_offset, AxesSettings, AxisEnds, AxisFormat, AxisReverse, AxisSide,
-    AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect, StackOffset, TickCounts,
-    TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    placed_plots_with, read_axes_settings, read_domains_in, read_facet_settings,
+    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range,
+    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
+    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
+    resolve_fixed_domains, resolve_plot_insets, resolve_plot_stack_offset, AxesSettings, AxisEnds,
+    AxisFormat, AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{ParseWarning, Spec};
@@ -65,7 +64,7 @@ use vello::Scene;
 use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
-use super::scale_notes::{inert_frame_settings, inert_scale_settings};
+use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -1126,14 +1125,18 @@ pub(super) fn compose_from_results(
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
             // The values a plot whose marks name `fx` or `fy` is split by, read
             // before the margins are settled because their names take some.
-            let split = FacetValues::of(
-                chart_data.iter().map(|d| (d.batch, d.channel_map.facets())),
+            let facet_settings = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| read_facet_settings(node, &spec.params))
+                .unwrap_or_default();
+            let split = small_charts(
+                &chart_data.iter().collect::<Vec<_>>(),
                 &measured_facets,
-            )
-            .map(|values| {
-                let layers: Vec<&ChartData<'_>> = chart_data.iter().collect();
-                values.beside_axes(&shape.axes, axes_drawn(&layers, &shape.axes))
-            });
+                facet_settings,
+                &held_pins.panels,
+                &shape.axes,
+            );
             // The rows of `fx` names above the panels and below them.
             let (names_above, names_below) = split.as_ref().map_or((0.0, 0.0), |values| {
                 (values.names_height(), values.names_below())
@@ -1316,7 +1319,7 @@ pub(super) fn compose_from_results(
                 let scales = at_axis_ends(scales, axis_ends, &plot_pins, counts, &chart_data[0]);
                 if let Some(shaped) = shape.shaped(&layout, panels.as_ref(), &scales) {
                     layout = shaped;
-                    panels = split.map(|values| FacetGrid::new(values, layout));
+                    panels = split.clone().map(|values| FacetGrid::new(values, layout));
                     pre_pinned = None;
                     let first = panels
                         .as_ref()
@@ -1545,6 +1548,7 @@ pub(super) fn compose_from_results(
                     draws_bands,
                 ));
                 found.extend(inert_frame_settings(chart.as_deref(), node, spec, &scales));
+                found.extend(inert_facet_settings(chart.as_deref(), node, spec));
                 for warning in found {
                     if !composed_warnings.contains(&warning) {
                         composed_warnings.push(warning);
@@ -1570,6 +1574,9 @@ pub(super) fn compose_from_results(
             if !fixed.is_empty() {
                 let mut held = held_pins;
                 held.capture(&scales, fixed);
+                if let Some(values) = &split {
+                    held.panels.capture(values, fixed);
+                }
                 pins.insert(plot.path.clone(), held);
             }
 

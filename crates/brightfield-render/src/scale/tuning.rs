@@ -137,6 +137,13 @@ impl BandSpacing {
         }
         Bands { start, step, width }
     }
+
+    /// Where the first of `n` bands over the pixels from `lo` to `hi` starts, the
+    /// step from one to the next, and the width of each.
+    pub(crate) fn placed(self, n: usize, lo: f64, hi: f64) -> (f64, f64, f64) {
+        let Bands { start, step, width } = self.bands(n, lo, hi);
+        (start, step, width)
+    }
 }
 
 /// What a plot writes for one positional scale, as its scales take it.

@@ -11,6 +11,7 @@ use super::shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
     Marker, RowSelect, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
 };
+use super::FacetAnchor;
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
 use crate::vocab::MarkKind;
@@ -211,6 +212,8 @@ pub struct MarkStyle {
     pub precision: Option<f64>,
     /// `select:` per-group row picker (`first`, `last`, `minX`, `maxX`, `minY`, `maxY`).
     pub select: Option<RowSelect>,
+    /// `facetAnchor:`: which of a split plot's panels the mark is drawn in.
+    pub facet_anchor: Option<FacetAnchor>,
 }
 
 /// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
@@ -242,6 +245,12 @@ pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
             | MarkKind::Arrow
             | MarkKind::ErrorbarX
             | MarkKind::ErrorbarY
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
     )
 }
 
@@ -390,6 +399,7 @@ impl MarkStyle {
                 SpecValue::String(s) => RowSelect::from_wire(s),
                 _ => None,
             }),
+            facet_anchor: value("facetAnchor").and_then(FacetAnchor::read),
         }
     }
 
@@ -471,6 +481,7 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         "ci" => number(value).is_some_and(|c| (0.0..1.0).contains(&c)),
         "precision" => number(value).is_some_and(|p| p > 0.0),
         "select" => matches!(value, SpecValue::String(s) if RowSelect::from_wire(s).is_some()),
+        "facetAnchor" => FacetAnchor::read(value).is_some(),
         _ => return None,
     })
 }

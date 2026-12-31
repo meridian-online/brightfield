@@ -1424,6 +1424,7 @@ mod tests {
             x: true,
             y: false,
             colour: false,
+            ..FixedDomains::default()
         });
 
         let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));

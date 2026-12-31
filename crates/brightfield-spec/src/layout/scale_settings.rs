@@ -9,6 +9,8 @@ use indexmap::IndexMap;
 
 use crate::ast::{ParamNode, PlotNode, SpecValue};
 
+use super::axis_settings::split_axis;
+use super::facet_settings::FACET_SCALE_SETTINGS;
 use super::{literal_attribute, read_domains_in, DomainReading, PlotAxis, ScaleReading, ScaleType};
 
 /// The numbers and shape of the transform a continuous scale applies.
@@ -162,8 +164,8 @@ const SETTINGS: [&str; 11] = [
     "Align",
 ];
 
-/// The setting a plot attribute names on x or y, by its ending: `Clamp` for
-/// `xClamp`. The plot-wide `padding` and `align` are `Padding` and `Align`.
+/// The setting a plot attribute names on a positional scale, by its ending:
+/// `Clamp` for `xClamp`, and `Padding` for `fxPadding`. The plot-wide `padding` and `align` are `Padding` and `Align`.
 /// `None` for any other key.
 #[must_use]
 pub fn positional_scale_setting(key: &str) -> Option<&'static str> {
@@ -172,8 +174,13 @@ pub fn positional_scale_setting(key: &str) -> Option<&'static str> {
         "align" => return Some("Align"),
         _ => {}
     }
-    let ending = key.strip_prefix('x').or_else(|| key.strip_prefix('y'))?;
-    SETTINGS.iter().find(|s| **s == ending).copied()
+    let (axis, ending) = split_axis(key)?;
+    let settings = if axis.len() == 1 {
+        SETTINGS.as_slice()
+    } else {
+        FACET_SCALE_SETTINGS.as_slice()
+    };
+    settings.iter().find(|s| **s == ending).copied()
 }
 
 fn number(value: &SpecValue) -> Option<f64> {
@@ -224,7 +231,8 @@ pub fn scale_setting_needs(setting: &str, value: &SpecValue) -> Option<&'static 
     (!taken).then_some(needs)
 }
 
-/// Read what `plot` writes for the scale named by `prefix` (`"x"`, `"y"`), a
+/// Read what `plot` writes for the scale named by `prefix` (`"x"`, `"y"`, `"fx"`,
+/// `"fy"`), a
 /// `$param` through the value it holds.
 #[must_use]
 pub fn read_scale_settings(

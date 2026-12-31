@@ -8,8 +8,8 @@
 use arrow::datatypes::Schema;
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
-    AxesSettings, AxisSettings, AxisSide, FrameEdge, LabelAnchor, PlotClip, TickCounts,
-    DEFAULT_TICK_SIZE, PLOT_TITLE_BAND,
+    AxesSettings, AxisSettings, AxisSide, FacetSettings, FrameEdge, LabelAnchor, PlotClip,
+    TickCounts, DEFAULT_TICK_SIZE, PLOT_TITLE_BAND,
 };
 use kurbo::Rect;
 use std::sync::Arc;
@@ -21,7 +21,8 @@ use crate::axis::{
     render_x_title, render_y_axis_line, render_y_title, y_title_right_edge, y_title_top_bound,
     AxisKind, AxisTargets, PlotAxes, Tick, HEADING_LINE_HEIGHT,
 };
-use crate::channel::{AxisMarkKind, AxisMarkOptions, Channel, ChannelMap, ImplicitAxisState};
+use crate::channel::{AxisMarkKind, AxisMarkOptions, Channel, ChannelMap};
+use crate::facet::{FacetValues, HeldPanels, MeasuredFacets};
 use crate::layout::ChartLayout;
 use crate::mark::{
     plot_axis_ticks, render_axis_geometry, titled_with_arrow, AxisDrawing, AxisLook, AxisOwner,
@@ -87,21 +88,44 @@ pub fn axes_of_numbers(entries: &[&ChartData<'_>]) -> (bool, bool) {
     (numbers(Channel::X), numbers(Channel::Y))
 }
 
-pub(super) fn implicit_chrome(entries: &[&ChartData<'_>], axes: &AxesSettings) -> ImplicitChrome {
+/// The panels `entries` are split into, as the plot's `settings` order them, with
+/// their names beside the axes `entries` and `axes` draw. `held` is what a fixed
+/// domain holds since the plot was first drawn. `None` for a plot no layer
+/// splits.
+#[must_use]
+pub fn small_charts(
+    entries: &[&ChartData<'_>],
+    measured: &MeasuredFacets,
+    settings: FacetSettings,
+    held: &HeldPanels,
+    axes: &AxesSettings,
+) -> Option<FacetValues> {
+    let layers = entries.iter().map(|d| (d.batch, d.channel_map.facets()));
+    let marked = |kind| has_axis_mark(entries, kind);
+    let marked = (marked(AxisMarkKind::AxisFx), marked(AxisMarkKind::AxisFy));
+    FacetValues::settled(layers, measured, settings, held).map(|values| {
+        values
+            .beside_marks(marked)
+            .beside_axes(axes, axes_drawn(entries, axes))
+    })
+}
+
+/// Which axes and gridlines the plot draws itself. `facets` is what it writes
+/// for its small charts, `None` where it has none and so no names to draw.
+pub(super) fn implicit_chrome(
+    entries: &[&ChartData<'_>],
+    axes: &AxesSettings,
+    facets: Option<&FacetSettings>,
+) -> ImplicitChrome {
     let has_mark = |kind| has_axis_mark(entries, kind);
-    let facets = entries
-        .first()
-        .map(|e| e.channel_map.plot_axis_overrides())
-        .unwrap_or_default();
-    let show_names = |state, kind| !has_mark(kind) || state == ImplicitAxisState::On;
     let show_grid = |settings: &AxisSettings, kind| {
         settings.draws_grid() && (settings.grid.is_some() || !has_mark(kind))
     };
     ImplicitChrome {
         x_axis: draws_own_axis(&axes.x, has_mark(AxisMarkKind::AxisX)),
         y_axis: draws_own_axis(&axes.y, has_mark(AxisMarkKind::AxisY)),
-        fx_axis: show_names(facets.fx, AxisMarkKind::AxisFx),
-        fy_axis: show_names(facets.fy, AxisMarkKind::AxisFy),
+        fx_axis: facets.is_some_and(|f| draws_own_axis(&f.x.axis, has_mark(AxisMarkKind::AxisFx))),
+        fy_axis: facets.is_some_and(|f| draws_own_axis(&f.y.axis, has_mark(AxisMarkKind::AxisFy))),
         x_grid: show_grid(&axes.x, AxisMarkKind::GridX),
         y_grid: show_grid(&axes.y, AxisMarkKind::GridY),
     }
@@ -145,7 +169,7 @@ impl FrameOptions<'_> {
 
     /// What an x title stands inside: the chart between its heading and the
     /// sampling notice.
-    fn between_heading_and_notice(&self, layout: &ChartLayout) -> Rect {
+    pub(super) fn between_heading_and_notice(&self, layout: &ChartLayout) -> Rect {
         let heading = self.titles.plot.as_deref().map_or(0.0, |title| {
             let lines = heading_lines(title, plot_title_width(layout.heading_width))
                 .lines
@@ -482,7 +506,7 @@ pub fn plot_axis_parts_with_rows_past(
         &first.layout,
         scales,
         &frame,
-        implicit_chrome(entries, axes),
+        implicit_chrome(entries, axes, None),
         &|edge| whole_frame(&first.layout, scales, &frame, edge),
         Some(&y_labels),
     );

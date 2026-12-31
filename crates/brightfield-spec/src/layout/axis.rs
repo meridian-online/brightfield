@@ -24,17 +24,23 @@ pub struct FixedDomains {
     pub x: bool,
     /// `yDomain: Fixed`, or `xyDomain: Fixed`, is declared on this plot.
     pub y: bool,
+    /// `fxDomain: Fixed` is declared on this plot: its small charts keep the
+    /// columns of its first draw.
+    pub fx: bool,
+    /// `fyDomain: Fixed` is declared on this plot.
+    pub fy: bool,
     /// `colorDomain: Fixed` is declared on this plot: the colour scale holds
     /// the domain of its first draw while filters move the rows.
     pub colour: bool,
 }
 
 impl FixedDomains {
-    /// Whether neither axis nor the colour asks for a pin — the shape of a plot
-    /// that writes no `Fixed`, and the one a caller may skip work for.
+    /// Whether no axis, side of the small charts or colour asks for a pin — the
+    /// shape of a plot that writes no `Fixed`, and the one a caller may skip work
+    /// for.
     #[must_use]
     pub fn is_empty(self) -> bool {
-        !self.x && !self.y && !self.colour
+        !self.x && !self.y && !self.fx && !self.fy && !self.colour
     }
 }
 
@@ -55,8 +61,8 @@ const FIXED: &str = "Fixed";
 /// version of this one, and [`read_domains_in`] reads them.
 ///
 /// `xyDomain: Fixed` stands for each axis that writes no domain of its own, as
-/// its two numbers do in [`read_domains_in`]. `fxDomain` and `fyDomain` are NOT
-/// read: see `deviations.yaml` DEV-0005.
+/// its two numbers do in [`read_domains_in`], and not for `fxDomain` or
+/// `fyDomain`, which hold the panels of small charts.
 #[must_use]
 pub fn resolve_fixed_domains(plot: &PlotNode) -> FixedDomains {
     let pinned =
@@ -71,6 +77,8 @@ pub fn resolve_fixed_domains(plot: &PlotNode) -> FixedDomains {
     FixedDomains {
         x: axis("xDomain"),
         y: axis("yDomain"),
+        fx: pinned("fxDomain"),
+        fy: pinned("fyDomain"),
         colour: pinned("colorDomain"),
     }
 }
@@ -603,30 +611,32 @@ pub fn param_held_axis_warnings(
         }
         let attribute = key.clone();
         let warning = match key.as_str() {
-            "xTicks" | "yTicks" => read_axis_ticks(held)
+            "xTicks" | "yTicks" | "fxTicks" | "fyTicks" => read_axis_ticks(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidTickCount { attribute }),
-            "xTickFormat" | "yTickFormat" => match read_tick_format(held) {
-                TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
-                TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
-                    attribute,
-                    value: written_value_text(held),
-                }),
-                TickFormatReading::UnreadDirective(directive) => {
-                    Some(ParseWarning::UnreadDateDirective {
+            "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" => {
+                match read_tick_format(held) {
+                    TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
+                    TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
                         attribute,
                         value: written_value_text(held),
-                        directive,
-                    })
+                    }),
+                    TickFormatReading::UnreadDirective(directive) => {
+                        Some(ParseWarning::UnreadDateDirective {
+                            attribute,
+                            value: written_value_text(held),
+                            directive,
+                        })
+                    }
                 }
-            },
-            "grid" | "xGrid" | "yGrid" => grid_switch(held)
+            }
+            "grid" | "xGrid" | "yGrid" | "facetGrid" | "fxGrid" | "fyGrid" => grid_switch(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidGridSwitch { attribute }),
             "xZero" | "yZero" | "xNice" | "yNice" => axis_end_switch(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidAxisEndSwitch { attribute }),
-            "xReverse" | "yReverse" => axis_reverse_switch(held)
+            "xReverse" | "yReverse" | "fxReverse" | "fyReverse" => axis_reverse_switch(held)
                 .is_none()
                 .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
             key => plot_setting_needs(key, held).map(|needs| ParseWarning::InvalidScaleSetting {
@@ -825,7 +835,8 @@ mod tests {
             FixedDomains {
                 x: true,
                 y: false,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(
@@ -833,7 +844,8 @@ mod tests {
             FixedDomains {
                 x: false,
                 y: true,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(
@@ -841,7 +853,8 @@ mod tests {
             FixedDomains {
                 x: true,
                 y: true,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert!(resolve_fixed_domains(&plot_with(&[])).is_empty());
@@ -856,7 +869,8 @@ mod tests {
             FixedDomains {
                 x: false,
                 y: false,
-                colour: true
+                colour: true,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(colour_domain(&SpecValue::String("Fixed".into())), None);
@@ -907,6 +921,9 @@ mod tests {
         );
         for key in ["fxDomain", "fyDomain"] {
             assert_eq!(pinned(&[(key, fixed())]), (false, false), "{key}");
+            let sides = resolve_fixed_domains(&plot_with(&[(key, fixed())]));
+            let wanted = (key == "fxDomain", key == "fyDomain");
+            assert_eq!((sides.fx, sides.fy), wanted, "{key}");
         }
     }
 

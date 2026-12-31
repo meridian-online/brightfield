@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 
 use crate::ast::{ParamNode, PlotNode, SpecValue};
 
+use super::facet_settings::facet_setting_needs;
 use super::frame::resolve_axis_label;
 use super::{
     grid_switch, literal_attribute, positional_scale_setting, read_tick_format,
@@ -24,6 +25,10 @@ use super::{
 pub enum AxisSide {
     /// The plot draws no axis of its own.
     Hidden,
+    /// The edge it stands on where none is written, asked for by name with
+    /// `true`. Written for the names of small charts, whose edge the panels' own
+    /// axes settle.
+    Usual,
     /// One edge of the frame.
     At(FrameEdge),
     /// Both edges the axis can stand on, with the label at the usual one.
@@ -131,7 +136,7 @@ impl AxisSettings {
     #[must_use]
     pub fn edges(&self, usual: FrameEdge) -> Vec<FrameEdge> {
         match self.side {
-            None => vec![usual],
+            None | Some(AxisSide::Usual) => vec![usual],
             Some(AxisSide::Hidden) => Vec::new(),
             Some(AxisSide::At(edge)) => vec![edge],
             Some(AxisSide::Both) => vec![
@@ -244,12 +249,27 @@ const SETTINGS: [&str; 9] = [
     "LabelOffset",
 ];
 
-/// The setting a plot attribute names on x or y, by its ending: `TickSize` for
-/// `xTickSize`. `None` for any other key.
+/// An axis attribute's axis and the rest of its name: `("fx", "TickSize")` for
+/// `fxTickSize`. `None` for a key that starts with no axis.
+pub(super) fn split_axis(key: &str) -> Option<(&str, &str)> {
+    let axis = ["fx", "fy", "x", "y"]
+        .iter()
+        .find(|p| key.starts_with(**p))?;
+    Some(key.split_at(axis.len()))
+}
+
+/// The setting a plot attribute names on an axis or on a side of its small
+/// charts, by its ending: `TickSize` for `xTickSize` and `fxTickSize`. `None`
+/// for any other key.
 #[must_use]
 pub fn positional_axis_setting(key: &str) -> Option<&'static str> {
-    let ending = key.strip_prefix('x').or_else(|| key.strip_prefix('y'))?;
-    SETTINGS.iter().find(|s| **s == ending).copied()
+    let (axis, ending) = split_axis(key)?;
+    // Mosaic gives the names of small charts no arrow, and Observable Plot no
+    // line.
+    SETTINGS
+        .iter()
+        .find(|s| **s == ending && (axis.len() == 1 || !matches!(ending, "LabelArrow" | "Line")))
+        .copied()
 }
 
 fn number(value: &SpecValue) -> Option<f64> {
@@ -264,8 +284,6 @@ fn number(value: &SpecValue) -> Option<f64> {
 fn usual_edge(prefix: &str) -> FrameEdge {
     match prefix {
         "x" => FrameEdge::Bottom,
-        "fx" => FrameEdge::Top,
-        "fy" => FrameEdge::Right,
         _ => FrameEdge::Left,
     }
 }
@@ -277,6 +295,7 @@ fn runs_across(prefix: &str) -> bool {
 fn side(value: &SpecValue, prefix: &str) -> Option<AxisSide> {
     match value {
         SpecValue::Null | SpecValue::Bool(false) => Some(AxisSide::Hidden),
+        SpecValue::Bool(true) if prefix.starts_with('f') => Some(AxisSide::Usual),
         SpecValue::Bool(true) => Some(AxisSide::At(usual_edge(prefix))),
         SpecValue::String(word) if word.trim().eq_ignore_ascii_case("both") => Some(AxisSide::Both),
         SpecValue::String(word) => FrameEdge::from_wire(word)
@@ -360,7 +379,11 @@ pub fn plot_setting_needs(key: &str, value: &SpecValue) -> Option<&'static str> 
         return scale_setting_needs(setting, value);
     }
     if let Some(setting) = positional_axis_setting(key) {
-        return axis_setting_needs(setting, &key[..1], value);
+        let axis = split_axis(key).map_or(key, |(axis, _)| axis);
+        return axis_setting_needs(setting, axis, value);
+    }
+    if let Some(needs) = facet_setting_needs(key, value) {
+        return Some(needs);
     }
     let (taken, needs) = match key {
         "axis" => (
@@ -462,9 +485,10 @@ pub fn read_axis_ticks(value: &SpecValue) -> Option<AxisTicks> {
         .or_else(|| tick_values(value))
 }
 
-/// Read what `plot` writes for the axis named by `prefix` (`"x"`, `"y"`), a
-/// `$param` through the value it holds. The plot's `axis` and `grid` stand where
-/// the axis writes none of its own.
+/// Read what `plot` writes for the axis named by `prefix` (`"x"`, `"y"`, `"fx"`,
+/// `"fy"`), a `$param` through the value it holds. The plot's `axis` and `grid`
+/// stand where the axis writes none of its own; the names of small charts take
+/// `facetLabel` and, unless they are hidden, `facetGrid` in place of `grid`.
 #[must_use]
 pub fn read_axis_settings(
     plot: &PlotNode,
@@ -475,12 +499,23 @@ pub fn read_axis_settings(
     let own = read_settings(prefix, read_axis_ticks, |ending| {
         written(&format!("{prefix}{ending}"))
     });
+    let side = own
+        .side
+        .or_else(|| written("axis").and_then(|value| side(value, prefix)));
+    let facet = prefix.starts_with('f');
+    let mut label = format!("{prefix}Label");
+    if facet && !plot.attributes.contains_key(&label) {
+        label = "facetLabel".to_string();
+    }
+    let shared_grid = match (facet, side) {
+        (false, _) => written("grid"),
+        (true, Some(AxisSide::Hidden)) => None,
+        (true, _) => written("facetGrid"),
+    };
     AxisSettings {
-        side: own
-            .side
-            .or_else(|| written("axis").and_then(|value| side(value, prefix))),
-        label: resolve_axis_label(plot, &format!("{prefix}Label")),
-        grid: own.grid.or_else(|| written("grid").and_then(grid_switch)),
+        side,
+        label: resolve_axis_label(plot, &label),
+        grid: own.grid.or_else(|| shared_grid.and_then(grid_switch)),
         ..own
     }
 }

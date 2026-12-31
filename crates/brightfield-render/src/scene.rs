@@ -5,6 +5,7 @@ mod aspect;
 mod axes;
 mod clip;
 mod facet;
+mod facet_names;
 mod tuned;
 
 use arrow::array::ArrayRef;
@@ -43,7 +44,8 @@ use tuned::apply_axis_tuning;
 
 pub use aspect::{at_axis_ends, height_over_width, shaped_to_aspect};
 pub use axes::{
-    axes_drawn, axes_of_numbers, plot_axis_parts_with_rows_past, plot_axis_targets, AxisParts,
+    axes_drawn, axes_of_numbers, plot_axis_parts_with_rows_past, plot_axis_targets, small_charts,
+    AxisParts,
 };
 pub use clip::sphere_clip_applies;
 
@@ -1638,6 +1640,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         colour: pins.colour.clone(),
         colour_names: pins.colour_names.clone(),
         stroke: pins.stroke.clone(),
+        panels: pins.panels.clone(),
     }
 }
 
@@ -2069,7 +2072,7 @@ fn draw_multi_mark_scene(
             .iter()
             .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
-    let implicit = implicit_chrome(entries, frame.axes);
+    let implicit = implicit_chrome(entries, frame.axes, None);
     // Grid lines (behind marks), on each axis the plot did not switch off or
     // supersede with an explicit grid mark.
     if !suppress_frame {
@@ -5021,6 +5024,7 @@ mod tests {
             x: true,
             y: true,
             colour: false,
+            ..FixedDomains::default()
         };
         let backdrop = backdrop_channels(true, fixed);
         let points = quakes(&[(-10.0, 40.0), (20.0, 60.0)]);

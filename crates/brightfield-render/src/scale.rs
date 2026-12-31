@@ -2132,6 +2132,7 @@ mod tests {
                     x: false,
                     y: false,
                     colour: true,
+                    ..FixedDomains::default()
                 },
             );
             pins
@@ -2199,6 +2200,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         let mut later = ScaleSet::new();

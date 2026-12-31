@@ -367,3 +367,57 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
         assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
     }
 }
+
+/// What an axis or grid mark does with an option is said on that mark: one that
+/// draws is not named, one that draws nothing in Mosaic either has a note of its
+/// own, and a shape nothing reads is named.
+#[test]
+fn an_axis_marks_options_are_read_or_said() {
+    let spec = |mark: &str, options: &str| {
+        format!("plot:\n  - {{ mark: {mark}, data: {{ from: t }}, {options} }}\n")
+    };
+    let silent = |mark: &str, options: &str| {
+        let out = parse_spec(&spec(mark, options), Format::Yaml).expect("spec parses");
+        let notes = out.warnings.iter().filter_map(|w| match w {
+            ParseWarning::SettingLeftOut { setting, .. } => Some(setting.clone()),
+            _ => None,
+        });
+        notes.collect::<Vec<_>>()
+    };
+    for (mark, options, left_out) in [
+        ("axisX", "marker: dot", Some("marker")),
+        ("axisFy", "markerEnd: dot", Some("markerEnd")),
+        ("gridX", "marker: dot", None),
+        ("gridFx", "markerStart: dot", None),
+        ("gridFy", "select: last", Some("select")),
+        ("gridFy", "sort: n", Some("sort")),
+        ("gridFy", "reverse: true", Some("reverse")),
+        ("axisFy", "select: last, sort: n, reverse: true, z: g", None),
+        ("axisX", "interval: 5", None),
+        ("axisX", "text: label", None),
+        ("axisX", "text: [a, b]", None),
+        ("axisX", "text: null", None),
+        ("axisX", "filter: { sql: n > 1 }, facetAnchor: top", None),
+    ] {
+        let expected: Vec<String> = left_out.map(str::to_string).into_iter().collect();
+        assert_eq!(silent(mark, options), expected, "{mark} {options}");
+        assert_eq!(
+            unconsumed(&spec(mark, options)),
+            BTreeSet::new(),
+            "{mark} {options}"
+        );
+    }
+    assert!(unconsumed(&spec("axisX", "text: 5")).contains("axisX:text"));
+    assert!(unconsumed(&spec("gridX", "text: label")).contains("gridX:text"));
+}
+
+/// A `frame` is put in a panel by a value, and a word that is no anchor is named.
+#[test]
+fn a_panel_is_named_by_a_value_or_an_anchor() {
+    let on = |options: &str| unconsumed(&format!("plot:\n  - {{ mark: frame, {options} }}\n"));
+    for options in ["fx: a, fy: 3", "facetAnchor: top-left", "facetAnchor: null"] {
+        assert_eq!(on(options), BTreeSet::new(), "{options}");
+    }
+    assert!(on("fx: [a]").contains("frame:fx"));
+    assert!(on("facetAnchor: middle").contains("frame:facetAnchor"));
+}
