@@ -340,24 +340,41 @@ impl TeeCapture {
         self.so_far()
     }
 
-    /// The tail bytes that have arrived.
+    /// The tail bytes that have arrived, without their colours.
     fn so_far(&self) -> String {
         let bytes = self
             .tail
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).into_owned()
+        without_colour(&String::from_utf8_lossy(&bytes))
     }
 }
 
-/// Read the bytes appended to `path` starting at `offset` (lossily decoded).
+/// `text` without its terminal colour codes (`ESC [`, parameters, a letter).
+/// cargo and nextest colour their status words in a terminal and on GitHub's
+/// runners, and the readers of a test log match the plain words.
+fn without_colour(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        plain.push_str(
+            code.strip_prefix(|c: char| c.is_ascii_alphabetic())
+                .unwrap_or(code),
+        );
+    }
+    plain
+}
+
+/// Read the bytes appended to `path` starting at `offset` (lossily decoded),
+/// without their colours.
 fn read_from_offset(path: &Path, offset: u64) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(without_colour(&String::from_utf8_lossy(&bytes)))
 }
 
 /// True when `log` shows at least one failed test and each failed test block
@@ -366,8 +383,13 @@ fn read_from_offset(path: &Path, offset: u64) -> std::io::Result<String> {
 ///
 /// Build errors, aborts with no test failure block, and mixed runs containing
 /// any non-screen-lock failure return `false`, so real regressions are never
-/// downgraded.
+/// downgraded. Nor is a run with a test binary that crashed, which leaves no
+/// block and no count of its own
+/// (`a_crashed_binary_is_not_put_down_to_a_later_screen_lock`).
 fn output_failed_only_by_screen_lock(log: &str) -> bool {
+    if failed_tests(log).iter().any(|test| !test.screen_locked) {
+        return false;
+    }
     let lines: Vec<&str> = log.lines().collect();
     // Nextest format: inspect runs whose Summary line is followed by at least
     // one failed-status summary row, mirroring `nextest_excerpt`.
@@ -2424,6 +2446,25 @@ error: doctest failed, to rerun pass `-p three --doc`
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_coloured_run_names_its_failed_tests() {
+        let red = "\\033[31;1m";
+        let off = "\\033[0m";
+        let script = format!(
+            "printf '        {red}FAIL{off} [   0.1s] (1/9) {red}app::gpu{off} a::{red}broken{off}\\n'; \
+             printf 'test one::two ... FAILED\\n\\nfailures:\\n    one::two\\n\\n'; \
+             printf '{red}error{off}{red}:{off} test failed, to rerun pass `-p one --lib`\\n'; exit 1"
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        let reason = run_with_timeout(command, "tests", Duration::from_secs(20)).unwrap_err();
+        assert_eq!(
+            crate::runner::failing_tests(&reason),
+            ["app::gpu a::broken", "one::two (-p one --lib)"]
+        );
+    }
+
+    #[test]
     fn a_test_name_two_crates_share_is_two_failures() {
         let binary = |package: &str, why: &str| {
             format!(
@@ -2452,6 +2493,42 @@ error: doctest failed, to rerun pass `-p three --doc`
                 "a test binary that crashed (-p one --lib)"
             ]
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_crashed_binary_is_not_put_down_to_a_later_screen_lock() {
+        let locked = format!(
+            "failures:\n\n---- a::window stdout ----\n{}\n\nfailures:\n    a::window\n\n\
+             test result: FAILED. 0 passed; 1 failed; 0 ignored\n\n\
+             error: test failed, to rerun pass `-p two --lib`\n",
+            screen_lock::LOCKED_MARKER
+        );
+        let crashed = "error: test failed, to rerun pass `-p one --lib`\n";
+        let exited = |log: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "printf '%s' \"$1\"; exit 101", "sh", log]);
+            run_monitored_with(
+                command,
+                "tests",
+                OutputCapture::Tee,
+                Duration::from_secs(20),
+                Duration::from_secs(20),
+                Duration::from_millis(10),
+                Duration::from_millis(500),
+                Duration::from_millis(200),
+                || true,
+            )
+            .unwrap_err()
+        };
+        let only_locked = exited(&locked);
+        assert!(
+            screen_lock::reason_is_screen_locked(&only_locked),
+            "{only_locked}"
+        );
+        let both = exited(&format!("{crashed}{locked}"));
+        assert!(!screen_lock::reason_is_screen_locked(&both), "{both}");
+        assert!(both.contains("crashed (-p one --lib)"), "{both}");
     }
 
     #[test]
