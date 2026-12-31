@@ -107,17 +107,21 @@ fn one_key_brings_the_whole_graph_in_from_every_fold_state_and_flow() {
 }
 
 #[test]
-fn the_key_does_nothing_to_a_graph_the_steps_sheet_covers() {
+fn neither_key_does_anything_to_a_graph_the_steps_sheet_covers() {
     let mut win = Live::open(Flow::Horizontal, LAPTOP);
     win.app
         .protocol_model_mut()
         .dispatch("open-steps-sheet", None);
     win.press(egui::Key::F);
     assert!(!win.app.protocol_model().fits_graph());
-    let Some(Availability::Missing(why)) = win.app.availability_of("fit-graph") else {
-        panic!("the command is offered over the Steps sheet");
-    };
-    assert!(why.contains("Close the Steps sheet"), "{why}");
+    win.press(egui::Key::T);
+    assert_eq!(win.app.protocol_model().flow(), Flow::Horizontal);
+    for verb in ["fit-graph", "flip-flow"] {
+        let Some(Availability::Missing(why)) = win.app.availability_of(verb) else {
+            panic!("{verb} is offered over the Steps sheet");
+        };
+        assert!(why.contains("Close the Steps sheet"), "{why}");
+    }
     win.app
         .protocol_model_mut()
         .dispatch("open-steps-sheet", None);
@@ -128,6 +132,8 @@ fn the_key_does_nothing_to_a_graph_the_steps_sheet_covers() {
     );
     win.press(egui::Key::F);
     assert!(win.app.protocol_model().fits_graph());
+    win.press(egui::Key::T);
+    assert_eq!(win.app.protocol_model().flow(), Flow::Vertical);
 }
 
 #[test]

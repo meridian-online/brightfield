@@ -2336,7 +2336,7 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
-            let chosen = self.protocol.doc.model.has_choice();
+            let mut chosen = self.protocol.doc.model.has_choice();
             self.protocol.doc.open_for_reload(inputs, false);
             self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
@@ -2349,10 +2349,15 @@ impl MeridianApp {
                 held_step.filter(|step| self.protocol.doc.model.knows_step(step))
             {
                 self.protocol.doc.model.select_step(step);
+            } else {
+                // The edit took away what was selected, so the first source
+                // stands selected and the reader did not choose it
+                // (`a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen`).
+                chosen = false;
             }
+            self.protocol.doc.model.keep_choice(chosen);
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
-            self.protocol.doc.model.keep_choice(chosen);
             self.refresh_clean_step_buffers();
             self.reconcile_canvas_holds();
             self.wire_chart_columns();

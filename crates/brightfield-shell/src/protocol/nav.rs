@@ -850,8 +850,9 @@ impl ProtocolModel {
                 }
                 true
             }
-            // The Steps sheet covers the graph, so there is nothing to fit.
-            FIT_GRAPH if self.show_sheet => false,
+            // The Steps sheet covers the graph, so there is nothing to fit or
+            // to flip.
+            FIT_GRAPH | FLIP_FLOW if self.show_sheet => false,
             FIT_GRAPH => {
                 self.fit_graph = !self.fit_graph;
                 // Back at full size the canvas has to find the selection again.

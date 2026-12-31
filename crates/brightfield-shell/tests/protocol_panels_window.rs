@@ -2016,6 +2016,41 @@ fn escape_lets_go_of_the_graphs_choice_before_it_goes_back_to_the_tiles() {
     assert_ne!(win.app.canvas_holds(), &CanvasHolds::Graph);
 }
 
+/// A panel opened from its tile stays open under the graph, and `Escape` does
+/// not reach it while the graph has a choice to let go of.
+#[test]
+fn escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first() {
+    use brightfield_shell::window::CanvasHolds;
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    win.settle();
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    assert!(win.app.open_panel_with_grid(0));
+    frames_until(&mut win, "the panel tile never opened", &|w| {
+        !w.app.panel_tile_opening() && w.app.panel_tiles().unwrap().selected() == Some(0)
+    });
+    win.settle();
+    let rows = win.app.spine_rows();
+    let chip = rows.first().and_then(|head| head.chip);
+    win.click(chip.expect("the graph chip").rect.center());
+    win.settle();
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    let model = win.app.protocol_model_mut();
+    let node = model.layout().positions.keys().next().cloned();
+    model.select_id(node.expect("a node is drawn"));
+    win.settle();
+
+    win.key(egui::Key::Escape);
+    assert!(!win.app.protocol_model().has_choice());
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    win.key(egui::Key::Escape);
+    assert_ne!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(0));
+}
+
 /// **Switching the canvas off the gallery while a panel tile is opening on a
 /// worker cancels the pending open** so a late worker result never pulls the
 /// user back off the Graph.

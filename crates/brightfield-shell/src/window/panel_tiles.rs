@@ -298,8 +298,11 @@ impl MeridianApp {
     /// standalone table Grid, or a Graph over panel tiles with no open escape
     /// target** (no focused filter search, no active filter or lineage focus,
     /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`)
-    /// and no choice the graph is drawn round, as the next rung of the Esc ladder: an overlay, a field holding the
-    /// keyboard, the shelf and a selection each take the key first.
+    /// and no choice the graph is drawn round, as the next rung of the Esc
+    /// ladder: an overlay, a field holding the keyboard, the shelf and a
+    /// selection each take the key first. A panel left open under the graph
+    /// waits for the graph
+    /// (`escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first`).
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
         let on_report_over_tiles =
@@ -310,14 +313,13 @@ impl MeridianApp {
             && matches!(self.canvas_holds, super::CanvasHolds::Graph)
             && !self.protocol.doc.model.has_escape_target()
             && !self.protocol.doc.model.has_choice();
-        let open = in_grid
-            || on_report_over_tiles
-            || on_grid_over_tiles
-            || on_graph_over_tiles
-            || self
+        let on_tile = !matches!(self.canvas_holds, super::CanvasHolds::Graph)
+            && self
                 .tiles
                 .as_ref()
                 .is_some_and(|tiles| tiles.selected().is_some());
+        let open =
+            in_grid || on_report_over_tiles || on_grid_over_tiles || on_graph_over_tiles || on_tile;
         // A widget that held the keyboard at the end of the last frame takes
         // this Esc as its way out: egui lets go of the focused widget on a
         // bare Esc as the frame begins, so the focus asked about below has
