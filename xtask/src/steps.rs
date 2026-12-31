@@ -1716,18 +1716,31 @@ fn names_of(tests: &[FailedTest]) -> Vec<String> {
     tests.iter().map(|test| test.name.clone()).collect()
 }
 
-/// The test libtest says failed as it ran, in `test a::b ... FAILED`. A doctest
-/// or a `should_panic` test has a mode after its name, which the closing list
-/// leaves out.
-fn libtest_failed_now(line: &str) -> Option<&str> {
-    let name = line.strip_prefix("test ")?.strip_suffix(" ... FAILED")?;
+/// The test a libtest line reports on and what follows its name, as in
+/// `test a::b ... FAILED`. With one test thread the name is printed before the
+/// test runs, so what follows can be the test's own output, with the result on
+/// a line of its own. A doctest or a `should_panic` test has a mode after its
+/// name, which the closing list leaves out.
+fn libtest_line(line: &str) -> Option<(&str, &str)> {
+    let (name, rest) = line.strip_prefix("test ")?.split_once(" ... ")?;
     let modes = [" - should panic", " - compile fail", " - compile"];
-    Some(
-        modes
-            .iter()
-            .find_map(|mode| name.strip_suffix(mode))
-            .unwrap_or(name),
-    )
+    let name = modes
+        .iter()
+        .find_map(|mode| name.strip_suffix(mode))
+        .unwrap_or(name);
+    Some((name, rest))
+}
+
+/// The arguments cargo says rerun a failed test binary, and what stands before
+/// its message on the line: the start of a libtest line when the binary died
+/// while a test ran.
+fn rerun_arguments(line: &str) -> Option<(&str, &str)> {
+    let (before, target) = line.split_once("test failed, to rerun pass `")?;
+    let before = before.strip_suffix("doc").unwrap_or(before);
+    Some((
+        before.strip_suffix("error: ")?,
+        target.trim_end_matches('`'),
+    ))
 }
 
 /// Every failed test `log` names, once each, in the order first seen. Both
@@ -1758,10 +1771,12 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
     let mut listing = false;
     // Whether the libtest binary being read has begun to list its failures.
     let mut listed = false;
+    // The libtest test that has started and whose result is not printed yet.
+    let mut running: Option<&str> = None;
     for line in log.lines() {
-        // Once a libtest binary has a failure, a line of this shape is some
-        // test's own output, such as a `WARN [...]`, until the binary ends.
-        let in_libtest = listed || found.len() > binary;
+        // Once a libtest binary has a failure or a test under way, a line of
+        // this shape is some test's own output, such as a `WARN [...]`.
+        let in_libtest = listed || running.is_some() || found.len() > binary;
         if let Some(word) = nextest_status(line).filter(|_| !in_libtest) {
             inside = nextest_failed(word)
                 .then(|| nextest_name(line))
@@ -1780,13 +1795,16 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
             inside = Some(at);
             (listing, listed) = (false, true);
         } else if line == "failures:" {
-            inside = None;
+            (inside, running) = (None, None);
             (listing, listed) = (true, true);
-        } else if let Some((_, rerun)) = line
-            .strip_prefix("error: ")
-            .and_then(|rest| rest.split_once("test failed, to rerun pass `"))
-        {
-            let target = rerun.trim_end_matches('`');
+        } else if let Some((before, target)) = rerun_arguments(line).filter(|(before, _)| {
+            before.is_empty() || running.is_some() || libtest_line(before).is_some()
+        }) {
+            // A binary that died while a test ran: that test is a failure too.
+            let died_in = libtest_line(before).map(|(name, _)| name).or(running);
+            if let Some(name) = died_in.filter(|_| !listed) {
+                note(&mut found, binary, name);
+            }
             for test in &mut found[binary..] {
                 test.name = format!("{} ({target})", test.name);
                 test.cause_shown = true;
@@ -1797,7 +1815,7 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
                 found[at].cause_shown = true;
             }
             binary = found.len();
-            (inside, listing, listed) = (None, false, false);
+            (inside, listing, listed, running) = (None, false, false, None);
         } else if listing && line.starts_with("    ") {
             // A test in the closing list with no output of its own says
             // nothing of a locked screen, so its cause is as shown as it gets.
@@ -1807,8 +1825,19 @@ fn failed_tests(log: &str) -> Vec<FailedTest> {
             listing = false;
         } else if let Some(at) = inside {
             found[at].screen_locked |= line.contains(screen_lock::LOCKED_MARKER);
-        } else if let Some(name) = libtest_failed_now(line) {
-            note(&mut found, binary, name);
+        } else if let Some((name, rest)) = libtest_line(line) {
+            running = None;
+            if rest == "FAILED" {
+                note(&mut found, binary, name);
+            } else if rest != "ok" && !rest.starts_with("ignored") {
+                running = Some(name);
+            }
+        } else if line == "FAILED" {
+            if let Some(name) = running.take() {
+                note(&mut found, binary, name);
+            }
+        } else if line == "ok" || line.starts_with("test result:") {
+            running = None;
         }
     }
     found
@@ -2483,6 +2512,42 @@ error: doctest failed, to rerun pass `-p three --doc`
             ["tests::same (-p one --lib)", "tests::same (-p two --lib)"]
         );
         assert_eq!(failed_for_real(failed, &[]), ["tests::same (-p two --lib)"]);
+    }
+
+    #[test]
+    fn a_result_printed_after_a_tests_own_output_is_read() {
+        let log = "test a::b ... wgpu default adapter: \"x\"\nFAILED\n\
+                   test a::c ... wgpu default adapter: \"x\"\nok\nFAILED\n\
+                   test a::d ... still going\n";
+        assert_eq!(names_of(&failed_tests(log)), ["a::b"]);
+    }
+
+    #[test]
+    fn a_binary_that_dies_while_a_test_runs_is_named_with_that_test() {
+        let next = format!(
+            "test a::w ... FAILED\n\nfailures:\n\n---- a::w stdout ----\n{}\n\n\
+             failures:\n    a::w\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n\n\
+             error: test failed, to rerun pass `-p two --lib`\n",
+            screen_lock::LOCKED_MARKER
+        );
+        assert!(output_failed_only_by_screen_lock(&next));
+        // The message can land on the test's own line, or after its output.
+        for died in [
+            "test a::b ... error: ",
+            "test a::b ... loud\nhalf a line error: ",
+        ] {
+            let log = format!("{died}test failed, to rerun pass `-p one --lib`\n{next}");
+            assert_eq!(
+                names_of(&failed_tests(&log)),
+                [
+                    "a::b (-p one --lib)",
+                    "a test binary that crashed (-p one --lib)",
+                    "a::w (-p two --lib)"
+                ],
+                "{died}"
+            );
+            assert!(!output_failed_only_by_screen_lock(&log), "{died}");
+        }
     }
 
     #[test]
