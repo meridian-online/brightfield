@@ -588,9 +588,9 @@ const PICTURE_FLOOR: f32 = 380.0;
 
 /// **The chart's sheet and the sheet of its rows beneath**, inside `body`.
 ///
-/// The rows take what [`MOST_ROWS_BENEATH`] of them cost with their column
+/// The rows take what `MOST_ROWS_BENEATH` of them cost with their column
 /// band and their foot, and fewer where that would leave the picture under
-/// [`PICTURE_SHARE`] of the height or [`PICTURE_FLOOR`]. Where not even [`FEWEST_ROWS_BENEATH`]
+/// `PICTURE_SHARE` of the height or `PICTURE_FLOOR`. Where not even `FEWEST_ROWS_BENEATH`
 /// fit, the chart has the whole of `body` and there is no second rect.
 #[must_use]
 pub fn rows_beneath_rects(body: egui::Rect) -> (egui::Rect, Option<egui::Rect>) {
