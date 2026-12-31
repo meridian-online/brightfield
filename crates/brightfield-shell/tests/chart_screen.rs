@@ -238,6 +238,13 @@ fn placing_a_linked_column_on_an_axis_moves_the_cards_on() {
 /// The two tables with `files` beside them, on the chart or dashboard whose
 /// Which chart row reads `row`.
 fn on_saved(stem: &str, files: &[(&str, &str)], row: &str) -> scenes::Window {
+    let win = open_saved(stem, files, row);
+    assert!(win.app.rows_beneath(), "no rows beneath: {}", win.said());
+    win
+}
+
+/// [`on_saved`], whether or not the chart has rows beneath it.
+fn open_saved(stem: &str, files: &[(&str, &str)], row: &str) -> scenes::Window {
     let mut win = scenes::two_tables(stem, files);
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, FULL);
     win.settle();
@@ -253,8 +260,38 @@ fn on_saved(stem: &str, files: &[(&str, &str)], row: &str) -> scenes::Window {
     }
     win.key(egui::Key::Enter);
     win.settle();
-    assert!(win.app.rows_beneath(), "no rows beneath: {}", win.said());
     win
+}
+
+/// A chart over two tables lists rows beneath it only where they are the rows
+/// of the table its header counts.
+#[test]
+fn a_chart_whose_rows_are_another_tables_lists_none_beneath() {
+    const PRICES: &str = "  - mark: dot\n    data: { from: prices }\n    x: beds\n    y: price\n";
+    const BANDS: &str =
+        "  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: total\n";
+    let own = format!("plot:\n{PRICES}{BANDS}");
+    let win = on_saved("rows-own", &[("charts/a.yaml", &own)], "a · chart");
+    let live = win.app.chart_doc().live_dashboard().expect("a live chart");
+    assert_eq!(live.rows_source(), Some("prices"));
+    assert!(win.app.canvas_panes().pane("rows").is_some());
+
+    let other = format!("plot:\n{BANDS}{PRICES}");
+    let mut win = open_saved("rows-other", &[("charts/a.yaml", &other)], "a · chart");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { table, .. } if table.ends_with("prices")),
+        "fixture check: {:?}",
+        win.app.canvas_holds()
+    );
+    let live = win.app.chart_doc().live_dashboard().expect("a live chart");
+    assert_eq!(live.rows_source(), Some("price_bands"), "fixture check");
+    assert!(!win.app.rows_beneath());
+    assert!(win.app.canvas_panes().pane("rows").is_none());
+    assert_eq!(open_cards(&win), Vec::<String>::new());
+    // Split is still there for whoever asks for the rows.
+    win.app.open_queue().ask_verb("split-canvas");
+    win.settle();
+    assert!(win.app.canvas_panes().pane("grid").is_some());
 }
 
 /// A second mark over the same table, and a plot a dashboard names from a
@@ -272,12 +309,12 @@ fn a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart() {
     assert_eq!(open_cards(&one), ["price"], "price is on no axis here");
     let two = on_saved("cards-two", &[("charts/a.yaml", TWO)], "a · chart");
     assert_eq!(open_cards(&two), Vec::<String>::new());
-    // A mark over another table, listed first, is not the one that answers.
-    const OTHER_FIRST: &str = "plot:\n  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: total\n  \
-                               - mark: dot\n    data: { from: prices }\n    x: beds\n    y: price\n";
+    // A mark over another table puts none of this table's columns on an axis.
+    const OTHER_SECOND: &str = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: beds\n    y: price\n  \
+                                - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: total\n";
     let other = on_saved(
         "cards-other",
-        &[("charts/a.yaml", OTHER_FIRST)],
+        &[("charts/a.yaml", OTHER_SECOND)],
         "a · chart",
     );
     let rail = other.app.column_explorer_drawn().expect("the rail drew");

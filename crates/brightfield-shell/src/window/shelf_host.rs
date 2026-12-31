@@ -800,6 +800,40 @@ impl MeridianApp {
         self.reads_held_table(table) || is_countries_join_table(table, self.held_label())
     }
 
+    /// Whether a mark that reads `table` draws the held table's rows: it has
+    /// their columns, or reads them through a step waiting to be saved.
+    fn draws_held_table(&self, table: Option<&str>) -> bool {
+        self.holds_held_columns(table)
+            || table
+                .zip(self.held_label())
+                .is_some_and(|(t, held)| self.charts.doc.waiting_step_reads_table(t, held))
+    }
+
+    /// **Whether the chart draws the held table but lists another's rows**:
+    /// its rows are those of the mark `LiveDashboard::rows_mark` names, and a
+    /// chart of two tables may put the held one second
+    /// (`a_chart_whose_rows_are_another_tables_lists_none_beneath` in
+    /// `tests/chart_screen.rs`).
+    ///
+    /// A chart that names the held table in no mark is not judged: it may read
+    /// that table under a name this cannot match.
+    pub(super) fn lists_another_tables_rows(&self) -> bool {
+        let Some(live) = self.charts.doc.live_dashboard() else {
+            return false;
+        };
+        let spec = live.spec();
+        let marks = brightfield_sql::collect_marks(spec);
+        let drawn = |mark: &brightfield_spec::ast::Mark| match mark.data.as_ref() {
+            Some(brightfield_spec::ast::MarkData::From { source, .. }) => {
+                let table = brightfield_spec::ast::declared_table(source, &spec.params);
+                Some(self.draws_held_table(Some(table)))
+            }
+            _ => None,
+        };
+        marks.get(live.rows_mark()).and_then(|mark| drawn(mark)) == Some(false)
+            && marks.iter().any(|mark| drawn(mark) == Some(true))
+    }
+
     /// The columns of the held table the hero's plot puts on x or y, in lower
     /// case, in any of its marks that read that table, whichever is listed
     /// first: a plot of two marks has two layers, each with columns of its own
@@ -826,13 +860,7 @@ impl MeridianApp {
                 .take()
                 .map(|t| brightfield_spec::ast::declared_table(&t, &spec.params).to_string());
         }
-        let reads_held = |layer: &ShelfLayer| {
-            let table = layer.table.as_deref();
-            self.holds_held_columns(table)
-                || table
-                    .zip(self.held_label())
-                    .is_some_and(|(t, held)| doc.waiting_step_reads_table(t, held))
-        };
+        let reads_held = |layer: &ShelfLayer| self.draws_held_table(layer.table.as_deref());
         let named = layers.iter().any(reads_held);
         let lower = |layer: &ShelfLayer| layer.table.as_deref().map(str::to_ascii_lowercase);
         let first = layers.first().and_then(lower);

@@ -1982,13 +1982,16 @@ impl MeridianApp {
     /// The rows are part of the chart's screen and not a pane of their own:
     /// they carry no header, the chart keeps the focus, and Grid still opens
     /// the whole table. A page of several charts has the canvas to itself, as
-    /// does the suggestion four-square, whose four pictures need the room.
+    /// does the suggestion four-square, whose four pictures need the room. So
+    /// does a chart of two tables whose rows are those of the other one: the
+    /// header counts the canvas's table, not the one those rows are of.
     #[must_use]
     pub fn rows_beneath(&self) -> bool {
         !self.split_open
             && self.four_square_shown().is_none()
             && self.charts.doc.draws_one_picture()
             && self.split_partner_of(&self.canvas_holds).is_some()
+            && !self.lists_another_tables_rows()
     }
 
     /// Whether the canvas draws a chart and the rows it reads together, beside
