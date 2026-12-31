@@ -24,7 +24,8 @@
 //! started from a checkout without this module, so the run does not reuse.
 //! A run that was compiling DuckDB afresh and was killed wrote no end, so the
 //! next run does not reuse either. A run that reuses keeps the end it found
-//! until [`finish`] moves it on, so stopping it costs the next run nothing.
+//! until [`finish`] moves it on, so stopping it leaves the build to the next
+//! run (`a_reusing_run_that_was_stopped_leaves_the_build_to_the_next`).
 //! If it had begun to build libduckdb-sys again, for a new feature set say,
 //! cargo had already written to the unit's fingerprint when it was stopped, or
 //! had left the unit without one: the first is newer than the end, so the next
