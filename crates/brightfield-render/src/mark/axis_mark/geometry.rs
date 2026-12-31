@@ -2,6 +2,8 @@
 //! and title. An `axis*` mark is drawn here, and so is a plot's own axis where
 //! the plot writes settings that move any of them.
 
+use std::cell::RefCell;
+
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{
     FrameEdge, LabelAnchor, LineAnchor, NumberOrColumn, TextAnchorWord,
@@ -74,7 +76,12 @@ pub(crate) struct AxisDrawing<'a> {
     pub title_reserves: (f64, f64),
     /// The width of the whole tile, which an x label is kept inside.
     pub tile_width: f64,
+    /// Where the text and the box of each tick label drawn are kept.
+    pub label_boxes: Option<&'a LabelBoxes>,
 }
+
+/// The tick labels an axis drew, each with the box it is in.
+pub(crate) type LabelBoxes = RefCell<Vec<(String, Rect)>>;
 
 /// The colours an axis's parts are drawn in, its own or the theme's.
 struct AxisInks {
@@ -212,6 +219,9 @@ fn draw_labels(
                 .fold(0.0_f64, f64::max);
             let drawn = text_box((x, y), hang, width, f64::from(size), offsets);
             held = Some(held.map_or(drawn, |held| held.union(drawn)));
+            if let Some(boxes) = axis.label_boxes {
+                boxes.borrow_mut().push((lines.join(" "), drawn));
+            }
         };
 
     let listed = settings
@@ -390,19 +400,24 @@ fn draw_title(
         }
     } else {
         // A count of the rows past an end stands at that end of the row below
-        // the frame, and a title at the same end starts inside it.
+        // the frame, and a title in that row stands between the two.
+        let (mut from, mut to) = (place.outer.x0, place.outer.x1);
         if place.edge == FrameEdge::Bottom {
             let (left, right) = axis.title_reserves;
             if left > 0.0 {
-                pose.x = pose.x.max(place.frame.x0 + left);
+                from = from.max(place.frame.x0 + left);
             }
             if right > 0.0 {
-                pose.x = pose.x.min(place.frame.x1 - right);
+                to = to.min(place.frame.x1 - right);
             }
+            if to <= from {
+                return None;
+            }
+            pose.x = pose.x.clamp(from, to);
         }
         let room = match pose.hang.anchor {
-            TextAnchor::Start => place.outer.x1 - pose.x,
-            _ => pose.x - place.outer.x0,
+            TextAnchor::Start => to - pose.x,
+            _ => pose.x - from,
         };
         (text, _) = ellipsize(&text, room, measure)?;
     }

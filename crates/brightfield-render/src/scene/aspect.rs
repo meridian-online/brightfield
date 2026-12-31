@@ -1,9 +1,12 @@
 //! The shape `aspectRatio` gives a plot: a unit of its x scale so many times as
 //! long as a unit of its y scale.
 
+use brightfield_spec::layout::{AxisEnds, TickCounts};
+
+use super::{apply_axis_ends, ends_left_to_written_pins, pins_yielding_to_navigation, ChartData};
 use crate::channel::Channel;
 use crate::layout::ChartLayout;
-use crate::scale::{Scale, ScaleSet};
+use crate::scale::{PinnedDomains, Scale, ScaleSet};
 
 /// The tallest and the widest a plot is made, as a height over a width.
 const SHAPES: (f64, f64) = (0.1, 10.0);
@@ -60,7 +63,8 @@ pub fn height_over_width(scales: &ScaleSet, ratio: f64) -> Option<f64> {
 
 /// `layout` made shorter, or narrower where its height is already too little, so
 /// that `panel`, the whole plot or the first of its small charts, has the shape
-/// `ratio` asks for. The tile's left and top edges stay where they are.
+/// `ratio` asks for. The tile's left and top edges stay where they are, and a
+/// heading keeps the tile's width and so the lines its room was kept for.
 #[must_use]
 pub fn shaped_to_aspect(
     layout: &ChartLayout,
@@ -85,4 +89,21 @@ pub fn shaped_to_aspect(
         shaped.width = layout.width - (width - height / shape) * share;
     }
     Some(shaped)
+}
+
+/// `scales` carried to the ends `ends` asks for, as the draw carries them: an
+/// axis `pins` holds at written ends keeps them, and so does one the reader has
+/// moved. `tick_counts` are those the round ends are read against.
+#[must_use]
+pub fn at_axis_ends(
+    mut scales: ScaleSet,
+    ends: AxisEnds,
+    pins: &PinnedDomains,
+    tick_counts: TickCounts,
+    entry: &ChartData<'_>,
+) -> ScaleSet {
+    let active = pins_yielding_to_navigation(pins, entry);
+    let ends = ends_left_to_written_pins(ends, &active, &scales);
+    apply_axis_ends(&mut scales, ends, tick_counts, entry);
+    scales
 }

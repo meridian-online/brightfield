@@ -14,6 +14,9 @@ pub struct ChartLayout {
     pub width: f64,
     /// Total height of the chart element in pixels.
     pub height: f64,
+    /// The width of the tile the chart stands in, which its heading is set
+    /// across: wider than `width` where an `aspectRatio` drew the chart narrower.
+    pub heading_width: f64,
     /// Margins around the plot area.
     pub margins: Margins,
     /// Per-side pixel insets pulled off the positional scale RANGES (the
@@ -328,6 +331,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins: Margins::default(),
             insets: Insets::default(),
         }
@@ -338,6 +342,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins,
             insets: Insets::default(),
         }
@@ -350,6 +355,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins: Margins::default(),
             insets,
         }
@@ -370,6 +376,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins,
             insets,
         }

@@ -21,7 +21,7 @@ use brightfield_render::mark::{
     MarkRenderer,
 };
 use brightfield_render::past_ends::{
-    mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
+    mark_counts_rows_past, render_rows_past, rows_past_band_margins, x_count_baseline, PastEnds,
 };
 use brightfield_render::sample_notice::{sample_band_margins, SampleFact};
 use brightfield_render::sample_policy;
@@ -30,11 +30,12 @@ use brightfield_render::scale::{
     ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::scene::{
-    axes_drawn, axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
-    layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
-    UnsampledDomains,
+    at_axis_ends, axes_drawn, axes_of_numbers, axis_ends_apply, axis_keys_apply,
+    colour_categories_apply, colour_override_applies, colour_reverse_applies, complete_ramps,
+    compose_dashboard, draw_plot_with_counting, layer_has_rows_to_draw,
+    plot_axis_parts_with_rows_past, resolve_pinned_scales_and_rows_past,
+    unrestorable_under_sampling, why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions,
+    RampExtent, UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
@@ -1033,13 +1034,14 @@ pub(super) fn compose_from_results(
             // Mini-map previews strip titles, axes, and notice bands in favour
             // of a compact 4 pt inset around the data area.
             let title_maps: Vec<&ChannelMap> = chart_data.iter().map(|d| d.channel_map).collect();
+            let numbers = axes_of_numbers(&chart_data.iter().collect::<Vec<_>>());
             let mut titles = if is_mini {
                 brightfield_render::title::ResolvedTitles::default()
             } else {
                 plot_nodes
                     .iter()
                     .find(|(p, _)| *p == plot.path)
-                    .map(|(_, node)| resolve_titles(node, &title_maps))
+                    .map(|(_, node)| resolve_titles(node, &title_maps, numbers))
                     .unwrap_or_default()
             };
             drop(title_maps);
@@ -1132,27 +1134,34 @@ pub(super) fn compose_from_results(
                 let layers: Vec<&ChartData<'_>> = chart_data.iter().collect();
                 values.beside_axes(&shape.axes, axes_drawn(&layers, &shape.axes))
             });
-            // What the top margin may not be squeezed below: the heading, and
-            // under it the row of `fx` names and an x axis the plot puts on top.
-            let names_height = split.as_ref().map_or(0.0, FacetValues::names_height);
-            let above = names_height + shape.axis_above(titles.x.is_some());
-            let title_top_floor = above
-                + titles.plot.as_deref().map_or(0.0, |title| {
-                    brightfield_render::axis::heading_text_height(title, rect.width)
-                });
+            // The rows of `fx` names above the panels and below them.
+            let (names_above, names_below) = split.as_ref().map_or((0.0, 0.0), |values| {
+                (values.names_height(), values.names_below())
+            });
             let band_y_count = band_y_category_count(&chart_data)
                 * split.as_ref().map_or(1, |values| values.counts().1);
-            let band_top_floor = if titles.plot.is_some() {
-                title_top_floor + 2.0
-            } else {
-                above.max(6.0)
+            // What the top margin may not be squeezed below: the heading, and
+            // under it the names and an x axis the plot puts on top. The second is
+            // that of a category axis, which sets a name level with its top row,
+            // so its labels need clearance above the frame that a number axis's do
+            // not.
+            let heading = titles
+                .plot
+                .as_deref()
+                .map(|title| brightfield_render::axis::heading_text_height(title, rect.width));
+            let top_floors_with = |x_title: bool| {
+                let above = shape.above(x_title, names_above);
+                heading.map_or((above, above.max(6.0)), |heading| {
+                    (above + heading, above + heading + 2.0)
+                })
             };
-            // A category axis sets a name level with its top row, so its labels
-            // need clearance above the frame that a number axis's do not.
-            let fit_top_floor = if band_y_count > 0 {
-                band_top_floor
-            } else {
-                title_top_floor
+            let fit_top_floor_with = |x_title: bool| {
+                let (number, band) = top_floors_with(x_title);
+                if band_y_count > 0 {
+                    band
+                } else {
+                    number
+                }
             };
             // An x title is drawn whole or not at all. The margins' spare goes
             // first; a tile still too short for the title beside its heading,
@@ -1161,21 +1170,27 @@ pub(super) fn compose_from_results(
             // goes too where a category axis can name every row only without it.
             let bottom_floor_with = |x_title: bool| {
                 let below = x_title && shape.axes.x.side != Some(AxisSide::At(FrameEdge::Top));
-                brightfield_render::axis::x_axis_bottom_floor(below, plot_sample.is_some())
+                shape.below(below, names_below, plot_sample.is_some())
             };
             let every_row_named_with = |x_title: bool| {
-                rect.height - fit_top_floor - bottom_floor_with(x_title)
+                rect.height - fit_top_floor_with(x_title) - bottom_floor_with(x_title)
                     >= band_y_count as f64 * brightfield_render::axis::MIN_Y_LABEL_PITCH
             };
             let costs_a_row_its_name =
                 band_y_count > 0 && !every_row_named_with(true) && every_row_named_with(false);
             if titles.x.is_some()
                 && (costs_a_row_its_name
-                    || !margin_floors_fit(rect.height, fit_top_floor, bottom_floor_with(true)))
+                    || !margin_floors_fit(
+                        rect.height,
+                        fit_top_floor_with(true),
+                        bottom_floor_with(true),
+                    ))
             {
                 titles.x = None;
             }
             let base_bottom_floor = bottom_floor_with(titles.x.is_some());
+            let fit_top_floor = fit_top_floor_with(titles.x.is_some());
+            let (_, band_top_floor) = top_floors_with(titles.x.is_some());
             let base_margins = if is_mini {
                 Margins {
                     top: 4.0,
@@ -1229,8 +1244,9 @@ pub(super) fn compose_from_results(
                         ink,
                     )
                 };
-                let grown_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
+                let grown_bottom_floor = shape.below(
                     beside_counts.x.is_some() || !past.x.is_empty(),
+                    names_below,
                     plot_sample.is_some(),
                 );
                 let grown = rows_past_band_margins(base_margins, &beside_counts, past)
@@ -1269,8 +1285,19 @@ pub(super) fn compose_from_results(
                     d.layout = grid.panel_layout(0, 0);
                 }
             }
-            // An aspect ratio is read against the scales, so the frame takes its
-            // shape once they are known and they are read again over it.
+            // Where this plot's spec asked each positional axis to start and end:
+            // `xZero`, `xNice`, `yZero`, `yNice`. A plot that asks for none carries
+            // its axes no further than its data and its marks take them, as before
+            // these keys were read.
+            let axis_ends = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| resolve_axis_ends_in(node, &spec.params))
+                .unwrap_or_default();
+
+            // An aspect ratio is read against the scales, their ends carried as the
+            // axes are, so the frame takes its shape once they are known and they
+            // are read again over it.
             if shape.has_aspect() && !is_mini {
                 let (scales, _) = {
                     let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
@@ -1282,6 +1309,11 @@ pub(super) fn compose_from_results(
                         ink,
                     )
                 };
+                let asked = shape.axes.tick_counts();
+                let counts = panels
+                    .as_ref()
+                    .map_or(asked, |grid| grid.tick_counts(asked));
+                let scales = at_axis_ends(scales, axis_ends, &plot_pins, counts, &chart_data[0]);
                 if let Some(shaped) = shape.shaped(&layout, panels.as_ref(), &scales) {
                     layout = shaped;
                     panels = split.map(|values| FacetGrid::new(values, layout));
@@ -1335,16 +1367,6 @@ pub(super) fn compose_from_results(
                 y: shape.axes.y.tick_target(layout.plot_height()),
             };
             let tick_formats = shape.axes.tick_formats();
-
-            // Where this plot's spec asked each positional axis to start and end —
-            // `xZero`, `xNice`, `yZero`, `yNice`. A plot that asks for none carries
-            // its axes no further than its data and its marks take them, as before
-            // these keys were read.
-            let axis_ends = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_axis_ends_in(node, &spec.params))
-                .unwrap_or_default();
 
             // Which way this plot's spec asked each positional axis to run —
             // `xReverse`, `yReverse`. A plot that asks for neither draws x from the
@@ -1440,15 +1462,22 @@ pub(super) fn compose_from_results(
                 .collect();
             // Where the axes just drawn put their title, labels and line, taken
             // from the routine that drew them and kept on the plot's handle.
-            let axes = if is_mini {
-                brightfield_render::axis::PlotAxes::default()
+            let AxisParts {
+                axes,
+                y_labels: y_tick_label_boxes,
+            } = if is_mini {
+                AxisParts::default()
             } else if let Some(axes) = split_axes {
-                axes
+                AxisParts {
+                    axes,
+                    ..Default::default()
+                }
             } else {
-                plot_axis_targets_with_rows_past(&refs, &titles, &shape.axes, &scales, rows_past)
+                plot_axis_parts_with_rows_past(&refs, &titles, &shape.axes, &scales, rows_past)
             };
             if !is_mini {
-                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+                let row = x_count_baseline(&layout, &shape.axes.x, &axes);
+                render_rows_past(&mut scene, &layout, &scales, rows_past, row, ink);
             }
             // The boxes are planned from the plot's scales, which place one panel
             // of a split plot, so a split plot reports none.
@@ -1732,27 +1761,6 @@ pub(super) fn compose_from_results(
                 }
                 (band, _) => band,
             };
-            let y_tick_label_boxes: Vec<(String, kurbo::Rect)> = scales
-                .get(Channel::Y)
-                .filter(|_| axes.y.is_some() && !scales.is_split())
-                .filter(|_| {
-                    let y = &shape.axes.y;
-                    y.edges(FrameEdge::Left).first() == Some(&FrameEdge::Left) && !y.moves_ticks()
-                })
-                .map(|y_scale| {
-                    let y_ticks = brightfield_render::mark::axis_ticks(y_scale, &shape.axes.y);
-                    brightfield_render::axis::plan_y_axis_labels(
-                        &layout,
-                        &y_ticks,
-                        titles.y.is_some(),
-                        brightfield_render::axis::axis_kind(y_scale)
-                            == Some(brightfield_render::axis::AxisKind::Category),
-                    )
-                    .into_iter()
-                    .map(|l| (l.label, l.rect))
-                    .collect()
-                })
-                .unwrap_or_default();
             // What the rows drawn say of the opacity and symbol channels, for
             // a legend over either: the first opacity column and the values it
             // is clear and solid at, and the values of the symbol column when

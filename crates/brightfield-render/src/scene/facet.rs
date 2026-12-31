@@ -221,9 +221,9 @@ pub(super) fn draw_grid(
         PlotAxes::default()
     } else {
         draw_names(&mut scene, grid, implicit, ink);
-        draw_axes(&mut scene, grid.outer(), scales, frame, implicit, &|edge| {
-            panels_along(grid, scales, edge, (&x_ticks, &y_ticks))
-        })
+        let frames = |edge| panels_along(grid, scales, edge, (&x_ticks, &y_ticks));
+        let outer = grid.outer();
+        draw_axes(&mut scene, outer, scales, frame, implicit, &frames, None)
     };
     draw_overlays(&mut scene, grid.outer(), entries, frame, scales);
 

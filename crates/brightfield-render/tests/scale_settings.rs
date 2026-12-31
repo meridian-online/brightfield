@@ -16,7 +16,7 @@ use brightfield_render::mark::{default_renderers, elements, find_renderer, row_p
 use brightfield_render::pick::Outline;
 use brightfield_render::scale::{ColourOverride, PinnedDomains, Scale, ScaleSet};
 use brightfield_render::scene::{
-    draw_plot, shaped_to_aspect, ChartData, PlotOptions, UnsampledDomains,
+    axes_of_numbers, draw_plot, shaped_to_aspect, ChartData, PlotOptions, UnsampledDomains,
 };
 use brightfield_render::title::{resolve_titles, ResolvedTitles};
 use brightfield_spec::analysis::analyse_spec;
@@ -96,7 +96,11 @@ fn draw_at(items: &str, settings: &str, size: (f64, f64)) -> Drawn {
             beyond_frame: false,
         })
         .collect();
-    let titles = resolve_titles(plot, &maps.iter().collect::<Vec<_>>());
+    let titles = resolve_titles(
+        plot,
+        &maps.iter().collect::<Vec<_>>(),
+        axes_of_numbers(&entries.iter().collect::<Vec<_>>()),
+    );
     let drawn = draw_plot(
         &entries.iter().collect::<Vec<_>>(),
         &PlotOptions {
@@ -510,6 +514,89 @@ fn a_percent_axis_says_so_in_its_title() {
     let percent = draw(DOTS, "xPercent: true\nyPercent: true\nyLabel: Share\n");
     assert_eq!(percent.titles.x.as_deref(), Some("n (%)"));
     assert_eq!(percent.titles.y.as_deref(), Some("Share"));
+}
+
+/// An axis of names or of dates is not drawn in percent, so its title is the
+/// column's name.
+#[test]
+fn an_axis_of_names_or_dates_is_not_titled_in_percent() {
+    let named = draw(NAMED_DOTS, "xPercent: true\nyPercent: true\n");
+    assert_eq!(named.titles.x.as_deref(), Some("k"));
+    assert_eq!(named.titles.y.as_deref(), Some("m (%)"));
+    let dated = draw(
+        "- { mark: dot, data: { from: t }, x: { sql: \"DATE '2024-01-01' + CAST(n AS INTEGER)\", label: day }, y: m }",
+        "xPercent: true\n",
+    );
+    assert!(matches!(
+        dated.scales.get(Channel::X),
+        Some(Scale::Time { .. })
+    ));
+    assert_eq!(dated.titles.x.as_deref(), Some("day"));
+}
+
+/// The powers of a half are the powers of two, so a base below one draws the
+/// axis its inverse draws, and cuts the same bins.
+#[test]
+fn a_base_below_one_draws_as_its_inverse() {
+    let half = draw(DOTS, "xScale: log\nxBase: 0.5\n");
+    assert_eq!(half.ink, draw(DOTS, "xScale: log\nxBase: 2\n").ink);
+    let ticks = compute_ticks_formatted(half.scales.get(Channel::X).expect("x"), 5, None);
+    assert!(ticks.len() > 1 && ticks.windows(2).all(|t| t[0].value < t[1].value));
+
+    let bars = "- { mark: rectY, data: { from: t }, x: { bin: n }, y: { count: } }";
+    let edges = bin_edges(bars, "xScale: log\nxBase: 0.5\n");
+    assert!(edges.iter().all(|(lo, hi)| lo < hi), "{edges:?}");
+    let mut two = bin_edges(bars, "xScale: log\nxBase: 2\n");
+    let mut edges = edges;
+    two.sort_by(|a, b| a.0.total_cmp(&b.0));
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(edges, two);
+
+    let cells = |base: &str| {
+        let text = format!(
+            "data:\n  t:\n    - {{ n: 1, m: 2 }}\n    - {{ n: 9, m: 5 }}\n    - {{ n: 4, m: 9 }}\n\
+             plot:\n- {{ mark: rasterTile, data: {{ from: t }}, x: n, y: m }}\n\
+             xScale: log\nxBase: {base}\nwidth: 300\nheight: 200\n"
+        );
+        let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+        let analysis = analyse_spec(&spec).expect("analysed");
+        let mut session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .expect("loads")
+            .session;
+        let batches = session.execute_mark(0).expect("runs");
+        batches.iter().map(RecordBatch::num_rows).sum::<usize>()
+    };
+    assert!(cells("2") > 0);
+    assert_eq!(cells("0.5"), cells("2"));
+}
+
+/// Each tick of a percent axis stands where the axis puts its value, a symlog
+/// one with the constant it was written among them.
+#[test]
+fn a_tick_of_a_percent_axis_stands_at_its_value() {
+    for settings in [
+        "xDomain: [0, 900]\n",
+        "xScale: symlog\nxDomain: [0, 900]\n",
+        "xScale: symlog\nxDomain: [0, 900]\nxConstant: 5\n",
+        "xScale: symlog\nxDomain: [0, 900]\nxConstant: 300\n",
+        "xScale: log\nxDomain: [5, 9000]\n",
+        "xScale: log\nxDomain: [5, 9000]\nxBase: 2\n",
+        "xScale: pow\nxDomain: [0, 900]\nxExponent: 2\n",
+        "xScale: sqrt\nxDomain: [0, 900]\n",
+    ] {
+        let drawn = draw(DOTS, &format!("{settings}xPercent: true\n"));
+        let x = drawn.scales.get(Channel::X).expect("x");
+        let ticks = compute_ticks_formatted(x, 5, None);
+        assert!(ticks.len() > 2, "{settings}{ticks:?}");
+        for tick in &ticks {
+            assert!(
+                (tick.position - x.map_f64(tick.value)).abs() < 1e-6,
+                "{settings}{tick:?} is drawn at {}",
+                x.map_f64(tick.value)
+            );
+        }
+    }
 }
 
 /// Zero and round ends reach a power axis as they reach a linear one.

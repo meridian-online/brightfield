@@ -257,7 +257,6 @@ impl FacetValues {
                 + 2.0
                 + self.places.beside
         });
-        let row = |here: bool| if here { NAME_ROW } else { 0.0 };
         let (left, right) = if self.places.at_left {
             (names, 0.0)
         } else {
@@ -266,9 +265,7 @@ impl FacetValues {
         Margins {
             top: margins.top.max(self.names_height()),
             right: margins.right.max(right),
-            bottom: margins
-                .bottom
-                .max(row(self.fx.is_some() && self.places.below)),
+            bottom: margins.bottom.max(self.names_below()),
             left: margins.left.max(left),
         }
     }
@@ -279,6 +276,17 @@ impl FacetValues {
     pub fn names_height(&self) -> f64 {
         if self.fx.is_some() && !self.places.below {
             NAME_ROW + self.places.over
+        } else {
+            0.0
+        }
+    }
+
+    /// The height the `fx` names take below the panels, where an axis above them
+    /// leaves theirs there; 0 for other plots.
+    #[must_use]
+    pub fn names_below(&self) -> f64 {
+        if self.fx.is_some() && self.places.below {
+            NAME_ROW
         } else {
             0.0
         }

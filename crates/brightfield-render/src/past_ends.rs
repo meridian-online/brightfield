@@ -11,8 +11,9 @@
 //!
 //! # Where it is drawn
 //!
-//! In the axis's title row: the x counts on the x title's baseline, at the
-//! plot's left and right edges, and the y counts in the y title's column,
+//! In the axis's title row: the x counts on the x title's baseline, lower where
+//! longer ticks push the labels down ([`x_count_baseline`]), at the plot's left
+//! and right edges, and the y counts in the y title's column,
 //! rotated as the title is, at the plot's top and bottom edges. The title is
 //! centred on its axis and the counts sit at its ends, so the two share the row
 //! without overlapping (`crate::axis`).
@@ -36,19 +37,22 @@
 //! filters this plot, it counts what is left, and under a sample it counts the
 //! sample, which the sampling notice below the plot says the picture is.
 
+use brightfield_spec::layout::{AxisSettings, FrameEdge};
 use brightfield_spec::vocab::MarkKind;
 use kurbo::{Affine, BezPath, Point};
 use peniko::{Color, Fill};
 use vello::Scene;
 
-use crate::axis::{x_title_baseline, Y_TITLE_X};
+use crate::axis::{x_title_baseline, PlotAxes, DESCENT, Y_TITLE_X};
 use crate::channel::Channel;
 use crate::ink::ChartInk;
 use crate::layout::{ChartLayout, Margins};
 use crate::mark::column_as_f64;
 use crate::scale::{Scale, ScaleSet};
 use crate::scene::ChartData;
-use crate::text::{draw_text, draw_text_rotated, measure_width, TextAnchor, LABEL_SIZE};
+use crate::text::{
+    draw_text, draw_text_rotated, measure_width, TextAnchor, LABEL_SIZE, TITLE_SIZE,
+};
 use crate::title::{ResolvedTitles, TITLE_BAND};
 
 /// Which positional axes hold the ends the file wrote as two numbers.
@@ -266,19 +270,21 @@ pub fn rows_past_band_margins(
 ///
 /// The low end of an axis is wherever its scale puts its low value, so on an
 /// axis that runs from high to low the low end's count is drawn at the right,
-/// or at the top. With no row past an end, nothing is drawn there.
+/// or at the top. With no row past an end, nothing is drawn there. `x_row` is the
+/// baseline of the x counts ([`x_count_baseline`]).
 pub fn render_rows_past(
     scene: &mut Scene,
     layout: &ChartLayout,
     scales: &ScaleSet,
     counts: PastEnds,
+    x_row: f64,
     ink: ChartInk,
 ) {
     if let Some(scale) = scales.get(Channel::X) {
         let low_at_left = scale.range_start() <= scale.range_end();
         for (n, low) in [(counts.x.low, true), (counts.x.high, false)] {
             if n > 0 {
-                draw_x_count(scene, layout, n, low == low_at_left, ink.warning);
+                draw_x_count(scene, layout, x_row, n, low == low_at_left, ink.warning);
             }
         }
     }
@@ -292,10 +298,34 @@ pub fn render_rows_past(
     }
 }
 
-/// One x count, on the x title's baseline, at the plot's left or right edge:
-/// `◂ n` at the left and `n ▸` at the right, the triangle's point on the edge.
-fn draw_x_count(scene: &mut Scene, layout: &ChartLayout, n: u64, at_left: bool, ink: Color) {
-    let baseline = x_title_baseline(layout);
+/// The baseline the counts past x's ends are drawn on: the x title's. An axis
+/// whose tick settings push its labels out moves the row with them, and with the
+/// title where that stands below the plot, as far as `layout` has room.
+#[must_use]
+pub fn x_count_baseline(layout: &ChartLayout, axis: &AxisSettings, drawn: &PlotAxes) -> f64 {
+    let usual = x_title_baseline(layout);
+    let below = axis.edges(FrameEdge::Bottom).contains(&FrameEdge::Bottom);
+    if !below || axis.reach() == 0.0 {
+        return usual;
+    }
+    let title = drawn.x.and_then(|x| x.title);
+    let title = title
+        .filter(|title| title.y0 >= layout.plot_y_end())
+        .map_or(usual, |title| title.y1 - f64::from(TITLE_SIZE) * DESCENT);
+    let foot = layout.height - f64::from(LABEL_SIZE) * DESCENT;
+    (usual + axis.reach()).max(title).min(foot.max(usual))
+}
+
+/// One x count on `baseline`, at the plot's left or right edge: `◂ n` at the
+/// left and `n ▸` at the right, the triangle's point on the edge.
+fn draw_x_count(
+    scene: &mut Scene,
+    layout: &ChartLayout,
+    baseline: f64,
+    n: u64,
+    at_left: bool,
+    ink: Color,
+) {
     let middle = baseline - FIGURE_MIDDLE;
     let (edge, inward) = if at_left {
         (layout.plot_x_start(), 1.0)

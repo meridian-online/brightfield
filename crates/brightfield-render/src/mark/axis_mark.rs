@@ -28,9 +28,8 @@ use crate::scale::{Scale, ScaleSet};
 use super::{column_as_f64, mark_side_insets, HighlightState, MarkRenderer};
 use ticks::{filter_and_format_facet_ticks, resolve_ticks};
 
-pub(crate) use geometry::{render_axis_geometry, AxisDrawing, AxisLook, AxisOwner};
+pub(crate) use geometry::{render_axis_geometry, AxisDrawing, AxisLook, AxisOwner, LabelBoxes};
 pub(crate) use placed::{titled_with_arrow, AxisPlace};
-pub use ticks::axis_ticks;
 pub(crate) use ticks::plot_axis_ticks;
 
 /// Default stroke width for explicit gridlines (matches `grid.rs`).
@@ -193,6 +192,7 @@ impl PositionalMark<'_> {
                 titled: false,
                 title_reserves: (0.0, 0.0),
                 tile_width: effective_tile_width(self.scales.tile_width(), self.frame.x1),
+                label_boxes: None,
             },
         );
     }
@@ -322,6 +322,7 @@ pub(crate) fn render_facet_axis_mark(
             titled: false,
             title_reserves: (0.0, 0.0),
             tile_width: effective_tile_width(Some(width), frame.x1),
+            label_boxes: None,
         },
     );
 }

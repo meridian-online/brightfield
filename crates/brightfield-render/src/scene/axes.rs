@@ -15,17 +15,17 @@ use kurbo::Rect;
 use std::sync::Arc;
 use vello::Scene;
 
-use super::{plot_area_rect, ChartData};
+use super::{axis_field, plot_area_rect, ChartData};
 use crate::axis::{
-    axis_kind, heading_lines, plot_title_width, render_x_axis_line, render_x_title,
-    render_y_axis_line, render_y_title, y_title_right_edge, y_title_top_bound, AxisKind,
-    AxisTargets, PlotAxes, Tick, HEADING_LINE_HEIGHT,
+    axis_kind, heading_lines, plan_y_axis_labels, plot_title_width, render_x_axis_line,
+    render_x_title, render_y_axis_line, render_y_title, y_title_right_edge, y_title_top_bound,
+    AxisKind, AxisTargets, PlotAxes, Tick, HEADING_LINE_HEIGHT,
 };
 use crate::channel::{AxisMarkKind, AxisMarkOptions, Channel, ChannelMap, ImplicitAxisState};
 use crate::layout::ChartLayout;
 use crate::mark::{
     plot_axis_ticks, render_axis_geometry, titled_with_arrow, AxisDrawing, AxisLook, AxisOwner,
-    AxisPlace,
+    AxisPlace, LabelBoxes,
 };
 use crate::past_ends::{axis_count_reserves, PastEnds};
 use crate::scale::{Scale, ScaleSet};
@@ -70,6 +70,21 @@ pub fn axes_drawn(entries: &[&ChartData<'_>], axes: &AxesSettings) -> (bool, boo
         drawn(&axes.x, AxisMarkKind::AxisX),
         drawn(&axes.y, AxisMarkKind::AxisY),
     )
+}
+
+/// Whether the x axis `entries` draw is one of numbers, and the y: not one with
+/// bands, and not one whose first column holds names or dates.
+#[must_use]
+pub fn axes_of_numbers(entries: &[&ChartData<'_>]) -> (bool, bool) {
+    let numbers = |channel| {
+        let banded = entries.iter().any(|e| e.channel_map.wants_band(channel));
+        let field = entries.iter().find_map(|e| {
+            let column = e.channel_map.get(channel)?;
+            axis_field(&e.batch.schema(), channel, column).cloned()
+        });
+        !banded && field.is_none_or(|field| field.data_type().is_numeric())
+    };
+    (numbers(Channel::X), numbers(Channel::Y))
 }
 
 pub(super) fn implicit_chrome(entries: &[&ChartData<'_>], axes: &AxesSettings) -> ImplicitChrome {
@@ -132,7 +147,7 @@ impl FrameOptions<'_> {
     /// sampling notice.
     fn between_heading_and_notice(&self, layout: &ChartLayout) -> Rect {
         let heading = self.titles.plot.as_deref().map_or(0.0, |title| {
-            let lines = heading_lines(title, plot_title_width(layout.width))
+            let lines = heading_lines(title, plot_title_width(layout.heading_width))
                 .lines
                 .len();
             PLOT_TITLE_BAND + HEADING_LINE_HEIGHT * lines.saturating_sub(1) as f64
@@ -157,7 +172,7 @@ fn y_title_bounds(
         .titles
         .plot
         .as_deref()
-        .map_or(0.0, |title| y_title_top_bound(title, layout.width));
+        .map_or(0.0, |title| y_title_top_bound(title, layout.heading_width));
     let mut bottom = frame.foot(layout);
     let below = |title: &Rect| title.y0 >= layout.plot_y_end();
     if let Some(x_title) = x_title.filter(|t| below(t) && t.x0 <= y_title_right_edge() + 4.0) {
@@ -178,6 +193,7 @@ struct OwnAxis<'a> {
     title: Option<&'a str>,
     reserves: (f64, f64),
     across: bool,
+    label_boxes: Option<&'a LabelBoxes>,
 }
 
 impl OwnAxis<'_> {
@@ -247,6 +263,7 @@ impl OwnAxis<'_> {
             titled,
             title_reserves: if usual { self.reserves } else { (0.0, 0.0) },
             tile_width: self.outer.width,
+            label_boxes: self.label_boxes,
         };
 
         let mut drawn: Option<AxisTargets> = None;
@@ -304,6 +321,11 @@ impl OwnAxis<'_> {
             render_x_axis_line(scene, layout, ticks, titled, ink)
         } else {
             let names = axis_kind(self.scale) == Some(AxisKind::Category);
+            if let Some(boxes) = self.label_boxes {
+                let planned = plan_y_axis_labels(layout, ticks, titled, names);
+                let planned = planned.into_iter().map(|label| (label.label, label.rect));
+                boxes.borrow_mut().extend(planned);
+            }
             render_y_axis_line(scene, layout, ticks, titled, names, ink)
         }
     }
@@ -315,7 +337,8 @@ impl OwnAxis<'_> {
 ///
 /// `outer` is the whole plot's layout, and `frames` gives the frames along each
 /// edge of it with their ticks: one for a plot drawn whole, and a row or a
-/// column of panels for one split into small multiples.
+/// column of panels for one split into small multiples. `y_labels` keeps the box
+/// of each y tick label.
 pub(super) fn draw_axes(
     scene: &mut Scene,
     outer: &ChartLayout,
@@ -323,6 +346,7 @@ pub(super) fn draw_axes(
     frame: &FrameOptions<'_>,
     implicit: ImplicitChrome,
     frames: &dyn Fn(FrameEdge) -> Vec<(ChartLayout, Vec<Tick>)>,
+    y_labels: Option<&LabelBoxes>,
 ) -> PlotAxes {
     let x = scales
         .get(Channel::X)
@@ -337,6 +361,7 @@ pub(super) fn draw_axes(
                 title: frame.titles.x.as_deref(),
                 reserves: axis_count_reserves(scale, frame.rows_past.x, true),
                 across: true,
+                label_boxes: None,
             }
             .draw(scene, frames)
         });
@@ -354,6 +379,7 @@ pub(super) fn draw_axes(
                 title: frame.titles.y.as_deref(),
                 reserves: axis_count_reserves(scale, frame.rows_past.y, false),
                 across: false,
+                label_boxes: y_labels,
             }
             .draw(scene, frames)
         });
@@ -407,28 +433,38 @@ pub fn plot_axis_targets(
     axes: &AxesSettings,
     scales: &ScaleSet,
 ) -> PlotAxes {
-    plot_axis_targets_with_rows_past(entries, titles, axes, scales, PastEnds::default())
+    plot_axis_parts_with_rows_past(entries, titles, axes, scales, PastEnds::default()).axes
+}
+
+/// Where a plot's axes put their parts, down to each tick label of its y axis.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AxisParts {
+    /// The parts of each axis a pointer can land on.
+    pub axes: PlotAxes,
+    /// The text and the box of each y tick label drawn, on both sides of a plot
+    /// whose y axis is on both.
+    pub y_labels: Vec<(String, Rect)>,
 }
 
 /// [`plot_axis_targets`] with the plot's out-of-range row counts, so an axis
 /// title truncated or shifted to share its row with counts reports the rect it
-/// was actually drawn in.
+/// was actually drawn in, and with the boxes of the y tick labels.
 #[must_use]
-pub fn plot_axis_targets_with_rows_past(
+pub fn plot_axis_parts_with_rows_past(
     entries: &[&ChartData<'_>],
     titles: &ResolvedTitles,
     axes: &AxesSettings,
     scales: &ScaleSet,
     rows_past: PastEnds,
-) -> PlotAxes {
+) -> AxisParts {
     let Some(first) = entries.first() else {
-        return PlotAxes::default();
+        return AxisParts::default();
     };
     if entries
         .iter()
         .any(|e| e.renderer.suppresses_frame(e.channel_map))
     {
-        return PlotAxes::default();
+        return AxisParts::default();
     }
     let frame = FrameOptions {
         draw_inline_legend: false,
@@ -440,12 +476,18 @@ pub fn plot_axis_targets_with_rows_past(
         has_sample_notice: entries.iter().any(|e| e.sample.is_some()),
         strip_chrome: false,
     };
-    draw_axes(
+    let y_labels = LabelBoxes::default();
+    let axes = draw_axes(
         &mut Scene::new(),
         &first.layout,
         scales,
         &frame,
         implicit_chrome(entries, axes),
         &|edge| whole_frame(&first.layout, scales, &frame, edge),
-    )
+        Some(&y_labels),
+    );
+    AxisParts {
+        axes,
+        y_labels: y_labels.into_inner(),
+    }
 }

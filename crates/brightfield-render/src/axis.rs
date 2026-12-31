@@ -206,7 +206,14 @@ pub fn render_heading_at(
 /// two lines cannot hold is set smaller down to the axis-title size, and any
 /// line that still exceeds the chart width there is cut short with an ellipsis.
 pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, ink: ChartInk) {
-    render_heading_at(scene, 0.0, 0.0, plot_title_width(layout.width), title, ink);
+    render_heading_at(
+        scene,
+        0.0,
+        0.0,
+        plot_title_width(layout.heading_width),
+        title,
+        ink,
+    );
 }
 
 /// The bounding box occupied by a plot's heading when set in a chart `width`
@@ -767,6 +774,8 @@ fn percent_ticks(
         .with_number_domain(lo * 100.0, hi * 100.0)
         .tuned(Tuning {
             percent: false,
+            // Over the data's numbers, as the domain was.
+            constant: tuning.constant * 100.0,
             ..tuning
         });
     let mut ticks = compute_ticks_formatted(&shown, target_count, format);

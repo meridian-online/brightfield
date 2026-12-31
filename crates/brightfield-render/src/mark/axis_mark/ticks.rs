@@ -281,12 +281,6 @@ pub(crate) fn ticks_at(scale: &Scale, values: &[TickValue], axis: &AxisSettings)
     out
 }
 
-/// The ticks a plot's own axis along `scale` draws from `axis`.
-#[must_use]
-pub fn axis_ticks(scale: &Scale, axis: &AxisSettings) -> Vec<Tick> {
-    plot_axis_ticks(scale, axis, DEFAULT_TICK_COUNT)
-}
-
 /// The ticks a plot's own axis draws, and its gridlines follow: the values its
 /// settings list, the ones its spacing leaves room for, or about `count`.
 pub(crate) fn plot_axis_ticks(scale: &Scale, axis: &AxisSettings, count: usize) -> Vec<Tick> {

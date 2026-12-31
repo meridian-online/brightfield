@@ -156,10 +156,12 @@ A chart file can tune its x and y scales with keys the shelf has no row for. `Sc
 `AxisSettings` (`brightfield-spec/src/layout/axis_settings.rs`) holds what a file asks of one axis: its side, ticks, line, label and gridlines. A plot's `xTickSize` and an `axisX` mark's `tickSize` are read into the same struct by the same reader, and both axes are drawn by the same routine (`brightfield-render/src/mark/axis_mark/geometry.rs`), so the two cannot differ. Its positions are held to Observable Plot's in `tests/data/plot_reference/axes.json`.
 
 - **`xAxis`** is `top`, `bottom`, `both` or `null`, and `yAxis` is `left`, `right`, `both` or `null`. `axis` moves the axis that can stand on the side it names and leaves the other. On both sides, the label is drawn once, at the usual side.
-- **An `axisX` or `axisY` mark takes the place of the plot's own axis** unless the plot writes `xAxis` or `yAxis` itself. The mark does not take the plot's settings.
+- **An `axisX` or `axisY` mark takes the place of the plot's own axis** unless the plot writes `xAxis` or `yAxis` itself. The mark does not take the plot's settings, so a setting that places the axis (`xTickSize`, `xLabelOffset`) is named in the notes.
 - **An axis that sets nothing is drawn as it always was**, and its label is centred. Plot puts a label in the corner with an arrow, so a file that wants that writes `xLabelAnchor` and `xLabelArrow`.
-- **Margins** hold the axis on the side it stands. A longer tick or a wider gap widens the margin the file leaves unset. Turned labels do not, as in Plot, so a file that turns long labels sets `marginBottom`.
-- **`aspectRatio`** shapes a chart that writes no `height`. The chart keeps its place on the page and is drawn shorter, or narrower where it is already too short.
+- **Margins** hold the axis on the side it stands. A longer tick or a wider gap widens the margin the file leaves unset. Turned labels do not, as in Plot, so a file that turns long labels sets `marginBottom`. A plot's own margin stands over one `plotDefaults` gives it, whether either is written as `margins` or as `marginLeft`; in one block the later stands.
+- **A short chart** keeps room for what is drawn above it and below it on the sides its axes stand, and drops its x title first (`FrameShape::above`, `FrameShape::below`).
+- **The counts of rows past a fixed end of x** move down with the tick labels, and a label at an end of that row stands between them.
+- **`aspectRatio`** shapes a chart that writes no `height`. The chart keeps its place on the page and is drawn shorter, or narrower where it is already too short. The ratio is measured on the axes as drawn, after `xZero` and `xNice`. A heading keeps the width of the tile.
 - **`clip: true`** also holds text and pictures placed by `frameAnchor` inside the frame, and `clip: false` lets every mark run over the axes. `clip: sphere` holds the marks of a map inside the globe's outline.
 - **A setting that cannot act** is named in the notes banner, such as `aspectRatio` beside a `height`.
 

@@ -59,12 +59,12 @@ mod waffle;
 pub(crate) use area::stacked_area_extent;
 pub use area::{AreaAxis, AreaRenderer};
 pub use arrow_mark::ArrowRenderer;
-pub use axis_mark::{axis_ticks, AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use axis_mark::{
     plot_axis_ticks, render_axis_geometry, render_axis_mark_on_panel, render_axis_mark_title_only,
     render_facet_axis_mark, render_facet_grid_mark, resolve_axis_anchor, titled_with_arrow,
-    AxisDrawing, AxisLook, AxisOwner, AxisPlace, MarkTitle,
+    AxisDrawing, AxisLook, AxisOwner, AxisPlace, LabelBoxes, MarkTitle,
 };
+pub use axis_mark::{AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;

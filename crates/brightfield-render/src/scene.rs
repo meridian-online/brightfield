@@ -41,8 +41,10 @@ use axes::{draw_axes, implicit_chrome, whole_frame, FrameOptions};
 use clip::{Clips, HeldIn};
 use tuned::apply_axis_tuning;
 
-pub use aspect::{height_over_width, shaped_to_aspect};
-pub use axes::{axes_drawn, plot_axis_targets, plot_axis_targets_with_rows_past};
+pub use aspect::{at_axis_ends, height_over_width, shaped_to_aspect};
+pub use axes::{
+    axes_drawn, axes_of_numbers, plot_axis_parts_with_rows_past, plot_axis_targets, AxisParts,
+};
 pub use clip::sphere_clip_applies;
 
 /// Fill the full chart area with the mode's chart surface
@@ -921,7 +923,7 @@ pub struct DrawnPlot {
     /// the caller marked as counting.
     pub rows_past: PastEnds,
     /// Where a split plot's axes are, over all its panels. `None` for a plot
-    /// that is not split, whose axes [`plot_axis_targets_with_rows_past`]
+    /// that is not split, whose axes [`plot_axis_parts_with_rows_past`]
     /// reports.
     pub split_axes: Option<PlotAxes>,
 }
@@ -1152,7 +1154,7 @@ pub fn draw_plot_with_counting(
         };
     }
     let active_pins = pins_yielding_to_navigation(opts.pins, entries[0]);
-    let (mut scales, rows_past) = match pre_pinned {
+    let (scales, rows_past) = match pre_pinned {
         Some(pair) => pair,
         None => {
             let mut scales = infer_multi_mark_scales(entries, opts.ink);
@@ -1166,10 +1168,9 @@ pub fn draw_plot_with_counting(
             (scales, rows_past)
         }
     };
-    let axis_ends = ends_left_to_written_pins(opts.axis_ends, &active_pins, &scales);
     let asked = opts.axes.tick_counts();
     let tick_counts = opts.facets.map_or(asked, |grid| grid.tick_counts(asked));
-    apply_axis_ends(&mut scales, axis_ends, tick_counts, entries[0]);
+    let mut scales = at_axis_ends(scales, opts.axis_ends, opts.pins, tick_counts, entries[0]);
     apply_axis_reverse(&mut scales, opts.axis_reverse);
     // After `apply_unsampled_domains`, which puts a sampled plot's categories
     // back in their own order, so the file's domain and colours win there as they
@@ -2149,9 +2150,8 @@ fn draw_multi_mark_scene(
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).
     if !suppress_frame {
-        draw_axes(&mut scene, layout, scales, frame, implicit, &|edge| {
-            whole_frame(layout, scales, frame, edge)
-        });
+        let frames = |edge| whole_frame(layout, scales, frame, edge);
+        draw_axes(&mut scene, layout, scales, frame, implicit, &frames, None);
     }
     if let Some((graticule, _)) = &graticule {
         let (meridians, parallels) = graticule.edge_ticks();

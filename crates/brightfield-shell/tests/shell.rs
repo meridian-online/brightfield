@@ -26,6 +26,7 @@ mod axis_format_preference;
 mod axis_vocabulary_date_format;
 mod axis_vocabulary_domain;
 mod axis_vocabulary_ends;
+mod axis_vocabulary_frame;
 mod axis_vocabulary_grid;
 mod axis_vocabulary_inert;
 mod axis_vocabulary_names_format;

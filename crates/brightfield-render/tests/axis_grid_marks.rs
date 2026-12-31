@@ -196,7 +196,7 @@ fn render_spec_inner(
         .unwrap_or_default();
     let map_refs: Vec<&ChannelMap> = maps.iter().collect();
     let titles = if with_titles {
-        plot.map(|p| resolve_titles(p, &map_refs))
+        plot.map(|p| resolve_titles(p, &map_refs, (true, true)))
             .unwrap_or_default()
     } else {
         ResolvedTitles::default()

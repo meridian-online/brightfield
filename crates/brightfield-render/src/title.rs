@@ -99,12 +99,13 @@ const SHARE_TITLE: &str = "Share";
 /// reserved lowerer output ([`RESERVED_COLUMN_PREFIX`]) each name no field, so
 /// `Derive` yields `None` — except [`COUNT_COLUMN`], which names a quantity
 /// rather than a field and titles its axis [`COUNT_TITLE`]. A derived title of
-/// a percent axis ends in `(%)`.
+/// a percent axis ends in `(%)`, where `numbers` says the axis is one of numbers.
 fn resolve_axis(
     decision: &AxisTitle,
     channel: Channel,
     maps: &[&ChannelMap],
     offset: StackOffset,
+    numbers: bool,
 ) -> Option<String> {
     match decision {
         AxisTitle::Override(s) => Some(s.clone()),
@@ -112,7 +113,7 @@ fn resolve_axis(
         AxisTitle::Derive => maps.iter().find_map(|m| {
             let col = m.get(channel)?;
             let percent = |label: String| match channel {
-                _ if m.wants_band(channel) => label,
+                _ if !numbers => label,
                 Channel::X if m.axis_tuning().0.tuning.percent => format!("{label} (%)"),
                 Channel::Y if m.axis_tuning().1.tuning.percent => format!("{label} (%)"),
                 _ => label,
@@ -144,14 +145,19 @@ fn resolve_axis(
 /// Resolve a plot's [`ResolvedTitles`] from its attributes + the mark channel
 /// maps. The Override/Suppress/Derive decision comes from the pure spec resolver
 /// ([`resolve_axis_titles`]); the Derive field name and the plot title text are
-/// filled in here.
+/// filled in here. `numbers` says whether x is an axis of numbers, and y
+/// ([`crate::scene::axes_of_numbers`]): one of names or dates is not in percent.
 #[must_use]
-pub fn resolve_titles(plot: &PlotNode, channel_maps: &[&ChannelMap]) -> ResolvedTitles {
+pub fn resolve_titles(
+    plot: &PlotNode,
+    channel_maps: &[&ChannelMap],
+    numbers: (bool, bool),
+) -> ResolvedTitles {
     let decided = resolve_axis_titles(plot);
     let offset = resolve_plot_stack_offset(plot);
     ResolvedTitles {
-        x: resolve_axis(&decided.x, Channel::X, channel_maps, offset),
-        y: resolve_axis(&decided.y, Channel::Y, channel_maps, offset),
+        x: resolve_axis(&decided.x, Channel::X, channel_maps, offset, numbers.0),
+        y: resolve_axis(&decided.y, Channel::Y, channel_maps, offset, numbers.1),
         plot: decided.plot,
     }
 }
@@ -220,6 +226,11 @@ mod tests {
     use super::*;
     use brightfield_spec::ast::{PlotNode, SpecValue};
     use indexmap::IndexMap;
+
+    /// The titles of a plot whose two axes are of numbers.
+    fn resolve_titles(plot: &PlotNode, channel_maps: &[&ChannelMap]) -> ResolvedTitles {
+        super::resolve_titles(plot, channel_maps, (true, true))
+    }
 
     fn plot_with(attrs: &[(&str, SpecValue)]) -> PlotNode {
         let mut attributes = IndexMap::new();

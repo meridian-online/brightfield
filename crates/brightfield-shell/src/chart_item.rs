@@ -59,7 +59,7 @@ use brightfield_render::mark::Projection;
 use brightfield_render::scale::Scale;
 use brightfield_spec::analysis::{BrushKind, ChannelField};
 use brightfield_spec::ast::SpecValue;
-use brightfield_spec::layout::{PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::layout::{FrameEdge, PlotAxis, ScaleType, StackOffset};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::ir::ScalarValue;
 use brightfield_workbench::channel::ShelfChannel;
@@ -2048,28 +2048,45 @@ fn axis_targets_for(axes: &PlotAxes, channel: Channel) -> Option<AxisTargets> {
     }
 }
 
-/// The [`AXIS_BAR_WIDTH`] bar along `channel`'s outer edge, immediately outside
-/// `data` (checked outside the plot's data area by
-/// `axis_bar_and_tint_rects_stay_outside_the_data_area`).
-fn axis_bar_rect(channel: Channel, data: egui::Rect) -> Option<egui::Rect> {
+/// The edge of `data` the axis whose parts are `axis` was drawn along: the one
+/// its line is nearer.
+fn axis_edge(
+    channel: Channel,
+    tile_origin: egui::Pos2,
+    axis: &AxisTargets,
+    data: egui::Rect,
+) -> FrameEdge {
+    let line = axis.line.center();
+    let line = tile_origin + egui::vec2(line.x as f32, line.y as f32);
     match channel {
-        Channel::X => Some(egui::Rect::from_min_max(
-            data.left_bottom(),
-            egui::pos2(data.right(), data.bottom() + AXIS_BAR_WIDTH),
-        )),
-        Channel::Y => Some(egui::Rect::from_min_max(
-            egui::pos2(data.left() - AXIS_BAR_WIDTH, data.top()),
-            data.left_bottom(),
-        )),
-        _ => None,
+        Channel::X if line.y < data.center().y => FrameEdge::Top,
+        Channel::X => FrameEdge::Bottom,
+        _ if line.x > data.center().x => FrameEdge::Right,
+        _ => FrameEdge::Left,
     }
 }
 
-/// The tinted rect for `part` on `channel`'s axis in window space, clamped
+/// The [`AXIS_BAR_WIDTH`] bar along `edge`, immediately outside `data` (checked
+/// outside the plot's data area by
+/// `axis_bar_and_tint_rects_stay_outside_the_data_area`).
+fn axis_bar_rect(edge: FrameEdge, data: egui::Rect) -> egui::Rect {
+    let mut bar = data;
+    match edge {
+        FrameEdge::Top => (bar.min.y, bar.max.y) = (data.top() - AXIS_BAR_WIDTH, data.top()),
+        FrameEdge::Right => (bar.min.x, bar.max.x) = (data.right(), data.right() + AXIS_BAR_WIDTH),
+        FrameEdge::Bottom => {
+            (bar.min.y, bar.max.y) = (data.bottom(), data.bottom() + AXIS_BAR_WIDTH);
+        }
+        FrameEdge::Left => (bar.min.x, bar.max.x) = (data.left() - AXIS_BAR_WIDTH, data.left()),
+    }
+    bar
+}
+
+/// The tinted rect for `part` of the axis along `edge` in window space, clamped
 /// strictly outside `data` so the axis line's 8 px hit reach into the data area
 /// draws no ink there.
 fn axis_part_tint_rect(
-    channel: Channel,
+    edge: FrameEdge,
     part: AxisPart,
     tile_origin: egui::Pos2,
     axis: &AxisTargets,
@@ -2084,10 +2101,11 @@ fn axis_part_tint_rect(
         tile_origin + egui::vec2(local.x0 as f32, local.y0 as f32),
         tile_origin + egui::vec2(local.x1 as f32, local.y1 as f32),
     );
-    match channel {
-        Channel::X => rect.min.y = rect.min.y.max(data.bottom()),
-        Channel::Y => rect.max.x = rect.max.x.min(data.left()),
-        _ => return None,
+    match edge {
+        FrameEdge::Top => rect.max.y = rect.max.y.min(data.top()),
+        FrameEdge::Right => rect.min.x = rect.min.x.max(data.right()),
+        FrameEdge::Bottom => rect.min.y = rect.min.y.max(data.bottom()),
+        FrameEdge::Left => rect.max.x = rect.max.x.min(data.left()),
     }
     rect.is_positive().then_some(rect)
 }
@@ -2185,7 +2203,7 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -
 /// Place the axis action tooltip hanging from `pointer`, clear of the axis's
 /// tick labels and strictly outside `data`.
 fn axis_tooltip_anchor(
-    channel: Channel,
+    edge: FrameEdge,
     pointer: egui::Pos2,
     tip_size: egui::Vec2,
     data: egui::Rect,
@@ -2196,8 +2214,56 @@ fn axis_tooltip_anchor(
     let gap = spacing::SPACE_2;
     let pad = spacing::SPACE_2;
     let offset = HOVER_READOUT_OFFSET;
-    match channel {
-        Channel::X => {
+    // Beside a y axis whose side has no room, the tooltip goes above the plot or
+    // below it.
+    let above_or_below = || {
+        let fits_above = data.top() - gap - tip_size.y >= screen.top() + pad;
+        let fits_below = data.bottom() + gap + tip_size.y <= screen.bottom() - pad;
+        let max_x = (screen.right() - tip_size.x - pad).max(screen.left() + pad);
+        let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
+        if (pointer.y < data.center().y && fits_above) || !fits_below {
+            (egui::Align2::LEFT_BOTTOM, egui::pos2(x, data.top() - gap))
+        } else {
+            (egui::Align2::LEFT_TOP, egui::pos2(x, data.bottom() + gap))
+        }
+    };
+    match edge {
+        FrameEdge::Top => {
+            let labels_top = axis
+                .labels
+                .map_or(data.top(), |l| tile_origin.y + l.y0 as f32);
+            let clear_above = if labels_top - gap - tip_size.y >= screen.top() + pad {
+                labels_top - gap
+            } else {
+                data.top() - gap
+            };
+            let min_y = (screen.top() + tip_size.y + pad).min(data.top());
+            let y = (pointer.y - offset)
+                .min(clear_above)
+                .clamp(min_y, data.top());
+            let max_x = (screen.right() - tip_size.x - pad).max(screen.left() + pad);
+            let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
+            (egui::Align2::LEFT_BOTTOM, egui::pos2(x, y))
+        }
+        FrameEdge::Right => {
+            let labels_right = axis
+                .labels
+                .map_or(data.right(), |l| tile_origin.x + l.x1 as f32);
+            let furthest = screen.right() - pad - tip_size.x;
+            let clear_right = if labels_right + gap <= furthest {
+                labels_right + gap
+            } else {
+                data.right() + gap
+            };
+            if clear_right > furthest {
+                return above_or_below();
+            }
+            let x = (pointer.x + offset).clamp(clear_right, furthest);
+            let max_y = (screen.bottom() - tip_size.y - pad).max(screen.top() + pad);
+            let y = (pointer.y + offset).clamp(screen.top() + pad, max_y);
+            (egui::Align2::LEFT_TOP, egui::pos2(x, y))
+        }
+        FrameEdge::Bottom => {
             let labels_bottom = axis
                 .labels
                 .map_or(data.bottom(), |l| tile_origin.y + l.y1 as f32);
@@ -2214,7 +2280,7 @@ fn axis_tooltip_anchor(
             let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
             (egui::Align2::LEFT_TOP, egui::pos2(x, y))
         }
-        _ => {
+        FrameEdge::Left => {
             let labels_left = axis
                 .labels
                 .map_or(data.left(), |l| tile_origin.x + l.x0 as f32);
@@ -2230,15 +2296,7 @@ fn axis_tooltip_anchor(
                 let y = (pointer.y + offset).clamp(screen.top() + pad, max_y);
                 (egui::Align2::RIGHT_TOP, egui::pos2(right, y))
             } else {
-                let fits_above = data.top() - gap - tip_size.y >= screen.top() + pad;
-                let fits_below = data.bottom() + gap + tip_size.y <= screen.bottom() - pad;
-                let max_x = (screen.right() - tip_size.x - pad).max(screen.left() + pad);
-                let x = (pointer.x + offset).clamp(screen.left() + pad, max_x);
-                if (pointer.y < data.center().y && fits_above) || !fits_below {
-                    (egui::Align2::LEFT_BOTTOM, egui::pos2(x, data.top() - gap))
-                } else {
-                    (egui::Align2::LEFT_TOP, egui::pos2(x, data.bottom() + gap))
-                }
+                above_or_below()
             }
         }
     }
@@ -2310,18 +2368,19 @@ fn draw_axis_chrome(
     let painter = ui.painter().with_clip_rect(pane);
 
     let open_bar = doc.axis_list_open.and_then(|channel| {
-        axis_targets_for(&plot.axes, channel)?;
+        let axis = axis_targets_for(&plot.axes, channel)?;
         let shelf_ch = axis_shelf_channel(channel)?;
-        let bar = axis_bar_rect(channel, data)?.intersect(pane);
+        let edge = axis_edge(channel, hero_rect.min, &axis, data);
+        let bar = axis_bar_rect(edge, data).intersect(pane);
         bar.is_positive().then_some((channel, shelf_ch, bar))
     });
 
     let hover_parts = axis_hover.and_then(|(hit, pointer_at)| {
         let axis = axis_targets_for(&plot.axes, hit.channel)?;
         let shelf_ch = axis_shelf_channel(hit.channel)?;
-        let tint =
-            axis_part_tint_rect(hit.channel, hit.part, hero_rect.min, &axis, data)?.intersect(pane);
-        let bar = axis_bar_rect(hit.channel, data)?.intersect(pane);
+        let edge = axis_edge(hit.channel, hero_rect.min, &axis, data);
+        let tint = axis_part_tint_rect(edge, hit.part, hero_rect.min, &axis, data)?.intersect(pane);
+        let bar = axis_bar_rect(edge, data).intersect(pane);
         (tint.is_positive() && bar.is_positive())
             .then_some((hit, pointer_at, axis, shelf_ch, tint, bar))
     });
@@ -2351,7 +2410,7 @@ fn draw_axis_chrome(
             let tip_size = estimate_axis_tooltip_size(ui, &action, keys.as_deref());
             let screen = ui.ctx().content_rect();
             let (align, pos) = axis_tooltip_anchor(
-                hit.channel,
+                axis_edge(hit.channel, hero_rect.min, &axis, data),
                 pointer_at,
                 tip_size,
                 data,
@@ -6157,24 +6216,24 @@ plot:
             line: kurbo::Rect::new(52.0, 40.0, 68.0, 520.0),
         };
 
-        let x_bar = axis_bar_rect(Channel::X, data).expect("x bar");
+        let x_bar = axis_bar_rect(FrameEdge::Bottom, data);
         assert_eq!(x_bar.top(), data.bottom());
         assert_eq!(x_bar.height(), AXIS_BAR_WIDTH);
         assert_eq!(x_bar.width(), data.width());
 
-        let y_bar = axis_bar_rect(Channel::Y, data).expect("y bar");
+        let y_bar = axis_bar_rect(FrameEdge::Left, data);
         assert_eq!(y_bar.right(), data.left());
         assert_eq!(y_bar.width(), AXIS_BAR_WIDTH);
         assert_eq!(y_bar.height(), data.height());
 
         for part in [AxisPart::Title, AxisPart::Labels, AxisPart::Line] {
-            let xt = axis_part_tint_rect(Channel::X, part, tile, &x_axis, data)
+            let xt = axis_part_tint_rect(FrameEdge::Bottom, part, tile, &x_axis, data)
                 .unwrap_or_else(|| panic!("x {part:?} tint"));
             assert!(
                 xt.top() >= data.bottom(),
                 "x {part:?} tint {xt:?} enters data area {data:?}"
             );
-            let yt = axis_part_tint_rect(Channel::Y, part, tile, &y_axis, data)
+            let yt = axis_part_tint_rect(FrameEdge::Left, part, tile, &y_axis, data)
                 .unwrap_or_else(|| panic!("y {part:?} tint"));
             assert!(
                 yt.right() <= data.left(),
@@ -6182,11 +6241,12 @@ plot:
             );
         }
         // The line tint keeps only the outer tick-mark strip (5 px on x, 8 px on y).
-        let x_line_tint = axis_part_tint_rect(Channel::X, AxisPart::Line, tile, &x_axis, data)
-            .expect("x line tint");
+        let x_line_tint =
+            axis_part_tint_rect(FrameEdge::Bottom, AxisPart::Line, tile, &x_axis, data)
+                .expect("x line tint");
         assert_eq!(x_line_tint.top(), data.bottom());
         assert_eq!(x_line_tint.height(), 5.0);
-        let y_line_tint = axis_part_tint_rect(Channel::Y, AxisPart::Line, tile, &y_axis, data)
+        let y_line_tint = axis_part_tint_rect(FrameEdge::Left, AxisPart::Line, tile, &y_axis, data)
             .expect("y line tint");
         assert_eq!(y_line_tint.right(), data.left());
         assert_eq!(y_line_tint.width(), 8.0);
@@ -6211,7 +6271,7 @@ plot:
 
         // X axis: below data area and clear of x tick labels (640.0 in window space).
         let (align, pos) = axis_tooltip_anchor(
-            Channel::X,
+            FrameEdge::Bottom,
             egui::pos2(500.0, 617.0),
             tip_size,
             data,
@@ -6229,7 +6289,7 @@ plot:
 
         // Y axis with open rail: right-aligned left of y tick labels (264.0 in window space).
         let (align, pos) = axis_tooltip_anchor(
-            Channel::Y,
+            FrameEdge::Left,
             egui::pos2(290.0, 380.0),
             tip_size,
             data,
@@ -6250,7 +6310,7 @@ plot:
         let narrow_data =
             egui::Rect::from_min_max(egui::pos2(92.0, 140.0), egui::pos2(760.0, 620.0));
         let (align_top, pos_top) = axis_tooltip_anchor(
-            Channel::Y,
+            FrameEdge::Left,
             egui::pos2(60.0, 200.0),
             tip_size,
             narrow_data,
@@ -6262,7 +6322,7 @@ plot:
         assert!(pos_top.y <= narrow_data.top());
 
         let (align_bot, pos_bot) = axis_tooltip_anchor(
-            Channel::Y,
+            FrameEdge::Left,
             egui::pos2(60.0, 550.0),
             tip_size,
             narrow_data,
