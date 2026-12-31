@@ -509,6 +509,116 @@ fn the_notice_over_an_unkept_edit_discards_it_where_it_is_read() {
     assert_eq!(std::fs::read_to_string(&file).ok(), before);
 }
 
+/// A notice answers for the edits it was raised over: it stays while they are
+/// unsaved, goes when they are settled without its buttons, and is not there
+/// to discard an edit made after.
+#[test]
+fn a_notice_goes_with_its_edits_and_leaves_later_ones_alone() {
+    let not_kept =
+        |win: &scenes::Window| win.app.notifications().iter().any(|n| n.title == NOT_KEPT);
+    let (mut win, file, _) = edited_chart("ncnotice-stale");
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    win.settle();
+    assert!(not_kept(&win), "the notice left while its edit is unsaved");
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains("an unsaved title")),
+        "the Save key wrote no title: {}",
+        win.said()
+    );
+    assert!(!not_kept(&win), "the notice outlived the edit it is about");
+    let later = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("a later title".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &later));
+    win.settle();
+    assert!(!not_kept(&win), "the notice is back over another edit");
+    assert!(win.app.chart_doc().has_unsaved_work());
+
+    // An undo settles one too.
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(not_kept(&win), "no notice: {}", win.said());
+    let ctx = win.ctx.clone();
+    assert!(win.app.step_back(&ctx));
+    win.settle();
+    assert!(!not_kept(&win), "the notice outlived the undone edit");
+}
+
+/// Discard on the notice about a retyped column opens the table again, whose
+/// values that are not of the new type are empty.
+#[test]
+fn discard_on_the_retype_notice_shows_the_retyped_rows() {
+    use brightfield_shell::model_inspector::ModelPicker;
+    const BEFORE_RETYPE: &str = "The grid shows values from before the type change";
+    let mut win = scenes::own_files();
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset("orders".into())
+    ));
+    win.settle();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("customer_id > 0".to_owned()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(drew(&win, "10"), "the grid drew no order 10");
+    win.app.chart_doc_mut().select_column("id");
+    win.settle();
+    assert!(win.app.retype_selected_column(&ctx), "{}", win.said());
+    win.app.inspector_retype().with_picker(|picker| {
+        let ModelPicker::Retype {
+            labels, finetype, ..
+        } = picker
+        else {
+            panic!("not the retype picker");
+        };
+        *finetype = labels
+            .iter()
+            .find(|label| label.starts_with("datetime.date."))
+            .expect("a date type")
+            .clone();
+    });
+    win.settle();
+    win.settle();
+    let drawn = win.app.inspector_retype().drawn();
+    let at = drawn
+        .picker
+        .iter()
+        .position(|says| says == "Retype")
+        .expect("a Retype button");
+    win.click(drawn.picker_rects[at].center());
+    win.settle();
+    let told = |win: &scenes::Window| {
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == BEFORE_RETYPE)
+    };
+    assert!(told(&win), "no notice: {}", win.said());
+    click_notice(&mut win, "Discard");
+    win.settle();
+    assert!(!told(&win), "the notice outlived the edit");
+    assert!(!win.app.chart_doc().has_unsaved_work());
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .selected_column()
+            .map(|c| c.column.clone()),
+        Some("id".to_owned())
+    );
+    assert!(!drew(&win, "10"), "the grid still shows the untyped rows");
+}
+
 /// Try to leave the draft in view while Versions can keep nothing, and click
 /// the notice's Discard.
 fn discard_the_draft(win: &mut scenes::Window) {

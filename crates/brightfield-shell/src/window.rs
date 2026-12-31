@@ -2673,7 +2673,7 @@ impl MeridianApp {
         self.unreached = None;
         self.save_parked_node = None;
         self.move_refused = None;
-        self.retyped_unsaved = None;
+        self.dismiss_unsaved_notices();
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
         self.notifications

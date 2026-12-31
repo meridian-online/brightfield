@@ -19,6 +19,8 @@ use super::{
 
 /// The banner over rows from before the last run, kept for the unsaved edits they hold.
 pub(super) const GRID_BEFORE_RUN: &str = "model-grid-before-run";
+/// The notice that unsaved edits stopped the way back to the model.
+pub(super) const GRID_UNSAVED: &str = "model-grid-unsaved";
 
 /// The most characters of a folder's name the toast that it opened shows.
 const OPENED_NAME_CHARS: usize = 40;
@@ -2053,7 +2055,7 @@ impl MeridianApp {
         if !self.model_behind_grid() {
             return false;
         }
-        let banner = NotificationId::new("model-grid-unsaved");
+        let banner = NotificationId::new(GRID_UNSAVED);
         if self.has_evictable_chart_or_editor_work() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.notifications.raise(

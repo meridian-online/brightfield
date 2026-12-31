@@ -13,7 +13,32 @@ use crate::protocol::BareChart;
 use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
 /// The notice raised when a column is retyped under unsaved edits.
-const RETYPED_UNSAVED: &str = "model-grid-retyped-unsaved";
+pub(super) const RETYPED_UNSAVED: &str = "model-grid-retyped-unsaved";
+
+/// The notice that the grid shows `dataset`'s rows from before `field` was
+/// retyped: with Save and Discard while edits hold the grid there (`held`),
+/// and with how to see the new values alone once they are settled.
+pub(super) fn retyped_notice(dataset: &str, field: &str, held: bool) -> Notification {
+    let settle = if held {
+        "Save the dashboard, or undo its edits, then open"
+    } else {
+        "Open"
+    };
+    let notice = Notification::new(
+        NotificationId::new(RETYPED_UNSAVED),
+        Severity::Warning,
+        "The grid shows values from before the type change",
+    )
+    .body(format!(
+        "The type of {dataset}.{field} changed in the model. {settle} {dataset} in the grid \
+         again to see its new values."
+    ));
+    if held {
+        notice.actions(super::closing::unsaved_actions())
+    } else {
+        notice
+    }
+}
 
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
@@ -1029,18 +1054,8 @@ impl MeridianApp {
         let banner = NotificationId::new(RETYPED_UNSAVED);
         if self.charts.doc.has_unsaved_work() {
             self.retyped_unsaved = Some((dataset.to_string(), field.to_string()));
-            self.notifications.raise(
-                Notification::new(
-                    banner,
-                    Severity::Warning,
-                    "The grid shows values from before the type change",
-                )
-                .body(format!(
-                    "The type of {dataset}.{field} changed in the model. Save the dashboard, or undo its \
-                     edits, then open {dataset} in the grid again to see its new values."
-                ))
-                .actions(super::closing::unsaved_actions()),
-            );
+            self.notifications
+                .raise(retyped_notice(dataset, field, true));
             self.refresh_model_possible_copies();
             return;
         }

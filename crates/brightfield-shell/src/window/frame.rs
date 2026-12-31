@@ -3535,6 +3535,7 @@ impl MeridianApp {
             self.set_active_tab();
         }
         self.trust_folder_menu_ui(&ctx, door);
+        self.settle_unsaved_notices();
         if let Some(click) = self.notifications.show(&ctx).activated {
             self.answer_unsaved_notice(&ctx, &click);
         }

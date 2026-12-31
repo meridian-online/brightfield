@@ -4,4 +4,4 @@
 - Beside a chart, the right rail opens on `Columns` with the charts of the first three number or date columns the chart does not already show. Brushing one filters the chart.
 - `Open map` and `Open chart` above the column list open the chart at full width.
 - New chart's suggestions leave out the kinds a table cannot fill, and the dashboard is called `Summary dashboard for every column`.
-- Notices about unsaved edits now carry `Save` and `Discard` buttons.
+- A notice that unsaved edits stopped a move, a panel or a changed column type from showing now carries `Save` and `Discard` buttons.

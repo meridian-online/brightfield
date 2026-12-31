@@ -1484,7 +1484,7 @@ impl MeridianApp {
         if self.charts.doc.has_unsaved_work() {
             self.notifications.raise(
                 Notification::new(
-                    NotificationId::new("panel-unsaved"),
+                    NotificationId::new(super::panel_tiles::PANEL_UNSAVED),
                     Severity::Warning,
                     "Save or undo your chart edits first",
                 )

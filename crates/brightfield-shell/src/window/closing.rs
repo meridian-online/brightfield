@@ -134,6 +134,14 @@ impl Leaving {
 /// could not keep the unsaved work it would drop.
 const UNSAVED_NOT_KEPT_BANNER: &str = "internal-move-unsaved";
 
+/// Each notice raised with [`unsaved_actions`].
+const UNSAVED_NOTICES: [&str; 4] = [
+    UNSAVED_NOT_KEPT_BANNER,
+    super::panel_tiles::PANEL_UNSAVED,
+    super::model_pane::GRID_UNSAVED,
+    super::situation::RETYPED_UNSAVED,
+];
+
 /// The key of a notice's Save button.
 const SAVE_UNSAVED: &str = "save-unsaved";
 
@@ -1182,6 +1190,36 @@ impl MeridianApp {
         };
         self.toasts.push(Toast::new(severity, said));
         settled
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`], as another
+    /// document arrives.
+    pub(super) fn dismiss_unsaved_notices(&mut self) {
+        for id in UNSAVED_NOTICES {
+            self.notifications.dismiss(NotificationId::new(id));
+        }
+        self.retyped_unsaved = None;
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`] once the edits they
+    /// are about are settled some other way, by the Save key or an undo, so
+    /// their Discard is not left to act on a later edit
+    /// (`a_notice_goes_with_its_edits_and_leaves_later_ones_alone` in
+    /// `tests/new_chart_button.rs`). The notice about a retyped column still
+    /// has to say how to see its new values, so it stays with no buttons.
+    pub(super) fn settle_unsaved_notices(&mut self) {
+        let showing = self.notifications.iter().any(|n| {
+            !n.actions.is_empty() && UNSAVED_NOTICES.map(NotificationId::new).contains(&n.id)
+        });
+        if !showing || self.has_evictable_chart_or_editor_work() {
+            return;
+        }
+        let retyped = self.retyped_unsaved.take();
+        self.dismiss_unsaved_notices();
+        if let Some((dataset, field)) = retyped {
+            self.notifications
+                .raise(super::situation::retyped_notice(&dataset, &field, false));
+        }
     }
 
     /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it
