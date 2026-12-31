@@ -594,7 +594,7 @@ impl ProtocolModel {
     /// 4. Let go of the choice the graph is drawn round.
     ///
     /// The last is no part of [`Self::has_escape_target`]: it changes the graph
-    /// alone, so only a handler over the graph asks after it, with
+    /// alone, so a handler over the graph asks after it with
     /// [`Self::has_choice`].
     ///
     /// Returns `false` when none of them had anything to unwind, allowing outer
