@@ -608,7 +608,8 @@ impl MeridianApp {
                 self.toasts.push(Toast::new(
                     Severity::Info,
                     format!(
-                        "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+                        "{table} has {} rows, more than an Excel sheet holds; save it as CSV.",
+                        crate::column_header::thousands(rows)
                     ),
                 ));
                 ctx.request_repaint();

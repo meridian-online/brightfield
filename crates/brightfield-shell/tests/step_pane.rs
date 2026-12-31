@@ -1774,6 +1774,53 @@ fn external_db_and_local_csv_updates_invalidate_warm_preview() {
     );
 }
 
+/// Saving a step's SQL keeps the reader's choice while the Protocol still has
+/// it, and drops it with the source the edit stopped reading.
+#[test]
+fn a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen() {
+    let (_g, dir) = isolate("edit_drops_chosen_source");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: chosen_source\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n",
+    );
+    write_file(&dir, "items.csv", "val\n10\n");
+    write_file(&dir, "others.csv", "val\n20\n");
+    let reading = |rows: &str, file: &str| {
+        format!("CREATE OR REPLACE TABLE items AS SELECT {rows} FROM read_csv('./{file}');\n")
+    };
+    write_file(&dir, "models/load.sql", &reading("val", "items.csv"));
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("load");
+    win.settle();
+    let source = |win: &TestWin, file: &str| {
+        let graph = win.app.protocol_model().displayed_graph();
+        let mut nodes = graph.nodes.values();
+        nodes.find(|n| n.label.contains(file)).map(|n| n.id.clone())
+    };
+    for (sql, kept) in [
+        (reading("val + 1 AS val", "items.csv"), true),
+        (reading("val", "others.csv"), false),
+    ] {
+        let chosen = source(&win, "items.csv").expect("the source is drawn");
+        win.app.protocol_model_mut().select_id(chosen);
+        win.app.set_step_sql_text(&win.ctx, "load", &sql);
+        win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+        assert!(!win.app.has_dirty_step_sql(), "the edit did not save");
+        assert_eq!(source(&win, "items.csv").is_some(), kept);
+        assert_eq!(win.app.protocol_model().has_choice(), kept, "{sql}");
+    }
+}
+
 #[test]
 fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
     let (_g, dir) = isolate("run_auto_reask");
@@ -1855,6 +1902,11 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
         "StepPane did not automatically transition to Ready with new rows after run landed: {:?}",
         win.app.step_pane_snapshot()
     );
+    // The landing put the step on the canvas back, which the reader did not
+    // choose again, so the graph is in full ink when they go back to it.
+    let model = win.app.protocol_model();
+    assert_eq!(model.pick(), Some(&Pick::Step("doubled".to_owned())));
+    assert!(!model.has_choice(), "a run landing chose a step");
 }
 
 #[test]

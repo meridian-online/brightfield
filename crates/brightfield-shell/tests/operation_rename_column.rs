@@ -297,6 +297,15 @@ fn a_saved_rename_is_in_front_when_its_protocol_opens_again() {
     let mut again = win.reopen_own_protocol();
     again.wait_for_preview();
     assert_eq!(table_in_focus(&again).as_deref(), Some(step.as_str()));
+    // The open put it in front, which is no choice of the reader's, so the
+    // graph stands in full ink.
+    let model = again.app.protocol_model();
+    let selected = model.selected().map(String::as_str);
+    assert!(
+        selected.is_some_and(|id| id.ends_with(&step)),
+        "{selected:?}"
+    );
+    assert!(!model.has_choice());
     let outline = columns_tab_columns(&mut again);
     assert!(
         outline.contains(&"age".to_owned()) && !outline.contains(&"house_age".to_owned()),

@@ -19,11 +19,6 @@ use brightfield_shell::window::Boot;
 use brightfield_spec::layout::Rect;
 use brightfield_spec::vocab::LegendChannel;
 
-/// The room left at the top of each page, in logical points, for the notice
-/// the window raises over a chart's top right corner: the dots' `symbol` is
-/// named and not drawn on the marks, and the window says so.
-const CLEAR: u32 = 70;
-
 /// Dots over three groups, the group on colour and on shape and a number on
 /// opacity, with a legend for each channel.
 fn dots() -> String {
@@ -38,7 +33,7 @@ fn dots() -> String {
         }
     }
     format!(
-        "data:\n  t:\n{rows}vconcat:\n- vspace: {CLEAR}\n- plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    r: 5\n    fill: species\n    opacity: weight\n    symbol: species\n  - legend: color\n  - legend: opacity\n    label: Weight\n  - legend: symbol\n  width: 560\n  height: 420\n"
+        "data:\n  t:\n{rows}vconcat:\n- plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    r: 5\n    fill: species\n    opacity: weight\n    symbol: species\n  - legend: color\n  - legend: opacity\n    label: Weight\n  - legend: symbol\n  width: 560\n  height: 420\n"
     )
 }
 

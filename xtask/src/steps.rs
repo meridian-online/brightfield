@@ -829,7 +829,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "doc",
-        runs: "cargo doc --workspace --no-deps --document-private-items, under RUSTDOCFLAGS=-D warnings",
+        runs: "cargo doc --workspace --no-deps, under RUSTDOCFLAGS=-D warnings, with --document-private-items too under --nightly or on GitHub's runners",
         only_in_ci: None,
         only_at_night: None,
         run: doc,
@@ -1207,18 +1207,24 @@ fn shell_test_suites(ctx: &Ctx) -> Result<(), String> {
     }
 }
 
+/// The `doc` step's cargo arguments. A pull request's gate checks the links in
+/// public items' docs; the whole suite documents private items too, which also
+/// checks the links written inside those and takes longer.
+fn doc_args(whole_suite: bool) -> Vec<&'static str> {
+    let mut args = vec!["doc", "--workspace", "--no-deps"];
+    if whole_suite {
+        args.push("--document-private-items");
+    }
+    args
+}
+
 fn doc(ctx: &Ctx) -> Result<(), String> {
-    let args = [
-        "doc",
-        "--workspace",
-        "--no-deps",
-        "--document-private-items",
-    ];
+    let args = doc_args(ctx.whole_suite);
     let mut command = ctx.cargo(&args);
     command.env("RUSTDOCFLAGS", "-D warnings");
     run(
         command,
-        "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items",
+        &format!("RUSTDOCFLAGS='-D warnings' cargo {}", args.join(" ")),
     )
 }
 
@@ -2042,6 +2048,20 @@ mod tests {
         assert_eq!(
             managed_duckdb_dir(root, Some("/cache/duckdb".into())),
             PathBuf::from("/cache/duckdb")
+        );
+    }
+
+    #[test]
+    fn only_the_whole_suite_documents_private_items() {
+        assert_eq!(doc_args(false), ["doc", "--workspace", "--no-deps"]);
+        assert_eq!(
+            doc_args(true),
+            [
+                "doc",
+                "--workspace",
+                "--no-deps",
+                "--document-private-items"
+            ]
         );
     }
 

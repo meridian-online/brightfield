@@ -91,9 +91,8 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 // The window's own chrome budget.
 // ---------------------------------------------------------------------------
 
-/// The height of one of the window's own bands — the top bar, and the key-hint
-/// bar the protocol view draws — in logical points: a grid row for its content,
-/// with the panel's own vertical padding above and below.
+/// The height of the window's top bar in logical points: a grid row for its
+/// content, with the panel's own vertical padding above and below.
 ///
 /// **Declared, not measured.** A content-sized `Panel` is a component that does
 /// not expose its height until a frame has run, and the window size is computed
@@ -104,15 +103,12 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 /// [`Panel::exact_size`](egui::containers::Panel::exact_size) turns the guess
 /// into a fact.
 ///
-/// **One measure for both bands, and it has to be at least as tall as either
-/// band's content.** `exact_size` does not shrink a band to fit — it clamps the
-/// rect the panel *reports*, while the content goes on occupying what it wanted,
-/// so a band pinned shorter than its content hands its sibling one point less
-/// than the number the window arithmetic subtracted. Measured: the hint row is
-/// 29 logical points, so a 28-point pin left the dock a point taller than the
-/// budget said and the DAG a point of unexplained slack. A band whose content
-/// grows past this clips rather than pushing the dock around, which is the safe
-/// direction for a row of key hints.
+/// **It has to be at least as tall as the band's content.** `exact_size` does
+/// not shrink a band to fit: it clamps the rect the panel *reports*, while the
+/// content goes on occupying what it wanted, so a band pinned shorter than its
+/// content hands its sibling less than the number the window arithmetic
+/// subtracted. A band whose content grows past this clips rather than pushing
+/// the dock around.
 ///
 /// One spelling of the number the arrangement declares for the title band,
 /// re-exported here because callers outside this crate were reading it from
@@ -1423,6 +1419,9 @@ pub struct MeridianApp {
     crumb_link_rect: Option<egui::Rect>,
     /// What the canvas's pane header drew on the last frame.
     pane_header: Option<chrome::HeaderDrawn>,
+    /// What the canvas's foot said on the last frame. See
+    /// [`Self::drag_invite`].
+    drag_invite: Option<dashboard_page::InviteDrawn>,
     /// Whether a widget held the keyboard at the end of the last frame drawn:
     /// what tells an Esc that leaves a field from one that leaves a panel.
     keyboard_held: bool,
@@ -2222,6 +2221,7 @@ impl MeridianApp {
             casual_file_drop,
             crumb_link_rect: None,
             pane_header: None,
+            drag_invite: None,
             keyboard_held: false,
             keys_answered: Vec::new(),
             verbs_applied: Vec::new(),
@@ -2328,7 +2328,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the status band's centre key line and
+    /// chip: the bare-key grammar feed, the status band's
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -2396,7 +2396,9 @@ impl MeridianApp {
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 if self.protocol.doc.model.pick().is_none() {
-                    self.protocol.doc.model.select_step(step.clone());
+                    let model = &mut self.protocol.doc.model;
+                    model.select_step(step.clone());
+                    model.keep_choice(false);
                 }
                 return;
             }
@@ -3079,6 +3081,10 @@ impl MeridianApp {
         }
         if self.graph_on_canvas() {
             format!("Protocol · {}", self.protocol.doc.model.protocol)
+        } else if !self.protocol.doc.model.protocol.is_empty() && self.page_leads_with_a_claim() {
+            // The dashboard's own title is the claim its pane leads with, so the window is named
+            // for the Protocol and the claim is said once.
+            self.protocol.doc.model.protocol.clone()
         } else {
             self.charts.doc.title().to_string()
         }
@@ -4075,6 +4081,7 @@ mod command_host;
 mod credentials_state;
 mod cte_measure;
 mod dashboard_add_sheet;
+mod dashboard_page;
 mod destination;
 mod paste_sheet;
 mod protocol_versions;
@@ -4154,6 +4161,7 @@ pub use closing::{
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
 use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
+pub use dashboard_page::InviteDrawn;
 pub use destination::RUN_NEEDS_FOLDER;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,

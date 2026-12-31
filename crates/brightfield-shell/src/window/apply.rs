@@ -192,7 +192,7 @@ impl MeridianApp {
                     ) =>
                 {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-                    let before_pick = self.protocol.doc.model.pick().cloned();
+                    let before_pick = self.protocol.doc.model.held_pick();
                     taken = self
                         .protocol
                         .doc

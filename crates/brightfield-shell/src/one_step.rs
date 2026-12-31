@@ -1063,6 +1063,11 @@ pub(crate) fn table_name(path: &Path) -> String {
     let stem = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    stem_name(&stem)
+}
+
+/// The name [`table_name`] gives a file whose stem is `stem`.
+pub(crate) fn stem_name(stem: &str) -> String {
     let mut out: String = stem
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })

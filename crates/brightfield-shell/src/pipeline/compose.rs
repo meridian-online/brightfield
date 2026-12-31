@@ -1940,12 +1940,14 @@ pub(super) fn compose_from_results(
     };
 
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());
+    let description = spec.meta.as_ref().and_then(|m| m.description.clone());
     Ok(Composed {
         scene,
         bare: None,
         width,
         height,
         title,
+        description,
         plots,
         params: param_controls(spec, inputs.session),
         intervals: interval_controls(spec, inputs.session),

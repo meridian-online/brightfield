@@ -18,6 +18,18 @@ A chart is a node of the Protocol graph with a file of its own, and a dashboard 
 - **A short window makes short tiles, never a page that scrolls.** A dashboard is read whole in its window, as Hugh ruled. So a tile too short for its furniture gives up the spare in its top and bottom margins first, down to what its heading, tick labels and x title are drawn in (`Margins::fit_in`), then up to a third of its data area's usual share, and keeps its column's name whole. That holds at the 52 points a tile gets when nine columns share a 1100x632 window. A tile with a category y axis keeps its rows' names ahead of its x title, and gives up the title wherever that makes room to name every row. On a generated bar tile the title is only `Count`; on a written chart it can be a measure's name. A tile too short even for that draws no x title and keeps its tick labels: the title stands at a fixed distance below the frame, so the choice there is no name or part of one (`short_tile_names.rs`).
 - **A true/false column** is ranked like any other category. Its two values are a band on a positional axis, so a bar over a `BOOLEAN` column draws, in a generated dashboard and in a written spec alike.
 
+## The dashboard's screen
+
+What is seen first is the claim, then the view that shows it.
+
+- **The claim is the author's.** `meta: title` in the dashboard's file is drawn as the pane's title (`typography::CLAIM_SIZE`, 24 points) and `meta: description` as the line under it. Brightfield writes neither, and no figure in them changes as the page is filtered. They stand in place of the node's name and kind; the spine and the status band still name the node, and the title band names the Protocol, so the claim is said once.
+- **A name is no claim.** A generated dashboard is titled with its file's name, and a file saved from one keeps that title. A title that is the dashboard's, the table's or the file's own name, however it is spaced or cased and with or without an extension, leaves the header as it is for any other node (`claim_of` in `window/dashboard_page.rs`). A description with no claim over it stands under the node's name.
+- **It also leads a page of several charts opened from the Gallery,** as a bundled start's is. A chart node's title is left to its own screen, and a dashboard file opened on its own, with no Protocol, has no pane header: its title is the window's, in the title band.
+- **It wraps, and the controls keep their place.** The claim has the room left of Step back, New chart and the Grid and Chart switcher, which stay on the header's first row. In a pane too narrow to leave it 240 points there, it stands under them, across the header. Past two rows it steps down to 18 points, and past two rows of that it is cut, when a hover says it whole. The line has two rows. A stale state, or the version on show (`as saved 14:02`), is said beside the controls.
+- **Which view is largest is the author's layout.** The page is laid out by the `width:` and `height:` each plot declares, and Brightfield does not enlarge one its author did not.
+- **The foot invites a drag, where a drag does something.** It reads `Drag across any chart to filter. Everything else follows.` while each chart has a brush that every other chart is filtered by, and says less where the page does less (`invitation`). It is read off the brushes and the `filterBy:` the page declares. A page with no such pair has no foot, and nor does a pane too short for one.
+- **No button is filled** unless the window's own order fills one (`docs/chrome.md`, "Which button is filled").
+
 ## How a dashboard names a chart
 
 Mosaic has no include, so Brightfield's composer does the work.
