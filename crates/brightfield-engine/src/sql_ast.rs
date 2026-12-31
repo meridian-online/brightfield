@@ -1129,6 +1129,16 @@ pub fn views_made(sql: &str) -> Vec<String> {
     .collect()
 }
 
+/// Whether a statement of `sql` makes its table or view only where there is
+/// none: one `CREATE ... IF NOT EXISTS` finds in place stays as it was.
+pub(crate) fn makes_only_if_missing(sql: &str) -> bool {
+    let tokens = lex_sql(sql);
+    split_statements(sql).iter().any(|range| {
+        let statement = slice_code_tokens(&tokens, range);
+        parse_create_header(sql, &statement).is_some_and(|header| header.is_if_not_exists)
+    })
+}
+
 fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {
     let first = tokens.first()?;
     if !is_word(sql, first, "CREATE") {

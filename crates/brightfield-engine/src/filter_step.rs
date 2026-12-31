@@ -179,8 +179,12 @@ fn answers_the_same(
 }
 
 /// The query of `sql`'s one statement: the statement itself, or what stands
-/// after `AS` in a `CREATE TABLE` or `CREATE VIEW`.
+/// after `AS` in a `CREATE TABLE` or `CREATE VIEW`. `None` with `IF NOT EXISTS`,
+/// where the table may be the one an earlier run made.
 fn query_of(conn: &Connection, sql: &str) -> Option<String> {
+    if crate::sql_ast::makes_only_if_missing(sql) {
+        return None;
+    }
     let [statement] = crate::sql_ast::split_statements(sql).try_into().ok()?;
     // With the cursor on the statement's first word, the analysis is of the
     // whole query rather than of a part of it.
@@ -484,6 +488,8 @@ mod tests {
         for step in [
             "CREATE TABLE a AS SELECT * FROM orders",
             "CREATE TABLE a AS SELECT count(*) FROM orders WHERE amount > 10",
+            "CREATE TABLE IF NOT EXISTS a AS SELECT * FROM orders WHERE amount > 10",
+            "CREATE VIEW IF NOT EXISTS a AS SELECT * FROM orders WHERE amount > 10",
             "CREATE TABLE a AS SELECT id, sum(amount) FROM orders WHERE amount > 10 GROUP BY id",
             "CREATE TABLE a AS SELECT DISTINCT amount FROM orders WHERE amount > 10",
             "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 LIMIT 1",
