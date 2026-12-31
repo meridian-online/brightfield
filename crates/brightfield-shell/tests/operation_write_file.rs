@@ -129,6 +129,12 @@ fn write_file_previews_switches_format_saves_runs_and_edits_in_place() {
     assert!(!reopened.dir().join("exports").exists());
 
     reopened.run_to_end();
+    // Looking at a step's preview is not unsaved work, so the run is not said to have left rows.
+    assert!(
+        !reopened.banners().contains("from before the last run"),
+        "{}",
+        reopened.banners()
+    );
     let parquet_path = reopened.dir().join("exports/orders.parquet");
     assert!(
         parquet_path.is_file(),

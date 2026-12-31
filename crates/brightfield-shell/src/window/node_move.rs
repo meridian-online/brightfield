@@ -423,7 +423,7 @@ impl MeridianApp {
         let kept = self.moved.is_none()
             && (self.has_evictable_chart_or_editor_work()
                 || self.charts.draft.is_some()
-                || self.grid_draws_own_rows());
+                || self.grid_holds_work());
         let (table, copied) = if let Some(model) = self.model.as_ref() {
             let Some(table) = self.model_grid_table().map(str::to_string) else {
                 return;
@@ -501,8 +501,13 @@ impl MeridianApp {
     /// so `CanvasHolds::View { Grid }` does not trigger a node move or leave an
     /// open draft.
     pub(super) fn grid_draws_own_rows(&self) -> bool {
-        self.preview_request().is_some()
-            || self.making_grid_step().is_some()
+        self.preview_request().is_some() || self.grid_holds_work()
+    }
+
+    /// [`Self::grid_draws_own_rows`] less a step's preview, which the canvas asks for each frame
+    /// and so comes back by itself when the page under it is read again.
+    fn grid_holds_work(&self) -> bool {
+        self.making_grid_step().is_some()
             || self.charts.doc.making().is_some()
             || matches!(self.overlay, Some(Overlay::Statement(_)))
     }
