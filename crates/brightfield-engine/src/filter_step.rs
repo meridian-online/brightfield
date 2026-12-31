@@ -41,7 +41,14 @@ pub fn filter_step(sql: &str) -> Option<FilterStep> {
     if !keeps_rows_of_one_table(&conn, node) {
         return None;
     }
-    let table = node["from_table"]["table_name"].as_str()?.to_string();
+    let from = &node["from_table"];
+    // A run's record names a table without its schema and counts the one in
+    // `main`, so another's rows are not known.
+    let schema = from["schema_name"].as_str().unwrap_or_default();
+    if !absent(&from["catalog_name"]) || !["", "main"].contains(&schema.to_lowercase().as_str()) {
+        return None;
+    }
+    let table = from["table_name"].as_str()?.to_string();
 
     // `(x) IS NOT TRUE` and `*`, as DuckDB writes them, with the condition put
     // where `x` stands.
@@ -179,10 +186,10 @@ fn answers_the_same(
 }
 
 /// The query of `sql`'s one statement: the statement itself, or what stands
-/// after `AS` in a `CREATE TABLE` or `CREATE VIEW`. `None` with `IF NOT EXISTS`,
-/// where the table may be the one an earlier run made.
+/// after `AS` in a `CREATE TABLE` or `CREATE VIEW`. `None` where a run
+/// may not have made or counted the table (`makes_a_table_not_counted`).
 fn query_of(conn: &Connection, sql: &str) -> Option<String> {
-    if crate::sql_ast::makes_only_if_missing(sql) {
+    if crate::sql_ast::makes_a_table_not_counted(sql) {
         return None;
     }
     let [statement] = crate::sql_ast::split_statements(sql).try_into().ok()?;
@@ -391,6 +398,7 @@ mod tests {
             "CREATE VIEW big AS SELECT id, upper('a') FROM orders WHERE amount > 10",
             "CREATE TABLE big AS SELECT id, (SELECT max(amount) FROM orders) m FROM orders \
              WHERE amount > 10",
+            "CREATE TABLE main.big AS SELECT * FROM main.orders WHERE amount > 10",
             "SELECT id AS n, amount * 2 AS twice FROM orders WHERE Twice > 20",
             "SELECT id, amount * 2 AS twice, twice + 1 AS more FROM orders WHERE more > 21",
             "SELECT id, list_append([1], 2) AS l FROM orders WHERE amount > 10",
@@ -490,6 +498,9 @@ mod tests {
             "CREATE TABLE a AS SELECT count(*) FROM orders WHERE amount > 10",
             "CREATE TABLE IF NOT EXISTS a AS SELECT * FROM orders WHERE amount > 10",
             "CREATE VIEW IF NOT EXISTS a AS SELECT * FROM orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT * FROM raw.orders WHERE amount > 10",
+            "CREATE TABLE a AS SELECT * FROM lake.main.orders WHERE amount > 10",
+            "CREATE TABLE tidy.a AS SELECT * FROM orders WHERE amount > 10",
             "CREATE TABLE a AS SELECT id, sum(amount) FROM orders WHERE amount > 10 GROUP BY id",
             "CREATE TABLE a AS SELECT DISTINCT amount FROM orders WHERE amount > 10",
             "CREATE TABLE a AS SELECT * FROM orders WHERE amount > 10 LIMIT 1",

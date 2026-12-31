@@ -1129,13 +1129,21 @@ pub fn views_made(sql: &str) -> Vec<String> {
     .collect()
 }
 
-/// Whether a statement of `sql` makes its table or view only where there is
-/// none: one `CREATE ... IF NOT EXISTS` finds in place stays as it was.
-pub(crate) fn makes_only_if_missing(sql: &str) -> bool {
+/// Whether the table a statement of `sql` makes may not be the one a run's
+/// record counts by its bare name: `CREATE ... IF NOT EXISTS` leaves one it
+/// finds in place, and one in a schema other than `main` is not counted.
+pub(crate) fn makes_a_table_not_counted(sql: &str) -> bool {
     let tokens = lex_sql(sql);
     split_statements(sql).iter().any(|range| {
         let statement = slice_code_tokens(&tokens, range);
-        parse_create_header(sql, &statement).is_some_and(|header| header.is_if_not_exists)
+        parse_create_header(sql, &statement).is_some_and(|header| {
+            let in_main = match header.within.as_slice() {
+                [] => true,
+                [schema] => schema.eq_ignore_ascii_case("main"),
+                _ => false,
+            };
+            header.is_if_not_exists || !in_main
+        })
     })
 }
 
