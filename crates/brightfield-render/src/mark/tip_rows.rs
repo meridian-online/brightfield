@@ -44,6 +44,8 @@ pub struct TipRows {
     pub names: Vec<(&'static str, &'static str)>,
     elements: Vec<Element>,
     points: Vec<Option<Point>>,
+    /// The part of the plot the mark is cut off at, where it is.
+    shown: Option<Rect>,
 }
 
 impl TipRows {
@@ -62,6 +64,7 @@ impl TipRows {
             names: vec![(DENSITY_COUNT_COL, "count")],
             elements,
             points,
+            shown: None,
         };
         Some(match kind {
             MarkKind::DensityX => curve(DensityAxis::Y, batch, channel_map, scales)?,
@@ -112,10 +115,51 @@ impl TipRows {
         })
     }
 
+    /// The same rows where the mark is cut off at the plot's frame: a row outside it
+    /// is not there to be near, and a shape across its edge is measured to the
+    /// part that shows.
+    #[must_use]
+    pub fn cut_off(mut self, kind: MarkKind, scales: &ScaleSet) -> Self {
+        let Some(shown) = frame(scales).map(|edges| edges.inflate(0.5, 0.5)) else {
+            return self;
+        };
+        let inside =
+            |p: Point| Point::new(p.x.clamp(shown.x0, shown.x1), p.y.clamp(shown.y0, shown.y1));
+        // A line is one shape for many rows, and so is an area, whose middle may be
+        // above or below the part that shows.
+        let across: Option<fn(Point) -> f64> = match kind {
+            MarkKind::AreaY | MarkKind::DensityY => Some(|p| p.x),
+            MarkKind::AreaX | MarkKind::DensityX => Some(|p| p.y),
+            _ => None,
+        };
+        let one = matches!(
+            kind,
+            MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::Area
+        );
+        let seen: std::collections::HashSet<usize> = self
+            .elements
+            .iter()
+            .filter(|element| !one && bounds(element).overlaps(shown))
+            .map(|element| element.row)
+            .collect();
+        for (row, held) in self.points.iter_mut().enumerate() {
+            *held = held.filter(|point| match across {
+                Some(along) => along(inside(*point)) == along(*point),
+                None => shown.contains(*point) || seen.contains(&row),
+            });
+            *held = held.map(inside);
+        }
+        self.shown = Some(shown);
+        self
+    }
+
     /// The row of the topmost shape under `p`, a point in the plot's pixels. A
     /// line or an area is one shape, and answers with its first row.
     #[must_use]
     pub fn at(&self, p: Point) -> Option<usize> {
+        if self.shown.is_some_and(|shown| !shown.contains(p)) {
+            return None;
+        }
         pick::at(&self.elements, p)
     }
 
@@ -168,16 +212,19 @@ fn points(
 fn centres(found: &[Element], rows: usize) -> Vec<Option<Point>> {
     let mut points = vec![None; rows];
     for element in found {
-        let bounds = match &element.outline {
-            Outline::Circle(circle) => circle.bounding_box(),
-            Outline::Box(rect) => *rect,
-            Outline::Stroke { path, .. } | Outline::Filled(path) => path.bounding_box(),
-        };
         if let Some(point) = points.get_mut(element.row) {
-            *point = Some(bounds.center());
+            *point = Some(bounds(element).center());
         }
     }
     points
+}
+
+fn bounds(element: &Element) -> Rect {
+    match &element.outline {
+        Outline::Circle(circle) => circle.bounding_box(),
+        Outline::Box(rect) => *rect,
+        Outline::Stroke { path, .. } | Outline::Filled(path) => path.bounding_box(),
+    }
 }
 
 fn boxed(row: usize, rect: Rect) -> Element {
@@ -287,6 +334,7 @@ fn curve(
         names: vec![(HEIGHT, "density")],
         elements: found,
         points,
+        shown: None,
     })
 }
 
@@ -308,6 +356,7 @@ fn cells(
     let rows = worked_out(&at, Some(density), batch, map, scales)?;
     Some(TipRows {
         points: at.iter().map(|(_, point)| Some(*point)).collect(),
+        shown: None,
         elements: found
             .iter()
             .enumerate()
@@ -335,6 +384,7 @@ fn fit(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<TipRo
     }
     Some(TipRows {
         points: at.iter().map(|(_, point)| Some(*point)).collect(),
+        shown: None,
         elements: lines
             .into_iter()
             .map(|(_, row, path)| Element {
@@ -410,4 +460,71 @@ fn worked_out(
     );
     let values = columns.into_iter().map(|(_, values)| values).collect();
     RecordBatch::try_new(Arc::new(schema), values).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_spec::ast::Component;
+    use brightfield_spec::{parse_spec, Format};
+
+    /// A density drawn as circles is read out by its circles, whatever its
+    /// `symbol` says: a star has gaps between its points that a circle has not.
+    #[test]
+    fn a_density_of_circles_is_over_its_circles() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "a",
+                Arc::new(Float64Array::from(vec![2.0, 5.0])) as ArrayRef,
+            ),
+            (
+                DENSITY_COUNT_COL,
+                Arc::new(Float64Array::from(vec![1.0, 3.0])) as ArrayRef,
+            ),
+        ])
+        .expect("rows");
+        // How much of a ring just inside the outline is over the last dot drawn.
+        let over = |shape: &str| {
+            let text = format!(
+                "plot:\n- {{ mark: densityY, data: {{ from: t }}, x: a, bins: 3, \
+                 r: 20, symbol: star, type: {shape} }}\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("a plot")
+            };
+            let Some(Component::Mark(mark)) = plot.items.first() else {
+                panic!("a mark")
+            };
+            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+            let mut scales = ScaleSet::new();
+            let across = Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 10.0,
+                range_start: 0.0,
+                range_end: 400.0,
+                tuning: crate::scale::Tuning::default(),
+            };
+            let up = Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 300.0,
+                range_end: 0.0,
+                tuning: crate::scale::Tuning::default(),
+            };
+            scales.insert(Channel::X, across);
+            scales.insert(Channel::Y, up);
+            let rows = TipRows::of(MarkKind::DensityY, &batch, &map, &scales).expect("rows");
+            let middle = rows.points[1].expect("a dot in the middle");
+            (0..36)
+                .filter(|step| {
+                    let angle = f64::from(*step) * std::f64::consts::TAU / 36.0;
+                    let at = middle + 18.0 * kurbo::Vec2::from_angle(angle);
+                    rows.at(at).is_some()
+                })
+                .count()
+        };
+        assert_eq!(over("circle"), 36);
+        assert!(over("dot") < 30, "{}", over("dot"));
+    }
 }

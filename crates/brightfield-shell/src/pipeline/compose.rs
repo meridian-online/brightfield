@@ -520,8 +520,11 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
+        let drawn = session.map_or(std::borrow::Cow::Borrowed(marks[i]), |session| {
+            session.mark_drawn(marks[i])
+        });
         let mut channels = ChannelMap::from_mark_in_spec(
-            marks[i],
+            &drawn,
             mark_plots.get(i).copied().flatten(),
             &spec.params,
         );
@@ -1796,7 +1799,12 @@ pub(super) fn compose_from_results(
                     )
                 })
                 .flatten();
+            let lacks = |mark: &Mark, column: &str| {
+                matches!(&mark.data, Some(MarkData::From { source, .. })
+                    if session.is_some_and(|session| session.lacks_readout(source, column)))
+            };
             let tip_plot = TipPlot {
+                lacks: &lacks,
                 node: plot_node.copied(),
                 params: &spec.params,
                 scales: &scales,

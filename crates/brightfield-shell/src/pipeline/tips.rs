@@ -8,11 +8,15 @@
 use brightfield_render::axis::tick_format_as_drawn;
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::mark::{sort_reads_a_column, TipRows};
-use brightfield_render::scale::ScaleSet;
-use brightfield_spec::ast::{Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{
-    AxisFormat, MarkReadout, MarkTip, TickCounts, TickFormats, TipFormat, TIP_RADIUS,
+use brightfield_render::scale::{Scale, ScaleSet};
+use brightfield_spec::ast::{
+    BinOperand, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
+use brightfield_spec::layout::{
+    resolve_plot_clip_in, AxisFormat, MarkReadout, MarkTip, PlotClip, TickCounts, TickFormats,
+    TipFormat, TIP_RADIUS,
+};
+use brightfield_spec::transform::ChannelExpr;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::ParseWarning;
 use brightfield_sql::ir::ScalarValue;
@@ -50,6 +54,92 @@ struct Entry {
     label: Option<String>,
     column: String,
     format: Option<AxisFormat>,
+    /// The other end of a bin, which is printed as a range from one to the other.
+    bin: Option<BinEnd>,
+}
+
+/// The high edge of a bin whose low edge is on an axis's own channel.
+#[derive(Clone, Debug)]
+struct BinEnd {
+    column: String,
+    axis: Channel,
+    /// Whether the bins are equal ratios and not equal widths.
+    nonlinear: bool,
+}
+
+impl BinEnd {
+    /// The end of the bins `rows` hold on `channel`. `None` for a channel that is
+    /// not binned.
+    fn of(channel: Channel, rows: &TipRows, scales: &ScaleSet) -> Option<Self> {
+        let high = match channel {
+            Channel::X => Channel::X2,
+            Channel::Y => Channel::Y2,
+            _ => return None,
+        };
+        let column = rows.channels.get(high)?;
+        (column.starts_with("__bf_bin_") && rows.rows.column_by_name(column).is_some()).then(|| {
+            Self {
+                column: column.to_string(),
+                axis: channel,
+                nonlinear: matches!(
+                    scales.get(channel),
+                    Some(Scale::Log { .. } | Scale::Symlog { .. } | Scale::Pow { .. })
+                ),
+            }
+        })
+    }
+
+    /// The range from `low` to `high`, as the plot's own readout of a bin writes
+    /// it: in `format`, or as the column `source` is shown.
+    fn written(
+        &self,
+        low: &ScalarValue,
+        high: &ScalarValue,
+        format: Option<&AxisFormat>,
+        shown: &Shown,
+        source: &str,
+    ) -> Option<String> {
+        let number = |value: &ScalarValue| match value {
+            ScalarValue::Float(n) => Some(*n),
+            #[allow(clippy::cast_precision_loss)]
+            ScalarValue::Int(n) => Some(*n as f64),
+            _ => None,
+        };
+        let (Some(low), Some(high)) = (number(low), number(high)) else {
+            return Some(format!("{} to {}", written(low), written(high)));
+        };
+        let format = match format {
+            Some(AxisFormat::Number(format)) => Some(format),
+            _ => None,
+        };
+        Some(crate::representation::format_bin_range(
+            shown.get(source),
+            format,
+            false,
+            self.nonlinear,
+            low,
+            high,
+            high - low,
+        ))
+    }
+}
+
+/// The column `mark` cuts into bins on `channel`, where it is a plain one.
+fn binned_column(mark: &Mark, channel: Channel) -> Option<String> {
+    let ValueOrParamRef::Value(value) = mark.options.get(channel.wire_name())? else {
+        return None;
+    };
+    match value {
+        SpecValue::Bin {
+            operand: BinOperand::Column(column),
+            ..
+        } => Some(column.clone()),
+        SpecValue::Transform(computed) => match computed.as_bin()?.0 {
+            ChannelExpr::Column(column) => Some(column.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A readout's row, held until its values are printed.
@@ -68,9 +158,34 @@ pub(super) struct TipPlot<'a> {
     /// The mark the plot's own readout is of, where it shows that mark's extra
     /// channels.
     pub told: Option<usize>,
+    /// Whether the table a mark reads is known not to hold a column it reads out.
+    pub lacks: &'a dyn Fn(&Mark, &str) -> bool,
 }
 
 impl TipPlot<'_> {
+    /// Whether a mark is cut off at the plot's frame, as it is unless its own
+    /// `clip`, or else its plot's, says not.
+    fn cuts_off(&self, kind: MarkKind, map: &ChannelMap) -> bool {
+        let plots = self
+            .node
+            .and_then(|node| resolve_plot_clip_in(node, self.params));
+        match (map.style().clip, plots) {
+            (Some(clip), _) => clip != PlotClip::Off,
+            (None, Some(PlotClip::Off)) => false,
+            (None, plots) => {
+                let on_the_edge = matches!(
+                    kind,
+                    MarkKind::AxisX
+                        | MarkKind::AxisY
+                        | MarkKind::AxisFx
+                        | MarkKind::AxisFy
+                        | MarkKind::Frame
+                );
+                !on_the_edge && (plots.is_some() || map.frame_anchor().is_none())
+            }
+        }
+    }
+
     /// What the plot calls its radius: its `rLabel`.
     fn radius_label(&self) -> Option<String> {
         let value = brightfield_spec::layout::literal_attribute(self.node?, self.params, "rLabel")?;
@@ -130,7 +245,10 @@ impl TipLayer {
         if !readout.speaks() || shapes_alone {
             return None;
         }
-        let rows = TipRows::of(mark.kind, batch, map, plot.scales)?;
+        let mut rows = TipRows::of(mark.kind, batch, map, plot.scales)?;
+        if plot.cuts_off(mark.kind, map) {
+            rows = rows.cut_off(mark.kind, plot.scales);
+        }
         let title = readout.title.take().and_then(|title| {
             if mark.kind == MarkKind::Frame {
                 return Some(Title::Text(title));
@@ -138,7 +256,7 @@ impl TipLayer {
             let held = rows.rows.column_by_name(&title).is_some();
             held.then_some(Title::Column(title))
         });
-        let entries = entries(&readout, &rows, plot);
+        let entries = entries(mark, &readout, &rows, plot);
         if readout.tip.is_none() && title.is_none() {
             return None;
         }
@@ -208,7 +326,7 @@ pub(super) fn answers_for_itself(
 
 /// The lines a tip lists: the channels its `format` names, then the extra
 /// channels, then the mark's own. A column is listed once.
-fn entries(readout: &MarkReadout, rows: &TipRows, plot: &TipPlot<'_>) -> Vec<Entry> {
+fn entries(mark: &Mark, readout: &MarkReadout, rows: &TipRows, plot: &TipPlot<'_>) -> Vec<Entry> {
     let labels = computed_labels(&rows.channels);
     let mut named: Vec<(String, Option<String>, String)> = Vec::new();
     for (label, column) in &readout.channels {
@@ -221,6 +339,9 @@ fn entries(readout: &MarkReadout, rows: &TipRows, plot: &TipPlot<'_>) -> Vec<Ent
         };
         let label = match channel {
             Channel::R | Channel::Size if radius.is_some() => radius.clone(),
+            Channel::X | Channel::Y if binned_column(mark, channel).is_some() => {
+                binned_column(mark, channel)
+            }
             _ => rows
                 .names
                 .iter()
@@ -255,7 +376,13 @@ fn entries(readout: &MarkReadout, rows: &TipRows, plot: &TipPlot<'_>) -> Vec<Ent
         {
             continue;
         }
+        let bin = match name.as_str() {
+            "x" => BinEnd::of(Channel::X, rows, plot.scales),
+            "y" => BinEnd::of(Channel::Y, rows, plot.scales),
+            _ => None,
+        };
         listed.push(Entry {
+            bin,
             label,
             column,
             format: match format {
@@ -317,6 +444,16 @@ impl Found<'_> {
     fn line(&self, shown: &Shown, entry: &Entry) -> Option<String> {
         let value = value_at(&self.layer.rows.rows, &entry.column, self.row)??;
         let name = entry.label.as_deref().unwrap_or(&entry.column);
+        if let Some(bin) = &entry.bin {
+            let high = value_at(&self.layer.rows.rows, &bin.column, self.row)??;
+            let drawn = match bin.axis {
+                Channel::X => &self.layer.printed.tick_formats.x,
+                _ => &self.layer.printed.tick_formats.y,
+            };
+            let format = entry.format.as_ref().or(drawn.as_ref());
+            let range = bin.written(&value, &high, format, shown, name)?;
+            return Some(format!("{name}: {range}"));
+        }
         let formatted = match (&entry.format, &value) {
             (Some(AxisFormat::Number(format)), ScalarValue::Float(n)) => Some(format.format(*n)),
             #[allow(clippy::cast_precision_loss)]
@@ -451,10 +588,17 @@ pub(super) fn idle_readouts(
             .chain(readout.channels.iter().map(|(_, c)| ("channels", c)));
         for (key, column) in columns {
             if batch.column_by_name(column).is_none() {
-                idle(
-                    key,
-                    format!("for `{column}`, which the mark's rows do not hold"),
-                );
+                let named = if column.starts_with("__bf_") {
+                    "for what it works out".to_string()
+                } else {
+                    format!("for `{column}`")
+                };
+                let why = if (plot.lacks)(mark, column) {
+                    "which the mark's table does not hold"
+                } else {
+                    "since the mark's rows were added up without it"
+                };
+                idle(key, format!("{named}, {why}"));
             }
         }
     }

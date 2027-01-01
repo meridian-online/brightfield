@@ -7,13 +7,82 @@
 //! titles at one place are two marks there. A mark with a computed
 //! channel is grouped this way in [`crate::computed`].
 
-use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+use brightfield_spec::ast::{Mark, MarkData, ParamNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{resolve_mark_filter, MarkFilter, MarkReadout, MARK_FILTER_COLUMN};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 
 use crate::ir::{AggregateExpr, QueryPlan, SortDir};
-use crate::lower::{mark_filter_projection, quoted_name};
+use crate::lower::{mark_filter_projection, quoted_name, SourceFacts};
+
+/// The columns the marks of `spec` read out, each as its table and its
+/// name. A caller that can ask the tables names the ones they do not hold in
+/// [`SourceFacts::absent`].
+#[must_use]
+pub fn readout_operands(spec: &Spec, facts: &SourceFacts) -> BTreeSet<(String, String)> {
+    let mut found = BTreeSet::new();
+    for mark in crate::emit::collect_marks(spec) {
+        let Some(MarkData::From { source, .. }) = &mark.data else {
+            continue;
+        };
+        let table = facts.table(source, &spec.params);
+        let readout = MarkReadout::of(mark, &spec.params);
+        let named = written_title(mark, &readout).into_iter();
+        let named = named.chain(readout.channels.iter().map(|(_, column)| column));
+        found.extend(named.map(|column| (table.to_string(), column.clone())));
+    }
+    found
+}
+
+/// The column a `title` names outright, and not one worked out for it.
+fn written_title<'a>(mark: &Mark, readout: &'a MarkReadout) -> Option<&'a String> {
+    let computed = matches!(
+        mark.options.get("title"),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(_)))
+    );
+    readout.title.as_ref().filter(|_| !computed)
+}
+
+/// `mark` without the columns it reads
+/// out that the table does not hold: a group cannot be split by one, and the mark
+/// is drawn without it.
+#[must_use]
+pub fn without_absent<'a>(
+    mark: Cow<'a, Mark>,
+    facts: &SourceFacts,
+    params: &IndexMap<String, ParamNode>,
+) -> Cow<'a, Mark> {
+    let Some(MarkData::From { source, .. }) = &mark.data else {
+        return mark;
+    };
+    if facts.absent.is_empty() {
+        return mark;
+    }
+    let table = facts.table(source, params).to_string();
+    let absent = |column: &String| facts.absent.contains(&(table.clone(), column.clone()));
+    let readout = MarkReadout::of(&mark, params);
+    let title = written_title(&mark, &readout).is_some_and(absent);
+    let channels: Vec<&String> = readout
+        .channels
+        .iter()
+        .filter(|(_, column)| absent(column))
+        .map(|(name, _)| name)
+        .collect();
+    if !title && channels.is_empty() {
+        return mark;
+    }
+    let mut kept = mark.clone().into_owned();
+    if title {
+        kept.options.shift_remove("title");
+    }
+    if let Some(ValueOrParamRef::Value(SpecValue::Object(map))) = kept.options.get_mut("channels") {
+        map.retain(|name, _| !channels.contains(&name));
+    }
+    Cow::Owned(kept)
+}
 
 /// `plan` with the columns `mark` reads out, and the one it is filtered by, among
 /// the keys of its grouping. Unchanged where the mark names none, or groups nothing of its own.

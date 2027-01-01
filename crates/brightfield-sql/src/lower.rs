@@ -1,9 +1,7 @@
 //! AST → IR lowering.
 //!
-//! The `MarkLower` trait is the extension point for per-mark lowering. V1
-//! ships no concrete implementations — every `MarkKind` returns
-//! `EmitError::UnsupportedMark`. As marks are implemented in future cards,
-//! each gets a `MarkLower` impl registered in `default_lowerers`.
+//! The `MarkLower` trait is the extension point for per-mark lowering: a mark
+//! that has a query has an impl of it registered in `default_lowerers`.
 
 use indexmap::IndexMap;
 
@@ -121,6 +119,8 @@ pub struct SourceFacts {
     pub dates: std::collections::BTreeSet<(String, String)>,
     /// Those of [`SourceFacts::dates`] that carry a time zone.
     pub zoned: std::collections::BTreeSet<(String, String)>,
+    /// The table and name of each of [`crate::readout_keys::readout_operands`] not held.
+    pub absent: std::collections::BTreeSet<(String, String)>,
     /// The table each parameter a mark reads from (`from: $param`) names now.
     /// One missing from here has the value the file gives it.
     pub tables: std::collections::BTreeMap<String, String>,

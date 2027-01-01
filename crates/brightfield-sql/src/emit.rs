@@ -953,6 +953,7 @@ fn lower_mark_plan_with_params(
     };
 
     let read = reading_its_table(mark, spec, facts);
+    let read = crate::readout_keys::without_absent(read, facts, &spec.params);
     let lowerer = find_lowerer(mark.kind, &lowerers);
     // A kind nothing draws is refused by name, whatever its channels hold.
     let drawn = lowerers.iter().any(|(kind, _)| *kind == mark.kind);

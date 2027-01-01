@@ -55,62 +55,209 @@ use At::{Name, Share, Value};
 /// A mark's channels, and where the pointer rests on what it draws.
 type Chart = (&'static str, &'static str, (At, At));
 
-const CHARTS: &[Chart] = &[
+/// A chart, and the lines its tip reads out there.
+type TippedChart = (
+    &'static str,
+    &'static str,
+    (At, At),
+    &'static [&'static str],
+);
+
+/// Charts with a row for each thing drawn, and what the tip of Birch's says.
+const CHARTS: &[TippedChart] = &[
     (
         "area",
         "x1: a, y1: lo, x2: a, y2: hi",
         (Value(5.0), Value(6.0)),
+        &["a: 5", "lo: 4", "hi: 9"],
     ),
-    ("areaX", "y: a, x: b", (Value(3.0), Value(5.0))),
-    ("areaY", "x: a, y: b", (Value(5.0), Value(3.0))),
+    (
+        "areaX",
+        "y: a, x: b",
+        (Value(3.0), Value(5.0)),
+        &["b: 7", "a: 5"],
+    ),
+    (
+        "areaY",
+        "x: a, y: b",
+        (Value(5.0), Value(3.0)),
+        &["a: 5", "b: 7"],
+    ),
     (
         "arrow",
         "x1: a, y1: b, x2: lo, y2: hi",
         (Value(4.5), Value(8.0)),
+        &["a: 5", "lo: 4", "b: 7", "hi: 9"],
     ),
-    ("axisX", "x: a", (Value(5.0), Share(1.02))),
-    ("axisY", "y: b", (Share(-0.01), Value(7.0))),
-    ("barX", "x: b, y: c", (Value(3.0), Name("q"))),
-    ("barY", "x: c, y: b", (Name("q"), Value(3.0))),
-    ("cell", "x: c, y: name, fill: b", (Name("q"), Name("Birch"))),
-    ("cellX", "x: c, fill: b", (Name("q"), Share(0.5))),
-    ("cellY", "y: c, fill: b", (Share(0.5), Name("q"))),
-    ("circle", "x: a, y: b", (Value(5.0), Value(7.0))),
-    ("dot", "x: a, y: b", (Value(5.0), Value(7.0))),
-    ("dotX", "x: a, y: c", (Value(5.0), Name("q"))),
-    ("dotY", "x: c, y: b", (Name("q"), Value(7.0))),
-    ("errorbarX", "x: a, y: name", (Value(5.0), Name("Birch"))),
-    ("errorbarY", "x: name, y: b", (Name("Birch"), Value(7.0))),
-    ("geo", "fill: steelblue", (Share(0.5), Share(0.5))),
-    ("gridX", "x: a", (Value(5.0), Share(0.5))),
-    ("gridY", "y: b", (Share(0.5), Value(7.0))),
+    ("axisX", "x: a", (Value(5.0), Share(1.02)), &["a: 5"]),
+    ("axisY", "y: b", (Share(-0.01), Value(7.0)), &["b: 7"]),
+    (
+        "barX",
+        "x: b, y: c",
+        (Value(3.0), Name("q")),
+        &["b: 7", "c: q"],
+    ),
+    (
+        "barY",
+        "x: c, y: b",
+        (Name("q"), Value(3.0)),
+        &["c: q", "b: 7"],
+    ),
+    (
+        "cell",
+        "x: c, y: name, fill: b",
+        (Name("q"), Name("Birch")),
+        &["c: q", "name: Birch", "b: 7"],
+    ),
+    (
+        "cellX",
+        "x: c, fill: b",
+        (Name("q"), Share(0.5)),
+        &["c: q", "b: 7"],
+    ),
+    (
+        "cellY",
+        "y: c, fill: b",
+        (Share(0.5), Name("q")),
+        &["c: q", "b: 7"],
+    ),
+    (
+        "circle",
+        "x: a, y: b",
+        (Value(5.0), Value(7.0)),
+        &["a: 5", "b: 7"],
+    ),
+    (
+        "dot",
+        "x: a, y: b",
+        (Value(5.0), Value(7.0)),
+        &["a: 5", "b: 7"],
+    ),
+    (
+        "dotX",
+        "x: a, y: c",
+        (Value(5.0), Name("q")),
+        &["a: 5", "c: q"],
+    ),
+    (
+        "dotY",
+        "x: c, y: b",
+        (Name("q"), Value(7.0)),
+        &["c: q", "b: 7"],
+    ),
+    (
+        "errorbarX",
+        "x: a, y: name",
+        (Value(5.0), Name("Birch")),
+        &["a: 5", "name: Birch"],
+    ),
+    (
+        "errorbarY",
+        "x: name, y: b",
+        (Name("Birch"), Value(7.0)),
+        &["name: Birch", "b: 7"],
+    ),
+    (
+        "geo",
+        "fill: steelblue",
+        (Share(0.5), Share(0.5)),
+        &["Birch"],
+    ),
+    ("gridX", "x: a", (Value(5.0), Share(0.5)), &["a: 5"]),
+    ("gridY", "y: b", (Share(0.5), Value(7.0)), &["b: 7"]),
     (
         "hexbin",
         "x: a, y: b, fill: { count: }",
         (Value(4.9), Value(6.83)),
+        &["a: 4.90", "b: 6.96", "count: 1"],
     ),
-    ("line", "x: a, y: b", (Value(5.0), Value(7.0))),
-    ("lineX", "x: b, y: a", (Value(7.0), Value(5.0))),
-    ("lineY", "x: a, y: b", (Value(5.0), Value(7.0))),
+    (
+        "line",
+        "x: a, y: b",
+        (Value(5.0), Value(7.0)),
+        &["a: 5", "b: 7"],
+    ),
+    (
+        "lineX",
+        "x: b, y: a",
+        (Value(7.0), Value(5.0)),
+        &["b: 7", "a: 5"],
+    ),
+    (
+        "lineY",
+        "x: a, y: b",
+        (Value(5.0), Value(7.0)),
+        &["a: 5", "b: 7"],
+    ),
     (
         "link",
         "x1: a, y1: b, x2: lo, y2: hi",
         (Value(4.5), Value(8.0)),
+        &["a: 5", "lo: 4", "b: 7", "hi: 9"],
     ),
     (
         "rect",
         "x1: lo, x2: hi, y1: a, y2: b",
         (Value(5.9), Value(6.0)),
+        &["lo: 4", "hi: 9", "a: 5", "b: 7"],
     ),
-    ("rectX", "x: b, y1: lo, y2: hi", (Value(3.5), Value(5.9))),
-    ("rectY", "x1: lo, x2: hi, y: b", (Value(5.9), Value(3.5))),
-    ("ruleX", "x: a", (Value(5.0), Share(0.5))),
-    ("ruleY", "y: b", (Share(0.5), Value(7.0))),
-    ("text", "x: a, y: b, text: c", (Value(5.0), Value(7.0))),
-    ("textX", "x: a, y: c, text: c", (Value(5.0), Name("q"))),
-    ("textY", "x: c, y: b, text: c", (Name("q"), Value(7.0))),
-    ("tickX", "x: a, y: c", (Value(5.0), Name("q"))),
-    ("tickY", "x: c, y: b", (Name("q"), Value(7.0))),
+    (
+        "rectX",
+        "x: b, y1: lo, y2: hi",
+        (Value(3.5), Value(5.9)),
+        &["b: 7", "lo: 4", "hi: 9"],
+    ),
+    (
+        "rectY",
+        "x1: lo, x2: hi, y: b",
+        (Value(5.9), Value(3.5)),
+        &["lo: 4", "hi: 9", "b: 7"],
+    ),
+    // Bars drawn from groups of rows, which hold no column they are not split by.
+    (
+        "rectY",
+        "x: { bin: a, step: 2 }, y: { count: }",
+        (Value(5.0), Value(0.5)),
+        &["a: 4–6", "count: 1"],
+    ),
+    (
+        "barY",
+        "x: c, y: { count: }",
+        (Name("q"), Value(0.5)),
+        &["c: q", "count: 1"],
+    ),
+    ("ruleX", "x: a", (Value(5.0), Share(0.5)), &["a: 5"]),
+    ("ruleY", "y: b", (Share(0.5), Value(7.0)), &["b: 7"]),
+    (
+        "text",
+        "x: a, y: b, text: c",
+        (Value(5.0), Value(7.0)),
+        &["a: 5", "b: 7", "c: q"],
+    ),
+    (
+        "textX",
+        "x: a, y: c, text: c",
+        (Value(5.0), Name("q")),
+        &["a: 5", "c: q"],
+    ),
+    (
+        "textY",
+        "x: c, y: b, text: c",
+        (Name("q"), Value(7.0)),
+        &["c: q", "b: 7"],
+    ),
+    (
+        "tickX",
+        "x: a, y: c",
+        (Value(5.0), Name("q")),
+        &["a: 5", "c: q"],
+    ),
+    (
+        "tickY",
+        "x: c, y: b",
+        (Name("q"), Value(7.0)),
+        &["c: q", "b: 7"],
+    ),
 ];
 
 /// Marks drawn from a summary of their rows, each with a group to name.
@@ -120,12 +267,12 @@ const SUMMARIES: &[Chart] = &[
     (
         "densityX",
         "y: b, fill: c, bandwidth: 20",
-        (Share(0.05), Value(7.0)),
+        (Share(0.4), Value(8.0)),
     ),
     (
         "densityY",
         "x: a, fill: c, bandwidth: 20",
-        (Value(7.0), Share(0.95)),
+        (Value(8.0), Share(0.6)),
     ),
     ("regressionX", "x: a, y: b", (Value(5.5), Value(5.5))),
     (
@@ -216,7 +363,7 @@ fn read_out(spec: &str, at: (At, At)) -> Vec<String> {
 #[test]
 fn every_mark_reads_out_its_title_its_tip_and_its_channels() {
     let mut wrong = Vec::new();
-    for &(mark, channels, at) in CHARTS {
+    for &(mark, channels, at, tip) in CHARTS {
         for key in READOUT_OPTION_KEYS {
             assert_eq!(
                 mark_option_support(mark, key),
@@ -240,14 +387,14 @@ fn every_mark_reads_out_its_title_its_tip_and_its_channels() {
         let one = mark.starts_with("line") || mark.starts_with("area");
         let name = if one { "Ash" } else { "Birch" };
         expect("title", titled == [name], titled);
-        let extra = read("channels: { town: name }");
-        expect(
-            "channels",
-            extra.contains(&"town: Birch".to_string()),
-            extra,
-        );
+        // The bars of a histogram are added up without an extra channel.
+        if !channels.contains("bin:") {
+            let extra = read("channels: { town: name }");
+            let town = "town: Birch".to_string();
+            expect("channels", extra.contains(&town), extra);
+        }
         let tipped = read("tip: true");
-        expect("tip", !tipped.is_empty(), tipped);
+        expect("tip", tipped == tip, tipped);
         let silent = read("tip: false");
         expect("tip off", silent.is_empty(), silent);
     }
@@ -255,7 +402,7 @@ fn every_mark_reads_out_its_title_its_tip_and_its_channels() {
 }
 
 /// A summary has no rows of its own to name, so its title is one of the columns
-/// it is split by.
+/// it is split by, for the group the pointer is over.
 #[test]
 fn a_summary_reads_out_its_group_and_its_tip() {
     let mut wrong = Vec::new();
@@ -269,7 +416,7 @@ fn a_summary_reads_out_its_group_and_its_tip() {
         }
         if channels.contains("c") {
             let titled = read("tip: true, title: c");
-            if !["p", "q", "r"].iter().any(|name| titled == [*name]) {
+            if titled != ["q"] {
                 wrong.push(format!("{mark} title: {titled:?}"));
             }
         }
@@ -283,8 +430,8 @@ fn a_summary_reads_out_its_group_and_its_tip() {
 fn no_mark_that_reads_a_readout_option_is_left_out() {
     let held: Vec<&str> = CHARTS
         .iter()
-        .chain(SUMMARIES)
         .map(|(mark, ..)| *mark)
+        .chain(SUMMARIES.iter().map(|(mark, ..)| *mark))
         .collect();
     for (mark, keys) in SCHEMA_MARK_OPTIONS {
         for key in READOUT_OPTION_KEYS {
@@ -292,6 +439,90 @@ fn no_mark_that_reads_a_readout_option_is_left_out() {
                 assert!(held.contains(mark) || *mark == "frame", "{mark}: {key}");
             }
         }
+    }
+}
+
+/// A column no table holds costs a grouped mark its readout and not its drawing.
+#[test]
+fn a_misspelt_readout_column_leaves_a_grouped_mark_drawn() {
+    let grouped = [
+        ("barX", "x: { sum: b }, y: c"),
+        ("cell", "x: c, y: name, fill: { count: }"),
+        ("errorbarX", "x: a, y: c"),
+        ("hexbin", "x: a, y: b, fill: { count: }"),
+        ("dot", "x: c, y: { avg: b }"),
+        ("lineY", "x: c, y: { avg: b }"),
+    ];
+    for (mark, channels) in grouped {
+        let drawn = |extra: &str| {
+            let text = chart(mark, channels, extra);
+            let mut live = LiveDashboard::load_str(&text, None).expect("it loads");
+            let composed = live.present().expect("it composes");
+            let faults: Vec<_> = composed.mark_faults.iter().collect();
+            assert!(faults.is_empty(), "{text}: {faults:?}");
+            notes(&text)
+        };
+        let plain = drawn("");
+        for (key, extra) in [
+            ("title", "title: nmae"),
+            ("channels", "channels: { Town: nmae }"),
+        ] {
+            let mut found = drawn(extra);
+            found.retain(|note| !plain.contains(note));
+            let told =
+                |note: &String| note.contains(&format!("`{key}`")) && note.contains("`nmae`");
+            assert_eq!(
+                found.iter().filter(|n| told(n)).count(),
+                1,
+                "{mark}: {found:?}"
+            );
+            assert_eq!(found.len(), 1, "{mark}: {found:?}");
+        }
+    }
+}
+
+/// A column the rows were added up over is in the table, and the note says so.
+#[test]
+fn a_column_added_up_is_not_said_to_be_missing() {
+    for (mark, channels, extra) in [
+        (
+            "rectY",
+            "x: { bin: a }, y: { count: }",
+            "channels: { t: c }",
+        ),
+        ("densityY", "x: a", "title: c"),
+        ("contour", "x: a, y: b", "title: c"),
+        ("densityY", "x: a", "title: { sql: upper(c) }"),
+    ] {
+        let told = |extra: &str, why: &str| {
+            let found = notes(&chart(mark, channels, extra));
+            let key = extra.split(':').next().expect("a key");
+            let named = format!("`{key}`");
+            assert!(
+                found.iter().any(|n| n.contains(&named) && n.contains(why)),
+                "{mark} {extra}: {found:?}"
+            );
+            assert!(!found.iter().any(|n| n.contains("__bf")), "{found:?}");
+        };
+        told(extra, "added up");
+        told("title: nmae", "does not hold");
+    }
+}
+
+/// A dot past the end of its axis is cut off at the frame, by a written domain as
+/// by a zoom, so a pointer near that end does not read it out.
+#[test]
+fn a_dot_cut_off_at_the_frame_is_not_read_out() {
+    let edge = (Value(5.2), Value(7.0));
+    let read = |extra: &str, rest: &str| {
+        let dots = chart("dot", "x: a, y: b", &format!("tip: true{extra}"));
+        read_out(&format!("{dots}{rest}"), edge)
+    };
+    assert_eq!(read("", "xDomain: [4, 9]\n"), ["a: 5", "b: 7"]);
+    assert!(read("", "xDomain: [5.15, 9]\n").is_empty());
+    for unheld in ["clip: false", "clip: null"] {
+        let lines = read(&format!(", {unheld}"), "xDomain: [5.15, 9]\n");
+        assert_eq!(lines, ["a: 5", "b: 7"], "{unheld}");
     }
 }
 
@@ -431,9 +662,8 @@ fn an_option_that_cannot_act_is_named() {
     named(&dot("sort: absent"), "sort");
     assert!(notes(&dot("sort: '-lo', reverse: true")).is_empty());
     named(&dot("clip: sphere"), "clip");
-    named(&dot("margin: 5"), "margin");
-    named(&(dot("marginTop: 90") + "marginTop: 50\n"), "marginTop");
-    assert!(notes(&dot("marginTop: 90, clip: false")).is_empty());
+    named(&dot("marginTop: 90"), "marginTop");
+    assert!(notes(&dot("clip: false")).is_empty());
 
     let density = |extra: &str| chart("densityY", "x: a", extra);
     named(&density("marker: dot"), "marker");
