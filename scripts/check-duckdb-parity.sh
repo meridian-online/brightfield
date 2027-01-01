@@ -324,7 +324,9 @@ ARC_REV=$(awk '
   /^\[\[package\]\]/ { want = 0 }
 ' "${ROOT}/Cargo.lock")
 [ "${#ARC_REV}" -eq 40 ] || fail "cannot read the arcform revision Cargo.lock pins (read '${ARC_REV}')"
-ARC_SRC="${PAR}/arcform-${ARC_REV:0:12}"
+# One path for every revision, since cargo names a build by its path: at a path
+# of its own each revision would leave gigabytes of build output behind.
+ARC_SRC="${PAR}/arcform"
 TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "${ROOT}/rust-toolchain.toml")
 [ -n "$TOOLCHAIN" ] || fail "cannot read the toolchain rust-toolchain.toml pins"
 

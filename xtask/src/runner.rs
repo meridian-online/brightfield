@@ -41,15 +41,23 @@ pub enum Outcome {
     OnlyAtNight(&'static str),
 }
 
-/// How a full run treats a failure and the nightly-only steps. The two are
-/// separate fields so tests can exercise each alone; `ci --nightly` sets both.
+/// How a full run treats a failure and the nightly-only steps. The fields are
+/// separate so tests can exercise each alone; `ci --nightly` sets the first two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunMode {
     /// Carry on past a failure instead of skipping every later step.
     pub keep_going: bool,
     /// Start the steps that run only at night.
     pub nightly: bool,
+    /// Start the nightly-only steps [`WHEN_ARC_MOVES`] names, as a run whose
+    /// tree moves arc from `main`'s does.
+    pub arc_moved: bool,
 }
+
+/// The nightly-only steps a run also starts when its tree pins another arc
+/// than `main`: the parity check, which builds that arc and runs its engine
+/// tests on the managed DuckDB, and the step that makes that DuckDB.
+pub const WHEN_ARC_MOVES: &[&str] = &["duckdb-managed", "duckdb-parity"];
 
 /// The steps that cannot run unless an earlier step passed, as
 /// (step, the step it needs). A run that keeps going skips a step whose entry
@@ -80,7 +88,7 @@ fn blocked(step: &Step, rows: &[Row]) -> bool {
 fn not_started(step: &Step, mode: RunMode) -> Option<Outcome> {
     step.only_in_ci.map(Outcome::OnlyInCi).or_else(|| {
         step.only_at_night
-            .filter(|_| !mode.nightly)
+            .filter(|_| !(mode.nightly || mode.arc_moved && WHEN_ARC_MOVES.contains(&step.name)))
             .map(Outcome::OnlyAtNight)
     })
 }
@@ -457,6 +465,7 @@ mod tests {
     const STOP: RunMode = RunMode {
         keep_going: false,
         nightly: false,
+        arc_moved: false,
     };
 
     fn fails(names: &'static [&'static str]) -> impl Fn(&Step) -> Result<(), String> {
@@ -744,6 +753,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let mut calls = 0;
         let behave = fails(&["b"]);
@@ -769,6 +779,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let mut started = Vec::new();
         let behave = fails(&["warm-cache"]);
@@ -793,6 +804,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: true,
+            arc_moved: false,
         };
         let rows = run_in_order(&steps, mode, fails(&["duckdb-managed"]));
         assert!(matches!(rows[0].outcome, Outcome::Failed(..)));
@@ -811,6 +823,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let rows = run_with_pair(
             &steps,
@@ -848,6 +861,7 @@ mod tests {
         let night = RunMode {
             keep_going: false,
             nightly: true,
+            arc_moved: false,
         };
         let mut started = Vec::new();
         let rows = run_in_order(&steps, night, |s| {

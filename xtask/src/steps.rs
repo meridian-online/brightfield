@@ -1049,8 +1049,8 @@ pub static STEPS: &[Step] = &[
         runs: "./scripts/build-duckdb.sh unless its inputs are unchanged since the last build, then ./scripts/build-duckdb-selftest.sh",
         only_in_ci: None,
         only_at_night: Some(
-            "it builds DuckDB and nine extensions from source, 30 to 90 minutes cold; \
-             the nightly runs it, and --step runs it here",
+            "it builds DuckDB and nine extensions from source, 30 to 90 minutes cold; the \
+             nightly runs it, as does a run whose Cargo.lock moves arc, and --step runs it here",
         ),
         run: duckdb_managed,
     },
@@ -1070,8 +1070,9 @@ pub static STEPS: &[Step] = &[
         only_in_ci: None,
         only_at_night: Some(
             "it runs the shipped Protocols on the library the duckdb-managed step builds and \
-             builds arc to run its engine tests there, 20 to 30 minutes; the nightly runs it \
-             after that step, and --step runs it here once the library is built",
+             builds arc to run its engine tests there, 20 to 30 minutes cold; the nightly runs \
+             it after that step, as does a run whose Cargo.lock moves arc, and --step runs it \
+             here once the library is built",
         ),
         run: |c| c.script("scripts/check-duckdb-parity.sh", &[]),
     },
@@ -1098,8 +1099,14 @@ fn managed_duckdb_dir(root: &Path, var: Option<OsString>) -> PathBuf {
     }
 }
 
+/// The variable that names a managed DuckDB build another run keeps, which
+/// `duckdb-managed` copies when it was made from this tree's inputs. A pull
+/// request's gate names the nightly's.
+pub const KEPT_MANAGED_DUCKDB: &str = "BRIGHTFIELD_DUCKDB_MANAGED_KEPT";
+
 /// Build the managed edition's DuckDB unless the build on disk was made from
-/// the current inputs, then check it. The stamp is removed before a rebuild
+/// the current inputs, or the one [`KEPT_MANAGED_DUCKDB`] names was and can be
+/// copied, then check it. The stamp is removed before a rebuild
 /// starts and written after it succeeds, so a build that stopped half way is
 /// rebuilt rather than trusted. The self-test runs either way.
 fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
@@ -1110,12 +1117,27 @@ fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
     let hash = duckdb_stamp::inputs_hash(&ctx.root)?;
     if duckdb_stamp::build_is_current(&dir, &hash) {
         println!("the managed DuckDB build matches its inputs; not rebuilding");
+    } else if copied_kept_build(&dir, &hash) {
+        println!("copied the kept managed DuckDB build, which matches the inputs; not rebuilding");
     } else {
         duckdb_stamp::forget_build(&dir)?;
         ctx.script("scripts/build-duckdb.sh", &[])?;
         duckdb_stamp::record_build(&dir, &hash)?;
     }
     ctx.script("scripts/build-duckdb-selftest.sh", &[])
+}
+
+/// Copy the build [`KEPT_MANAGED_DUCKDB`] names into `dir` when it was made
+/// from the inputs `hash` stands for. A copy that fails is said and the step
+/// builds its own.
+fn copied_kept_build(dir: &Path, hash: &str) -> bool {
+    let Some(kept) = std::env::var_os(KEPT_MANAGED_DUCKDB).filter(|kept| !kept.is_empty()) else {
+        return false;
+    };
+    duckdb_stamp::copy_build(Path::new(&kept), dir, hash).unwrap_or_else(|e| {
+        println!("could not copy the kept managed DuckDB build, so building one: {e}");
+        false
+    })
 }
 
 /// The arguments of `managed-duckdb-test`'s two commands: the engine's tests
@@ -2079,6 +2101,11 @@ fn short_head(ctx: &Ctx, dir: &Path) -> String {
 /// The arcform revision `Cargo.lock` resolves `arc` to, shortened, read from
 /// the `#<sha>` its git source ends with.
 pub fn pinned_arc(lock: &str) -> Option<String> {
+    arc_revision(lock).map(|sha| sha.chars().take(7).collect())
+}
+
+/// The arcform revision `Cargo.lock` resolves `arc` to, in full.
+fn arc_revision(lock: &str) -> Option<&str> {
     let mut in_arcform = false;
     for line in lock.lines() {
         if line == "[[package]]" {
@@ -2087,12 +2114,48 @@ pub fn pinned_arc(lock: &str) -> Option<String> {
             in_arcform = true;
         } else if in_arcform {
             if let Some(source) = line.strip_prefix("source = \"git+") {
-                let sha = source.trim_end_matches('"').rsplit('#').next()?;
-                return Some(sha.chars().take(7).collect());
+                return source.trim_end_matches('"').rsplit('#').next();
             }
         }
     }
     None
+}
+
+/// The arc revisions the tree at `root` moves between, `main`'s and its own,
+/// shortened; `None` when both pin one revision, whatever else `Cargo.lock`
+/// changes. `main`'s is read at the commit the tree and `origin/main` share,
+/// which for a gate's merged tree is the `main` it merged, even if another run
+/// has fetched a newer one since, and for a branch behind `main` is where it
+/// left, so a move of arc on `main` alone is not the branch's.
+pub fn arc_move(root: &Path) -> Result<Option<(String, String)>, String> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not start git: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!(
+                "`git {}` exited with {}: {}",
+                args.join(" "),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    let base = git(&["merge-base", "HEAD", "origin/main"])?;
+    let theirs = git(&["show", &format!("{}:Cargo.lock", base.trim())])?;
+    let path = root.join("Cargo.lock");
+    let ours = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let from = arc_revision(&theirs).ok_or("main's Cargo.lock pins no arcform revision")?;
+    let to = arc_revision(&ours).ok_or("the tree's Cargo.lock pins no arcform revision")?;
+    let short = |sha: &str| sha.chars().take(7).collect::<String>();
+    Ok((from != to).then(|| (short(from), short(to))))
 }
 
 /// What the report's tests found, from their output: the lines that begin
@@ -2778,6 +2841,131 @@ error: doctest failed, to rerun pass `-p three --doc`
         assert!(STEPS[STEPS.len() - night.len()..]
             .iter()
             .all(|s| s.only_at_night.is_some()));
+    }
+
+    fn lock_pinning(arc: &str, serde: &str) -> String {
+        format!(
+            "[[package]]\nname = \"arcform\"\nversion = \"0.3.0\"\nsource = \"git+https://github.com/meridian-online/arcform?rev={arc}#{arc}\"\n\n[[package]]\nname = \"serde\"\nversion = \"{serde}\"\n"
+        )
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// A repository whose `origin/main` holds `main` as its Cargo.lock and
+    /// whose checked-out branch commits `branch` over it.
+    fn repo_moving_lock(tag: &str, main: &str, branch: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("arc-move-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.join("Cargo.lock"), main).unwrap();
+        git(&dir, &["add", "Cargo.lock"]);
+        git(&dir, &["commit", "--quiet", "-m", "main"]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&dir, &["checkout", "--quiet", "-b", "branch"]);
+        std::fs::write(dir.join("Cargo.lock"), branch).unwrap();
+        git(
+            &dir,
+            &["commit", "--quiet", "--allow-empty", "-am", "branch"],
+        );
+        dir
+    }
+
+    /// The nightly-only steps a pull request's gate starts on the tree at
+    /// `root`, through the real step table with every step passing.
+    fn nightly_steps_gated(root: &Path) -> Vec<&'static str> {
+        let mode = crate::runner::RunMode {
+            arc_moved: crate::parity_is_due(root),
+            ..Default::default()
+        };
+        crate::runner::run_in_order(STEPS, mode, |_| Ok(()))
+            .into_iter()
+            .filter(|row| matches!(row.outcome, crate::runner::Outcome::Passed(_)))
+            .map(|row| row.name)
+            .filter(|name| {
+                STEPS
+                    .iter()
+                    .any(|s| s.name == *name && s.only_at_night.is_some())
+            })
+            .collect()
+    }
+
+    const ARC_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ARC_B: &str = "aaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn a_gate_runs_the_parity_check_when_arc_differs_from_mains() {
+        // The two revisions share their first seven characters, so the whole
+        // revision has to be what is compared.
+        let dir = repo_moving_lock(
+            "moved",
+            &lock_pinning(ARC_A, "1"),
+            &lock_pinning(ARC_B, "1"),
+        );
+        assert!(matches!(arc_move(&dir), Ok(Some(_))));
+        assert_eq!(
+            nightly_steps_gated(&dir),
+            ["duckdb-managed", "duckdb-parity"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gate_leaves_the_parity_check_out_when_cargo_lock_changes_for_another_reason() {
+        let dir = repo_moving_lock(
+            "serde",
+            &lock_pinning(ARC_A, "1"),
+            &lock_pinning(ARC_A, "2"),
+        );
+        assert_eq!(arc_move(&dir), Ok(None));
+        assert!(nightly_steps_gated(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn arc_moving_on_main_alone_is_not_the_branchs_move() {
+        let dir = repo_moving_lock(
+            "behind",
+            &lock_pinning(ARC_A, "1"),
+            &lock_pinning(ARC_A, "2"),
+        );
+        git(&dir, &["checkout", "--quiet", "main"]);
+        std::fs::write(dir.join("Cargo.lock"), lock_pinning(ARC_B, "1")).unwrap();
+        git(&dir, &["commit", "--quiet", "-am", "main moves arc"]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&dir, &["checkout", "--quiet", "branch"]);
+        assert_eq!(arc_move(&dir), Ok(None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gate_that_cannot_read_mains_arc_runs_the_parity_check() {
+        let dir = repo_moving_lock(
+            "unread",
+            &lock_pinning(ARC_A, "1"),
+            &lock_pinning(ARC_A, "1"),
+        );
+        git(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(arc_move(&dir).is_err());
+        assert_eq!(
+            nightly_steps_gated(&dir),
+            ["duckdb-managed", "duckdb-parity"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

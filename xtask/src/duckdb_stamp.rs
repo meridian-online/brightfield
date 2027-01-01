@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The stamp's file name inside the build directory.
 const STAMP: &str = "inputs.hash";
@@ -83,6 +84,51 @@ pub fn forget_build(dir: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
     }
+}
+
+/// What a managed DuckDB build is used for once made. The rest of its folder
+/// is the sources and intermediate files it was built from.
+const OUTPUTS: &[&str] = &["bin", "lib", "include", "licenses", "sizes.txt"];
+
+/// Copy the outputs of the build in `from` into `to`, and stamp them, when
+/// `from` was built from the inputs `hash` stands for; false when it was not.
+/// The owner of `from` may rebuild it meanwhile. It removes its stamp before
+/// it starts, so a stamp that still matches once the copy is made says the
+/// files copied were the finished build's.
+pub fn copy_build(from: &Path, to: &Path, hash: &str) -> Result<bool, String> {
+    if !build_is_current(from, hash) {
+        return Ok(false);
+    }
+    forget_build(to)?;
+    fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    for name in OUTPUTS {
+        let old = to.join(name);
+        let removed = if old.is_dir() {
+            fs::remove_dir_all(&old)
+        } else {
+            fs::remove_file(&old)
+        };
+        if let Err(e) = removed {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("cannot remove {}: {e}", old.display()));
+            }
+        }
+        // `cp`, which keeps links, modes and times.
+        let copied = Command::new("cp")
+            .arg("-Rp")
+            .arg(from.join(name))
+            .arg(to)
+            .status()
+            .map_err(|e| format!("could not start cp: {e}"))?;
+        if !copied.success() {
+            return Err(format!("cp of {} failed", from.join(name).display()));
+        }
+    }
+    if !build_is_current(from, hash) {
+        return Err(format!("{} was rebuilt during the copy", from.display()));
+    }
+    record_build(to, hash)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -359,6 +405,45 @@ mod tests {
                 "gate::MANAGED_DUCKDB_PATHS is missing stamp input `{pattern}`"
             );
         }
+    }
+
+    /// A finished build in `dir`, each output holding `text`, stamped `hash`.
+    fn built(dir: &Path, text: &str, hash: &str) {
+        for name in ["bin", "lib", "include", "licenses"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join(text), text).unwrap();
+        }
+        fs::write(dir.join("sizes.txt"), text).unwrap();
+        record_build(dir, hash).unwrap();
+    }
+
+    #[test]
+    fn a_kept_build_is_copied_only_when_its_inputs_match() {
+        let root = tree("copy");
+        let (kept, own) = (root.join("kept"), root.join("own"));
+        built(&kept, "new", "h");
+        built(&own, "old", "older");
+
+        assert_eq!(copy_build(&kept, &own, "other"), Ok(false));
+        assert!(build_is_current(&own, "older"), "left as it was");
+
+        assert_eq!(copy_build(&kept, &own, "h"), Ok(true));
+        assert!(build_is_current(&own, "h"));
+        assert_eq!(fs::read_to_string(own.join("lib/new")).unwrap(), "new");
+        assert!(!own.join("lib/old").exists(), "nothing of the old build");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_no_stamp() {
+        let root = tree("copy-fails");
+        let (kept, own) = (root.join("kept"), root.join("own"));
+        built(&kept, "new", "h");
+        built(&own, "old", "older");
+        fs::remove_dir_all(kept.join("licenses")).unwrap();
+        assert!(copy_build(&kept, &own, "h").is_err());
+        assert!(!build_is_current(&own, "h") && !build_is_current(&own, "older"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

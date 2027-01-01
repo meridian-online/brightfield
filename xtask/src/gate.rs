@@ -436,7 +436,11 @@ fn gate_head(
     let threads = share.threads.to_string();
     command
         .env("CARGO_BUILD_JOBS", &threads)
-        .env("RUST_TEST_THREADS", &threads);
+        .env("RUST_TEST_THREADS", &threads)
+        .envs(parity_folders(
+            paths.lane_dir,
+            &crate::lanes::gate_dir(paths.home),
+        ));
     let chose = format!(
         "running at {threads} cargo jobs and test threads: {}",
         share.why
@@ -468,6 +472,24 @@ fn gate_head(
             "the gate panicked while its run was under way",
         )))
     })
+}
+
+/// The folders a pull request that moves arc runs the parity check in, each
+/// with the variable its steps read it from: a managed DuckDB and arc builds
+/// of the lane's own, which no other run writes, and the nightly's managed
+/// DuckDB, only read, which `duckdb-managed` copies when it fits the tree.
+fn parity_folders(lane_dir: &Path, gate_dir: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        (
+            "BRIGHTFIELD_DUCKDB_MANAGED_DIR",
+            lane_dir.join("duckdb-managed"),
+        ),
+        ("BRIGHTFIELD_PARITY_DIR", lane_dir.join("duckdb-parity")),
+        (
+            crate::steps::KEPT_MANAGED_DUCKDB,
+            gate_dir.join("duckdb-managed"),
+        ),
+    ]
 }
 
 /// The files the merged tree at `tree` changes from main, read as
@@ -895,8 +917,9 @@ pub const SIGNING_REHEARSAL_PATHS: &[&str] = &[
 
 /// The paths whose change `managed-duckdb.yml` checks: what decides the
 /// managed edition's DuckDB build, and the arcform and DuckDB pins its parity
-/// check holds that build to. Its build and parity check run only at night and
-/// by hand, so the gate names the workflow when a pull request touches one.
+/// check holds that build to. Its build and parity check run at night, by hand
+/// and in the gate of a pull request that moves arc, so the gate names the
+/// workflow when a pull request touches one.
 pub const MANAGED_DUCKDB_PATHS: &[&str] = &[
     "scripts/build-duckdb.sh",
     "scripts/build-duckdb-selftest.sh",
@@ -1365,6 +1388,31 @@ mod tests {
             fetch.iter().any(|h| h.contains("managed-duckdb.yml")),
             "{fetch:?}"
         );
+    }
+
+    #[test]
+    fn two_lanes_and_the_nightly_write_no_parity_folder_in_common() {
+        let gate = Path::new("/gate");
+        let written = |lane: &str| {
+            parity_folders(&gate.join("lanes").join(lane), gate)
+                .into_iter()
+                .filter(|(name, _)| *name != crate::steps::KEPT_MANAGED_DUCKDB)
+                .map(|(_, folder)| folder)
+                .collect::<Vec<_>>()
+        };
+        let (one, two) = (written("1"), written("2"));
+        assert!(
+            one.iter().all(|f| f.starts_with("/gate/lanes/1")),
+            "{one:?}"
+        );
+        assert!(
+            two.iter().all(|f| f.starts_with("/gate/lanes/2")),
+            "{two:?}"
+        );
+        assert_ne!(one[0], one[1]);
+        for (name, _) in parity_folders(gate, gate) {
+            assert!(!crate::isolate::removed_from_child(name), "{name}");
+        }
     }
 
     #[test]
