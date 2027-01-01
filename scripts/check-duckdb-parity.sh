@@ -634,7 +634,9 @@ if [ "$ARC_TESTS" -eq 1 ]; then
   # real_duckdb_reports_statically_linked_extensions asserts the release CLI's
   # non-statically-linked spatial/httpfs; Meridian's build statically links both
   # (checked by scripts/build-duckdb-selftest.sh and the spatial-protocol case).
-  arc_tests --lib -- --include-ignored duckdb_tokens engine::extension_tests \
+  # One filter to a call, so a module arcform renames is missed by its own count.
+  arc_tests --lib duckdb_tokens -- --include-ignored
+  arc_tests --lib engine::extension_tests -- --include-ignored \
     --skip real_duckdb_reports_statically_linked_extensions
   arc_tests --test cli duckdb_reader_switch:: -- --include-ignored
   arc_tests --test tools reader_parity:: -- --include-ignored

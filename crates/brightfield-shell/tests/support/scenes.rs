@@ -767,9 +767,9 @@ fn wait_for_the_grid(win: &mut Window) -> bool {
 }
 
 /// The commands that act on a column of map shapes, which a table read from a CSV has none of:
-/// over one, each is available and answers with the sentence naming Make shapes. The operations
-/// that ask the spine for a second table first are left out, as they ask before they look for
-/// shapes.
+/// over one, each is available and answers with a sentence saying what it needs. Four need one
+/// column of shapes, and `test-geometry-relation` needs two. The operations that ask the spine for
+/// a second table first are left out, as they ask before they look for shapes.
 const ACTS_ON_SHAPES: [&str; 5] = [
     "measure-geometry",
     "buffer-geometry",

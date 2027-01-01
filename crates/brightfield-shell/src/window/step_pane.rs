@@ -1952,6 +1952,10 @@ impl MeridianApp {
         }
     }
 
+    fn step_is_on_canvas(&self, step: &str) -> bool {
+        matches!(self.canvas_holds(), CanvasHolds::Step { step: held } if held == step)
+    }
+
     /// Ask for `step`'s preview again after [`HELD_DATABASE_RETRY`], for an ask a held database
     /// turned away. An ask already waiting stands in its place, and a step that has left the
     /// canvas asks when it is next drawn.
@@ -1959,8 +1963,8 @@ impl MeridianApp {
         if self.step_pane.debounce.is_some() {
             return;
         }
-        if !matches!(self.canvas_holds(), CanvasHolds::Step { step: held } if held == step) {
-            self.step_pane.last_step_drawn = None;
+        if !self.step_is_on_canvas(step) {
+            self.step_pane.hold_preview_until_drawn();
             return;
         }
         self.step_pane.debounce = Some(PendingPreviewAsk {
@@ -1987,10 +1991,16 @@ impl MeridianApp {
             .filter(|a| Instant::now() >= a.due)
             .map(|a| (a.step.clone(), a.force_cursor_byte, a.again))
         {
+            let (step, force_cursor_byte, again) = ask;
             self.step_pane.debounce = None;
-            self.dispatch_step_preview(ctx, &ask.0, ask.1);
-            if ask.2 && matches!(self.step_pane.status, StepPreviewStatus::Pending) {
-                self.step_pane.status = StepPreviewStatus::RunInProgress;
+            if again && !self.step_is_on_canvas(&step) {
+                // The reader left the step while the ask waited, so it asks when next drawn.
+                self.step_pane.hold_preview_until_drawn();
+            } else {
+                self.dispatch_step_preview(ctx, &step, force_cursor_byte);
+                if again && matches!(self.step_pane.status, StepPreviewStatus::Pending) {
+                    self.step_pane.status = StepPreviewStatus::RunInProgress;
+                }
             }
         } else if let Some(ask) = &self.step_pane.debounce {
             let wait = ask.due.saturating_duration_since(Instant::now());
@@ -2064,7 +2074,9 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::MissingUpstream(steps);
                     self.step_pane.error_line = None;
                 }
-                WorkerOutcome::RunInProgress => {
+                // A reply to an older ask is skipped above, so the latest ask is only superseded by a
+                // run that took the database while the preview was reading it.
+                WorkerOutcome::RunInProgress | WorkerOutcome::Superseded => {
                     self.step_pane.status = StepPreviewStatus::RunInProgress;
                     self.step_pane.error_line = None;
                     self.ask_again_when_free(ctx, &reply.step);
@@ -2079,7 +2091,6 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::NeedsTrust;
                     self.step_pane.error_line = None;
                 }
-                WorkerOutcome::Superseded => {}
             }
             ctx.request_repaint();
         }
