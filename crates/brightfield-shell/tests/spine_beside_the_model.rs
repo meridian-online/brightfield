@@ -166,10 +166,9 @@ fn the_model_pane_holds_its_protocols_spine_model_first(win: &Window) {
             "no row for {table} in {rows:?}"
         );
     }
-    // Uniform left stage headers place Acquire tables before the Model stage band.
+    // The tables stand above the model that joins them.
     let at = |label: &str| rows.iter().position(|r| r.label == label).unwrap();
-    assert!(at("Acquire") < at("customers") && at("customers") < at("Model"));
-    assert!(at("Model") < at(MODEL_STEP));
+    assert!(at("customers") < at(MODEL_STEP));
 }
 
 #[test]
@@ -349,6 +348,26 @@ fn run_is_filled_over_the_model_pane_while_its_spine_owes_a_run() {
 }
 
 impl Window {
+    /// Click the last text drawn that reads `words`, such as a menu's item.
+    fn click_text(&mut self, words: &str) {
+        fn find(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == words => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                egui::Shape::Vec(all) => all.iter().rev().find_map(|s| find(s, words)),
+                _ => None,
+            }
+        }
+        let shapes = self.frame_output(Vec::new()).shapes;
+        let at = shapes
+            .iter()
+            .rev()
+            .find_map(|clipped| find(&clipped.shape, words))
+            .unwrap_or_else(|| panic!("nothing drawn reads {words:?}"));
+        self.click(at);
+    }
+
     fn click(&mut self, at: egui::Pos2) {
         // One frame for the whole click: the frame clock moves a second a frame, and a press
         // held across a second is no click.
@@ -385,23 +404,14 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
     let model = &drawn[at(MODEL_STEP)];
     assert_eq!(model.role, SpineRole::Model);
     assert!(model.washed, "the model's row is not the selected one");
-    // Uniform left stage headers replace the retired NO JOIN heading:
-    // `customer_segments` appears in the Acquire stage alongside the other tables.
+    // `customer_segments` has no join, and is listed with the other tables.
     assert!(
         drawn.iter().all(|r| !r.label.starts_with("NO JOIN")),
         "retired NO JOIN heading must not draw: {drawn:?}"
     );
     assert!(
-        drawn
-            .iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
-        "Acquire stage header must draw: {drawn:?}"
-    );
-    assert!(
-        drawn
-            .iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
-        "Model stage header must draw: {drawn:?}"
+        drawn.iter().all(|r| r.role != SpineRole::StageHeader),
+        "a short Protocol's list has no stage headings: {drawn:?}"
     );
     assert!(at(PROPOSED_TABLE) < at(MODEL_STEP));
     let canvas = win
@@ -1631,29 +1641,15 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
     win.frame(Vec::new());
 
     let rows = win.rows();
-    // Uniform left stage headers: Acquire + Model.
+    // A short Protocol's list has no stage headings.
     assert!(
-        rows.iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
-        "expected Acquire stage header in {rows:?}"
+        rows.iter().all(|r| r.role != SpineRole::StageHeader),
+        "expected no stage headings in {rows:?}"
     );
     assert!(
         rows.iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
-        "expected Model stage header in {rows:?}"
-    );
-    // `model` sits inside the Model stage band.
-    let model_header = rows
-        .iter()
-        .position(|r| r.role == SpineRole::StageHeader && r.label == "Model")
-        .expect("Model stage header");
-    let model_row = rows
-        .iter()
-        .position(|r| r.role == SpineRole::Model && r.label == MODEL_STEP)
-        .expect("model row");
-    assert!(
-        model_row > model_header,
-        "model row must sit under the Model stage header"
+            .any(|r| r.role == SpineRole::Model && r.label == MODEL_STEP),
+        "expected the model row in {rows:?}"
     );
 
     // Plumbing steps/nodes (`load_*`, `raw_*`, `silver_*`, `failed_*`) stay hidden
@@ -2072,43 +2068,14 @@ fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
     while win.app.spine_width() != SpineWidth::List {
         cycle_spine_width(&mut win);
     }
-    let acquire_band_id = win
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
-        .and_then(|r| r.id)
-        .expect("Acquire stage header id in single-file Protocol");
-    assert!(
-        win.app
-            .protocol_model()
-            .fold_state
-            .open_stages
-            .contains(&acquire_band_id),
-        "Acquire starts open at rest"
-    );
-    let drawn_acquire = win
-        .app
-        .spine_rows()
+    let folds = &mut win.app.protocol_model_mut().fold_state;
+    let acquire_band_id = folds
+        .open_stages
         .iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .find(|id| id.to_lowercase().contains("acquire"))
         .cloned()
-        .expect("Acquire stage header drawn");
-    win.click(
-        drawn_acquire
-            .fold_rect
-            .unwrap_or(drawn_acquire.rect)
-            .center(),
-    );
-    assert!(
-        !win.app
-            .protocol_model()
-            .fold_state
-            .open_stages
-            .contains(&acquire_band_id),
-        "Acquire stage band manually closed in Protocol view"
-    );
+        .expect("Acquire starts open at rest");
+    folds.toggle_stage(&acquire_band_id);
 
     // 3. Drop the second CSV onto the open Protocol so `add_sources` calls
     // `open_model_pane_with` for the same directory while `self.model` was `None`.
@@ -2146,14 +2113,13 @@ fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
         "adding second source opened Model view"
     );
 
-    let model_rows = win.rows();
-    let acquire_header = model_rows
-        .iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
-        .expect("Acquire header in Model view");
     assert!(
-        acquire_header.fold.as_ref().is_some_and(|f| f.folded),
-        "manually closed Acquire stage band must stay closed when opening Model view for the same directory: {acquire_header:?}"
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "a stage folded in the Protocol view opened again with the Model view"
     );
 }
 
@@ -2290,7 +2256,7 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         "collapsed plumbing drawer enclosing a failed step must paint and report Failed mark"
     );
 
-    // Re-open the drawer and click `Compact` in the Model Spine header: even
+    // Re-open the drawer and choose `Compact` in the list's menu: even
     // after a failed run, `Compact` must restore the resting compact fold
     // (closing the drawer) rather than keeping it open.
     win.click(
@@ -2307,11 +2273,10 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
             .contains(&orders_drawer_anchor),
         "drawer reopened before clicking Compact"
     );
-    let compact_rect = win
-        .app
-        .compact_chip()
-        .expect("Compact chip drawn in Model Spine header");
-    win.click(compact_rect.center());
+    let menu = win.app.list_menu().expect("a short list has a menu");
+    win.click(menu.center());
+    win.frame(Vec::new());
+    win.click_text("Compact");
     win.frame(Vec::new());
     assert!(
         !win.app
@@ -2406,6 +2371,7 @@ fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
         "clicking derived table opens its Grid"
     );
 
+    lengthen(&mut win, &proto_dir);
     // Fold the Shape stage while `order_totals` is still on the canvas:
     // `orders` must stay unmarked (not falsely shown as on-canvas) and stay
     // clickable to switch back.
@@ -2920,6 +2886,8 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
     let ctx = win.ctx.clone();
     win.app
         .set_step_sql_text(&ctx, "sales_named", &format!("-- by hand\n{saved}"));
+    let dir = win.pane().protocol.dir.clone();
+    lengthen(&mut win, &dir);
     let shape = win
         .app
         .spine_rows()
@@ -3406,6 +3374,41 @@ fn a_step_removed_from_the_manifest_loses_its_unsaved_sql_when_a_run_lands() {
     assert!(
         !win.app.has_dirty_step_sql(),
         "a step the Protocol no longer has kept its unsaved SQL"
+    );
+}
+
+/// Add join steps to the Protocol until the open list is past the length that
+/// draws stage headings, and let the window read them.
+fn lengthen(win: &mut Window, dir: &Path) {
+    let path = dir.join("arcform.yaml");
+    let manifest = std::fs::read_to_string(&path).expect("the manifest reads");
+    let first = manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("- "))
+        .expect("the manifest lists a step");
+    let indent = &first[..first.len() - first.trim_start().len()];
+    let mut steps = String::from("steps:\n");
+    for n in 0..9 {
+        steps.push_str(&format!(
+            "{indent}- name: extra_{n}\n{indent}  stage: join\n{indent}  sql: models/extra_{n}.sql\n"
+        ));
+        std::fs::write(
+            dir.join(format!("models/extra_{n}.sql")),
+            format!("CREATE OR REPLACE TABLE extra_{n} AS SELECT {n} AS n;\n"),
+        )
+        .expect("the extra step's SQL writes");
+    }
+    std::fs::write(&path, manifest.replacen("steps:\n", &steps, 1)).expect("the manifest writes");
+    touch_manifest(dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert!(
+        win.app
+            .spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::StageHeader),
+        "the longer list has no stage headings: {:?}",
+        win.app.spine_rows()
     );
 }
 

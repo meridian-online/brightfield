@@ -845,33 +845,22 @@ fn spine_compact_filter_toggle_works_when_grid_is_on_canvas() {
         win.click(caret);
     }
 
-    // Graph filter bar is not drawn when Grid is on canvas; Spine filter toggle IS drawn.
+    // The Graph's filter bar is not drawn while the Grid is on the canvas; the list's menu offers its own.
     assert!(
         win.app.graph_filter_bar().is_none(),
         "Graph filter header must not appear while Grid holds the canvas"
     );
-    let spine_filter = win
-        .app
-        .spine_filter_bar()
-        .expect("Spine compact filter toggle must appear when Grid is on canvas");
     assert!(
-        !spine_filter.expanded,
-        "Spine filter strip starts collapsed"
+        win.app.spine_filter_bar().is_none(),
+        "a short list draws no filter until it is asked for"
     );
-    let toggle_rect = spine_filter
-        .toggle_chip
-        .expect("Spine filter toggle chip rect");
 
-    // Click toggle to open compact filter strip.
-    win.click(toggle_rect.center());
+    win.choose_from_list_menu("Filter steps");
     let opened = win
         .app
         .spine_filter_bar()
         .expect("Spine filter strip after toggle");
-    assert!(
-        opened.expanded,
-        "clicking toggle must open Spine filter strip"
-    );
+    assert!(opened.expanded, "Filter steps must open the list's filter");
     assert!(
         !opened.stage_chips.is_empty(),
         "compact Spine filter strip must show present stage chips"
@@ -963,12 +952,7 @@ fn narrow_viewports_bound_filter_bar_and_spine_filter_strip_without_overflow() {
     win.frame(egui::Modifiers::NONE, vec![btn(end, false)]);
     win.settle();
 
-    let toggle = win
-        .app
-        .spine_filter_bar()
-        .and_then(|s| s.toggle_chip)
-        .expect("Spine filter toggle chip at 160pt");
-    win.click(toggle.center());
+    win.choose_from_list_menu("Filter steps");
     let body = win.app.spine_body().expect("spine body");
     let opened = win
         .app
@@ -1211,12 +1195,7 @@ fn spine_filter_search_escape_unwinds_query_then_chips() {
     }
 
     // Open the Spine filter strip.
-    let toggle = win
-        .app
-        .spine_filter_bar()
-        .and_then(|d| d.toggle_chip)
-        .expect("Spine filter toggle chip drawn");
-    win.click(toggle.center());
+    win.choose_from_list_menu("Filter steps");
     assert!(win.app.protocol_model().spine_filter_open);
 
     // Activate a stage chip, then click the Spine search field and type a query.
@@ -1434,12 +1413,7 @@ fn spine_filter_strip_reports_selector_notice_bounded_inside_narrow_rail() {
             .center();
         win.click(caret);
     }
-    let toggle = win
-        .app
-        .spine_filter_bar()
-        .and_then(|d| d.toggle_chip)
-        .expect("Spine filter toggle chip");
-    win.click(toggle.center());
+    win.choose_from_list_menu("Filter steps");
     win.app
         .protocol_model_mut()
         .set_filter_query("op:nonexistent".to_string());

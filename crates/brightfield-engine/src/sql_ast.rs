@@ -1041,7 +1041,8 @@ pub(crate) fn unquote_ident(sql: &str, tok: &SqlToken) -> String {
     }
 }
 
-fn quote_ident_if_needed(name: &str) -> String {
+/// `name` as SQL spells it: bare where DuckDB reads it bare, and quoted otherwise.
+pub(crate) fn quote_ident_if_needed(name: &str) -> String {
     let mut chars = name.chars();
     let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')

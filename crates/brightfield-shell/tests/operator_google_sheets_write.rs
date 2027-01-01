@@ -164,7 +164,7 @@ impl Window {
 
     fn show_inspector(&mut self) {
         if !self.last_text.iter().any(|(_, t)| t == "Columns")
-            && !self.last_text.iter().any(|(_, t)| t == "STEP")
+            && !self.last_text.iter().any(|(_, t)| t == "Step")
         {
             self.app.open_queue().ask_verb("toggle-inspector-rail");
             self.settle();

@@ -57,7 +57,7 @@ fn form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEvent {
         );
 
         ui.add_space(spacing::SPACE_4);
-        caption(ui, cx, "NEW COLUMNS START WITH");
+        caption(ui, cx, "New columns start with");
         if let Some(next) = text_field(ui, draft, "prefix", PREFIX_FIELD, DEFAULT_PREFIX) {
             draft.set("prefix", next);
             changed = true;

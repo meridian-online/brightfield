@@ -44,11 +44,11 @@ fn cmd_s(win: &mut OpWindow) {
 }
 
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
-    if win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "STEP") {
+    if win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "Step") {
         win.click_text("Details");
         win.settle();
     }

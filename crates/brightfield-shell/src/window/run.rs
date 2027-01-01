@@ -1252,9 +1252,7 @@ impl MeridianApp {
             // banners of the document it left, or read the start's models again.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
-            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-            }
+            self.refresh_step_preview_after_run(ctx);
             ctx.request_repaint();
             return;
         }
@@ -1296,9 +1294,7 @@ impl MeridianApp {
                     );
                 }
                 self.refresh_share_dialog(&dir);
-                if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                    self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-                }
+                self.refresh_step_preview_after_run(ctx);
                 ctx.request_repaint();
                 return;
             }
@@ -1409,9 +1405,7 @@ impl MeridianApp {
         self.note_run_refusal(&finished);
         self.settle_console_log(pending.step_lines, &finished);
         self.refresh_share_dialog(&dir);
-        if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-            self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-        }
+        self.refresh_step_preview_after_run(ctx);
         ctx.request_repaint();
     }
 

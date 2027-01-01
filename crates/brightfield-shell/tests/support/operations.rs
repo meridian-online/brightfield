@@ -761,6 +761,20 @@ impl OpWindow {
         self.click(at);
     }
 
+    /// Click the text drawn as exactly `text`, such as the heading "Step" beside
+    /// a "Step back" button.
+    pub fn click_heading(&mut self, text: &str) {
+        let at = self
+            .text_rects
+            .iter()
+            .rev()
+            .find(|(drawn, _)| drawn == text)
+            .unwrap_or_else(|| panic!("no text reading {text:?} was drawn: {:?}", self.texts))
+            .1
+            .center();
+        self.click(at);
+    }
+
     /// Make `gesture` on the `part` of `column`'s header.
     pub fn header(
         &mut self,

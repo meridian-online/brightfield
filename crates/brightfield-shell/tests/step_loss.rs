@@ -147,7 +147,8 @@ fn outputs(win: &Window) -> Vec<(String, Option<String>)> {
     rows(win).into_iter().map(|r| (r.label, r.output)).collect()
 }
 
-/// What the row of the table `label` says it made.
+/// What the row of the table `label` says it made: in a short list, the count
+/// alone where nothing was lost.
 fn output(win: &Window, label: &str) -> Option<String> {
     rows(win)
         .into_iter()
@@ -199,6 +200,8 @@ fn show_section(win: &mut Window, section: Section) {
         win.app.toggle_inspector_section(section);
     }
     win.settle();
+    // A section folds open over a moment, and its foot is not drawn until then.
+    win.wait(0.5);
     assert!(
         win.app.inspector_sections().contains(&(section, true)),
         "{:?}",
@@ -251,10 +254,10 @@ fn each_kind_of_step_says_what_it_lost_and_no_other_does() {
     });
     assert_eq!(output(&win, "kept").as_deref(), Some("4 rows, 2 left out"));
     for (table, said) in [
-        ("orders", "6 rows"),
-        ("typed", "6 rows"),
-        ("distinct_orders", "5 rows"),
-        ("ranked", "3 rows"),
+        ("orders", "6"),
+        ("typed", "6"),
+        ("distinct_orders", "5"),
+        ("ranked", "3"),
     ] {
         assert_eq!(output(&win, table).as_deref(), Some(said), "{table}");
     }
@@ -405,7 +408,7 @@ fn a_change_the_run_made_is_known_after_its_step_is_edited() {
     trust::Store::current().trust(&dir).expect("trusted");
     let mut win = open(&dir);
     read_as_a_filter(&mut win, "kept");
-    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows"));
+    assert_eq!(output(&win, "kept").as_deref(), Some("4"));
 }
 
 /// A condition on chance has the run's count and no rows to show, since asking
@@ -464,7 +467,7 @@ fn no_count_starts_until_each_step_has_been_read() {
     });
     win.settle();
     assert_eq!(win.app.step_loss_reads_started(), started);
-    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6"));
 }
 
 /// The rows a step read are gone once a later step changes the table it read,
@@ -500,12 +503,12 @@ fn a_step_whose_input_changes_later_is_given_no_count() {
     trust::Store::current().trust(&dir).expect("trusted");
     let mut win = open(&dir);
     until(&mut win, "the summary's rows", |w| {
-        output(w, "distinct_orders").as_deref() == Some("5 rows")
+        output(w, "distinct_orders").as_deref() == Some("5")
     });
     pick(&mut win, "kept");
     read_as_a_filter(&mut win, "kept");
-    assert_eq!(output(&win, "kept").as_deref(), Some("4 rows"));
-    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
+    assert_eq!(output(&win, "kept").as_deref(), Some("4"));
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6"));
     assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
 }
 
@@ -538,10 +541,7 @@ fn a_filter_whose_lookup_changes_later_is_given_no_count() {
         pick(&mut win, "kept");
         read_as_a_filter(&mut win, "kept");
         let made = output(&win, "kept");
-        assert!(
-            matches!(made.as_deref(), Some("3 rows" | "4 rows")),
-            "{made:?}"
-        );
+        assert!(matches!(made.as_deref(), Some("3" | "4")), "{made:?}");
         assert!(!says(&win, SHOW_ROWS_LEFT_OUT));
     }
 }
@@ -555,8 +555,8 @@ fn a_step_whose_input_is_written_over_is_given_no_count() {
     let itself: &[_] = &[STEPS[0], ("trimmed", over)];
     let later: &[_] = &[STEPS[0], STEPS[1], ("again", again)];
     for (name, steps, label, rows) in [
-        ("over_itself", itself, "orders", "4 rows"),
-        ("made_again", later, "kept", "4 rows"),
+        ("over_itself", itself, "orders", "4"),
+        ("made_again", later, "kept", "4"),
     ] {
         let dir = protocol_of(name, steps);
         trust::Store::current().trust(&dir).expect("trusted");
@@ -575,7 +575,7 @@ fn a_filter_of_a_view_is_given_no_count_once_its_table_changes() {
     let kept = "CREATE OR REPLACE TABLE kept AS SELECT * FROM recent WHERE amount <> '40';\n";
     let gone = "DELETE FROM orders WHERE id = 4;\n";
     for (name, recent, says_made) in [
-        ("of_a_view", "VIEW", "4 rows"),
+        ("of_a_view", "VIEW", "4"),
         ("of_a_table", "TABLE", "4 rows, 2 left out"),
     ] {
         let recent = format!("CREATE OR REPLACE {recent} recent AS SELECT * FROM orders;\n");
@@ -591,11 +591,7 @@ fn a_filter_of_a_view_is_given_no_count_once_its_table_changes() {
         pick(&mut win, "kept");
         read_as_a_filter(&mut win, "kept");
         assert_eq!(output(&win, "kept").as_deref(), Some(says_made), "{name}");
-        assert_eq!(
-            says(&win, SHOW_ROWS_LEFT_OUT),
-            says_made != "4 rows",
-            "{name}"
-        );
+        assert_eq!(says(&win, SHOW_ROWS_LEFT_OUT), says_made != "4", "{name}");
     }
 }
 
@@ -621,7 +617,7 @@ fn only_a_view_passes_on_a_change_of_its_table() {
     });
     win.settle();
     assert_eq!(win.app.step_loss_reads_started(), 0);
-    assert_eq!(output(&win, "fitted").as_deref(), Some("6 rows"));
+    assert_eq!(output(&win, "fitted").as_deref(), Some("6"));
     drop(win);
 
     let both = "CREATE OR REPLACE TABLE held AS SELECT * FROM orders;\n\
@@ -1274,7 +1270,7 @@ fn a_repair_a_later_step_fails_with_is_taken_back() {
     assert_eq!(repaired_files(&dir), before);
     until(&mut win, "the table as it was", |w| {
         output(w, "orders").as_deref() == Some("240 rows, 8 values not converted")
-            && output(w, "picky").as_deref() == Some("240 rows")
+            && output(w, "picky").as_deref() == Some("240")
     });
 }
 

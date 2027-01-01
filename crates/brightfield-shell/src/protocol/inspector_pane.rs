@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use brightfield_engine::{plain_condition, Comparison, PlainCondition, PlainOrder};
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract::{CheckSection, SkipReason};
@@ -11,9 +12,12 @@ use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::panel::{InspectorFacts, StepFacts};
 use brightfield_workbench::subject::RunState;
 use brightfield_workbench::{chrome, EmptyState, Item, ItemCtx, ItemId, Subject, Tone};
-use meridian_design::{semantic, spacing};
+use meridian_design::semantic::ColumnKind;
+use meridian_design::{semantic, spacing, typography};
 
+use crate::column_mark::{ColumnMark, MarkPaint, MarkShape};
 use crate::design::Mode;
+use crate::generated::KnownOperation;
 
 use super::run_state::{
     check_message, human_bytes, run_state_recorded, step_status_gloss, step_status_word,
@@ -144,22 +148,28 @@ impl Item<ProtocolDoc> for InspectorPane {
         let mut asset_facts_present = false;
         let mut jump_to: Option<AssetId> = None;
         let mut sink_action: Option<SinkOutputAction> = None;
+        let mut condition_edit: Option<ConditionEdit> = None;
+        let mut clause_drawn = false;
         let sink_output = doc.sink_output.clone();
         let model_summary = doc.model_summary.clone();
         if let Some(super::Pick::Step(step)) = doc.model.pick() {
             if let Some(step_facts) = doc.model.step_facts(step) {
-                let stale_state = doc.model.step_stale_state(step);
-                let (jumped, action) = step_inspector_body(
-                    ui,
-                    &step_facts,
-                    doc.step_values.as_ref(),
-                    sink_output.as_ref(),
-                    mode,
-                    stale_state,
-                );
+                let extras = StepExtras {
+                    values: doc.step_values.as_ref(),
+                    sink_output: sink_output.as_ref(),
+                    stale_state: doc.model.step_stale_state(step),
+                    took_ms: doc.model.step_duration_ms(step),
+                    clause: doc.filter_condition.as_ref(),
+                };
+                let answer = step_inspector_body(ui, &step_facts, extras, mode);
                 model_summary_ui(ui, model_summary.as_ref(), mode);
-                jump_to = jumped;
-                sink_action = action;
+                clause_drawn = doc
+                    .filter_condition
+                    .as_ref()
+                    .is_some_and(|clause| clause.step == step_facts.step);
+                jump_to = answer.jump;
+                sink_action = answer.sink;
+                condition_edit = answer.edit;
             } else {
                 let sem = semantic(mode.is_dark());
                 ui.label(
@@ -239,11 +249,16 @@ impl Item<ProtocolDoc> for InspectorPane {
                 cx.request_repaint();
             }
         }
-        if let Some(condition) = doc.filter_condition.clone() {
-            if let Some(edit) = condition_ui(ui, condition, mode) {
-                doc.condition_edit = Some(edit);
-                cx.request_repaint();
+        // A table's section shows the condition of the step that makes it
+        // under the table's own facts.
+        if !clause_drawn {
+            if let Some(condition) = &doc.filter_condition {
+                condition_edit = condition_ui(ui, condition, mode);
             }
+        }
+        if let Some(edit) = condition_edit {
+            doc.condition_edit = Some(edit);
+            cx.request_repaint();
         }
         if let Some(view) = &doc.step_settings {
             let refusal = doc.edit_step_refusal.as_deref();
@@ -293,22 +308,28 @@ fn checks_and_measures_ui(
                     .font(mono_font())
                     .color(chrome::colour(sem.text.secondary)),
             );
-            ui.label(
-                egui::RichText::new(format!("{} \u{b7} {}", m.value_text(), m.change_text()))
-                    .font(ui_font())
-                    .color(chrome::colour(sem.text.primary)),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(m.value_text())
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.primary)),
+                );
+                ui.label(
+                    egui::RichText::new(m.change_text())
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            });
         }
     }
 }
 
-/// A field heading in the Step section's muted capitals, as [`field`] draws
-/// its label.
+/// A muted heading over a part of the Step section that takes its full width.
 fn section_label(ui: &mut egui::Ui, mode: Mode, label: &str) {
     let sem = semantic(mode.is_dark());
     ui.add_space(spacing::SPACE_4);
     ui.label(
-        egui::RichText::new(label.to_uppercase())
+        egui::RichText::new(label)
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );
@@ -402,19 +423,54 @@ fn edit_step_ui(ui: &mut egui::Ui, refusal: Option<&str>, mode: Mode) -> bool {
 /// The heading over a saved filter's condition.
 pub const CONDITION_LABEL: &str = "Condition";
 
+/// The caption over the field holding a saved sort's order as SQL.
+pub const ORDER_LABEL: &str = "Order";
+
+/// The caption beside a saved filter's condition in plain words.
+pub const KEEPS_LABEL: &str = "Keeps";
+
+/// The caption beside a saved sort's order in plain words.
+pub const SORTS_LABEL: &str = "Sorts by";
+
 /// The condition field's button that puts the saved condition back.
 pub const REVERT_CONDITION: &str = "Revert";
 
-/// A saved filter's condition, as the Step section's field shows it.
+/// A filter's condition or a sort's order, as the parts plain words can say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlainClause {
+    /// The rows a filter keeps.
+    Keeps(PlainCondition),
+    /// The way a sort puts them.
+    Sorts(PlainOrder),
+}
+
+/// A column a condition or order can name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClauseColumn {
+    /// Its name, kind and glyph.
+    pub mark: ColumnMark,
+    /// Its DuckDB type.
+    pub storage: String,
+}
+
+/// A saved filter's condition or a saved sort's order, as the Step section
+/// shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterCondition {
-    /// The filter step.
+    /// The filter or sort step.
     pub step: String,
-    /// Its condition as it stands, saved or not.
+    /// Which of the two it is.
+    pub operation: KnownOperation,
+    /// Its condition or order as it stands, saved or not.
     pub text: String,
+    /// [`Self::text`] in the parts plain words can say, or `None` where it holds
+    /// more than they can.
+    pub plain: Option<PlainClause>,
+    /// The columns the step's rows have, empty until they have been read.
+    pub columns: Vec<ClauseColumn>,
     /// Whether the step's SQL differs from its file.
     pub edited: bool,
-    /// Whether the text reads as one filter condition.
+    /// Whether the text reads as one condition, or one order.
     pub reads: bool,
     /// Why the step's SQL buffer is read-only (restricted, untrusted or
     /// read-only Protocol, model-written step, or step inside a block), or
@@ -422,12 +478,12 @@ pub struct FilterCondition {
     pub refusal: Option<String>,
 }
 
-/// What the condition field asked for on a frame.
+/// What the condition's words or field asked for on a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConditionEdit {
-    /// The filter step.
+    /// The filter or sort step.
     pub step: String,
-    /// The condition as typed, or `None` to put the saved one back.
+    /// The condition or order as SQL, or `None` to put the saved one back.
     pub text: Option<String>,
 }
 
@@ -438,62 +494,351 @@ pub fn condition_field_id(step: &str) -> egui::Id {
     egui::Id::new(("filter-condition", step))
 }
 
-/// **A saved filter's condition**, as a field where its SQL buffer may be
-/// written and as text with its refusal reason where it may not. An unsaved
-/// edit says how to save it and offers [`REVERT_CONDITION`].
-fn condition_ui(
-    ui: &mut egui::Ui,
-    condition: FilterCondition,
-    mode: Mode,
-) -> Option<ConditionEdit> {
-    if let Some(refusal) = condition.refusal.as_deref() {
-        field(ui, mode, CONDITION_LABEL, &condition.text, refusal, true);
-        return None;
+/// The field holding the value a filter `step`'s column is compared with.
+#[must_use]
+pub fn condition_value_id(step: &str) -> egui::Id {
+    egui::Id::new(("filter-condition-value", step))
+}
+
+/// `comparison` in plain words.
+#[must_use]
+pub fn comparison_words(comparison: Comparison) -> &'static str {
+    match comparison {
+        Comparison::Is => "is",
+        Comparison::IsNot => "is not",
+        Comparison::AtLeast => "at least",
+        Comparison::MoreThan => "more than",
+        Comparison::AtMost => "at most",
+        Comparison::LessThan => "less than",
     }
-    let sem = semantic(mode.is_dark());
-    let FilterCondition {
-        step,
-        mut text,
-        edited,
-        reads,
-        refusal: _,
-    } = condition;
-    section_label(ui, mode, CONDITION_LABEL);
-    let typed = egui::TextEdit::multiline(&mut text)
-        .id(condition_field_id(&step))
-        .font(mono_font())
-        .text_color(chrome::colour(sem.text.primary))
-        .desired_width(f32::INFINITY)
-        .desired_rows(1)
-        .show(ui)
-        .response
-        .changed();
-    let said = if !reads {
-        "This does not read as one filter condition. Save makes the step a SQL step, or refuses text that is not finished."
-            .to_string()
-    } else if edited {
-        format!(
-            "Not saved yet. {} saves it.",
-            crate::inspector::save_words()
-        )
-    } else {
-        "The step keeps the rows this is true for.".to_string()
-    };
-    let ink = if reads {
-        chrome::colour(sem.text.muted)
-    } else {
-        chrome::tone_colour(Tone::Warning, mode)
-    };
-    ui.label(egui::RichText::new(said).font(ui_font()).color(ink));
-    let reverted = edited && ui.button(REVERT_CONDITION).clicked();
-    (typed || reverted).then_some(ConditionEdit {
-        step,
-        text: (!reverted).then_some(text),
+}
+
+/// The two ways a column of `storage` sorts, in plain words: the way that is
+/// not `descending`, then the way that is.
+pub(crate) fn order_words(storage: Option<&str>) -> [&'static str; 2] {
+    [(false, "lowest first"), (true, "highest first")].map(|(descending, plain)| {
+        storage
+            .and_then(|storage| crate::grid_foot::sort_direction_words(descending, storage))
+            .unwrap_or(plain)
     })
 }
 
+/// **A saved filter's condition or a saved sort's order**, in words where
+/// words can say all of it, and as SQL in a field where the step's SQL may be
+/// written. An unsaved edit says how to save it and offers
+/// [`REVERT_CONDITION`].
+fn condition_ui(
+    ui: &mut egui::Ui,
+    condition: &FilterCondition,
+    mode: Mode,
+) -> Option<ConditionEdit> {
+    let FilterCondition {
+        step,
+        operation,
+        text,
+        plain,
+        columns,
+        edited,
+        reads,
+        refusal,
+    } = condition;
+    let sorts = *operation == KnownOperation::SortRows;
+    let label = if sorts { ORDER_LABEL } else { CONDITION_LABEL };
+    let sem = semantic(mode.is_dark());
+    let mut typed = None;
+    if let Some(plain) = plain {
+        let (label, explain) = if sorts {
+            (SORTS_LABEL, "The column this step sorts by, and which way.")
+        } else {
+            (KEEPS_LABEL, "The step keeps the rows this is true for.")
+        };
+        typed = control_row(ui, mode, label, explain, |ui| {
+            words_ui(ui, step, plain, columns, refusal.as_deref(), mode)
+        });
+    }
+    if let Some(refusal) = refusal.as_deref() {
+        field(ui, mode, label, text, refusal, true);
+        ui.label(
+            egui::RichText::new(refusal)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        );
+        return None;
+    }
+    let explain = if plain.is_some() {
+        "The same thing as SQL. Change the words, this field or the step's SQL and the others follow."
+    } else {
+        "This is more than the words here can say, so it is shown as SQL."
+    };
+    let reverted = control_row(ui, mode, label, explain, |ui| {
+        let mut as_sql = text.clone();
+        let changed = egui::TextEdit::multiline(&mut as_sql)
+            .id(condition_field_id(step))
+            .font(mono_font())
+            .text_color(chrome::colour(sem.text.primary))
+            .desired_width(f32::INFINITY)
+            .desired_rows(1)
+            .show(ui)
+            .response
+            .changed();
+        if changed {
+            typed = Some(as_sql);
+        }
+        let said = if !reads {
+            let what = if sorts { "order" } else { "filter condition" };
+            Some((
+                format!(
+                    "This does not read as one {what}. Save makes the step a SQL step, or refuses text that is not finished."
+                ),
+                chrome::tone_colour(Tone::Warning, mode),
+            ))
+        } else if *edited {
+            Some((
+                format!(
+                    "Not saved yet. {} saves it.",
+                    crate::inspector::save_words()
+                ),
+                chrome::colour(sem.text.muted),
+            ))
+        } else {
+            None
+        };
+        if let Some((said, ink)) = said {
+            ui.label(egui::RichText::new(said).font(ui_font()).color(ink));
+        }
+        *edited && ui.button(REVERT_CONDITION).clicked()
+    });
+    (typed.is_some() || reverted).then(|| ConditionEdit {
+        step: step.clone(),
+        text: typed.filter(|_| !reverted),
+    })
+}
+
+/// The words of `plain` as controls, or as text where `refusal` says the step
+/// may not be changed. Answers the SQL an edit of them makes.
+fn words_ui(
+    ui: &mut egui::Ui,
+    step: &str,
+    plain: &PlainClause,
+    columns: &[ClauseColumn],
+    refusal: Option<&str>,
+    mode: Mode,
+) -> Option<String> {
+    let name = match plain {
+        PlainClause::Keeps(condition) => &condition.column,
+        PlainClause::Sorts(order) => &order.column,
+    };
+    let held = columns
+        .iter()
+        .find(|column| column.mark.column.eq_ignore_ascii_case(name));
+    let ways = order_words(held.map(|column| column.storage.as_str()));
+    let second = match plain {
+        PlainClause::Keeps(condition) => comparison_words(condition.comparison),
+        PlainClause::Sorts(order) => ways[usize::from(order.descending)],
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(spacing::SPACE_1, spacing::SPACE_1);
+        if let Some(refusal) = refusal {
+            column_word(ui, name, held, mode, false).on_hover_text(refusal);
+            let value = match plain {
+                PlainClause::Keeps(condition) => format!("{second} {}", condition.value),
+                PlainClause::Sorts(_) => second.to_owned(),
+            };
+            ui.label(egui::RichText::new(value).font(ui_font()))
+                .on_hover_text(refusal);
+            return None;
+        }
+        let mut next = None;
+        // Until the step's columns are known there is nothing to choose from.
+        let offers = !columns.is_empty();
+        let word = column_word(ui, name, held, mode, offers);
+        if offers {
+            egui::Popup::menu(&word).show(|ui| {
+                ui.set_width(WORD_MENU_WIDTH);
+                egui::ScrollArea::vertical()
+                    .max_height(COLUMN_MENU_HEIGHT)
+                    .show(ui, |ui| {
+                        for column in columns {
+                            let picked = column.mark.column.eq_ignore_ascii_case(name);
+                            if menu_row(ui, &column.mark.column, picked) {
+                                next = Some(with_column(plain, column));
+                            }
+                        }
+                    });
+            });
+        }
+        let choice = meridian_egui::button(ui, meridian_egui::Button::new(second).dense());
+        egui::Popup::menu(&choice.response).show(|ui| {
+            ui.set_width(WORD_MENU_WIDTH);
+            match plain {
+                PlainClause::Keeps(condition) => {
+                    for comparison in Comparison::ALL {
+                        let picked = comparison == condition.comparison;
+                        if menu_row(ui, comparison_words(comparison), picked) {
+                            next = Some(PlainClause::Keeps(PlainCondition {
+                                comparison,
+                                ..condition.clone()
+                            }));
+                        }
+                    }
+                }
+                PlainClause::Sorts(order) => {
+                    for (descending, words) in [false, true].into_iter().zip(ways) {
+                        if menu_row(ui, words, descending == order.descending) {
+                            next = Some(PlainClause::Sorts(PlainOrder {
+                                descending,
+                                ..order.clone()
+                            }));
+                        }
+                    }
+                }
+            }
+        });
+        if let PlainClause::Keeps(condition) = plain {
+            if let Some(value) = value_field(ui, step, condition) {
+                next = Some(PlainClause::Keeps(PlainCondition {
+                    value,
+                    ..condition.clone()
+                }));
+            }
+        }
+        next.map(|next| match next {
+            PlainClause::Keeps(condition) => condition.sql(),
+            PlainClause::Sorts(order) => order.sql(),
+        })
+    })
+    .inner
+}
+
+/// How wide a menu of a condition's or order's words is.
+const WORD_MENU_WIDTH: f32 = 180.0;
+
+/// The tallest the menu of a condition's columns grows before it scrolls.
+const COLUMN_MENU_HEIGHT: f32 = 280.0;
+
+/// A row of a menu of words, closing it when picked.
+fn menu_row(ui: &mut egui::Ui, words: &str, picked: bool) -> bool {
+    let clicked = meridian_egui::menu_item(ui, meridian_egui::MenuItem::new(words).checked(picked))
+        .response
+        .clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// `plain` over `column` instead. A value moves between number and text with
+/// the column it is compared with.
+fn with_column(plain: &PlainClause, column: &ClauseColumn) -> PlainClause {
+    let name = column.mark.column.clone();
+    match plain {
+        PlainClause::Keeps(condition) => {
+            let number = condition.value.parse::<f64>().is_ok_and(f64::is_finite);
+            PlainClause::Keeps(PlainCondition {
+                column: name,
+                text: !(number
+                    && matches!(
+                        crate::column_mark::kind_for_storage(Some(&column.storage)),
+                        Some(ColumnKind::Number)
+                    )),
+                ..condition.clone()
+            })
+        }
+        PlainClause::Sorts(order) => PlainClause::Sorts(PlainOrder {
+            column: name,
+            ..order.clone()
+        }),
+    }
+}
+
+/// The column's name in its kind's colour, with its glyph where it is known.
+fn column_word(
+    ui: &mut egui::Ui,
+    name: &str,
+    held: Option<&ClauseColumn>,
+    mode: Mode,
+    clickable: bool,
+) -> egui::Response {
+    let sense = if clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let unread;
+    let mark = match held {
+        Some(column) => &column.mark,
+        None => {
+            unread = ColumnMark::from_storage(name, "");
+            &unread
+        }
+    };
+    let height = meridian_design::control::CHROME_SM;
+    let icon = meridian_design::control::ICON_SM;
+    let width = mark
+        .natural_width(ui.painter(), &ui_font(), icon, MarkShape::Chip)
+        .min(ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    let kind = if clickable {
+        egui::WidgetType::Button
+    } else {
+        egui::WidgetType::Label
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, true, name));
+    mark.paint(
+        ui.painter(),
+        rect,
+        &MarkPaint::new(ui_font(), icon, MarkShape::Chip, mode),
+    );
+    if response.has_focus() {
+        meridian_egui::widgets::focus_ring_for(ui, &response);
+    }
+    if clickable {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Choose another column.")
+    } else {
+        response
+    }
+}
+
+/// The field holding the value of `condition`, answering a new value once it
+/// reads as one: a number half typed stays in the field and changes nothing.
+fn value_field(ui: &mut egui::Ui, step: &str, condition: &PlainCondition) -> Option<String> {
+    let id = condition_value_id(step);
+    let draft = id.with("draft");
+    let mut value = ui
+        .data(|d| d.get_temp::<String>(draft))
+        .filter(|_| ui.memory(|m| m.has_focus(id)))
+        .unwrap_or_else(|| condition.value.clone());
+    let room = ui.available_width();
+    let width = if condition.text { 140.0 } else { 64.0 };
+    let field = ui.add(
+        egui::TextEdit::singleline(&mut value)
+            .id(id)
+            .font(ui_font())
+            .desired_width(if room < width { f32::INFINITY } else { width }),
+    );
+    if !field.has_focus() {
+        ui.data_mut(|d| d.remove_temp::<String>(draft));
+    }
+    if !field.changed() {
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(draft, value.clone()));
+    let next = PlainCondition {
+        value: value.trim().to_owned(),
+        ..condition.clone()
+    };
+    let next = if condition.text {
+        PlainCondition { value, ..next }
+    } else {
+        next
+    };
+    (plain_condition(&next.sql()).as_ref() == Some(&next)).then_some(next.value)
+}
+
 /// Muted line drawn in the Step section while `arc step describe` is in flight.
-pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
+pub const ASKING_STEP_VALUES: &str = "Loading step details\u{2026}";
 
 /// Action requested by clicking the post-Run button in [`sink_output_ui`].
 enum SinkOutputAction {
@@ -510,14 +855,19 @@ fn sink_output_ui(
     summary: &SinkOutputSummary,
     mode: Mode,
 ) -> Option<SinkOutputAction> {
+    row(ui, mode, "Output", "", |ui| {
+        sink_target_ui(ui, &summary.target, mode)
+    })
+}
+
+/// Where a sink's output went, and its **Reveal in Finder** or **Copy URI**.
+fn sink_target_ui(
+    ui: &mut egui::Ui,
+    target: &SinkOutputTarget,
+    mode: Mode,
+) -> Option<SinkOutputAction> {
     let sem = semantic(mode.is_dark());
-    ui.add_space(spacing::SPACE_4);
-    ui.label(
-        egui::RichText::new("OUTPUT")
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
-    match &summary.target {
+    match target {
         SinkOutputTarget::File {
             destination,
             full_path,
@@ -602,7 +952,7 @@ fn sink_output_ui(
 /// `stale_state` is the stale run-state verdict from
 /// [`super::ProtocolModel::node_stale_state`] when an edit since the run has
 /// made the producing step stale, which overrides the Status field's claim
-/// that a skipped step is up to date and updates the `DATA` field from fresh
+/// that a skipped step is up to date and updates the `Data` field from fresh
 /// to stale.
 fn inspector_body(
     ui: &mut egui::Ui,
@@ -620,11 +970,13 @@ fn inspector_body(
             .font(ui_font())
             .color(chrome::colour(sem.text.primary)),
     );
+    let (kind, meaning) = kind_gloss(facts.kind);
     ui.label(
-        egui::RichText::new(kind_gloss(facts.kind))
+        egui::RichText::new(kind)
             .font(ui_font())
             .color(chrome::colour(sem.text.secondary)),
-    );
+    )
+    .on_hover_text(meaning);
     // A file the Protocol only reads has no run to tell of.
     if facts.producing_step.is_some() {
         state_fields(
@@ -651,7 +1003,7 @@ fn inspector_body(
         "Address",
         &facts.address,
         if key_grammar_fed {
-            "Unique address for this item: press y to copy it."
+            "Unique address for this item. Press y to copy it."
         } else {
             "Unique address for this item."
         },
@@ -989,7 +1341,12 @@ fn state_fields(
 ) {
     let unrun = unrun.filter(|_| status == SeamStatus::NotRun && data == RunState::NeverRun);
     if let Some(gloss) = unrun {
-        field(ui, mode, "Status", crate::window::NOT_RUN_YET, gloss, false);
+        field(ui, mode, "Status", crate::window::NOT_RUN_YET, "", false);
+        ui.label(
+            egui::RichText::new(gloss)
+                .font(ui_font())
+                .color(chrome::colour(semantic(mode.is_dark()).text.muted)),
+        );
         return;
     }
     field(
@@ -1003,36 +1360,89 @@ fn state_fields(
     run_state_field(ui, mode, data);
 }
 
-/// Render a picked step's facts with clickable `Reads` and `Writes` asset pills.
+/// What a step of this kind is, as a title: the operation's own words for one
+/// brightfield reads back, and the kind otherwise.
+fn step_title(facts: &StepFacts, clause: Option<&FilterCondition>) -> String {
+    if let Some(clause) = clause.filter(|clause| clause.step == facts.step) {
+        return clause.operation.title().to_owned();
+    }
+    match (facts.kind, &facts.transform) {
+        ("sql", _) => "SQL step".to_owned(),
+        ("op", Some(operator)) => operator.clone(),
+        ("op", None) => "Operator step".to_owned(),
+        ("check", _) => "Check".to_owned(),
+        ("measure", _) => "Measure".to_owned(),
+        ("command", _) => "Command".to_owned(),
+        _ => "Step arc cannot read".to_owned(),
+    }
+}
+
+/// What a picked step's section asked for on a frame.
+#[derive(Default)]
+struct StepAnswer {
+    /// An asset it reads or writes was clicked.
+    jump: Option<AssetId>,
+    sink: Option<SinkOutputAction>,
+    /// Its condition or order was edited, in words or as SQL.
+    edit: Option<ConditionEdit>,
+}
+
+/// What a picked step is drawn from beside its [`StepFacts`].
+#[derive(Clone, Copy, Default)]
+struct StepExtras<'a> {
+    values: Option<&'a StepValuesView>,
+    sink_output: Option<&'a SinkOutputSummary>,
+    stale_state: Option<RunState>,
+    /// How long the last run took over it, in milliseconds.
+    took_ms: Option<u64>,
+    /// The step's condition or order, for a filter or sort arc wrote.
+    clause: Option<&'a FilterCondition>,
+}
+
+/// Render a picked step: what it does, reads, keeps and writes, then its facts.
 /// Omits `Address` and any yank hint because steps have no asset address.
 fn step_inspector_body(
     ui: &mut egui::Ui,
     facts: &StepFacts,
-    step_values: Option<&StepValuesView>,
-    sink_output: Option<&SinkOutputSummary>,
+    extras: StepExtras<'_>,
     mode: Mode,
-    stale_state: Option<RunState>,
-) -> (Option<AssetId>, Option<SinkOutputAction>) {
+) -> StepAnswer {
+    let StepExtras {
+        values,
+        sink_output,
+        stale_state,
+        took_ms,
+        clause,
+    } = extras;
     let sem = semantic(mode.is_dark());
+    let clause = clause.filter(|clause| clause.step == facts.step);
+    let mut answer = StepAnswer::default();
     ui.label(
-        egui::RichText::new(&facts.step)
-            .font(ui_font())
+        egui::RichText::new(step_title(facts, clause))
+            .font(egui::FontId::proportional(typography::CARD_TITLE_SIZE))
             .color(chrome::colour(sem.text.primary)),
     );
     ui.label(
-        egui::RichText::new(format!("step \u{b7} {}", facts.kind))
+        egui::RichText::new(&facts.step)
             .font(ui_font())
             .color(chrome::colour(sem.text.secondary)),
-    );
-    state_fields(
-        ui,
-        mode,
-        (facts.status, facts.skip_reason, facts.stale),
-        stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason)),
-        Some(STEP_NOT_RUN_GLOSS),
-    );
+    )
+    .on_hover_text("The step's name in the Protocol.");
+    ui.add_space(spacing::SPACE_2);
 
-    let sink_action = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
+    answer.sink = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
+
+    if !facts.reads.is_empty() {
+        let explain = "The tables and files this step starts from.";
+        answer.jump = asset_pills_field(ui, mode, "Reads", explain, &facts.reads);
+    }
+    if let Some(clause) = clause {
+        answer.edit = condition_ui(ui, clause, mode);
+    }
+    if !facts.writes.is_empty() {
+        let explain = "The tables and files this step makes.";
+        answer.jump = asset_pills_field(ui, mode, "Writes", explain, &facts.writes).or(answer.jump);
+    }
 
     if let Some(reason) = &facts.reason {
         field(
@@ -1044,72 +1454,88 @@ fn step_inspector_body(
             false,
         );
     }
-
     if let Some(transform) = &facts.transform {
-        field(
-            ui,
-            mode,
-            "Transform",
-            transform,
-            "Model path or operator version for this step.",
-            true,
-        );
+        let (label, explain) = if facts.kind == "op" {
+            ("Operator", "The operator this step runs, and its version.")
+        } else {
+            (
+                "SQL file",
+                "The file in the Protocol that holds this step's SQL.",
+            )
+        };
+        field(ui, mode, label, transform, explain, true);
     }
-
     if let Some(command) = &facts.command {
         field(ui, mode, COMMAND_LABEL, command, COMMAND_GLOSS, true);
     }
 
-    let mut clicked = None;
-    if !facts.reads.is_empty() {
-        clicked = asset_pills_field(ui, mode, "reads", "Reads", &facts.reads).or(clicked);
-    }
-    if !facts.writes.is_empty() {
-        clicked = asset_pills_field(ui, mode, "writes", "Writes", &facts.writes).or(clicked);
+    state_fields(
+        ui,
+        mode,
+        (facts.status, facts.skip_reason, facts.stale),
+        stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason)),
+        Some(STEP_NOT_RUN_GLOSS),
+    );
+    if let Some(took) = took_ms {
+        let took = crate::spine::duration_text(took);
+        field(
+            ui,
+            mode,
+            "Took",
+            &took,
+            "How long this step took in the last run.",
+            false,
+        );
     }
 
-    step_values_ui(ui, step_values, mode);
-    (clicked, sink_action)
+    step_values_ui(ui, values, mode);
+    answer
 }
 
-/// Draw a labelled row of clickable asset pills and return the clicked id.
+/// Draw a labelled row of clickable asset names and return the clicked id.
 fn asset_pills_field(
     ui: &mut egui::Ui,
     mode: Mode,
-    id_salt: &str,
     label: &str,
+    explain: &str,
     assets: &[(AssetId, String)],
 ) -> Option<AssetId> {
     let sem = semantic(mode.is_dark());
-    ui.add_space(spacing::SPACE_4);
-    ui.label(
-        egui::RichText::new(label.to_uppercase())
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
-    let mut clicked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(spacing::SPACE_1, spacing::SPACE_1);
-        for (id, name) in assets {
-            let resp = ui
-                .push_id((id_salt, id), |ui| {
-                    ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(name)
-                                .font(mono_font())
-                                .color(chrome::colour(sem.text.primary)),
-                        )
-                        .corner_radius(egui::CornerRadius::same(4)),
-                    )
-                    .on_hover_text(id.as_str())
-                })
-                .inner;
-            if resp.clicked() {
-                clicked = Some(id.clone());
+    row(ui, mode, label, explain, |ui| {
+        let mut clicked = None;
+        // The names stand on the label's line, not centred in a control's.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing::SPACE_3;
+            for (id, name) in assets {
+                let link = egui::Label::new(
+                    egui::RichText::new(name)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.primary)),
+                )
+                .sense(egui::Sense::click());
+                let resp = ui
+                    .push_id((label, id), |ui| ui.add(link))
+                    .inner
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("Show {name} here"));
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Link, true, name.as_str())
+                });
+                if resp.hovered() || resp.has_focus() {
+                    ui.painter().hline(
+                        resp.rect.x_range(),
+                        resp.rect.bottom(),
+                        egui::Stroke::new(1.0, chrome::colour(sem.text.secondary)),
+                    );
+                }
+                if resp.clicked() {
+                    clicked = Some(id.clone());
+                }
             }
-        }
-    });
-    clicked
+        });
+        clicked
+    })
 }
 
 fn step_values_ui(ui: &mut egui::Ui, step_values: Option<&StepValuesView>, mode: Mode) {
@@ -1139,47 +1565,116 @@ fn step_values_ui(ui: &mut egui::Ui, step_values: Option<&StepValuesView>, mode:
     }
 }
 
-/// One inspector field: a muted caption, the value, and a one-line explainer.
+/// The width of the label column [`row`] draws, which the longest label
+/// (`Estimated rows`) fits.
+const LABEL_WIDTH: f32 = 92.0;
+
+/// One row of the Step section: a muted label with what it means on hover,
+/// and beside it whatever `add` draws.
+fn row<R>(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    label: &str,
+    explain: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    dropped_row(ui, mode, (label, explain), 0.0, add)
+}
+
+/// A [`row`] whose value is a control, its label on the line of the control's
+/// own text.
+fn control_row<R>(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    label: &str,
+    explain: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    dropped_row(ui, mode, (label, explain), spacing::SPACE_1, add)
+}
+
+/// A [`row`] whose label stands `drop` below the top of its value.
+fn dropped_row<R>(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    (label, explain): (&str, &str),
+    drop: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_1);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
+        ui.allocate_ui_with_layout(
+            egui::vec2(LABEL_WIDTH, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(LABEL_WIDTH);
+                ui.add_space(drop);
+                let said = ui.label(
+                    egui::RichText::new(label)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+                if !explain.is_empty() {
+                    said.on_hover_text(explain);
+                }
+            },
+        );
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// One [`row`] whose value is text, with what it means on hover.
 ///
 /// `mono` picks the face the *value* is set in. It is true for a value the
 /// reader compares character by character — the address — and false for prose.
 /// See [`mono_font`] for why it selects a `FontId` rather than chaining
 /// `RichText::monospace`.
 fn field(ui: &mut egui::Ui, mode: Mode, label: &str, value: &str, explain: &str, mono: bool) {
-    let sem = semantic(mode.is_dark());
-    ui.add_space(spacing::SPACE_4);
-    ui.label(
-        egui::RichText::new(label.to_uppercase())
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
-    ui.label(
-        egui::RichText::new(value)
-            .font(if mono { mono_font() } else { ui_font() })
-            .color(chrome::colour(sem.text.primary)),
-    );
-    ui.label(
-        egui::RichText::new(explain)
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
+    let ink = chrome::colour(semantic(mode.is_dark()).text.primary);
+    row(ui, mode, label, explain, |ui| {
+        let said = ui.add(
+            egui::Label::new(
+                egui::RichText::new(value)
+                    .font(if mono { mono_font() } else { ui_font() })
+                    .color(ink),
+            )
+            .wrap(),
+        );
+        if !explain.is_empty() {
+            said.on_hover_text(explain);
+        }
+    });
 }
 
-/// A plain-language gloss of an [`AssetKind`] for the inspector subtitle.
-fn kind_gloss(kind: AssetKind) -> &'static str {
+/// An [`AssetKind`]'s name, the Step section's subtitle, and what it means, its
+/// tooltip.
+fn kind_gloss(kind: AssetKind) -> (&'static str, &'static str) {
     match kind {
-        AssetKind::Source => "source · an external origin fetched into the build",
-        AssetKind::File => "file · a file on disk a step writes or reads",
-        AssetKind::Table => "table · a durable relation other steps read",
-        AssetKind::Internal => "internal · a statement intermediate inside one model",
-        AssetKind::Dataset => "dataset · the published output artefact (the sink)",
-        AssetKind::Family => "family · a collapsed group of parameterised steps",
-        AssetKind::StageTile => "stage · a collapsed analytical stage",
-        AssetKind::GroupTile => "group · a collapsed step group inside a stage",
-        AssetKind::Opaque => "opaque · a degraded or unreadable step",
-        AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
-        AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
-        AssetKind::Report => "report · a bound markdown report rendered from this Protocol",
+        AssetKind::Source => ("Source", "An external origin fetched into the build."),
+        AssetKind::File => ("File", "A file on disk a step writes or reads."),
+        AssetKind::Table => ("Table", "A durable relation other steps read."),
+        AssetKind::Internal => ("Internal", "A statement intermediate inside one model."),
+        AssetKind::Dataset => ("Dataset", "The published output artefact (the sink)."),
+        AssetKind::Family => ("Family", "A collapsed group of parameterised steps."),
+        AssetKind::StageTile => ("Stage", "A collapsed analytical stage."),
+        AssetKind::GroupTile => ("Group", "A collapsed step group inside a stage."),
+        AssetKind::Opaque => ("Opaque", "A degraded or unreadable step."),
+        AssetKind::Dashboard => (
+            "Dashboard",
+            "A composed page with a mosaic spec of its own.",
+        ),
+        AssetKind::Chart => ("Chart", "One plot with a mosaic spec of its own."),
+        AssetKind::Report => (
+            "Report",
+            "A bound markdown report rendered from this Protocol.",
+        ),
     }
 }
 
@@ -1189,23 +1684,14 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
 /// green, stale warning, never-run neutral), and the label + tone pair is
 /// what keeps never-run visually distinct from fresh.
 fn run_state_field(ui: &mut egui::Ui, mode: Mode, state: RunState) {
-    let sem = semantic(mode.is_dark());
-    ui.add_space(spacing::SPACE_4);
-    ui.label(
-        egui::RichText::new("DATA")
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
-    ui.label(
-        egui::RichText::new(state.label())
-            .font(ui_font())
-            .color(chrome::tone_colour(state.tone(), mode)),
-    );
-    ui.label(
-        egui::RichText::new(state.gloss())
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted)),
-    );
+    row(ui, mode, "Data", state.gloss(), |ui| {
+        ui.label(
+            egui::RichText::new(state.label())
+                .font(ui_font())
+                .color(chrome::tone_colour(state.tone(), mode)),
+        )
+        .on_hover_text(state.gloss());
+    });
 }
 
 #[cfg(test)]
@@ -1223,8 +1709,8 @@ mod tests {
     use super::super::tests::EDGAR;
     use super::super::{ProtocolModel, StepValuesView};
     use super::{
-        checks_and_measures_ui, inspector_body, step_inspector_body, ASKING_STEP_VALUES,
-        CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONTENT_HASH_LABEL, MEASURES_LABEL,
+        checks_and_measures_ui, inspector_body, step_inspector_body, StepExtras,
+        ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_LABEL, CONTENT_HASH_LABEL, MEASURES_LABEL,
         REASON_LABEL,
     };
 
@@ -1279,16 +1765,17 @@ mod tests {
             painted = painted_text(&output.shapes);
         }
         for want in [
-            CHECKS_LABEL.to_uppercase().as_str(),
+            CHECKS_LABEL,
             "unique",
             "failed, 12,345 rows: a duplicated code publishes two meanings for one key",
             "code",
             "C",
             "NULL",
             "First 1 of 12,345 rows, as the run recorded them.",
-            MEASURES_LABEL.to_uppercase().as_str(),
+            MEASURES_LABEL,
             "size.codes",
-            "1,012 \u{b7} +12 (+1.2%)",
+            "1,012",
+            "+12 (+1.2%)",
         ] {
             assert!(
                 painted.iter().any(|t| t == want),
@@ -1392,7 +1879,7 @@ mod tests {
                 });
                 let painted = painted_text(&output.shapes);
                 assert!(
-                    painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
+                    painted.iter().any(|t| *t == REASON_LABEL),
                     "{}: {step} draws no {REASON_LABEL} heading in {painted:?}",
                     start.id,
                 );
@@ -1466,17 +1953,17 @@ mod tests {
         let mut model = ProtocolModel::new(inputs, Flow::Vertical);
         model.expand_all_folds();
         let ctx = egui::Context::default();
-        let caption = COMMAND_LABEL.to_uppercase();
+        let caption = COMMAND_LABEL;
         let line = "cp in.csv build/out.csv";
 
         let step = model
             .step_facts(&"copy_out".to_string())
             .expect("the command step has facts");
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            step_inspector_body(ui, &step, None, None, Mode::Light, None);
+            step_inspector_body(ui, &step, StepExtras::default(), Mode::Light);
         });
         let painted = painted_text(&output.shapes);
-        for want in [caption.as_str(), line, COMMAND_GLOSS] {
+        for want in [caption, line] {
             assert!(
                 painted.iter().any(|t| t == want),
                 "the step draws no {want:?}: {painted:?}"
@@ -1496,7 +1983,7 @@ mod tests {
             inspector_body(ui, &facts, None, None, Mode::Light, true, None);
         });
         let painted = painted_text(&output.shapes);
-        for want in [caption.as_str(), line] {
+        for want in [caption, line] {
             assert!(
                 painted.iter().any(|t| t == want),
                 "the file draws no {want:?}: {painted:?}"
@@ -1507,10 +1994,10 @@ mod tests {
             .step_facts(&"base".to_string())
             .expect("the SQL step has facts");
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            step_inspector_body(ui, &sql, None, None, Mode::Light, None);
+            step_inspector_body(ui, &sql, StepExtras::default(), Mode::Light);
         });
         assert!(
-            !painted_text(&output.shapes).contains(&caption),
+            !painted_text(&output.shapes).iter().any(|t| t == caption),
             "a SQL step draws no command"
         );
     }
@@ -1598,10 +2085,10 @@ mod tests {
                 .position(|t| t == want)
                 .unwrap_or_else(|| panic!("expected {want:?} in {painted:?}"))
         };
-        let rows_at = pos("ROWS");
-        let size_at = pos("SIZE");
-        let hash_at = pos(&CONTENT_HASH_LABEL.to_uppercase());
-        let mat_at = pos("MATERIALIZED");
+        let rows_at = pos("Rows");
+        let size_at = pos("Size");
+        let hash_at = pos(CONTENT_HASH_LABEL);
+        let mat_at = pos("Materialized");
         assert!(
             rows_at < size_at && size_at < hash_at && hash_at < mat_at,
             "content hash appears beside row count and size: {painted:?}"
@@ -1649,14 +2136,12 @@ mod tests {
         });
         let summary_painted = painted_text(&summary_out.shapes);
         assert!(
-            summary_painted.iter().any(|t| t == "ROWS") && summary_painted.iter().any(|t| t == "4"),
+            summary_painted.iter().any(|t| t == "Rows") && summary_painted.iter().any(|t| t == "4"),
             "row count still renders: {summary_painted:?}"
         );
         assert!(
-            !summary_painted
-                .iter()
-                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase()),
-            "unhashed asset must not draw a CONTENT HASH heading: {summary_painted:?}"
+            !summary_painted.iter().any(|t| t == CONTENT_HASH_LABEL),
+            "unhashed asset must not draw a content hash heading: {summary_painted:?}"
         );
         for placeholder in ["—", "-", "none", "not measured", "N/A"] {
             assert!(
@@ -1681,9 +2166,7 @@ mod tests {
         });
         let hash_only_painted = painted_text(&hash_only_out.shapes);
         assert!(
-            hash_only_painted
-                .iter()
-                .any(|t| t == &CONTENT_HASH_LABEL.to_uppercase())
+            hash_only_painted.iter().any(|t| t == CONTENT_HASH_LABEL)
                 && hash_only_painted.iter().any(|t| t == EXPECTED_HASH),
             "hash-only asset draws content hash: {hash_only_painted:?}"
         );
@@ -1716,7 +2199,7 @@ mod tests {
             1,
             "one note says it has not run: {offline_painted:?}"
         );
-        for heading in ["ROWS", "SIZE", "CONTENT HASH", "MATERIALIZED", "DATA"] {
+        for heading in ["Rows", "Size", "Content hash", "Materialized", "Data"] {
             assert!(
                 !offline_painted.iter().any(|t| t == heading),
                 "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"

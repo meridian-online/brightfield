@@ -251,6 +251,7 @@ pub mod protocol_archive;
 pub mod protocol_panels;
 pub mod protocol_tests;
 pub mod protocols_dir;
+mod rail_section;
 pub mod ranked_bars;
 pub mod receipt;
 pub mod reference_joins;

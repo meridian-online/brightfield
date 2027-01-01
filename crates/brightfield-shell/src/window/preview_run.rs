@@ -424,9 +424,7 @@ impl MeridianApp {
             self.say_possible_copies();
         }
         if holds_folder {
-            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-            }
+            self.refresh_step_preview_after_run(ctx);
         }
         let wanted = self
             .node_the_canvas_wants()

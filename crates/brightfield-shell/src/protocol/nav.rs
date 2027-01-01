@@ -901,11 +901,7 @@ impl ProtocolModel {
     /// Resolve an asset node to its producing step, or the earliest-indexed
     /// step that reads it when the asset is an external input.
     fn step_for_asset(&self, id: &AssetId) -> Option<StepId> {
-        let graph = if self.folded.graph.nodes.contains_key(id) {
-            &self.folded.graph
-        } else {
-            &self.graph_full
-        };
+        let graph = self.graph_holding(id)?;
         let node = graph.nodes.get(id)?;
         if node.kind != AssetKind::Source {
             if let Some(step) = &node.step {
