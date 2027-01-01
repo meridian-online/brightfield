@@ -809,34 +809,48 @@ impl MeridianApp {
                 .is_some_and(|(t, held)| self.charts.doc.waiting_step_reads_table(t, held))
     }
 
-    /// **Whether the chart draws the held table but lists another's rows**:
-    /// its rows are those of the mark `LiveDashboard::rows_mark` names, and a
-    /// chart of two tables may put the held one second
+    /// **Whether the chart's rows are another table's than the held one**: its
+    /// rows are those of the mark `LiveDashboard::rows_mark` names, which may
+    /// read another table of the Protocol, or read something else while a
+    /// later mark draws the held table
     /// (`a_chart_whose_rows_are_another_tables_lists_none_beneath` in
     /// `tests/chart_screen.rs`).
     ///
-    /// A chart that names the held table in no mark is not judged: it may read
-    /// that table under a name this cannot match.
+    /// A chart that names neither the held table nor another of the Protocol's
+    /// is not judged: it may read the held table under a name this cannot match.
     pub(super) fn lists_another_tables_rows(&self) -> bool {
+        use brightfield_spec::ast::{declared_table, Mark, MarkData};
         let Some(live) = self.charts.doc.live_dashboard() else {
             return false;
         };
         let spec = live.spec();
         let marks = brightfield_sql::collect_marks(spec);
-        let drawn = |mark: &brightfield_spec::ast::Mark| match mark.data.as_ref() {
-            Some(brightfield_spec::ast::MarkData::From { source, .. }) => {
-                let table = brightfield_spec::ast::declared_table(source, &spec.params);
-                Some(self.draws_held_table(Some(table)))
+        let table_of = |mark: &Mark| match mark.data.as_ref() {
+            Some(MarkData::From { source, .. }) => {
+                Some(declared_table(source, &spec.params).to_string())
             }
             _ => None,
         };
-        marks.get(live.rows_mark()).and_then(|mark| drawn(mark)) == Some(false)
-            && marks.iter().any(|mark| drawn(mark) == Some(true))
+        let Some(listed) = marks.get(live.rows_mark()).and_then(|mark| table_of(mark)) else {
+            return false;
+        };
+        if self.draws_held_table(Some(&listed)) {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        model
+            .tables()
+            .into_iter()
+            .any(|(id, label, _)| model.table() != Some(&id) && label.eq_ignore_ascii_case(&listed))
+            || marks
+                .iter()
+                .filter_map(|mark| table_of(mark))
+                .any(|table| self.draws_held_table(Some(&table)))
     }
 
     /// The columns of the held table the hero's plot puts on x or y, in lower
-    /// case, in any of its marks that read that table, whichever is listed
-    /// first: a plot of two marks has two layers, each with columns of its own
+    /// case, in any of its marks that read that table: a plot of two marks has
+    /// two layers, each with columns of its own
     /// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
     /// `tests/chart_screen.rs`). A chart whose marks name the table some other
     /// way answers for the table its first layer reads. Read from the plot, so

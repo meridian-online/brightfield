@@ -1465,17 +1465,28 @@ pub fn crosswalk() -> Window {
 /// A Protocol Brightfield made from a folder of two tables, with the model
 /// pane on the canvas.
 pub fn own_files() -> Window {
+    folder_of_tables(
+        "shop",
+        &[
+            ("customers.csv", "id,name\n1,Ada\n2,Bo\n3,Cy\n"),
+            ("orders.csv", "id,customer_id\n10,1\n11,2\n"),
+        ],
+    )
+}
+
+/// A folder of the tables in `files`, each a file name and its text, open on
+/// its model. `stem` names the folder, and each caller passes one of its own.
+pub fn folder_of_tables(stem: &str, files: &[(&str, &str)]) -> Window {
     scratch();
-    let tpl = cached_template("model:shop".to_string(), || {
-        let folder = scratch().join("input").join(unique("shop"));
+    let tpl = cached_template(format!("model:{stem}"), || {
+        let folder = scratch().join("input").join(unique(stem));
         std::fs::create_dir_all(&folder).expect("an input folder");
-        std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
-            .expect("the customers table");
-        std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n")
-            .expect("the orders table");
-        build_template("shop", &folder)
+        for (name, text) in files {
+            std::fs::write(folder.join(name), text).expect("a table's file");
+        }
+        build_template(stem, &folder)
     });
-    let win = open_from_template("shop", &tpl);
+    let win = open_from_template(stem, &tpl);
     assert!(
         win.app.model_pane().is_some(),
         "two tables open the model: {}",

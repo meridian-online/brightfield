@@ -335,6 +335,54 @@ fn chart_over_a_models_table_in_the_grid_shows_its_generated_chart() {
     );
 }
 
+/// A chart of a model's table with columns enough for a shelf has its rows
+/// beneath it and other columns' cards beside it, as one opened from a file
+/// does, with the model still waiting behind.
+#[test]
+fn a_chart_of_a_models_table_has_its_rows_beneath_it() {
+    use brightfield_render::model_scene::Selection;
+    use std::fmt::Write as _;
+    let mut homes = String::from("price,area,rooms,age\n");
+    for i in 0..40 {
+        let (price, area) = (200 + i * 7, 50 + (i * 13) % 90);
+        writeln!(homes, "{price}.5,{area}.25,{}.5,{}.75", i % 6, (i * 3) % 50).expect("a row");
+    }
+    let mut win = scenes::folder_of_tables(
+        "homes_model",
+        &[
+            ("homes.csv", homes.as_str()),
+            ("agents.csv", "id,name\n1,Ada\n2,Bo\n3,Cy\n"),
+        ],
+    );
+    // Tall enough for rows under the picture with the run log open.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("homes".to_string())));
+    win.settle();
+    win.press("cmd-alt-c");
+    win.settle();
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+        "{}",
+        win.said()
+    );
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    assert!(win.app.rows_beneath(), "the chart has no rows beneath it");
+    assert!(win.app.canvas_panes().pane("rows").is_some());
+    let listed = win.app.chart_doc().grid_drawn().expect("rows were listed");
+    assert!(listed.on_screen() > 0);
+    let note = win.app.canvas_header().size_note;
+    assert!(
+        note.as_deref().is_some_and(|n| n.contains("40 rows")),
+        "the header does not count the rows: {note:?}"
+    );
+    let rail = win.app.column_explorer_drawn().expect("the rail drew");
+    assert!(!rail.cards.is_empty(), "no column's card stands open");
+    assert!(win.app.split_partner().is_none());
+}
+
 /// Over the model itself there is no table to chart: Chart is greyed, and its
 /// key says why rather than doing nothing.
 #[test]

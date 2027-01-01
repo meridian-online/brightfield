@@ -1613,7 +1613,8 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let size_note = match holds {
             CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. }
-                if !self.model_behind_grid() =>
+                if !self.model_behind_grid()
+                    || (matches!(holds, CanvasHolds::Dashboard { .. }) && self.rows_beneath()) =>
             {
                 // A chart with its rows beneath says how many it reads.
                 match holds {
@@ -1992,7 +1993,7 @@ impl MeridianApp {
         !self.split_open
             && self.four_square_shown().is_none()
             && self.charts.doc.draws_one_picture()
-            && self.split_partner_of(&self.canvas_holds).is_some()
+            && self.held_chart_rows(&self.canvas_holds).is_some()
             && !self.lists_another_tables_rows()
     }
 
@@ -2006,9 +2007,19 @@ impl MeridianApp {
     /// [`Self::split_partner`] answers for the canvas, asked of what the
     /// canvas would hold.
     fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
+        (!self.model_behind_grid())
+            .then(|| self.held_chart_rows(holds))
+            .flatten()
+    }
+
+    /// The grid of the table the chart in `holds` reads, where the window holds
+    /// both and draws the chart as tiles. A table opened from the model has one
+    /// while the model waits behind it, though no split
+    /// (`a_chart_of_a_models_table_has_its_rows_beneath_it` in
+    /// `tests/which_chart.rs`).
+    fn held_chart_rows(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
         if self.tiles.is_some()
             || self.model.as_deref().is_some_and(ModelDoc::shown)
-            || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
         {
             return None;
