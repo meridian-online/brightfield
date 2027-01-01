@@ -1,7 +1,7 @@
 # Fixed-scale scenario over the published EDGAR–GLEIF company-identifier
 # crosswalk dataset — the production-shaped table this engine exists to make
 # interactive. A dot plot carries an interval brush over match `confidence`;
-# a densityX over the same column re-aggregates on every brush step.
+# a densityY over the same column re-aggregates on every brush step.
 #
 # The brushed column holds a handful of distinct values (the crosswalk tiers
 # its confidence), so the derived cube is a few hundred cells over a
@@ -30,7 +30,7 @@ hconcat:
     width: 440
     height: 300
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: t, filterBy: $brush }
         x: confidence
     width: 440
