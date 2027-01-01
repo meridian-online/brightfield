@@ -3165,11 +3165,19 @@ fn statlib_still_serves_the_housing_archive_the_fixture_is() {
 /// machine in any time zone.
 const THUMBNAIL_CLOCK: &str = "2026-07-28T12:00:00Z";
 
-/// Where in its canvas the graph a door tile shows is cut from, in points.
-const GRAPH_AT: (f32, f32) = (20.0, 106.0);
-
-/// How much of the canvas that graph takes, across and down, in points.
-const GRAPH_SIZE: (u32, u32) = (860, 240);
+/// The part of the window the Protocol's whole graph is drawn in. A graph that runs past its pane
+/// is refused, since its picture would be cut off where the pane ends.
+fn whole_graph(app: &brightfield_shell::window::MeridianApp) -> egui::Rect {
+    let pane = app.canvas_viewport().expect("the graph's pane drew");
+    let layout = app.protocol_model().layout();
+    let extent = egui::vec2(layout.width as f32, layout.height as f32) * app.graph_scale();
+    let graph = egui::Rect::from_min_size(pane.min, extent);
+    assert!(
+        pane.contains_rect(graph),
+        "the graph, {extent:?}, runs past its pane, {pane:?}"
+    );
+    graph
+}
 
 /// Render each start at the window it asks for, thumbnail it, and diff against
 /// the committed PNG for `mode` — `{id}.png` for [`Mode::Light`], `{id}-dark.png`
@@ -3233,12 +3241,13 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
         } else {
             None
         };
-        let mut canvas = None;
+        let mut graph_at = None;
         // The window the start itself asks for — its content's own natural
         // size, the same answer the live click gives. The graph a tile shows
         // is photographed running across, the shape a tile is, in a window
         // with room for all of it.
-        let size = if start.on_door && start.protocol.is_none() {
+        let graph_alone = start.on_door && first_chart.is_none();
+        let size = if graph_alone {
             boot.flow = Flow::Horizontal;
             (2000.0, 900.0)
         } else {
@@ -3262,7 +3271,7 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
             },
             |app| app.set_run_clock(run_clock),
             |app| {
-                canvas = app.region_rect(brightfield_workbench::arrangement::CANVAS);
+                graph_at = graph_alone.then(|| whole_graph(app));
                 true
             },
         )
@@ -3274,16 +3283,19 @@ fn render_thumbnails(starts: &[&'static starts::Start], mode: Mode) {
             // The door's one start with no chart is a Protocol's graph: the
             // part of its canvas the graph is drawn in, without the filters
             // over it or the window round it.
-            None if start.on_door => {
-                let canvas = canvas.expect("the window drew a canvas");
-                let at = canvas.min + egui::vec2(GRAPH_AT.0, GRAPH_AT.1);
-                let (x, y) = (at.x as u32, at.y as u32);
-                let (across, down) = GRAPH_SIZE;
+            None if graph_alone => {
+                let at = graph_at.expect("the window drew the graph");
+                let (x, y) = (at.min.x.round() as u32, at.min.y.round() as u32);
+                let (across, down) = (at.width().round() as u32, at.height().round() as u32);
                 let graph = image::imageops::crop_imm(&window, x, y, across, down).to_image();
-                let mut whole =
-                    image::RgbaImage::from_pixel(across, across * 5 / 8, *graph.get_pixel(0, 0));
-                let top = i64::from((whole.height() - down) / 2);
-                image::imageops::replace(&mut whole, &graph, 0, top);
+                // Room is added round the graph to make the tile's shape, 16 by 10.
+                let (w, h) = (
+                    across.max((down * 8).div_ceil(5)),
+                    down.max((across * 5).div_ceil(8)),
+                );
+                let mut whole = image::RgbaImage::from_pixel(w, h, *graph.get_pixel(0, 0));
+                let (left, top) = ((w - across) / 2, (h - down) / 2);
+                image::imageops::replace(&mut whole, &graph, i64::from(left), i64::from(top));
                 thumbnail(&whole, 480, 300)
             }
             None => thumbnail(&window, 480, 300),
