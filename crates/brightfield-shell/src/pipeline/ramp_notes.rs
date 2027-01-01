@@ -148,13 +148,17 @@ impl Why<'_> {
         }
     }
 
+    /// Whether the plot writes a number that a percent rescales.
+    fn moved(&self) -> bool {
+        ["Domain", "Pivot", "Constant", "Nice"]
+            .iter()
+            .any(|ending| self.asks(ending))
+    }
+
     /// Why a percent is passed over where no legend writes the values and no
     /// number is written in percent.
     fn percent(&self) -> Option<&'static str> {
-        let moved = ["Domain", "Pivot", "Constant", "Nice"]
-            .iter()
-            .any(|ending| self.asks(ending));
-        (!self.legend && !moved).then_some("without a domain or a legend to show it")
+        (!self.legend && !self.moved()).then_some("without a domain or a legend to show it")
     }
 
     /// Why a legend's own setting is passed over.
@@ -178,8 +182,13 @@ impl Why<'_> {
         let mut why = None;
         for (channel, scale) in drawn {
             let because = self.on_scale(ending, channel, scale, written);
-            // The legend that writes the values is the first scale's.
-            if because.is_none() || matches!(ending, "Percent" | "TickFormat") {
+            // The legend that writes the values is the first scale's, so a second
+            // one acts on a percent by the numbers the plot writes in it.
+            let because = match ending {
+                "Percent" if why.is_some() && !self.moved() => why,
+                _ => because,
+            };
+            if because.is_none() || ending == "TickFormat" {
                 return because;
             }
             why = why.or(because);
@@ -220,7 +229,12 @@ impl Why<'_> {
             return Some("with the marks this chart draws");
         }
         let coloured = !keeps && written.range.as_ref().is_some_and(|r| r.len() >= 2);
-        let no_colours = if written.categorical_only && self.ranged() {
+        // The plot's list names colours, and these marks do not take them.
+        let listed = || {
+            let plot = ColourOverride::of_plot(self.node, &self.spec.params);
+            plot.range.is_some_and(|r| r.len() >= 2)
+        };
+        let no_colours = if written.categorical_only && listed() {
             "with the marks this chart draws"
         } else {
             "without a `colorRange`"

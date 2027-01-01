@@ -389,6 +389,18 @@ fn a_setting_that_cannot_act_is_named() {
         Some("k"),
         "a list of names has no percent"
     );
+    // An outline of numbers round names reads the domain in percent, and the
+    // percent is idle with no number to read.
+    let both = "- { mark: dot, data: { from: t }, x: i, y: i, fill: k, stroke: m }\n\
+                - { legend: color }\n";
+    for (settings, idle) in [
+        ("colorPercent: true\ncolorDomain: [0, 900]\n", false),
+        ("colorPercent: true\n", true),
+    ] {
+        let lines = said(&chart(both, settings));
+        let named = lines.iter().any(|line| line.contains("`colorPercent`"));
+        assert_eq!(named, idle, "{settings}: {lines:?}");
+    }
     // A value the setting does not take is named once, as refused.
     for settings in ["colorTickFormat: 7\n", "opacityLabel: 42\n"] {
         let lines = said(&chart(unkeyed, settings));
@@ -465,15 +477,13 @@ fn a_choropleth_keeps_its_colours_beside_a_written_range() {
         "{lines:?}"
     );
     // A list that names no colours is no list.
-    let lines = said(&chart(
-        COLOURED,
-        "colorRange: [1, 2]\ncolorInterpolate: lab\n",
-    ));
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("`colorInterpolate`")
+    let line = "- { mark: line, data: { from: t }, x: i, y: i, stroke: m }\n";
+    for items in [COLOURED, line] {
+        let lines = said(&chart(items, "colorRange: [1, 2]\ncolorInterpolate: lab\n"));
+        assert!(
+            lines.iter().any(|line| line.contains("`colorInterpolate`")
                 && line.contains("without a `colorRange`")),
-        "{lines:?}"
-    );
+            "{items}: {lines:?}"
+        );
+    }
 }
