@@ -1,5 +1,7 @@
 //! Map projections shared by geographic and projected point marks.
 
+use super::Conic;
+
 /// Client-side map projection forward math — the pure-math half of the geo
 /// semantic split. WHICH projection is a spec decision
 /// ([`brightfield_spec::layout::ResolvedProjection`], converted via `From`); the
@@ -35,7 +37,7 @@
 /// is why `projectionRotate` remains unread and each projection here draws at
 /// d3's default rotation — [`Self::Albers`] excepted, because d3 bakes its
 /// `rotate([96, 0])` into the projection itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Projection {
     /// `u = lon`, `v = lat` — the identity plate carrée, aspect-fit by the
     /// renderer. The default when `projectionType` is absent / unrecognised.
@@ -82,6 +84,9 @@ pub enum Projection {
     /// correct; AK/HI render in true geographic position (the albers-usa
     /// composite is deferred, a stated gap).
     Albers,
+    /// One of the four conics at two standard parallels a file writes
+    /// ([`Projection::at_parallels`]).
+    Conic(Conic),
 }
 
 impl From<brightfield_spec::layout::ResolvedProjection> for Projection {
@@ -202,6 +207,7 @@ impl Projection {
             Self::ConicConformal => Some(conic_conformal_forward(lon * D2R, lat * D2R)),
             Self::ConicEquidistant => Some(conic_equidistant_forward(lon * D2R, lat * D2R)),
             Self::Albers => Some(albers_forward(lon, lat)),
+            Self::Conic(conic) => conic.project(lon, lat),
         }
     }
 }
@@ -254,7 +260,7 @@ impl Projection {
 }
 
 /// d3's `mercatorRaw` y half: `log(tan((π/2 + φ) / 2))`, φ in radians.
-fn mercator_y(phi: f64) -> f64 {
+pub(super) fn mercator_y(phi: f64) -> f64 {
     ((std::f64::consts::FRAC_PI_2 + phi) / 2.0).tan().ln()
 }
 
@@ -363,7 +369,7 @@ fn conic_conformal_forward(lam: f64, phi: f64) -> (f64, f64) {
 }
 
 /// d3's `tany`: `tan((π/2 + y) / 2)`.
-fn tany(y: f64) -> f64 {
+pub(super) fn tany(y: f64) -> f64 {
     ((std::f64::consts::FRAC_PI_2 + y) / 2.0).tan()
 }
 

@@ -741,3 +741,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A colour past the ends of a legend is one the legend does not show, so a reader cannot look it up. A file that wants it says so.
 
 
+## DEV-0037 — maps fitted to an area (`projectionDomain`) whose edges curve
+
+**Mosaic behaviour.** Mosaic hands the area to Observable Plot, which fits the map to the points it would draw of each edge, thinned to what shows at the size it first draws the map. An edge that bulges past its corners can stand a little outside the frame, and well outside on a conic map with written parallels, which is first drawn very small.
+
+
+**Brightfield behaviour.** The map is fitted to the curve of each edge, so the whole area is in the frame. Where no edge bulges past its corners the two are the same.
+
+
+**Rationale.** An author who writes an area means all of it to show.
+
+

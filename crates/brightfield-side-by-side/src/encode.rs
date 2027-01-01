@@ -9,6 +9,7 @@ use arrow::datatypes::{DataType, Float64Type, TimeUnit, TimestampMillisecondType
 use arrow::util::display::array_value_to_string;
 use brightfield_engine::RecordBatch;
 use brightfield_render::channel::{Channel, ChannelMap};
+use brightfield_render::mark::Projection;
 use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
@@ -676,6 +677,11 @@ fn binary_box(bytes: &[u8]) -> Option<String> {
 pub fn scales(plot: &PlotHandle) -> BTreeMap<String, Scale> {
     let mut out = BTreeMap::new();
     if let Some(p) = plot.scales.projection() {
+        // A conic keeps its name whichever parallels it is cut at.
+        let p = match p {
+            Projection::Conic(conic) => conic.kind.named(),
+            named => named,
+        };
         out.insert(
             "projection".to_string(),
             Scale {

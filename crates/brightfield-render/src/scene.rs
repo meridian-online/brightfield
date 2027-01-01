@@ -2018,15 +2018,24 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
 /// projection has with no data on it, as Observable Plot gives every projected
 /// plot, so the outline is in view whatever its other layers hold. A projected
 /// plot with neither mark keeps the frame its data fits.
+///
+/// A plot whose file writes a `projectionDomain` is given the frame of its
+/// shapes instead, whatever it draws.
 fn show_the_globe(scales: &mut ScaleSet, entries: &[&ChartData<'_>]) {
-    let projection = entries
+    let written = entries
         .iter()
-        .filter(|entry| entry.renderer.globe().is_some())
-        .find_map(|entry| entry.channel_map.projection());
-    if let (Some(projection), Some(entry)) = (projection, entries.first()) {
-        crate::mark::fit_globe(
+        .find_map(|entry| entry.channel_map.projection_frame());
+    let globe = || {
+        entries
+            .iter()
+            .filter(|entry| entry.renderer.globe().is_some())
+            .find_map(|entry| entry.channel_map.projection())
+            .and_then(crate::mark::globe_frame)
+    };
+    if let (Some(frame), Some(entry)) = (written.or_else(globe), entries.first()) {
+        crate::mark::fit_map(
             scales,
-            projection,
+            frame,
             entry.layout.x_range(),
             entry.layout.y_range(),
         );

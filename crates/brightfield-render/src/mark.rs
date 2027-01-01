@@ -26,12 +26,14 @@ mod arrow_mark;
 mod axis_mark;
 mod bar;
 mod cell;
+mod conic;
 mod contour;
 mod delaunay;
 mod density;
 mod dot;
 mod drawn;
 mod errorbar;
+mod fit;
 mod frame;
 mod geo;
 mod globe;
@@ -70,18 +72,20 @@ pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;
 pub use cell::{CellAxis, CellRenderer};
+pub use conic::{Conic, ConicKind};
 pub use contour::ContourRenderer;
 pub use delaunay::{DelaunayKind, DelaunayRenderer};
 pub use density::{Density1DRenderer, Density2DRenderer, DensityAxis};
 pub use dot::{DotAxis, DotRenderer};
 pub use drawn::{band_keys, elements, row_points, row_points_for};
 pub use errorbar::{ErrorbarAxis, ErrorbarRenderer};
+pub use fit::shapes_frame;
 pub use frame::FrameRenderer;
 pub use geo::{
     graticule, graticule_at, graticule_label, graticule_step, GeoExtent, GeoFeatures, GeoRenderer,
     GraticuleKind, GraticuleLine, PlotGraticule, MIN_EXTENT_DEGREES,
 };
-pub(crate) use globe::fit_globe;
+pub(crate) use globe::fit_map;
 pub(crate) use globe::sphere_path;
 pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
 pub use heatmap::HeatmapRenderer;

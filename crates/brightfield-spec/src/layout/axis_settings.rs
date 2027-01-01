@@ -5,7 +5,8 @@
 //! `tickSize`. [`read_axis_settings`] reads a plot's by the prefix and
 //! [`read_axis_mark_settings`] reads a mark's, through one reader, so the two
 //! cannot come to mean different things. The settings of the whole frame that
-//! stand beside them (`aspectRatio`, `clip`, `margins`, `projectionInset`) are judged here too.
+//! stand beside them (`aspectRatio`, `clip`, `margins`, `projectionInset` and the other map settings)
+//! are judged here too.
 
 use indexmap::IndexMap;
 
@@ -13,12 +14,13 @@ use crate::ast::{ParamNode, PlotNode, SpecValue};
 
 use super::facet_settings::facet_setting_needs;
 use super::frame::resolve_axis_label;
+use super::projection_shape::projection_shape_needs;
 use super::{
     grid_switch, literal_attribute, positional_scale_setting, ramp_setting, ramp_setting_needs,
     read_tick_format, scale_setting_needs, tick_count_target, AxisFormat, AxisTitle, FrameEdge,
     GridLines, LabelAnchor, LabelArrow, TickCounts, TickFormatReading, TickFormats,
     DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
-    MAX_TICK_COUNT, PROJECTION_INSET_KEYS, TITLE_BAND,
+    MAX_TICK_COUNT, PROJECTION_INSET_KEYS, PROJECTION_SHAPE_KEYS, TITLE_BAND,
 };
 
 /// Which side of the frame an axis stands on.
@@ -385,6 +387,9 @@ pub fn plot_setting_needs(key: &str, value: &SpecValue) -> Option<&'static str> 
     if let Some(setting) = positional_axis_setting(key) {
         let axis = split_axis(key).map_or(key, |(axis, _)| axis);
         return axis_setting_needs(setting, axis, value);
+    }
+    if PROJECTION_SHAPE_KEYS.contains(&key) {
+        return projection_shape_needs(key, value);
     }
     if let Some(needs) = facet_setting_needs(key, value) {
         return Some(needs);

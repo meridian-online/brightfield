@@ -4,15 +4,17 @@
 use brightfield_render::axis::{axis_scale_word, tick_count_applies};
 use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::facet::{FacetGrid, Refused};
-use brightfield_render::mark::{interval_cuts_axis, interval_cuts_names};
+use brightfield_render::mark::{interval_cuts_axis, interval_cuts_names, shapes_frame, Projection};
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
 use brightfield_spec::ast::{Component, Mark, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
     is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs, read_axes_settings,
     read_facet_settings, read_scale_settings, refused_setting_warning, resolve_mark_facets,
-    resolve_plot_clip_in, resolve_projection, scale_setting_needs, AxisSide, LabelArrow,
+    resolve_plot_clip_in, resolve_projection, resolve_projection_domain,
+    resolve_projection_parallels, scale_setting_needs, takes_parallels, AxisSide, LabelArrow,
     MarkFacets, MarkStyle, PlotClip, ScaleReading, ScaleType, PROJECTION_INSET_KEYS,
+    PROJECTION_SHAPE_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
@@ -235,11 +237,40 @@ pub(super) fn inert_frame_settings(
         let because = "as `sphere` on a chart that draws no globe".to_string();
         out.push(unused("clip", because));
     }
-    if resolve_projection(node).is_none() {
-        for key in PROJECTION_INSET_KEYS {
-            if literal_attribute(node, &spec.params, key).is_some_and(|value| {
-                !matches!(value, SpecValue::Null) && plot_setting_needs(key, value).is_none()
-            }) {
+    let asks = |key: &str| {
+        literal_attribute(node, &spec.params, key).is_some_and(|value| {
+            !matches!(value, SpecValue::Null) && plot_setting_needs(key, value).is_none()
+        })
+    };
+    if let Some(projection) = resolve_projection(node) {
+        let projection = Projection::from(projection);
+        if asks("projectionParallels") {
+            let because = if !takes_parallels(node) {
+                Some("on a projection that is not conic")
+            } else {
+                match resolve_projection_parallels(node, &spec.params) {
+                    None => Some("with a parallel that is not a number"),
+                    Some(pair) => projection
+                        .at_parallels(pair)
+                        .is_none()
+                        .then_some("with a pair that gives the map no size"),
+                }
+            };
+            out.extend(because.map(|why| unused("projectionParallels", why.to_string())));
+        }
+        let drawn = scales.projection().unwrap_or(projection);
+        if resolve_projection_domain(node, &spec.params)
+            .is_some_and(|shapes| shapes_frame(drawn, &shapes).is_none())
+        {
+            let because = "with an area that has no extent on this map".to_string();
+            out.push(unused("projectionDomain", because));
+        }
+    } else {
+        for key in PROJECTION_INSET_KEYS
+            .into_iter()
+            .chain(PROJECTION_SHAPE_KEYS)
+        {
+            if asks(key) {
                 let because = "on a chart with no map projection".to_string();
                 out.push(unused(key, because));
             }

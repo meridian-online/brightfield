@@ -448,6 +448,59 @@ files.map_insets = Object.fromEntries(
   }))
 );
 
+// What a map is fitted to, and the parallels a conic one is cut at. The places
+// are drawn past the frame as well (`clip: null`), so each has a position.
+//
+// Plot thins each edge's curve to what shows at the size it first draws the map,
+// so the box it fits can miss a bulge. It is given each edge's places close
+// together here, and the file each corner, so both fit the curve itself.
+const {geoDistance, geoInterpolate} = await load('d3-geo');
+const along = (ring) => ring.flatMap((from, i) => {
+  if (i === 0) return [from];
+  const steps = Math.ceil(geoDistance(ring[i - 1], from) / (Math.PI / 720));
+  const at = geoInterpolate(ring[i - 1], from);
+  return Array.from({length: steps}, (_, k) => (k + 1 === steps ? from : at((k + 1) / steps)));
+});
+const followed = (shape) => shape.geometry ? {...shape, geometry: followed(shape.geometry)}
+  : shape.type === 'LineString' ? {...shape, coordinates: along(shape.coordinates)}
+  : shape.type === 'Polygon' ? {...shape, coordinates: shape.coordinates.map(along)}
+  : shape;
+const MAP_PLACES = [[0, 0], [20, 30], [-35, 10], [40, -25]];
+const AREAS = {
+  places: {type: 'MultiPoint', coordinates: [[-30, -20], [45, 35], [10, 50]]},
+  line: {type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: [[-40, -10], [0, 0], [25, 40]]}},
+  triangle: {type: 'Polygon', coordinates: [[[-20, 0], [0, 40], [20, 0], [-20, 0]]]},
+  across: {type: 'Polygon', coordinates: [[[170, -10], [170, 30], [-170, 30], [-170, -10], [170, -10]]]},
+  rest: {type: 'Polygon', coordinates: [[[-20, 0], [20, 0], [0, 40], [-20, 0]]]},
+  sphere: {type: 'Sphere'}
+};
+const mapCase = (type, projectionParallels, area) => {
+  const written = {
+    ...(projectionParallels && {projectionParallels}), ...(area && {projectionDomain: AREAS[area]})
+  };
+  const svg = Plot.plot({
+    ...MAP,
+    projection: {
+      type, clip: null, ...(projectionParallels && {parallels: projectionParallels}), ...(area && {domain: followed(AREAS[area])})
+    },
+    marks: [Plot.dot(MAP_PLACES, {r: 1})]
+  });
+  const places = [...svg.querySelectorAll('circle')].map((c) => [+c.getAttribute('cx'), +c.getAttribute('cy')]);
+  return [`${type} ${projectionParallels ?? 'own'} ${area ?? 'globe'}`, {type, written, places}];
+};
+files.map_shapes = Object.fromEntries([
+  ...['albers', 'conic-equal-area', 'conic-equidistant', 'conic-conformal'].flatMap((type) =>
+    // Plot draws nothing from a conformal cone as flat as the last pair makes it.
+    [[20, 50], [10, 40], [-35, -10], [45, 45], ...(type === 'conic-conformal' ? [] : [[-30, 30]])].flatMap((pair) => [
+      ...(type === 'conic-conformal' ? [] : [mapCase(type, pair)]), mapCase(type, pair, 'places'), mapCase(type, pair, 'triangle')
+    ])
+  ),
+  ...['equirectangular', 'mercator', 'transverse-mercator', 'equal-earth', 'orthographic', 'stereographic', 'gnomonic',
+    'azimuthal-equal-area', 'azimuthal-equidistant', 'conic-equal-area', 'albers'
+  ].flatMap((type) => ['places', 'line', 'triangle', 'rest', 'sphere'].map((area) => mapCase(type, null, area))),
+  ...['equirectangular', 'mercator', 'equal-earth'].map((type) => mapCase(type, null, 'across'))
+]);
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

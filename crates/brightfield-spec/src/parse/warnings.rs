@@ -905,6 +905,8 @@ fn scale_setting_words(attribute: &str) -> String {
         key if crate::layout::PROJECTION_INSET_KEYS.contains(&key) => {
             return "The map's inset".to_string();
         }
+        "projectionDomain" => return "The area the map is fitted to".to_string(),
+        "projectionParallels" => return "The map's pair of parallels".to_string(),
         "facetGrid" | "facetLabel" | "fxGrid" | "fyGrid" | "fxLabel" | "fyLabel" | "fxTicks"
         | "fyTicks" | "fxTickFormat" | "fyTickFormat" | "fxReverse" | "fyReverse" => {
             let part = match attribute

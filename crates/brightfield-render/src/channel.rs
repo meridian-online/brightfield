@@ -13,9 +13,10 @@ use brightfield_spec::ast::{
 use brightfield_spec::layout::{
     data_domains_in, declared_plot_size, mark_kind_row_selects, plot_scale_key,
     read_axis_mark_settings, read_ramp_settings, read_scale_settings, resolve_fixed_domains,
-    resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset, AxisSettings,
-    FixedDomains, FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis,
-    PlotScales, RowSelect, ScaleType, StackOffset, Symbol,
+    resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
+    resolve_projection_domain, resolve_projection_parallels, AxisSettings, FixedDomains,
+    FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales,
+    RowSelect, ScaleType, StackOffset, Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -456,6 +457,7 @@ pub struct ChannelMap {
     symbol_range: Option<Vec<Symbol>>,
     symbol_filled: Option<bool>,
     projection: MarkProjection,
+    projection_frame: Option<(f64, f64, f64, f64)>,
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
     scale_types: PlotScales,
@@ -765,7 +767,7 @@ fn binds_cartesian_layer(plot: &PlotNode) -> bool {
 /// it replaces the plot's x and y scales. So the question is never "which
 /// projection did this mark ask for" — it is "what does the plot's projection do
 /// to this mark", and there are exactly four answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum MarkProjection {
     /// The plot names no projection. The mark draws at its raw column numbers
     /// on cartesian axes — every scatter, bar and line in the build.
@@ -831,6 +833,21 @@ impl MarkProjection {
                 Self::Through(crate::mark::Projection::from(named))
             }
             (_, Some(named)) => Self::Undrawable(crate::mark::Projection::from(named)),
+        }
+    }
+
+    /// This with a conic projection cut at the two standard parallels the plot
+    /// writes, in degrees. Any other projection, and a pair that gives the map no
+    /// size, is left as it is.
+    #[must_use]
+    pub fn at_parallels(self, parallels: Option<(f64, f64)>) -> Self {
+        let cut = |p: crate::mark::Projection| {
+            parallels.and_then(|pair| p.at_parallels(pair)).unwrap_or(p)
+        };
+        match self {
+            Self::Through(p) => Self::Through(cut(p)),
+            Self::Undrawable(p) => Self::Undrawable(cut(p)),
+            Self::None | Self::PlateCarree => self,
         }
     }
 
@@ -1328,6 +1345,14 @@ impl ChannelMap {
     #[must_use]
     pub fn projection(&self) -> Option<crate::mark::Projection> {
         self.projection.drawn()
+    }
+
+    /// The box the plot's `projectionDomain` asks its map to be fitted to, as
+    /// `(u0, u1, v0, v1)` in the projection's own units, on a mark drawn through
+    /// it.
+    #[must_use]
+    pub fn projection_frame(&self) -> Option<(f64, f64, f64, f64)> {
+        self.projection_frame
     }
 
     /// What the plot's projection means for this mark, undrawability included.
@@ -2114,7 +2139,16 @@ impl ChannelMap {
         cm.row_select = mark_kind_row_selects(mark.kind)
             .then_some(cm.style.select)
             .flatten();
-        cm.set_projection(MarkProjection::of(mark.kind, plot));
+        let parallels = plot.and_then(|plot| resolve_projection_parallels(plot, params));
+        cm.set_projection(MarkProjection::of(mark.kind, plot).at_parallels(parallels));
+        cm.projection_frame = cm
+            .projection
+            .drawn()
+            .filter(|_| cm.projection.on_the_plot().is_some())
+            .and_then(|projection| {
+                let shapes = resolve_projection_domain(plot?, params)?;
+                crate::mark::shapes_frame(projection, &shapes)
+            });
         cm.facets = plot
             .map(|plot| resolve_mark_facets(mark, plot))
             .unwrap_or_default();

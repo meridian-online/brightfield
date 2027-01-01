@@ -669,3 +669,13 @@ deviations:
       A colour past the ends of a legend is one the legend does not show, so a reader cannot look it up. A file that wants it says so.
     affected_specs: []
     conformance_layers_suppressed: []
+  - id: DEV-0037
+    surface: "maps fitted to an area (`projectionDomain`) whose edges curve"
+    mosaic_behaviour: |
+      Mosaic hands the area to Observable Plot, which fits the map to the points it would draw of each edge, thinned to what shows at the size it first draws the map. An edge that bulges past its corners can stand a little outside the frame, and well outside on a conic map with written parallels, which is first drawn very small.
+    brightfield_behaviour: |
+      The map is fitted to the curve of each edge, so the whole area is in the frame. Where no edge bulges past its corners the two are the same.
+    rationale: |
+      An author who writes an area means all of it to show.
+    affected_specs: []
+    conformance_layers_suppressed: []

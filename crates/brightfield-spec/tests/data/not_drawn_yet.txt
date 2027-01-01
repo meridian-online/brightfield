@@ -673,8 +673,6 @@ plot: lengthPercent
 plot: lengthRange
 plot: lengthZero
 plot: projectionClip
-plot: projectionDomain
-plot: projectionParallels
 plot: projectionPrecision
 plot: projectionRotate
 plot: rLabel

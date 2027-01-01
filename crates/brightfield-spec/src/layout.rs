@@ -22,6 +22,7 @@ mod frame;
 mod mark_style;
 mod placed;
 mod projection;
+mod projection_shape;
 mod ramp_settings;
 mod scale;
 mod scale_settings;
@@ -91,6 +92,10 @@ pub use placed::{
 };
 pub use projection::{
     resolve_geometry_column, resolve_projection, ResolvedProjection, DEFAULT_GEOMETRY_COLUMN,
+};
+pub use projection_shape::{
+    read_geojson, resolve_projection_domain, resolve_projection_parallels, takes_parallels,
+    GeoShape, Position, PROJECTION_SHAPE_KEYS,
 };
 pub use ramp_settings::{
     ramp_setting, ramp_setting_needs, read_ramp_settings, ColourMix, RampSettings,

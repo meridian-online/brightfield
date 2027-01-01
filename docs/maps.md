@@ -44,7 +44,17 @@ Brightfield bundles Natural Earth's 1:110m `admin_0_countries` dataset as two Pa
 
 On a plot with a drawn `projectionType`, `projectionInset` keeps that many pixels between the map and the plot's margins, and `projectionInsetTop`, `projectionInsetRight`, `projectionInsetBottom` and `projectionInsetLeft` set one side. A side is its own key, then `projectionInset`, then the plot's own insets (`resolve_projection_insets`), and the map is fitted into what is left. A `$param` is read through the value it holds when the chart opens. On a chart with no projection the keys are named in the banner as not used. `map_insets.rs` in the shell's tests holds three projections to Observable Plot's own positions.
 
-`projectionRotate`, `projectionParallels`, `projectionDomain`, `projectionClip` and `projectionPrecision` are not read: a rotated or cut globe needs its shapes cut and resampled along the edge, and Brightfield draws a ring whole or leaves it out.
+`projectionRotate`, `projectionClip` and `projectionPrecision` are not read: a rotated or cut globe needs its shapes cut and resampled along the edge, and Brightfield draws a ring whole or leaves it out.
+
+## What a map is fitted to, and a conic's parallels
+
+`projectionDomain` is a GeoJSON object, written out or held by a `$param`, that the map is fitted to in place of its data or its globe (`resolve_projection_domain`). `shapes_frame` in `mark/fit.rs` finds the box round its shapes: each edge is a great circle, cut where the projection stops or comes round again, and a polygon takes in the part of the map's own edge it holds. `{ type: Sphere }` is the whole globe. The inside of a ring is on its right, as Mosaic's own maps read it, so a ring written the other way round holds the rest of the globe and the whole map is shown. A pan or a zoom still moves the map, and a reset goes back to the written area.
+
+`projectionParallels` cuts a conic projection (`albers`, `conic-conformal`, `conic-equal-area`, `conic-equidistant`) at two latitudes in degrees (`Projection::at_parallels`). Two that stand evenly about the equator make a cylinder. A map that draws its globe is then fitted to the outline of that globe, as Plot fits it, and one without keeps the frame its data fits.
+
+Parallels on a projection that is not conic (`albers-usa` among them, whose own are fixed), a pair that gives the map no size, an area with no extent on the map, such as one place or one past the horizon, and either key on a chart with no projection are named in the banner as not used. `map_shape.rs` in the shell's tests holds both settings to Observable Plot's own positions.
+
+Plot fits an area to the points it would draw of each edge, thinned to what shows at the size it first draws the map. On a conic map with written parallels that size can be tiny, so an edge that bulges past its corners can stand outside Plot's frame. Brightfield fits the curve itself, so the whole area is in the frame.
 
 ## The choropleth
 
