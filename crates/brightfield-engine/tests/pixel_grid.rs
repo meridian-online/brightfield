@@ -437,7 +437,8 @@ fn the_grid_is_as_fine_as_the_plot_and_no_finer_than_a_picture() {
     let halved = count(&cells("x: x, y: y, pixelSize: 2").x.cells);
     assert!((plain - 2 * halved).abs() <= 1, "{plain} and {halved}");
     assert_eq!(count(&cells("x: x, y: y, width: 1000000").x.cells), 4096);
-    assert_eq!(count(&cells("x: x, y: y, pixelSize: 0").x.cells), 1);
+    // No cell is nothing wide, so that is as good as not written.
+    assert_eq!(count(&cells("x: x, y: y, pixelSize: 0").x.cells), plain);
     assert!(matches!(
         cells("x: x, y: y, weight: w").cells,
         GridCells::Points {
@@ -610,21 +611,45 @@ fn a_curves_cells_hold_every_row_and_are_even_on_its_axis() {
 #[test]
 fn a_cell_named_by_a_category_keeps_its_name() {
     let conn = table();
-    let query = emit_all_queries(
-        &chart("raster", "x: x, y: y, pixelSize: 40, fill: { mode: g }"),
-        None,
+    conn.execute_batch(
+        "CREATE TYPE grade AS ENUM ('g0', 'g1'); \
+         ALTER TABLE t ADD COLUMN e grade; ALTER TABLE t ADD COLUMN s TIMESTAMP; \
+         ALTER TABLE t ADD COLUMN z TIMESTAMPTZ; ALTER TABLE t ADD COLUMN c TIME; \
+         UPDATE t SET e = CAST(g AS grade), s = CAST('2020-01-0' || (1 + CAST(g[2] AS INTEGER)) \
+         AS TIMESTAMP), z = CAST('2020-01-0' || (1 + CAST(g[2] AS INTEGER)) AS TIMESTAMPTZ), c = MAKE_TIME(1 + CAST(g[2] AS INTEGER), 0, 0);",
     )
-    .remove(0)
-    .expect("the mark lowers");
-    let names: Vec<String> = conn
-        .prepare(&format!("SELECT __bf_grid_value FROM ({})", query.sql))
-        .expect("the query is sound")
-        .query_map([], |r| r.get(0))
-        .expect("the query runs")
-        .collect::<Result<_, _>>()
-        .expect("each is a name");
-    assert!(names.len() > 10);
-    assert!(names.iter().all(|name| name == "g0" || name == "g1"));
+    .expect("the columns are made");
+    for column in ["g", "e", "s", "z", "c", "d"] {
+        let spec = chart(
+            "raster",
+            &format!("x: x, y: y, pixelSize: 40, fill: {{ mode: {column} }}"),
+        );
+        let query = emit_all_queries(&spec, None)
+            .remove(0)
+            .expect("the mark lowers");
+        let cells = conn
+            .prepare(&query.sql)
+            .unwrap_or_else(|e| panic!("{column}: {e}"))
+            .query_arrow([])
+            .unwrap_or_else(|e| panic!("{column}: {e}"))
+            .collect::<Vec<_>>();
+        let cells = &cells[0];
+        assert!(cells.num_rows() > 10, "{column}");
+        let names = cells
+            .column_by_name("__bf_grid_value")
+            .expect("each has a name");
+        assert_eq!(names.null_count(), 0, "{column}");
+        if column == "g" {
+            let kinds: std::collections::BTreeSet<String> = conn
+                .prepare(&format!("SELECT __bf_grid_value FROM ({})", query.sql))
+                .expect("the query is sound")
+                .query_map([], |r| r.get(0))
+                .expect("the query runs")
+                .collect::<Result<_, _>>()
+                .expect("each is a name");
+            assert_eq!(Vec::from_iter(kinds), ["g0", "g1"]);
+        }
+    }
 }
 
 /// An axis of dates whose ends the plot writes in milliseconds stays one of
@@ -661,4 +686,95 @@ fn a_written_range_of_dates_stays_dates_and_written_margins_are_left_out() {
         ask(&margins, "__bf_grid_nx || ' ' || __bf_grid_ny"),
         "280 270"
     );
+}
+
+/// A `$param` that holds a value the mark does not take leaves the mark's own
+/// default, and one that holds a value it takes is that value written out.
+#[test]
+fn a_param_holding_what_an_option_does_not_take_leaves_the_default() {
+    let conn = table();
+    let cells = |mark: &str, option: &str, held: Option<SpecValue>| {
+        let text = format!(
+            "params:\n  p: 1\ndata:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\n\
+             plot:\n- {{ mark: {mark}, data: {{ from: t }}, x: x, y: y, {option} }}\n"
+        );
+        let spec = parse_spec(&text, Format::Yaml)
+            .expect("the chart parses")
+            .spec;
+        let params = held.map(|held| ParamValues::from_iter([("p".to_string(), held)]));
+        let query = emit_query(&spec, 0, params.as_ref(), None).expect("the mark lowers");
+        read(&conn, &query.sql, false)
+    };
+    let word = |word: &str| SpecValue::String(word.to_string());
+    let list = || SpecValue::Array(vec![SpecValue::Integer(3)]);
+    let cases = [
+        (
+            "heatmap",
+            "interpolate",
+            word("cubic"),
+            "linear",
+            word("nearest"),
+            "nearest",
+        ),
+        (
+            "heatmap",
+            "pixelSize",
+            word("3"),
+            "2",
+            SpecValue::Integer(9),
+            "9",
+        ),
+        (
+            "raster",
+            "pixelSize",
+            SpecValue::Float(f64::INFINITY),
+            "1",
+            SpecValue::Float(7.5),
+            "7.5",
+        ),
+        (
+            "density",
+            "pad",
+            SpecValue::Integer(-1),
+            "0",
+            SpecValue::Integer(1),
+            "1",
+        ),
+        (
+            "rasterTile",
+            "pixelSize",
+            list(),
+            "1",
+            SpecValue::Integer(9),
+            "9",
+        ),
+        (
+            "rasterTile",
+            "interpolate",
+            word("nearest"),
+            "none",
+            word("LINEAR"),
+            "linear",
+        ),
+        (
+            "denseLine",
+            "normalize",
+            word("max"),
+            "true",
+            SpecValue::Bool(false),
+            "false",
+        ),
+    ];
+    for (mark, key, refused, default, taken, as_written) in cases {
+        let held = |value| cells(mark, &format!("{key}: $p"), Some(value));
+        let written = |value: &str| cells(mark, &format!("{key}: {value}"), None);
+        let (default, as_written) = (written(default), written(as_written));
+        assert_ne!(default, as_written, "{mark} {key} does something");
+        assert_eq!(
+            held(refused),
+            default,
+            "{mark} {key}: a value it does not take"
+        );
+        assert_eq!(held(taken), as_written, "{mark} {key}: a value it takes");
+    }
 }

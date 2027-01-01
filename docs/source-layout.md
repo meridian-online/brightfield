@@ -151,7 +151,9 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
 | `grid_field.rs` | The lines, bands and points a `contour` and a `density` draw of a field of densities. |
+| `grid_groups.rs` | Which grid or curve each row of a split density belongs to, and the limits on how many one mark has. |
 | `grid_interpolate.rs` | The `nearest`, `barycentric` and `random-walk` filling of a grid's empty cells. |
+| `grid_smooth.rs` | The Gaussian a grid of cells is smoothed by. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
 | `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
@@ -159,7 +161,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
 | `link.rs` | `LinkRenderer` (`link`) and shared paired-endpoint scale and position resolution (`link` and `arrow`). |
 | `outline.rs` | `Outline`, `RampedStroke`, `augment_stroke_ramp`, and whether a mark that is usually filled wears its fill or an outline. |
-| `pixel_grid.rs` | `PixelGridRenderer` (`denseLine`, `rasterTile`, and a `raster` or `heatmap` whose file sizes its cells) and the smoothing of their cells. |
+| `pixel_grid.rs` | `PixelGridRenderer` (`denseLine`, `rasterTile`, and a `raster` or `heatmap` whose file sizes its cells), and the grids kept between fitting a plot's scales and drawing it. |
 | `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
 | `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
 | `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |
@@ -231,6 +233,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `filter.rs` | `MARK_FILTER_KEY`, `MARK_FILTER_COLUMN`, `MarkFilter`, `mark_kind_filters`, `mark_is_aggregating`, and `resolve_mark_filter`: a mark's own `filter:` column or SQL expression option. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
 | `mark_frame.rs` | `MARK_FRAME_KEYS`, `mark_kind_meets_the_frame`, `resolve_mark_clip`, `idle_mark_margins` and `left_to_a_mark`: a mark's own `clip`, the margins it asks the plot for, and the axes a plot leaves to an axis mark. |
+| `density_option.rs` | `density_option_takes`, `density_option_is_refused`, `held_option` and `idle_density_options`: the values a density's options take, and those its others leave with nothing to do. |
 | `mark_style.rs` | `MarkStyle`, `NumberOrColumn`, `LineCap`, `LineJoin`, `BlendMode`, `Series`, and `paint_option_reads`: the opacity, stroke, dash, offset, curve and marker options every mark shares. |
 | `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, `below_legends*`, `PageLegend`, and `page_legends_with`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
@@ -308,6 +311,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | Module | Holds |
 | --- | --- |
 | `compose.rs` | Automatic/resolved sampling, unsampled facts, active-mark filtering, `compose_from_results`, `ComposeInputs`, `PlotAxisSettings`, repeated-colour and crossed-format checks, and `inert_axis_instructions`. |
+| `density_notes.rs` | `density_notes`: the notes on a density that only its rows tell, such as values drawn together. |
 | `frame_shape.rs` | `FrameShape`: the titles, margins and shape a plot's own axis and frame settings give it. |
 | `handles.rs` | `PlotHandle`, `AxisPart`, `AxisHit`, `HoverKind`, `HoverLayer`, `ShapeLayer`, dead shape-toggle diagnostics, and hover/shape layer extraction helpers. |
 | `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |

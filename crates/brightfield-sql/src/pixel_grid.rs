@@ -11,7 +11,8 @@
 
 use brightfield_spec::ast::{MarkData, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    density_groups, density_in_pixels, grid_defaults, DomainReading, PlotAxis, ScaleType,
+    density_groups, density_in_pixels, density_option_takes, grid_defaults, DomainReading,
+    PlotAxis, ScaleType, FILLING_WORDS,
 };
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
@@ -410,12 +411,66 @@ fn as_number(value: &str) -> String {
     )
 }
 
-/// An option as SQL: a number, a switch or the `$param` that holds it.
-fn option_sql(mark: &Mark, key: &str) -> Option<String> {
-    match mark.options.get(key)? {
-        ValueOrParamRef::Param(p) => Some(format!("${}", p.0)),
-        ValueOrParamRef::Value(v) => literal_sql(v),
+/// A written option as the mark reads it: `None` where it holds a value the mark
+/// does not take, which the parser has named.
+fn option<'a>(mark: &'a Mark, key: &str) -> Option<&'a ValueOrParamRef<SpecValue>> {
+    mark.options.get(key).filter(|written| match written {
+        ValueOrParamRef::Value(value) => density_option_takes(mark.kind, key, value) != Some(false),
+        ValueOrParamRef::Param(_) => true,
+    })
+}
+
+/// The name of the param an option is given through.
+fn param_of(written: &ValueOrParamRef<SpecValue>) -> Option<&str> {
+    match written {
+        ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => Some(&p.0),
+        ValueOrParamRef::Value(_) => None,
     }
+}
+
+/// A number option as SQL: the one written, or the one its `$param` holds when
+/// the query runs, where that is a number above zero or, for `or_zero`, zero
+/// itself. `default` stands in for anything else.
+fn number_sql(mark: &Mark, key: &str, or_zero: bool, default: &str) -> String {
+    let Some(written) = option(mark, key) else {
+        return default.to_string();
+    };
+    let Some(param) = param_of(written) else {
+        return match written {
+            ValueOrParamRef::Value(value) => literal_sql(value),
+            ValueOrParamRef::Param(_) => None,
+        }
+        .unwrap_or_else(|| default.to_string());
+    };
+    // Through text, since a list or a switch casts to no number there, and a
+    // word that spells one is no number in the file either.
+    let held = format!("TRY_CAST(CAST(${param} AS VARCHAR) AS DOUBLE)");
+    let above = if or_zero { ">=" } else { ">" };
+    format!(
+        "CASE WHEN typeof(${param}) <> 'VARCHAR' AND isfinite({held}) AND {held} {above} 0 \
+         THEN {held} ELSE {default} END"
+    )
+}
+
+/// Whether each row is shared among the four cells nearest it, as SQL. The ways
+/// that fill empty cells share none, and a word none of them is leaves the
+/// mark's own way, `default`.
+fn linear_sql(mark: &Mark, default: bool) -> String {
+    let Some(written) = option(mark, "interpolate") else {
+        return default.to_string();
+    };
+    if let Some(param) = param_of(written) {
+        let word = format!("lower(CAST(${param} AS VARCHAR))");
+        return if default {
+            let others = FILLING_WORDS.map(|word| format!("'{word}'")).join(", ");
+            format!("coalesce({word} NOT IN ('none', {others}), false)")
+        } else {
+            format!("coalesce({word} = 'linear', false)")
+        };
+    }
+    matches!(written, ValueOrParamRef::Value(SpecValue::String(word))
+        if word.eq_ignore_ascii_case("linear"))
+    .to_string()
 }
 
 fn literal_sql(value: &SpecValue) -> Option<String> {
@@ -499,8 +554,8 @@ impl MarkLower for PixelGridLowerer {
         );
         let (width, height) = ctx.plot_px.unwrap_or(FALLBACK_PLOT_PX);
         let defaults = grid_defaults(mark.kind);
-        let pixel = option_sql(mark, "pixelSize")
-            .unwrap_or_else(|| defaults.map_or(1.0, |d| d.pixel_size).to_string());
+        let side = defaults.map_or(1.0, |d| d.pixel_size).to_string();
+        let pixel = number_sql(mark, "pixelSize", false, &side);
         let axis = |column: String, pixels: f64, key: &str, on: PlotAxis| {
             let scale = ctx.scales.axis(on);
             let nice = match on {
@@ -521,8 +576,8 @@ impl MarkLower for PixelGridLowerer {
                     format!("make_timestamp({micros})")
                 }
             };
-            let cells = option_sql(mark, key)
-                .unwrap_or_else(|| format!("round({pixels} / nullif({pixel}, 0))"));
+            let sized = format!("round({pixels} / nullif({pixel}, 0))");
+            let cells = number_sql(mark, key, false, &sized);
             GridAxis {
                 column,
                 calculated: None,
@@ -545,11 +600,18 @@ impl MarkLower for PixelGridLowerer {
         let cells = if mark.kind == MarkKind::DenseLine {
             GridCells::Lines {
                 series: option_column(mark, "z").into_iter().collect(),
-                normalize: option_sql(mark, "normalize").unwrap_or_else(|| "true".to_string()),
+                normalize: match option(mark, "normalize") {
+                    Some(ValueOrParamRef::Value(SpecValue::Bool(on))) => on.to_string(),
+                    Some(written) => param_of(written).map_or_else(
+                        || "true".to_string(),
+                        |p| format!("coalesce(TRY_CAST(CAST(${p} AS VARCHAR) AS BOOLEAN), true)"),
+                    ),
+                    None => "true".to_string(),
+                },
             }
         } else {
             let origin = |at: usize| {
-                let written = match mark.options.get("origin") {
+                let written = match option(mark, "origin") {
                     Some(ValueOrParamRef::Value(SpecValue::Array(ends))) => {
                         ends.get(at).and_then(literal_sql)
                     }
@@ -570,16 +632,7 @@ impl MarkLower for PixelGridLowerer {
             };
             GridCells::Points {
                 weight: option_column(mark, "weight").filter(|_| defaults.is_none()),
-                linear: match mark.options.get("interpolate") {
-                    Some(
-                        ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
-                    ) => format!("lower(${}) = 'linear'", p.0),
-                    Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
-                        s.eq_ignore_ascii_case("linear").to_string()
-                    }
-                    Some(_) => "false".to_string(),
-                    None => defaults.is_some_and(|d| d.linear).to_string(),
-                },
+                linear: linear_sql(mark, defaults.is_some_and(|d| d.linear)),
                 // A tile is counted from a fixed point, so its cells stay put as
                 // the axes move. A density is counted from where its axes start.
                 origin: if defaults.is_some() {
@@ -601,8 +654,12 @@ impl MarkLower for PixelGridLowerer {
                 } else {
                     option_column(mark, "fill").into_iter().collect()
                 },
-                pad: option_sql(mark, "pad")
-                    .unwrap_or_else(|| defaults.map_or(1.0, |d| d.pad).to_string()),
+                pad: number_sql(
+                    mark,
+                    "pad",
+                    true,
+                    &defaults.map_or(1.0, |d| d.pad).to_string(),
+                ),
                 cells,
             }),
         })

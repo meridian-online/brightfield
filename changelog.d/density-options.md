@@ -5,6 +5,8 @@
 - `densityX` and `densityY` curves take `bandwidth`, `normalize`, `stack`, `offset` and `type`, and draw one curve for each value of a column on `fill` or `stroke`.
 - `type` draws a `density` mark as circles, hexagons or cells, and a hexbin as circles.
 
+- A note now names an option of a density mark whose value Brightfield does not take, such as `interpolate: cubic`, and says when a mark is split by more values than it can draw apart.
+
 ### Changed
 
 - The cells of a `denseLine`, `rasterTile` or `hexagon` mark, and of a raster sized in pixels, are now worked out inside the margins your chart file writes.

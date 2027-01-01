@@ -491,9 +491,9 @@ const mapCase = (type, projectionParallels, area) => {
   return [`${type} ${projectionParallels ?? 'own'} ${area ?? 'globe'}`, {type, written, places}];
 };
 files.map_shapes = Object.fromEntries([
-  // No conformal case shows the globe: Plot fits the cone down to the South pole,
-  // which stands so far off that every place lands on one point. Brightfield
-  // keeps the frame of a conformal map with no parallels.
+  // No conformal case shows the globe: Plot fits the outline out to the pole
+  // opposite the cone, which stands so far off that every place lands on one
+  // point. Brightfield keeps the frame of a conformal map with no parallels.
   ...['albers', 'conic-equal-area', 'conic-equidistant', 'conic-conformal'].flatMap((type) =>
     // Plot draws nothing from a conformal cone as flat as the last pair makes it.
     [[20, 50], [10, 40], [-35, -10], [45, 45], ...(type === 'conic-conformal' ? [] : [[-30, 30]])].flatMap((pair) => [

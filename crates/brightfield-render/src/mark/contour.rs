@@ -156,7 +156,10 @@ impl MarkRenderer for ContourRenderer {
         }
         let levels = if on_grid {
             let frame = ((x_range.1 - x_range.0).abs(), (y_range.1 - y_range.0).abs());
-            levels_of(&pixel_grids(batch, channel_map, frame), channel_map)
+            let grids = pixel_grids(batch, channel_map, frame);
+            let levels = levels_of(&grids, channel_map);
+            channel_map.specialist().held().keep(batch, frame, grids);
+            levels
         } else {
             self.smoothed(batch, channel_map, scales)
                 .map(|(_, levels)| levels)

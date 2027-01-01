@@ -159,6 +159,7 @@ impl AdvisoryKind {
             | ParseWarning::ColourNameShadowsColumn { .. }
             | ParseWarning::BrushOnSplitPlot { .. }
             | ParseWarning::SmallChartsLeftOut { .. }
+            | ParseWarning::GroupsDrawnTogether { .. }
             | ParseWarning::MarkDrewNothing { .. }
             // Left out on purpose, so not a setting that failed to be used.
             | ParseWarning::SettingLeftOut { .. } => Self::DrawingNote,
@@ -545,6 +546,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         }
         ParseWarning::AspectRatioWithProjection { mark }
         | ParseWarning::MarkCannotProject { mark, .. }
+        | ParseWarning::GroupsDrawnTogether { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
         ParseWarning::PicturesLeftOut { .. } => "image".to_string(),
         ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
@@ -569,6 +571,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::UnconsumedSort { .. }
         | ParseWarning::AspectRatioWithProjection { .. }
         | ParseWarning::MarkCannotProject { .. }
+        | ParseWarning::GroupsDrawnTogether { .. }
         | ParseWarning::MarkDrewNothing { .. }
         | ParseWarning::PicturesLeftOut { .. }
         | ParseWarning::HighlightOnAggregate { .. }

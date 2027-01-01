@@ -796,3 +796,25 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A file that asks for room gets it. A plot that writes its margins keeps them, as it does in Mosaic.
 
 
+## DEV-0042 — a `raster`, `heatmap`, `contour`, `density`, `densityX` or `densityY` split by a column with very many values, and a `denseLine` or a `rasterTile` split into more cells than can be held at once
+
+**Mosaic behaviour.** Mosaic draws a picture or a curve for each value, however many there are.
+
+
+**Brightfield behaviour.** A density draws up to a hundred values apart, or fewer where its cells are so many that a hundred grids of them would not fit in memory. The values past that are added together and drawn as the last one. A `denseLine` and a `rasterTile` have the limit on memory alone. A note says how many values were drawn on their own.
+
+
+**Rationale.** A column with that many values holds measurements and not kinds, and a grid for each of them could fill the machine's memory. No row is left out.
+
+
+## DEV-0043 — `interpolate` as `nearest`, `barycentric` or `random-walk` on a `raster`, `heatmap`, `contour` or `density`
+
+**Mosaic behaviour.** Mosaic hands each cell that holds rows to Observable Plot by its corner, so the values filled in between stand half a cell away from the rows they come from.
+
+
+**Brightfield behaviour.** Each is handed over by its middle, and a cell that holds rows keeps its own value.
+
+
+**Rationale.** A filled picture lines up with the one that is not filled.
+
+

@@ -1,0 +1,310 @@
+//! Which values the density marks, and the two marks drawn on the same grid of
+//! cells, take for the options that size, smooth, measure and stack them.
+//!
+//! The parser names a value one of them does not take, and the query and the
+//! drawing then read the mark as if the option were not written.
+
+use indexmap::IndexMap;
+
+use super::{density_groups, StackOrder};
+use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use crate::vocab::MarkKind;
+
+/// The words a grid's `interpolate` takes that fill its empty cells from the
+/// ones that hold rows.
+pub const FILLING_WORDS: [&str; 3] = ["nearest", "barycentric", "random-walk"];
+
+/// Whether a mark of `kind` takes `value` for its option `key`. `None` for an
+/// option that is not judged here, and for a `$param`, whose own value is.
+#[must_use]
+pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Option<bool> {
+    use MarkKind as M;
+    let curve = matches!(kind, M::DensityX | M::DensityY);
+    let field = matches!(kind, M::Raster | M::Heatmap | M::Contour | M::Density);
+    let tiled = matches!(kind, M::DenseLine | M::RasterTile);
+    let number = || match value {
+        #[allow(clippy::cast_precision_loss)]
+        SpecValue::Integer(n) => Some(*n as f64),
+        SpecValue::Float(n) if n.is_finite() => Some(*n),
+        _ => None,
+    };
+    if matches!(value, SpecValue::Param(_)) {
+        return None;
+    }
+    let unset = matches!(value, SpecValue::Null);
+    let switch = unset || matches!(value, SpecValue::Bool(_));
+    let word =
+        |known: &[&str]| matches!(value, SpecValue::String(word) if known.contains(&word.as_str()));
+    let shapes: &[&str] = match kind {
+        M::Density => &["dot", "circle", "hexagon", "cell"],
+        M::Hexbin => &["dot", "circle", "hexagon"],
+        M::DensityX => &["areaX", "lineX", "dot", "dotX", "circle", "hexagon"],
+        M::DensityY => &["areaY", "lineY", "dot", "dotY", "circle", "hexagon"],
+        _ => &[],
+    };
+    Some(match key {
+        "type" if !shapes.is_empty() => word(shapes),
+        "bandwidth" if curve || field || tiled => unset || number().is_some_and(|n| n >= 0.0),
+        "pad" if field || tiled => unset || number().is_some_and(|n| n >= 0.0),
+        "pixelSize" | "width" | "height" if field || tiled => {
+            unset || number().is_some_and(|n| n > 0.0)
+        }
+        "interpolate" if field || kind == M::RasterTile => {
+            let lower = match value {
+                SpecValue::String(word) => word.to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            unset
+                || ["none", "linear"].contains(&lower.as_str())
+                || (field && FILLING_WORDS.contains(&lower.as_str()))
+        }
+        "normalize" if curve => switch || word(&["none", "sum", "max"]),
+        "normalize" if kind == M::DenseLine => switch,
+        "stack" if curve => switch,
+        "bins" | "thresholds" if curve => unset || number().is_some_and(|n| n >= 1.0),
+        "thresholds" if kind == M::Contour => unset || number().is_some_and(|n| n >= 1.0),
+        "origin" if kind == M::RasterTile => match value {
+            SpecValue::Array(ends) => {
+                ends.len() == 2
+                    && ends.iter().all(|end| match end {
+                        SpecValue::Integer(_) | SpecValue::Param(_) => true,
+                        SpecValue::Float(n) => n.is_finite(),
+                        _ => false,
+                    })
+            }
+            _ => unset,
+        },
+        _ => return None,
+    })
+}
+
+/// What `mark` holds under `key`, read through `params`. `None` for an option
+/// that is not written, or whose `$param` holds no value.
+#[must_use]
+pub fn held_option<'a>(
+    mark: &'a Mark,
+    key: &str,
+    params: &'a IndexMap<String, ParamNode>,
+) -> Option<&'a SpecValue> {
+    match mark.options.get(key)? {
+        ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
+            match params.get(&p.0)? {
+                ParamNode::Value(value) => Some(value),
+                _ => None,
+            }
+        }
+        ValueOrParamRef::Value(value) => Some(value),
+    }
+}
+
+/// Whether `mark` holds under `key` a value it does not take, written out or held
+/// by a `$param`. A curve's `bins` and `thresholds` are read as written numbers
+/// only, so a `$param` there is one.
+#[must_use]
+pub fn density_option_is_refused(
+    mark: &Mark,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> bool {
+    let named = matches!(
+        mark.options.get(key),
+        Some(ValueOrParamRef::Param(_) | ValueOrParamRef::Value(SpecValue::Param(_)))
+    );
+    let curve = matches!(mark.kind, MarkKind::DensityX | MarkKind::DensityY);
+    if named && curve && matches!(key, "bins" | "thresholds") {
+        return true;
+    }
+    held_option(mark, key, params)
+        .is_some_and(|value| density_option_takes(mark.kind, key, value) == Some(false))
+}
+
+/// Whether `mark` writes `key` with a value it takes, as far as the file alone
+/// says: a `$param` counts, whatever it holds.
+pub(super) fn writes(mark: &Mark, key: &str) -> bool {
+    match mark.options.get(key) {
+        None => false,
+        Some(ValueOrParamRef::Param(_) | ValueOrParamRef::Value(SpecValue::Param(_))) => true,
+        Some(ValueOrParamRef::Value(value)) => {
+            density_option_takes(mark.kind, key, value) != Some(false)
+        }
+    }
+}
+
+/// The options written on a density mark, each with a value it takes, that the
+/// rest of the mark leaves with nothing to do, and why.
+#[must_use]
+pub fn idle_density_options(
+    mark: &Mark,
+    params: &IndexMap<String, ParamNode>,
+) -> Vec<(&'static str, &'static str)> {
+    let held = |key: &str| {
+        held_option(mark, key, params)
+            .filter(|value| density_option_takes(mark.kind, key, value) != Some(false))
+            .filter(|value| !matches!(value, SpecValue::Null))
+    };
+    if matches!(mark.kind, MarkKind::DensityX | MarkKind::DensityY) {
+        return idle_curve_options(mark, &held);
+    }
+    let mut idle = Vec::new();
+    if super::grid_defaults(mark.kind).is_none()
+        && !matches!(mark.kind, MarkKind::DenseLine | MarkKind::RasterTile)
+    {
+        return idle;
+    }
+    if held("pixelSize").is_some() && held("width").is_some() && held("height").is_some() {
+        idle.push(("pixelSize", "beside a `width` and a `height`"));
+    }
+    let summed = matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap)
+        && match mark.options.get("fill") {
+            Some(ValueOrParamRef::Value(SpecValue::Aggregate { column, .. })) => column.is_some(),
+            Some(ValueOrParamRef::Value(SpecValue::Transform(t))) => t.expr.aggregates(),
+            _ => false,
+        };
+    let linear = matches!(held("interpolate"),
+        Some(SpecValue::String(word)) if word.eq_ignore_ascii_case("linear"));
+    if summed && linear {
+        let because = "as `linear` on cells coloured by a summary of their rows";
+        idle.push(("interpolate", because));
+    }
+    idle
+}
+
+/// The options written on a `densityX` or a `densityY` that the shape its `type`
+/// names passes over, each with why.
+fn idle_curve_options<'a>(
+    mark: &Mark,
+    held: &impl Fn(&str) -> Option<&'a SpecValue>,
+) -> Vec<(&'static str, &'static str)> {
+    let drawn_as = match held("type") {
+        Some(SpecValue::String(shape)) => shape.as_str(),
+        _ => "area",
+    };
+    let (line, area) = (drawn_as.starts_with("line"), drawn_as.starts_with("area"));
+    let stacked = area && matches!(held("stack"), Some(SpecValue::Bool(true)));
+    let round = matches!(drawn_as, "circle" | "hexagon");
+    let order = match mark.options.get("order") {
+        Some(ValueOrParamRef::Value(SpecValue::String(word))) => StackOrder::from_wire(word),
+        _ => None,
+    };
+    let groups = density_groups(mark);
+    let strange = order
+        .as_ref()
+        .and_then(StackOrder::column)
+        .is_some_and(|column| !groups.contains(&column));
+    let idle = |key: &str| match key {
+        "curve" | "tension" if !(line || area) => Some("on a density drawn as dots"),
+        "marker" | "markerStart" | "markerMid" | "markerEnd" if !line => {
+            Some("on a density not drawn as a line")
+        }
+        "r" | "rotate" | "symbol" if line || area => Some("on a density not drawn as dots"),
+        "symbol" if round => Some("on a density drawn as circles or hexagons"),
+        "offset" | "order" if !stacked => Some("on a density that does not stack"),
+        "order" if strange => Some("by a column that does not split the density"),
+        "stack" if held("stack") == Some(&SpecValue::Bool(true)) && !area => {
+            Some("on a density not drawn as an area")
+        }
+        _ => None,
+    };
+    super::CURVE_OPTION_KEYS
+        .iter()
+        .filter(|key| held(key).is_some())
+        .filter_map(|&key| Some((key, idle(key)?)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Component;
+    use crate::parse::{parse_spec, Format};
+
+    fn mark(yaml: &str) -> Mark {
+        let spec = format!("plot:\n- {{ data: {{ from: t }}, x: a, y: b, {yaml} }}\n");
+        let parsed = parse_spec(&spec, Format::Yaml).expect("parses").spec;
+        let Some(Component::Plot(plot)) = parsed.root else {
+            panic!("a plot");
+        };
+        match plot.items.into_iter().next() {
+            Some(Component::Mark(mark)) => mark,
+            other => panic!("a mark, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_density_names_the_options_the_shape_it_is_drawn_as_passes_over() {
+        let idle = |options: &str| -> Vec<&str> {
+            idle_density_options(
+                &mark(&format!("mark: densityY, {options}")),
+                &IndexMap::new(),
+            )
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+        };
+        assert_eq!(idle("marker: dot, r: 3"), ["marker", "r"]);
+        assert_eq!(idle("type: lineY, marker: dot, symbol: star"), ["symbol"]);
+        assert_eq!(idle("type: dot, curve: step, r: 3"), ["curve"]);
+        assert_eq!(idle("type: circle, symbol: star"), ["symbol"]);
+        assert_eq!(idle("type: hexagon, symbol: star, r: 3"), ["symbol"]);
+        assert_eq!(idle("order: value"), ["order"]);
+        assert_eq!(idle("stack: true, z: c, order: d"), ["order"]);
+        assert!(idle("stack: true, z: c, order: '-c'").is_empty());
+        assert_eq!(idle("offset: normalize, z: c"), ["offset"]);
+        assert_eq!(idle("stack: false, offset: center"), ["offset"]);
+        assert!(idle("stack: true, offset: center").is_empty());
+        assert_eq!(idle("type: lineY, stack: true"), ["stack"]);
+        assert!(idle("stack: true, order: value, curve: step").is_empty());
+        assert!(idle_density_options(&mark("mark: dot, marker: dot"), &IndexMap::new()).is_empty());
+    }
+
+    /// What a `$param` holds settles what the options beside it do.
+    #[test]
+    fn an_idle_option_is_judged_by_what_the_params_hold() {
+        let idle = |stack: SpecValue, shape: &str| {
+            let params = IndexMap::from([
+                ("s".to_string(), ParamNode::Value(stack)),
+                (
+                    "t".to_string(),
+                    ParamNode::Value(SpecValue::String(shape.to_string())),
+                ),
+            ]);
+            let mark = mark("mark: densityY, type: $t, stack: $s, offset: normalize, r: 3");
+            idle_density_options(&mark, &params)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(idle(SpecValue::Bool(true), "areaY"), ["r"]);
+        assert_eq!(idle(SpecValue::Bool(false), "areaY"), ["offset", "r"]);
+        assert_eq!(idle(SpecValue::Bool(true), "dot"), ["offset", "stack"]);
+    }
+
+    #[test]
+    fn a_grid_names_the_options_its_others_leave_with_nothing_to_do() {
+        let idle = |options: &str| idle_density_options(&mark(options), &IndexMap::new());
+        let keys = |options: &str| idle(options).into_iter().map(|i| i.0).collect::<Vec<_>>();
+        let sized = "mark: heatmap, pixelSize: 3, width: 20";
+        assert!(keys(sized).is_empty());
+        assert_eq!(keys(&format!("{sized}, height: 20")), ["pixelSize"]);
+        let summed = "mark: heatmap, fill: { sum: v }, interpolate";
+        assert_eq!(keys(&format!("{summed}: linear")), ["interpolate"]);
+        assert!(keys(&format!("{summed}: nearest")).is_empty());
+        assert!(keys("mark: heatmap, interpolate: linear").is_empty());
+    }
+
+    /// An option with a value it does not take is as good as not written, so it
+    /// does not choose the grid either.
+    #[test]
+    fn a_refused_value_does_not_choose_the_grid() {
+        use crate::layout::density_in_pixels;
+        for refused in [
+            "mark: heatmap, interpolate: cubic",
+            "mark: contour, pixelSize: big",
+            "mark: densityY, normalize: z",
+            "mark: densityY, bandwidth: -2",
+        ] {
+            assert!(!density_in_pixels(&mark(refused)), "{refused}");
+        }
+        assert!(density_in_pixels(&mark("mark: heatmap, interpolate: $how")));
+    }
+}

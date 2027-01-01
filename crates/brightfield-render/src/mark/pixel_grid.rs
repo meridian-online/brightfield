@@ -2,21 +2,25 @@
 //! group: `denseLine`, `rasterTile`, and a `raster` or `heatmap` whose file sizes
 //! or groups its cells. `grid_field` draws the same grid as contours and points.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use arrow::array::{Array, ArrayRef, Float64Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::DENSITY_WORD;
+use brightfield_spec::vocab::MarkKind;
 use kurbo::{Affine, Rect, Stroke};
 use peniko::{Blob, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{anchor_scale, infer_scales_in, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{anchor_scale, infer_scales_in, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::DotRenderer;
+use super::grid_field::split_columns;
+use super::grid_groups::{as_words, group_labels, most_grids, Division, Groups};
 use super::grid_interpolate::{filled, Interpolate, Sample};
+use super::grid_smooth::smooth;
 use super::raster::merge_ramp;
 use super::specialist::{frame, Colouring};
 use super::{
@@ -63,19 +67,87 @@ pub struct DensityGrid {
     pub held: Vec<bool>,
 }
 
-/// The most groups a mark is split into. A column with more values than this is
-/// one of measurements, and not of kinds: its later values share the last group,
-/// so no row is lost and the grids stay within memory.
-pub(super) const MOST_GROUPS: usize = 100;
+/// How a mark's rows are split into grids.
+#[derive(Clone, Copy)]
+pub(super) struct Split<'a> {
+    /// The columns whose values each have a grid.
+    pub(super) columns: &'a [&'a str],
+    /// Whether the mark is one of the densities. A `denseLine` and a `rasterTile`
+    /// keep to the rules they were first drawn by, which no option of theirs
+    /// asks to change.
+    pub(super) density: bool,
+}
 
-/// What each row of `batch` is called in `column`, for telling the groups it
-/// splits a mark into apart. A time is written out as DuckDB's type prints it.
-pub(super) fn group_labels(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
-    column_as_labels(batch, column).or_else(|| {
-        let values = batch.column_by_name(column)?;
-        let text = arrow::compute::cast(values, &DataType::Utf8).ok()?;
-        let text = text.as_any().downcast_ref::<arrow::array::StringArray>()?;
-        Some(text.iter().map(|v| v.map(str::to_string)).collect())
+impl Split<'_> {
+    /// What each row is called in each of the columns.
+    ///
+    /// A `denseLine` or a `rasterTile` does not split by a column of times, which
+    /// has no names there.
+    fn labels(&self, batch: &RecordBatch) -> Vec<Vec<Option<String>>> {
+        let names = |column: &&str| {
+            if self.density {
+                group_labels(batch, column)
+            } else {
+                column_as_labels(batch, column)
+            }
+        };
+        self.columns.iter().filter_map(names).collect()
+    }
+}
+
+/// Where the rows of a grid's batch stand: the size of the grid, and the cell of
+/// each row that is in it.
+struct Cells {
+    nx: usize,
+    ny: usize,
+    /// Each row, with the place of its cell among the grid's.
+    rows: Vec<(usize, usize)>,
+}
+
+fn cells_of(batch: &RecordBatch) -> Option<Cells> {
+    let numbers = |name| column_as_f64(batch, name);
+    let whole = |v: Option<f64>| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        v.filter(|v| *v >= 0.0).map(|v| v as usize)
+    };
+    let side = |name| whole(numbers(name)?.first().copied()?);
+    let (nx, ny) = (side(SIZE[0])?, side(SIZE[1])?);
+    let (across, up) = (numbers(CELL[0])?, numbers(CELL[1])?);
+    let rows = (0..batch.num_rows())
+        .filter_map(|row| {
+            let (i, j) = (whole(across[row])?, whole(up[row])?);
+            (i < nx && j < ny).then_some((row, j * nx + i))
+        })
+        .collect();
+    Some(Cells { nx, ny, rows })
+}
+
+/// The rows of a grid's batch that are split between its groups, what each row is
+/// called, and how many groups have a grid. `None` for a batch that is no grid,
+/// or whose cells are coloured by a name.
+pub(super) fn split(
+    kind: MarkKind,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) -> Option<Division> {
+    if !is_grid(batch) || names_of_cells(batch).is_some() {
+        return None;
+    }
+    let columns = match kind {
+        MarkKind::Contour | MarkKind::Density => split_columns(channel_map),
+        _ => PixelGridRenderer::group(channel_map).into_iter().collect(),
+    };
+    let split = Split {
+        columns: &columns,
+        density: channel_map.specialist().grid().is_some(),
+    };
+    let cells = cells_of(batch)?;
+    let most = most_grids(cells.nx * cells.ny, split.density);
+    let rows = cells.rows.into_iter().map(|(row, _)| row).collect();
+    Some(Division {
+        rows,
+        labels: split.labels(batch),
+        most,
     })
 }
 
@@ -88,57 +160,42 @@ pub fn density_grids(
     bandwidth: f64,
     frame: (f64, f64),
 ) -> Vec<DensityGrid> {
-    grids_of(batch, group.as_slice(), None, bandwidth, frame)
+    let split = Split {
+        columns: group.as_slice(),
+        density: false,
+    };
+    grids_of(batch, split, None, bandwidth, frame)
 }
 
-/// [`density_grids`], one for each set of values of `groups`, with the cells that
+/// [`density_grids`], one for each set of values of `split`, with the cells that
 /// hold no rows filled as `interpolate` says before any smoothing.
+///
+/// A mark has no more grids than [`most_grids`] says, and the values past the
+/// last share it.
 pub(super) fn grids_of(
     batch: &RecordBatch,
-    groups: &[&str],
+    split: Split<'_>,
     interpolate: Option<Interpolate>,
     bandwidth: f64,
     frame: (f64, f64),
 ) -> Vec<DensityGrid> {
-    let numbers = |name| column_as_f64(batch, name);
-    let (Some(nx), Some(ny), Some(across), Some(up), Some(density)) = (
-        numbers(SIZE[0]),
-        numbers(SIZE[1]),
-        numbers(CELL[0]),
-        numbers(CELL[1]),
-        numbers(DENSITY_COUNT_COL),
-    ) else {
+    let (Some(Cells { nx, ny, rows }), Some(density)) =
+        (cells_of(batch), column_as_f64(batch, DENSITY_COUNT_COL))
+    else {
         return Vec::new();
     };
-    let whole = |v: Option<f64>| {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        v.filter(|v| *v >= 0.0).map(|v| v as usize)
-    };
-    let (Some(nx), Some(ny)) = (
-        nx.first().copied().and_then(whole),
-        ny.first().copied().and_then(whole),
-    ) else {
-        return Vec::new();
-    };
-    let labels: Vec<_> = groups
-        .iter()
-        .filter_map(|column| group_labels(batch, column))
-        .collect();
-    let mut names: Vec<Vec<Option<&str>>> = Vec::new();
+    let labels = split.labels(batch);
+    // Rows of a group that has no name are one to a cell only by chance, and the
+    // last of them is the one these marks draw.
+    let last = !split.density && labels.len() < split.columns.len();
+    let mut groups = Groups::new(&labels, most_grids(nx * ny, split.density));
     let mut grids: Vec<DensityGrid> = Vec::new();
-    for row in 0..batch.num_rows() {
-        let (Some(i), Some(j), Some(value)) = (whole(across[row]), whole(up[row]), density[row])
-        else {
+    for (row, cell) in rows {
+        let Some(value) = density[row] else {
             continue;
         };
-        if i >= nx || j >= ny {
-            continue;
-        }
-        let name: Vec<_> = labels.iter().map(|l| l[row].as_deref()).collect();
-        let known = names.iter().position(|n| *n == name);
-        let full = (names.len() == MOST_GROUPS).then(|| names.len() - 1);
-        let at = known.or(full).unwrap_or_else(|| {
-            names.push(name);
+        let at = groups.place(row);
+        if at == grids.len() {
             grids.push(DensityGrid {
                 nx,
                 ny,
@@ -146,13 +203,19 @@ pub(super) fn grids_of(
                 cells: vec![0.0; nx * ny],
                 held: vec![false; nx * ny],
             });
-            grids.len() - 1
-        });
-        grids[at].cells[j * nx + i] += value;
-        grids[at].held[j * nx + i] = true;
+        }
+        let grid = &mut grids[at];
+        if last {
+            grid.cells[cell] = value;
+        } else {
+            grid.cells[cell] += value;
+        }
+        grid.held[cell] = true;
     }
-    if let Some(how) = interpolate {
-        for grid in &mut grids {
+    #[allow(clippy::cast_precision_loss)]
+    let sigma = |n: usize, pixels: f64| bandwidth * (n.max(1) - 1) as f64 / pixels.max(1.0);
+    for grid in &mut grids {
+        if let Some(how) = interpolate {
             let cells = grid.cells.iter().zip(&grid.held).enumerate();
             let samples: Vec<Sample> = cells
                 .filter(|(_, (_, held))| **held)
@@ -161,12 +224,9 @@ pub(super) fn grids_of(
             grid.cells = filled(how, &samples, nx, ny);
             grid.held.fill(true);
         }
-    }
-    if bandwidth > 0.0 {
-        #[allow(clippy::cast_precision_loss)]
-        let sigma = |n: usize, pixels: f64| bandwidth * (n.max(1) - 1) as f64 / pixels.max(1.0);
-        for grid in &mut grids {
-            smooth(grid, sigma(nx, frame.0), sigma(ny, frame.1));
+        if bandwidth > 0.0 {
+            let (across, up) = (sigma(nx, frame.0), sigma(ny, frame.1));
+            smooth(&mut grid.cells, nx, across, up, !split.density);
             for (held, value) in grid.held.iter_mut().zip(&grid.cells) {
                 *held |= *value != 0.0;
             }
@@ -175,62 +235,51 @@ pub(super) fn grids_of(
     grids
 }
 
-/// Smooth `grid` by a Gaussian of `across` and `up` cells, with nothing beyond
-/// its edges.
-pub(super) fn smooth(grid: &mut DensityGrid, across: f64, up: f64) {
-    let (nx, ny) = (grid.nx, grid.ny);
-    let mut line = Vec::new();
-    if let Some(kernel) = kernel(across, nx) {
-        for row in grid.cells.chunks_mut(nx) {
-            line.clear();
-            line.extend_from_slice(row);
-            for (i, cell) in row.iter_mut().enumerate() {
-                *cell = weigh(&line, &kernel, i);
-            }
-        }
-    }
-    if let Some(kernel) = kernel(up, ny) {
-        for i in 0..nx {
-            line.clear();
-            line.extend((0..ny).map(|j| grid.cells[j * nx + i]));
-            for j in 0..ny {
-                grid.cells[j * nx + i] = weigh(&line, &kernel, j);
-            }
-        }
+/// The grids worked out as a plot's scales were fitted, kept until the mark is
+/// drawn on them so they are not worked out twice.
+#[derive(Clone, Default)]
+pub(super) struct HeldGrids(Arc<Mutex<Option<Held>>>);
+
+struct Held {
+    /// A column of the rows the grids are of, which tells them from any others.
+    of: ArrayRef,
+    frame: (f64, f64),
+    grids: Vec<DensityGrid>,
+}
+
+impl std::fmt::Debug for HeldGrids {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldGrids")
     }
 }
 
-/// The widest Gaussian worked out, in cells: over the widest grid it is flat to
-/// a thousandth.
-const FLAT: f64 = 100_000.0;
-
-/// One side of a Gaussian of `sigma` cells, its middle first, the whole of it
-/// adding up to 1 and as much of it as a line of `cells` reaches. `None` for no
-/// smoothing.
-fn kernel(sigma: f64, cells: usize) -> Option<Vec<f64>> {
-    if sigma.is_nan() || sigma <= 0.0 {
-        return None;
-    }
-    let sigma = sigma.min(FLAT);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let reach = (sigma * 4.0).ceil() as usize;
-    #[allow(clippy::cast_precision_loss)]
-    let weight = |d: usize| (-0.5 * (d as f64 / sigma).powi(2)).exp();
-    let whole = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f64>();
-    Some((0..=reach).take(cells).map(|d| weight(d) / whole).collect())
-}
-
-fn weigh(line: &[f64], kernel: &[f64], at: usize) -> f64 {
-    let mut sum = line[at] * kernel[0];
-    for (d, weight) in kernel.iter().enumerate().skip(1) {
-        if let Some(v) = at.checked_sub(d).and_then(|i| line.get(i)) {
-            sum += v * weight;
-        }
-        if let Some(v) = line.get(at + d) {
-            sum += v * weight;
+impl HeldGrids {
+    /// Keep `grids`, worked out from `batch` over a plot `frame` pixels across
+    /// and up, in place of any kept before.
+    pub(super) fn keep(&self, batch: &RecordBatch, frame: (f64, f64), grids: Vec<DensityGrid>) {
+        if let (Some(of), Ok(mut held)) = (batch.column_by_name(CELL[0]), self.0.lock()) {
+            let of = Arc::clone(of);
+            *held = Some(Held { of, frame, grids });
         }
     }
-    sum
+
+    /// The grids kept for `batch` over `frame`, which are kept no longer, or what
+    /// `work_out` gives.
+    pub(super) fn take_or(
+        &self,
+        batch: &RecordBatch,
+        frame: (f64, f64),
+        work_out: impl FnOnce() -> Vec<DensityGrid>,
+    ) -> Vec<DensityGrid> {
+        let held = self.0.lock().ok().and_then(|mut held| held.take());
+        let same = |held: &Held| {
+            held.frame == frame
+                && batch
+                    .column_by_name(CELL[0])
+                    .is_some_and(|of| Arc::ptr_eq(of, &held.of))
+        };
+        held.filter(same).map_or_else(work_out, |held| held.grids)
+    }
 }
 
 /// How the cells are coloured.
@@ -284,13 +333,11 @@ impl PixelGridRenderer {
             .grid()
             .and_then(|_| Interpolate::from_wire(options.text("interpolate")?));
         let group = Self::group(channel_map);
-        grids_of(
-            batch,
-            group.as_slice(),
-            interpolate,
-            options.bandwidth(),
-            frame,
-        )
+        let split = Split {
+            columns: group.as_slice(),
+            density: options.grid().is_some(),
+        };
+        grids_of(batch, split, interpolate, options.bandwidth(), frame)
     }
 }
 
@@ -459,13 +506,29 @@ pub(super) fn fit_axes(
 
 /// What each cell of `batch` is named, where its rows are summed up by a name and
 /// not by a number: `fill: { mode: kind }`.
-fn names_of_cells(batch: &RecordBatch) -> Option<&ArrayRef> {
-    batch.column_by_name(VALUE).filter(|column| {
-        matches!(
-            column.data_type(),
-            DataType::Utf8 | DataType::Boolean | DataType::Date32
-        )
-    })
+///
+/// A category of an enum and a time are named as text, which is how the marks'
+/// colours know them.
+fn names_of_cells(batch: &RecordBatch) -> Option<ArrayRef> {
+    let column = batch.column_by_name(VALUE)?;
+    match column.data_type() {
+        DataType::Utf8 | DataType::Boolean | DataType::Date32 => Some(Arc::clone(column)),
+        DataType::Dictionary(..)
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::Date64
+        | DataType::Time32(_)
+        | DataType::Time64(_)
+        | DataType::Timestamp(..) => as_words(column),
+        _ => None,
+    }
+}
+
+/// Whether the cells of `batch` are coloured by a name, which cannot be smoothed
+/// or worked out between two others.
+#[must_use]
+pub fn cells_are_named(batch: &RecordBatch) -> bool {
+    names_of_cells(batch).is_some()
 }
 
 /// Draw `pixels`, `size` across and up with the top row first, over `at`, as the
@@ -580,10 +643,13 @@ impl MarkRenderer for PixelGridRenderer {
         y_range: (f64, f64),
     ) {
         fit_axes(scales, batch, channel_map, x_range, y_range);
-        if names_of_cells(batch).is_some() {
+        if let Some(names) = names_of_cells(batch) {
+            let Ok(names) = RecordBatch::try_from_iter([(VALUE, names)]) else {
+                return;
+            };
             let mut own = ChannelMap::new();
             own.insert(Channel::Fill, VALUE.to_string());
-            let own = infer_scales_in(batch, &own, x_range, y_range, scales.ink());
+            let own = infer_scales_in(&names, &own, x_range, y_range, scales.ink());
             if let (None, Some(names)) = (scales.get(Channel::Fill), own.get(Channel::Fill)) {
                 scales.insert(Channel::Fill, names.clone());
             }
@@ -598,12 +664,21 @@ impl MarkRenderer for PixelGridRenderer {
         }
         let frame = ((x_range.1 - x_range.0).abs(), (y_range.1 - y_range.0).abs());
         let grids = Self::grids(batch, channel_map, frame);
-        let values: Vec<f64> = grids
-            .into_iter()
-            .flat_map(|g| g.cells.into_iter().zip(g.held))
-            .filter(|(_, held)| !self.gaps || *held)
-            .map(|(value, _)| value)
-            .collect();
+        let drawn = grids
+            .iter()
+            .flat_map(|g| g.cells.iter().zip(&g.held))
+            .filter(|(_, held)| !self.gaps || **held)
+            .map(|(value, _)| *value);
+        // An even ramp is made from its two ends, and any other from all of them.
+        let values: Vec<f64> = if self.colouring.colour_scale == ColourScale::Linear {
+            let ends = drawn.fold(None, |ends: Option<(f64, f64)>, v| {
+                Some(ends.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+            });
+            ends.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default()
+        } else {
+            drawn.collect()
+        };
+        channel_map.specialist().held().keep(batch, frame, grids);
         if values.is_empty() {
             return;
         }
@@ -637,13 +712,18 @@ impl MarkRenderer for PixelGridRenderer {
             return;
         };
         if let Some(names) = names_of_cells(batch) {
-            self.draw_names(scene, batch, channel_map, scales, names);
+            self.draw_names(scene, batch, channel_map, scales, &names);
             return;
         }
-        let grids = Self::grids(batch, channel_map, (frame.width(), frame.height()));
+        let frame = (frame.width(), frame.height());
+        let options = channel_map.specialist();
+        let grids = options
+            .held()
+            .take_or(batch, frame, || Self::grids(batch, channel_map, frame));
         let most = greatest(&grids);
         let paint = Self::paint(batch, channel_map);
-        if grids.is_empty() || (most <= 0.0 && matches!(paint, Paint::Solid)) {
+        let solid = matches!(paint, Paint::Solid) || options.grid().is_none();
+        if grids.is_empty() || (most <= 0.0 && solid) {
             return;
         }
         let Some(at) = placed(batch, scales) else {
@@ -652,7 +732,7 @@ impl MarkRenderer for PixelGridRenderer {
         let ramp = scales
             .get(Channel::Fill)
             .filter(|scale| matches!(paint, Paint::Ramp) && !matches!(scale, Scale::Colour { .. }));
-        for grid in &grids {
+        for grid in grids {
             let ink = group_colour(batch, channel_map, scales, Channel::Fill, grid.row)
                 .unwrap_or(scales.ink().mark_default);
             let mut pixels = Vec::with_capacity(grid.cells.len() * 4);
@@ -689,6 +769,7 @@ impl MarkRenderer for PixelGridRenderer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MOST_GROUPS;
     use super::*;
     use arrow::array::Float32Array;
 
@@ -718,22 +799,6 @@ mod tests {
         assert!(scales.get(Channel::Y).is_some());
     }
 
-    /// A mistyped bandwidth costs no more than a line's own length, and an
-    /// ordinary one is the Gaussian it asks for.
-    #[test]
-    fn a_kernel_is_no_longer_than_the_line_it_smooths() {
-        let huge = kernel(1e9, 200).expect("a kernel");
-        assert_eq!(huge.len(), 200);
-        assert!(huge[0] > 0.0 && huge[199] / huge[0] > 0.999);
-        let plain = kernel(2.0, 200).expect("a kernel");
-        assert_eq!(plain.len(), 9);
-        let whole = plain[0] + 2.0 * plain[1..].iter().sum::<f64>();
-        assert!((whole - 1.0).abs() < 1e-12);
-        let cut = kernel(2.0, 4).expect("a kernel");
-        assert_eq!(cut, plain[..4], "the rest of it is still counted");
-        assert!(kernel(0.0, 200).is_none() && kernel(f64::NAN, 200).is_none());
-    }
-
     /// A grid of one row of two cells, with `groups` as each row's group: the
     /// first row in the first cell, and one more row in the second for the rest.
     fn split_by(groups: ArrayRef) -> RecordBatch {
@@ -754,12 +819,18 @@ mod tests {
         RecordBatch::try_from_iter(columns).expect("the cells")
     }
 
+    /// A density split by `g`.
+    const G: Split<'static> = Split {
+        columns: &["g"],
+        density: true,
+    };
+
     /// Times split a mark as names do, and a column of measurements stops at
     /// [`MOST_GROUPS`] grids without losing a row.
     #[test]
     fn each_value_has_its_own_grid_up_to_a_limit() {
         let held = |batch: &RecordBatch| {
-            let grids = grids_of(batch, &["g"], None, 0.0, (100.0, 100.0));
+            let grids = grids_of(batch, G, None, 0.0, (100.0, 100.0));
             let rows: f64 = grids.iter().flat_map(|g| &g.cells).sum();
             (grids.len(), rows)
         };
@@ -769,13 +840,42 @@ mod tests {
         let many = split_by(Arc::new(many));
         assert_eq!(held(&many), (MOST_GROUPS, 250.0));
         // Filling the cells between keeps what the last grid's own cell holds.
-        let filled = grids_of(
-            &many,
-            &["g"],
-            Some(Interpolate::Nearest),
-            0.0,
-            (100.0, 100.0),
-        );
+        let filled = grids_of(&many, G, Some(Interpolate::Nearest), 0.0, (100.0, 100.0));
         assert_eq!(filled[MOST_GROUPS - 1].cells, [151.0, 151.0]);
+    }
+
+    /// A `denseLine` and a `rasterTile` have a grid for each name past the
+    /// hundredth, and one grid for a column of times, as they had before the
+    /// densities were drawn on the same grid.
+    #[test]
+    fn the_tiled_marks_split_as_they_always_did() {
+        let grids =
+            |groups: ArrayRef| density_grids(&split_by(groups), Some("g"), 0.0, (100.0, 100.0));
+        let names = (0..250).map(|i| Some(format!("n{i}")));
+        let names = arrow::array::StringArray::from_iter(names);
+        assert_eq!(grids(Arc::new(names)).len(), 250);
+        let times = arrow::array::TimestampMicrosecondArray::from(vec![0, 1_000_000, 0]);
+        let one = grids(Arc::new(times));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].cells, [1.0, 1.0]);
+    }
+
+    /// The grids made for the scales are the ones drawn, once, and grids of other
+    /// rows or of a plot of another size are not.
+    #[test]
+    fn grids_are_kept_from_the_scales_to_the_drawing() {
+        let rows = |n: i64| split_by(Arc::new(arrow::array::Int64Array::from(vec![1, n])));
+        let (batch, other) = (rows(2), rows(2));
+        let size = (100.0, 50.0);
+        let made = || grids_of(&batch, G, None, 0.0, size);
+        let held = HeldGrids::default();
+        held.keep(&batch, size, made());
+        let kept = held.take_or(&batch.clone(), size, || panic!("they are kept"));
+        assert_eq!(kept, made());
+        assert!(held.take_or(&batch, size, Vec::new).is_empty());
+        held.keep(&batch, size, made());
+        assert!(held.take_or(&other, size, Vec::new).is_empty());
+        held.keep(&batch, size, made());
+        assert!(held.take_or(&batch, (100.0, 51.0), Vec::new).is_empty());
     }
 }

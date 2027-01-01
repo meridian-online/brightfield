@@ -4,10 +4,10 @@
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ColourOverride, Scale, ScaleSet};
 use brightfield_spec::analysis::plot_legend_column;
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Component, PlotNode, SpecValue};
 use brightfield_spec::layout::{
-    literal_attribute, read_ramp_settings, refused_setting_warning, AxisFormat, RampSettings,
-    ScaleType,
+    density_in_pixels, literal_attribute, read_ramp_settings, refused_setting_warning, AxisFormat,
+    RampSettings, ScaleType,
 };
 use brightfield_spec::vocab::LegendChannel;
 use brightfield_spec::{ParseWarning, Spec};
@@ -70,6 +70,14 @@ pub(super) fn inert_ramp_settings(
                 out.push(unused(&format!("{prefix}{ending}"), plot, because));
             }
         }
+        if prefix == "color" && colour.categorical_only && fill_keeps_its_ramp(node, scales) {
+            for ending in ["Domain", "Range"] {
+                if why.asks(ending) {
+                    let because = "on a density coloured by number";
+                    out.push(unused(&format!("{prefix}{ending}"), plot, because));
+                }
+            }
+        }
         if settings.curve().kind == ScaleType::Log {
             for (ending, because) in why.off_the_logarithm(scales, colour) {
                 out.push(unused(&format!("{prefix}{ending}"), plot, because));
@@ -92,6 +100,20 @@ pub(super) fn inert_ramp_settings(
         }
     }
     out
+}
+
+/// Whether the one colour scale drawn is the ramp along the `fill` of a density
+/// that sizes or splits its cells, which takes no ends and no colours from the
+/// plot.
+fn fill_keeps_its_ramp(node: &PlotNode, scales: &ScaleSet) -> bool {
+    let ramp = scales
+        .get(Channel::Fill)
+        .is_some_and(|scale| !matches!(scale, Scale::Colour { .. }));
+    let density = node
+        .items
+        .iter()
+        .any(|item| matches!(item, Component::Mark(mark) if density_in_pixels(mark)));
+    ramp && density && scales.get(Channel::Stroke).is_none()
 }
 
 /// `value` as a number, where it is one.

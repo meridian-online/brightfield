@@ -103,6 +103,7 @@ mod declared_nearest;
 mod declared_pan_zoom;
 mod declared_region;
 mod declared_toggle;
+mod density_options;
 mod destination_picker;
 mod discovery;
 mod door_tree;

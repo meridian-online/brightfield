@@ -16,6 +16,7 @@ mod axis;
 mod axis_settings;
 mod colour;
 mod density;
+mod density_option;
 mod facet;
 mod facet_settings;
 mod filter;
@@ -65,8 +66,12 @@ pub use colour::{
     DEFAULT_QUANTILE_STEPS, DRAWN_COLOUR_SCALES, DRAWN_COLOUR_SCHEMES, MAX_COLOUR_STEPS,
 };
 pub use density::{
-    curve_bins, density_groups, density_in_pixels, grid_defaults, idle_curve_options, GridDefaults,
-    CURVE_OPTION_KEYS, DENSITY_WORD, GRID_OPTION_KEYS,
+    curve_bins, density_groups, density_in_pixels, grid_defaults, GridDefaults, CURVE_OPTION_KEYS,
+    DENSITY_WORD, GRID_OPTION_KEYS,
+};
+pub use density_option::{
+    density_option_is_refused, density_option_takes, held_option, idle_density_options,
+    FILLING_WORDS,
 };
 pub(crate) use facet::named_mark_facets;
 pub use facet::{

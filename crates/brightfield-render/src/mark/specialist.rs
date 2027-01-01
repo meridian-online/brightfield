@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{grid_defaults, GridDefaults};
+use brightfield_spec::layout::{density_option_takes, grid_defaults, GridDefaults};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
@@ -20,6 +20,7 @@ use crate::scale::{ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::{fit_to_frame, DotRenderer};
 use super::image::Pictures;
+use super::pixel_grid::HeldGrids;
 use super::{
     apply_highlight, column_as_f64, position_keys, resolve_position, scale_alpha, CategoryColumn,
     HighlightState,
@@ -68,11 +69,16 @@ const OPTIONS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct SpecialistOptions {
     values: HashMap<&'static str, SpecValue>,
+    /// The options given through a `$param` that holds nothing they take. The
+    /// query cannot tell them from the others, so the mark is still drawn as
+    /// one that writes them, by its own defaults.
+    empty: Vec<&'static str>,
     length_unit: Option<f64>,
     length_in_pixels: bool,
     plot_has_scheme: bool,
     pictures: Option<Arc<Pictures>>,
     grid: Option<GridDefaults>,
+    held: HeldGrids,
 }
 
 /// Whether marks of `kind` read [`SpecialistOptions`]: the specialist marks, and
@@ -121,9 +127,14 @@ pub fn is_specialist(kind: MarkKind) -> bool {
 
 impl SpecialistOptions {
     /// The options `mark` wrote, read through `params`. A `$param` that holds
-    /// no value reads as an option that was not written.
+    /// no value, and a value the mark does not take, read as an option that was
+    /// not written.
     #[must_use]
     pub fn of(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Self {
+        let takes = |key: &str, value: &SpecValue| {
+            density_option_takes(mark.kind, key, value) != Some(false)
+        };
+        let mut empty = Vec::new();
         let values = OPTIONS
             .iter()
             .filter_map(|&key| {
@@ -136,23 +147,28 @@ impl SpecialistOptions {
                         return Some((key, SpecValue::String(column)));
                     }
                     ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
-                        match params.get(&p.0)? {
-                            ParamNode::Value(v) => v,
-                            _ => return None,
+                        match params.get(&p.0) {
+                            Some(ParamNode::Value(v)) if takes(key, v) => v,
+                            _ => {
+                                empty.push(key);
+                                return None;
+                            }
                         }
                     }
                     ValueOrParamRef::Value(v) => v,
                 };
-                Some((key, value.clone()))
+                takes(key, value).then(|| (key, value.clone()))
             })
             .collect();
         Self {
             values,
+            empty,
             length_unit: None,
             length_in_pixels: false,
             plot_has_scheme: false,
             pictures: None,
             grid: grid_defaults(mark.kind),
+            held: HeldGrids::default(),
         }
     }
 
@@ -162,14 +178,32 @@ impl SpecialistOptions {
         self.grid
     }
 
+    /// The grids worked out for this mark's scales and not drawn yet.
+    pub(super) fn held(&self) -> &HeldGrids {
+        &self.held
+    }
+
     /// What the option holds.
     pub(super) fn value(&self, key: &str) -> Option<&SpecValue> {
         self.values.get(key)
     }
 
-    /// Whether the option was written, whatever it holds.
+    /// Whether the option was written with a value the mark takes, or through a
+    /// `$param`, whatever that holds.
     pub(super) fn wrote(&self, key: &str) -> bool {
-        self.values.contains_key(key)
+        self.values.contains_key(key) || self.empty.contains(&key)
+    }
+
+    /// Whether `key` was written to do something: with a value the mark takes that
+    /// is not zero, `none` or nothing.
+    #[must_use]
+    pub fn asks(&self, key: &str) -> bool {
+        self.values.get(key).is_some_and(|value| match value {
+            SpecValue::Null | SpecValue::Integer(0) => false,
+            SpecValue::Float(n) => *n != 0.0,
+            SpecValue::String(word) => !word.eq_ignore_ascii_case("none"),
+            _ => true,
+        })
     }
 
     /// The smoothing in pixels: the one written, or the mark's own.

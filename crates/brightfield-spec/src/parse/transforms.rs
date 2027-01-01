@@ -795,19 +795,6 @@ pub(super) fn consumed_option_shape_is_readable(
     if matches!((mark_name, key), ("raster" | "heatmap", "fill")) {
         return val.is_string() && maybe_lift(val).is_none() || names_a_transform(val);
     }
-    // The shapes a point or a curve is drawn as. Labels are not among them.
-    if key == "type" {
-        let shapes: &[&str] = match mark_name {
-            "density" => &["dot", "circle", "hexagon", "cell"],
-            "hexbin" => &["dot", "circle", "hexagon"],
-            "densityX" => &["areaX", "lineX", "dotX"],
-            "densityY" => &["areaY", "lineY", "dot", "dotY", "circle", "hexagon"],
-            _ => &[],
-        };
-        if !shapes.is_empty() {
-            return val.as_str().is_some_and(|shape| shapes.contains(&shape));
-        }
-    }
     // The query splits a curve by a column it is told of by name.
     if key == "z" && matches!(mark_name, "densityX" | "densityY") && maybe_lift(val).is_some() {
         return false;

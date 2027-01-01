@@ -5,7 +5,7 @@
 //! The query and the drawing both ask here, so a mark is never counted one way
 //! and drawn the other.
 
-use super::StackOrder;
+use super::density_option::writes;
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
 use crate::vocab::{is_colour_literal, MarkKind};
 
@@ -45,56 +45,6 @@ pub const CURVE_OPTION_KEYS: &[&str] = &[
     "rotate",
     "symbol",
 ];
-
-/// The options written on a `densityX` or a `densityY` that the shape its `type`
-/// names passes over, each with why.
-#[must_use]
-pub fn idle_curve_options(mark: &Mark) -> Vec<(&'static str, &'static str)> {
-    if !is_curve(mark.kind) {
-        return Vec::new();
-    }
-    let drawn_as = match mark.options.get("type") {
-        Some(ValueOrParamRef::Value(SpecValue::String(shape))) => shape.as_str(),
-        _ => "area",
-    };
-    let (line, area) = (drawn_as.starts_with("line"), drawn_as.starts_with("area"));
-    let stacked = area
-        && matches!(
-            mark.options.get("stack"),
-            Some(ValueOrParamRef::Value(SpecValue::Bool(true)) | ValueOrParamRef::Param(_))
-        );
-    let round = matches!(drawn_as, "circle" | "hexagon");
-    let order = match mark.options.get("order") {
-        Some(ValueOrParamRef::Value(SpecValue::String(word))) => StackOrder::from_wire(word),
-        _ => None,
-    };
-    let groups = density_groups(mark);
-    let strange = order
-        .as_ref()
-        .and_then(StackOrder::column)
-        .is_some_and(|column| !groups.contains(&column));
-    let idle = |key: &str| match key {
-        "curve" | "tension" if !(line || area) => Some("on a density drawn as dots"),
-        "marker" | "markerStart" | "markerMid" | "markerEnd" if !line => {
-            Some("on a density not drawn as a line")
-        }
-        "r" | "rotate" | "symbol" if line || area => Some("on a density not drawn as dots"),
-        "symbol" if round => Some("on a density drawn as circles or hexagons"),
-        "order" if !stacked => Some("on a density that does not stack"),
-        "order" if strange => Some("by a column that does not split the density"),
-        _ => None,
-    };
-    CURVE_OPTION_KEYS
-        .iter()
-        .filter(|key| {
-            !matches!(
-                mark.options.get(**key),
-                None | Some(ValueOrParamRef::Value(SpecValue::Null))
-            )
-        })
-        .filter_map(|&key| Some((key, idle(key)?)))
-        .collect()
-}
 
 /// How many places a curve smoothed in pixels is worked out at, and how many cells
 /// its rows are counted into: the number its file writes, or as many as Mosaic's.
@@ -212,7 +162,7 @@ pub fn density_in_pixels(mark: &Mark) -> bool {
     });
     summed
         || worked_out
-        || keys.iter().any(|key| mark.options.contains_key(*key))
+        || keys.iter().any(|key| writes(mark, key))
         || !density_groups(mark).is_empty()
 }
 
@@ -232,26 +182,6 @@ mod tests {
             Some(Component::Mark(mark)) => mark,
             other => panic!("a mark, not {other:?}"),
         }
-    }
-
-    #[test]
-    fn a_density_names_the_options_the_shape_it_is_drawn_as_passes_over() {
-        let idle = |options: &str| -> Vec<&str> {
-            idle_curve_options(&mark(&format!("mark: densityY, {options}")))
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect()
-        };
-        assert_eq!(idle("marker: dot, r: 3"), ["marker", "r"]);
-        assert_eq!(idle("type: lineY, marker: dot, symbol: star"), ["symbol"]);
-        assert_eq!(idle("type: dot, curve: step, r: 3"), ["curve"]);
-        assert_eq!(idle("type: circle, symbol: star"), ["symbol"]);
-        assert_eq!(idle("type: hexagon, symbol: star, r: 3"), ["symbol"]);
-        assert_eq!(idle("order: value"), ["order"]);
-        assert_eq!(idle("stack: true, z: c, order: d"), ["order"]);
-        assert!(idle("stack: true, z: c, order: '-c'").is_empty());
-        assert!(idle("stack: true, order: value, curve: step").is_empty());
-        assert!(idle_curve_options(&mark("mark: dot, marker: dot")).is_empty());
     }
 
     #[test]

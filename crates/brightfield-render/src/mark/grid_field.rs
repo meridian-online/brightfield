@@ -19,7 +19,7 @@ use crate::symbol::{symbol_path, Symbol};
 
 use super::grid_interpolate::Interpolate;
 use super::outline::outline_stroke;
-use super::pixel_grid::{greatest, grids_of, group_colour, placed, DensityGrid, Placed};
+use super::pixel_grid::{greatest, grids_of, group_colour, placed, DensityGrid, Placed, Split};
 use super::raster::merge_measured_ramp;
 use super::specialist::frame;
 use super::{constant_ink, DENSITY_COUNT_COL, DOT_RADIUS};
@@ -172,14 +172,9 @@ pub(super) fn pixel_levels(most: f64, thresholds: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The grids of a `contour` or a `density` whose cells are sized in pixels,
-/// smoothed over a plot `frame` pixels across and up.
-pub(super) fn pixel_grids(
-    batch: &RecordBatch,
-    channel_map: &ChannelMap,
-    frame: (f64, f64),
-) -> Vec<DensityGrid> {
-    let options = channel_map.specialist();
+/// The columns that split a `contour` or a `density`: what its `fill` and its
+/// `stroke` name.
+pub(super) fn split_columns(channel_map: &ChannelMap) -> Vec<&str> {
     let mut groups: Vec<&str> = Vec::new();
     for channel in [Channel::Fill, Channel::Stroke] {
         let named = channel_map.get(channel).filter(|column| {
@@ -189,13 +184,31 @@ pub(super) fn pixel_grids(
         });
         groups.extend(named);
     }
-    grids_of(
-        batch,
-        &groups,
-        options.text("interpolate").and_then(Interpolate::from_wire),
-        options.bandwidth(),
-        frame,
-    )
+    groups
+}
+
+/// The grids of a `contour` or a `density` whose cells are sized in pixels,
+/// smoothed over a plot `frame` pixels across and up.
+pub(super) fn pixel_grids(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    frame: (f64, f64),
+) -> Vec<DensityGrid> {
+    let options = channel_map.specialist();
+    options.held().take_or(batch, frame, || {
+        let columns = split_columns(channel_map);
+        let split = Split {
+            columns: &columns,
+            density: true,
+        };
+        grids_of(
+            batch,
+            split,
+            options.text("interpolate").and_then(Interpolate::from_wire),
+            options.bandwidth(),
+            frame,
+        )
+    })
 }
 
 /// The size of the plot the grid is smoothed over, in pixels.

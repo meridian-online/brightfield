@@ -447,3 +447,102 @@ fn a_panel_is_named_by_a_value_or_an_anchor() {
     assert!(on("fx: [a]").contains("frame:fx"));
     assert!(on("facetAnchor: middle").contains("frame:facetAnchor"));
 }
+
+/// A density, and the marks drawn on the same grid, name an option whose value
+/// they do not take, written out or held by a `$param`, and take the values
+/// beside it.
+#[test]
+fn a_density_names_an_option_whose_value_it_does_not_take() {
+    let cases: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "heatmap",
+            "interpolate",
+            &["cubic", "3"],
+            &["none", "linear", "nearest", "Barycentric", "random-walk"],
+        ),
+        ("contour", "interpolate", &["cubic"], &["linear"]),
+        (
+            "rasterTile",
+            "interpolate",
+            &["nearest"],
+            &["none", "linear"],
+        ),
+        (
+            "densityY",
+            "normalize",
+            &["z", "2"],
+            &["true", "false", "none", "sum", "max"],
+        ),
+        ("densityX", "normalize", &["z"], &["sum"]),
+        ("denseLine", "normalize", &["max"], &["true", "false"]),
+        ("densityY", "stack", &["'yes'", "1"], &["true", "false"]),
+        (
+            "raster",
+            "pixelSize",
+            &["abc", "0", "-2", "'3'", ".inf"],
+            &["0.5", "3"],
+        ),
+        ("heatmap", "width", &["'30'", "0", ".nan"], &["30"]),
+        ("density", "height", &["'30'"], &["30"]),
+        (
+            "heatmap",
+            "bandwidth",
+            &[".inf", "-4", "wide"],
+            &["0", "12.5"],
+        ),
+        ("densityY", "bandwidth", &[".inf", "-4"], &["0", "12.5"]),
+        ("denseLine", "bandwidth", &["-4"], &["3"]),
+        ("raster", "pad", &["-1", "'1'"], &["0", "1"]),
+        ("densityY", "bins", &["many", "0"], &["200"]),
+        ("contour", "thresholds", &["many", "-3"], &["6"]),
+        (
+            "rasterTile",
+            "origin",
+            &["4", "[1]", "[a, b]"],
+            &["[0, 1.5]"],
+        ),
+        (
+            "densityY",
+            "type",
+            &["text", "areaX"],
+            &["areaY", "lineY", "dot", "circle", "hexagon"],
+        ),
+        (
+            "densityX",
+            "type",
+            &["text", "areaY"],
+            &["areaX", "lineX", "dot", "circle", "hexagon"],
+        ),
+        ("density", "type", &["text"], &["cell"]),
+        ("hexbin", "type", &["cell"], &["circle"]),
+    ];
+    let named = |mark: &str, key: &str, value: &str, held: bool| {
+        let (params, written) = if held {
+            (format!("params:\n  p: {value}\n"), "$p")
+        } else {
+            (String::new(), value)
+        };
+        let source = format!(
+            "{params}plot:\n- {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, {key}: {written} }}\n"
+        );
+        unconsumed(&source).contains(&format!("{mark}:{key}"))
+    };
+    for &(mark, key, refused, taken) in cases {
+        for held in [false, true] {
+            for value in refused {
+                assert!(
+                    named(mark, key, value, held),
+                    "{mark} {key}: {value}, held {held}"
+                );
+            }
+            // A curve is counted into a number of cells the file writes.
+            for value in taken.iter().filter(|_| !(held && key == "bins")) {
+                assert!(
+                    !named(mark, key, value, held),
+                    "{mark} {key}: {value}, held {held}"
+                );
+            }
+        }
+    }
+    assert!(named("densityY", "bins", "200", true));
+}

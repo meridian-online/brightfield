@@ -42,6 +42,9 @@ pub(super) struct Walker {
     /// plot, regardless of where `plotDefaults:` sits in the file, so this
     /// is fully populated (or left empty) by the time a plot is walked.
     plot_defaults: PlotDefaults,
+    /// What each param holds as the file starts, for an option that is given
+    /// through one. Filled before the first mark is walked.
+    params: IndexMap<String, ParamNode>,
     /// The component path of the node being walked, one segment per level:
     /// `root`, then `vconcat[i]` / `hconcat[i]`. Joined with `/` it is the path
     /// [`crate::layout::collect_plot_nodes`] gives the same plot, so a warning
@@ -198,6 +201,7 @@ impl Walker {
             }
         }
 
+        self.params.clone_from(&spec.params);
         if !root_map.is_empty() {
             let root_value = serde_yaml::Value::Mapping(root_map);
             self.component_path.push("root".to_string());
@@ -1456,6 +1460,7 @@ impl Walker {
             } else {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
+                    && !crate::layout::density_option_is_refused(mark, key, &self.params)
             };
             // A tip's own settings are read one by one.
             if let ("tip", true, Some(ValueOrParamRef::Value(tip))) =

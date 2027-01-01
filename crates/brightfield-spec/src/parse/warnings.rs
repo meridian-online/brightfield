@@ -814,6 +814,22 @@ pub enum ParseWarning {
         total: usize,
     },
 
+    /// A density is split by more values than it draws apart, so the values past
+    /// the first of them are drawn together as one.
+    ///
+    /// Raised by composition, which is where the values and the size of the
+    /// mark's cells are both known.
+    GroupsDrawnTogether {
+        /// The mark's name (`raster`, `densityY`).
+        mark: String,
+        /// How many values are drawn on their own.
+        own: usize,
+        /// How many values there are.
+        total: usize,
+        /// Whether larger cells would leave room for more of them.
+        cells: bool,
+    },
+
     /// A setting of a plot's whole frame (`aspectRatio` or `clip`) that
     /// this plot cannot act on.
     ///
@@ -1391,6 +1407,22 @@ impl fmt::Display for ParseWarning {
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
                  split it by a column with fewer values."
             ),
+            Self::GroupsDrawnTogether {
+                mark,
+                own,
+                total,
+                cells,
+            } => write!(
+                f,
+                "Only the first {own} of the {total} values that split `{mark}` are drawn on \
+                 their own, and the rest are drawn together. Split it by a column with fewer \
+                 values{}.",
+                if *cells {
+                    ", or give it larger cells with `pixelSize`"
+                } else {
+                    ""
+                }
+            ),
             Self::PicturesLeftOut {
                 missing,
                 total,
@@ -1649,6 +1681,12 @@ mod tests {
                 drawn: 12,
                 total: 40,
             },
+            W::GroupsDrawnTogether {
+                mark: s("raster"),
+                own: 12,
+                total: 40,
+                cells: true,
+            },
             W::UnconsumedMarkOption {
                 mark: s("areaY"),
                 key: s("curve"),
@@ -1687,7 +1725,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 54, "one of each variant");
+        assert_eq!(all.len(), 55, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,

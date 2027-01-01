@@ -4,7 +4,8 @@
 //!
 //! The rules are Observable Plot's own raster interpolators (ISC). Each sample
 //! stands here at the middle of its cell, so a cell that holds rows keeps its
-//! own value; Mosaic hands Plot the cell's corner, half a cell away.
+//! own value; Mosaic hands Plot the cell's corner, half a cell away
+//! (deviations.yaml DEV-0043).
 
 use crate::delaunay::Delaunay;
 

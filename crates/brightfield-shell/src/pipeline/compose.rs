@@ -61,6 +61,7 @@ use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
+use super::density_notes::density_notes;
 use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::highlight::{mark_highlight, plot_highlight_style};
@@ -1474,6 +1475,7 @@ pub(super) fn compose_from_results(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
+            let density_notes = density_notes(&refs, &plot_marks, &scales);
             // Where the axes just drawn put their title, labels and line, taken
             // from the routine that drew them and kept on the plot's handle.
             let AxisParts {
@@ -1531,6 +1533,7 @@ pub(super) fn compose_from_results(
                 found.extend(param_held_colour_warnings(node, &spec.params));
                 found.extend(repeated_colours(&scales, &colour_override));
                 found.extend(blank_layers.iter().cloned());
+                found.extend(density_notes);
                 found.extend(
                     panels
                         .as_ref()

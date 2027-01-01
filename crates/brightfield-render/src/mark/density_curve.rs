@@ -22,8 +22,9 @@ use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 use super::area::{stacked_spans_extent, AreaAxis, AreaRenderer};
 use super::density::{plain_curve_rows, DensityAxis};
 use super::dot::{DotAxis, DotRenderer};
+use super::grid_groups::{group_labels, most_curves, Division, Groups};
 use super::line::{LineAxis, LineRenderer};
-use super::pixel_grid::{group_labels, number_colour, MOST_GROUPS};
+use super::pixel_grid::number_colour;
 use super::{array_as_f64, column_as_f64, MarkRenderer, DENSITY_COUNT_COL};
 
 /// The column a curve's height is returned in.
@@ -36,6 +37,9 @@ const ORDER: &str = "__bf_curve_order";
 
 /// Mosaic's smoothing where the file writes none, in pixels.
 const BANDWIDTH: f64 = 20.0;
+
+/// How far a row is spread, in widths of the Gaussian.
+const REACH: f64 = 4.0;
 
 /// What a curve is measured against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +128,7 @@ fn value_at(scale: &Scale, at: f64, mut lo: f64, mut hi: f64) -> f64 {
 /// The height of a curve at `at`: the weight of `points` near it, each spread by
 /// a Gaussian of `sigma` pixels. `points` run from low pixels to high.
 fn height(points: &[(f64, f64)], at: f64, sigma: f64) -> f64 {
-    let reach = 4.0 * sigma;
+    let reach = REACH * sigma;
     let from = points.partition_point(|(p, _)| *p < at - reach);
     let whole = sigma * std::f64::consts::TAU.sqrt();
     points[from..]
@@ -144,8 +148,108 @@ fn ordered_by(order: &StackOrder, by: &str) -> StackOrder {
     }
 }
 
+/// How the curves over one axis are smoothed.
+struct Smoothing<'a> {
+    scale: &'a Scale,
+    /// The ends of the axis, and the pixels they are at.
+    ends: (f64, f64),
+    at: (f64, f64),
+    /// How many places a curve is worked out at, and the pixels between them.
+    places: usize,
+    step: f64,
+    /// The spread of the Gaussian, in pixels.
+    sigma: f64,
+}
+
+impl<'a> Smoothing<'a> {
+    /// `None` where there is no axis to work a curve out on.
+    #[allow(clippy::cast_precision_loss)]
+    fn of(axis: DensityAxis, channel_map: &ChannelMap, scales: &'a ScaleSet) -> Option<Self> {
+        let scale = scales.get(channels(axis).0)?;
+        let (lo, hi) = (scale.domain_min()?, scale.domain_max()?);
+        let (start, end) = (scale.map_f64(lo), scale.map_f64(hi));
+        let run = (end - start).abs();
+        if !(run.is_finite() && run > 0.0 && hi > lo) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let places = channel_map.grid_bins()?.max(2) as usize;
+        let step = run / (places - 1) as f64;
+        // Rows come counted into cells as wide as a step, so a curve no wider than
+        // one is those counts.
+        let sigma = channel_map
+            .specialist()
+            .number("bandwidth")
+            .unwrap_or(BANDWIDTH)
+            .max(step / 2.0);
+        Some(Self {
+            scale,
+            ends: (lo, hi),
+            at: (start, end),
+            places,
+            step,
+            sigma,
+        })
+    }
+
+    /// How many curves are worked out, for the time they take.
+    fn most(&self) -> usize {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let near = (2.0 * REACH * self.sigma / self.step) as usize + 1;
+        most_curves(self.places, near.min(self.places))
+    }
+}
+
+/// The rows of `batch` that hold anything on the axis of `over`, each with the
+/// pixel it is at and how many it stands for.
+fn points(
+    batch: &RecordBatch,
+    column: &str,
+    over: &Smoothing<'_>,
+) -> Option<Vec<(usize, f64, f64)>> {
+    let values = column_as_f64(batch, column)?;
+    let counts = column_as_f64(batch, DENSITY_COUNT_COL)?;
+    let held = values.into_iter().zip(counts).enumerate();
+    Some(
+        held.filter_map(|(row, (value, count))| {
+            let (at, count) = (over.scale.map_f64(value?), count?);
+            (at.is_finite() && count > 0.0).then_some((row, at, count))
+        })
+        .collect(),
+    )
+}
+
+/// The rows that are split between the curves of `batch`, what each row is
+/// called, and how many have a curve. `None` for a mark that is not
+/// smoothed in pixels.
+pub(super) fn split(
+    axis: DensityAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Division> {
+    if !in_pixels(axis, batch, channel_map) {
+        return None;
+    }
+    let column = channel_map.get(channels(axis).0)?;
+    let over = Smoothing::of(axis, channel_map, scales)?;
+    let rows = points(batch, column, &over)?;
+    let labels = groups(batch, channel_map, column)
+        .iter()
+        .filter_map(|name| group_labels(batch, name))
+        .collect();
+    Some(Division {
+        rows: rows.into_iter().map(|(row, ..)| row).collect(),
+        labels,
+        most: over.most(),
+    })
+}
+
 /// The curves of `batch` over the axis `scales` has. `None` where there is no
 /// axis, or no row to draw on it.
+///
+/// A mark has no more curves than [`most_curves`] says, and the values past the
+/// last share it.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn curves(
     axis: DensityAxis,
@@ -155,22 +259,11 @@ pub(super) fn curves(
 ) -> Option<Curves> {
     let (along, rises) = channels(axis);
     let column = channel_map.get(along)?;
-    let scale = scales.get(along)?;
-    let (lo, hi) = (scale.domain_min()?, scale.domain_max()?);
-    let (start, end) = (scale.map_f64(lo), scale.map_f64(hi));
+    let over = Smoothing::of(axis, channel_map, scales)?;
+    let (scale, places, sigma) = (over.scale, over.places, over.sigma);
+    let ((lo, hi), (start, end)) = (over.ends, over.at);
     let run = (end - start).abs();
-    if !(run.is_finite() && run > 0.0 && hi > lo) {
-        return None;
-    }
     let options = channel_map.specialist();
-    let places = channel_map.grid_bins()?.max(2);
-    let step = run / (places - 1) as f64;
-    // Rows come counted into cells as wide as a step, so a curve no wider than
-    // one is those counts.
-    let sigma = options
-        .number("bandwidth")
-        .unwrap_or(BANDWIDTH)
-        .max(step / 2.0);
     let measure = match options.value("normalize") {
         Some(SpecValue::Bool(true)) => Measure::Share,
         Some(SpecValue::String(word)) if word == "sum" => Measure::Share,
@@ -178,41 +271,27 @@ pub(super) fn curves(
         _ => Measure::Rows,
     };
 
-    let (values, counts) = (
-        column_as_f64(batch, column)?,
-        column_as_f64(batch, DENSITY_COUNT_COL)?,
-    );
     let split = groups(batch, channel_map, column);
     let labels: Vec<_> = split
         .iter()
         .filter_map(|name| group_labels(batch, name))
         .collect();
-    // Each curve's first row, its name and its points.
-    type Curve<'a> = (usize, Vec<Option<&'a str>>, Vec<(f64, f64)>);
-    let mut found: Vec<Curve<'_>> = Vec::new();
-    for row in 0..batch.num_rows() {
-        let (Some(value), Some(count)) = (values[row], counts[row]) else {
-            continue;
-        };
-        let place = scale.map_f64(value);
-        if !place.is_finite() || count <= 0.0 {
-            continue;
+    // Each curve's first row and its points.
+    let mut found: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
+    let mut groups = Groups::new(&labels, over.most());
+    for (row, place, count) in points(batch, column, &over)? {
+        let at = groups.place(row);
+        if at == found.len() {
+            found.push((row, Vec::new()));
         }
-        let name: Vec<_> = labels.iter().map(|l| l[row].as_deref()).collect();
-        let known = found.iter().position(|(_, known, _)| *known == name);
-        let full = (found.len() == MOST_GROUPS).then(|| found.len() - 1);
-        let at = known.or(full).unwrap_or_else(|| {
-            found.push((row, name, Vec::new()));
-            found.len() - 1
-        });
-        found[at].2.push((place, count));
+        found[at].1.push((place, count));
     }
     if found.is_empty() {
         return None;
     }
 
     let (mut on, mut high, mut from, mut series) = (vec![], vec![], vec![], vec![]);
-    for (curve, (row, _, points)) in found.iter_mut().enumerate() {
+    for (curve, (row, points)) in found.iter_mut().enumerate() {
         points.sort_by(|a, b| a.0.total_cmp(&b.0));
         let heights: Vec<f64> = (0..places)
             .map(|i| {
@@ -228,7 +307,7 @@ pub(super) fn curves(
             // A time is counted in milliseconds, as Mosaic counts it.
             Measure::Rows if matches!(scale, Scale::Time { .. }) => 1000.0 * run / (hi - lo),
             Measure::Rows => run / (hi - lo),
-            Measure::Share => step / held,
+            Measure::Share => over.step / held,
             Measure::Peak => 1.0 / heights.iter().copied().fold(f64::MIN_POSITIVE, f64::max),
         };
         for (i, height) in heights.into_iter().enumerate() {
@@ -277,7 +356,7 @@ pub(super) fn curves(
                 };
                 let (categories, palette) = found
                     .iter()
-                    .filter_map(|(row, ..)| {
+                    .filter_map(|(row, _)| {
                         let colour = number_colour(batch.column_by_name(name)?, &ramp, *row)?;
                         Some((labels[*row].clone()?, colour.components))
                     })

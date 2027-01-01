@@ -158,7 +158,7 @@ pub(super) fn density_cells(
     Some(cells.into_iter().filter(drawn).collect())
 }
 
-/// Every cell of a 2D density's grids, in pixels, whether it is counted into
+/// The cells of a 2D density's grids that hold anything, in pixels, whether it is counted into
 /// cells sized in pixels, `pad` of them past the axis, or into a hundred each way.
 pub(super) fn grid_cells(
     batch: &RecordBatch,
@@ -174,7 +174,10 @@ pub(super) fn grid_cells(
             _ => 2.0 * DOT_RADIUS,
         };
         let size = (pitch(xs), pitch(ys));
-        for (at, density) in values.iter().enumerate() {
+        // Neither readout reads a cell with nothing in it, and most of the cells
+        // of a split density are that.
+        let held = values.iter().enumerate().filter(|(_, v)| **v > 0.0);
+        for (at, density) in held {
             let centre = (xs[at % xs.len()], ys[at / xs.len()]);
             found.push(TipCell {
                 row,
