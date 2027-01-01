@@ -632,8 +632,9 @@ impl Walker {
                 self.warn_colour_key(&key, &value);
             }
             // `log`, `quantile`, a power, a symmetric logarithm and the scales
-            // that diverge along one of them are drawn by a dot, a geo mark and the
-            // specialist marks that take a dot's colours; a plot whose marks are
+            // that diverge along one of them are drawn by a dot and the specialist
+            // marks that take a dot's colours, and by a geo mark but for the
+            // diverging ones; a plot whose marks are
             // others (a raster, a heatmap, a cell, a hexbin) keeps
             // its linear ramp, so name the value there as before it was drawn.
             if key == "colorScale"
@@ -648,15 +649,17 @@ impl Walker {
                     .collect();
                 let hexbin_too = !matches!(&value, SpecValue::String(name)
                     if name == "log" || name == "quantile" || name.starts_with("diverging"));
+                let diverges =
+                    matches!(&value, SpecValue::String(name) if name.starts_with("diverging"));
                 let draws = marks.iter().any(|k| {
                     (hexbin_too && *k == MarkKind::Hexbin)
+                        || (!diverges && *k == MarkKind::Geo)
                         || matches!(
                             k,
                             MarkKind::Dot
                                 | MarkKind::DotX
                                 | MarkKind::DotY
                                 | MarkKind::Circle
-                                | MarkKind::Geo
                                 | MarkKind::Hexagon
                                 | MarkKind::WaffleX
                                 | MarkKind::WaffleY

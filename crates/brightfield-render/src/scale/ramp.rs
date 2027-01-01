@@ -2,8 +2,8 @@
 //! power, a symmetric logarithm or a logarithm, straight or about a pivot, with
 //! ends carried to zero or to round numbers.
 //!
-//! A plot that writes none of those settings keeps the plain ramps of
-//! [`Scale`], so this is reached only where a file asks for it.
+//! A plot without those settings keeps the plain ramps of [`Scale`], so this is
+//! reached where a file asks for it.
 
 use brightfield_spec::layout::{ColourMix, RampSettings, ScaleCurve, ScaleType};
 
@@ -58,7 +58,7 @@ impl RampCurve {
         }
     }
 
-    /// `value` along the transform; `None` where a logarithm has none.
+    /// `value` along the transform; `None` for a number with no logarithm.
     fn bend(&self, value: f64) -> Option<f64> {
         match self.kind {
             ScaleType::Log => (value > 0.0).then(|| value.ln()),
@@ -310,8 +310,8 @@ pub(crate) fn tunes(settings: &RampSettings) -> bool {
         || settings.scale.base.is_some()
 }
 
-/// `scale` as the plot's colour settings bend it; `None` where they ask nothing
-/// of it, and the scale stays the plain one it is.
+/// `scale` as the plot's colour settings bend it; `None` where the scale
+/// stays the plain one it is.
 fn tuned(scale: &Scale, written: &ColourOverride) -> Option<Scale> {
     let settings = &written.ramp;
     let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2);

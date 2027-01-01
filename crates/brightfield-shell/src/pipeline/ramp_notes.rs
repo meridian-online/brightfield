@@ -6,7 +6,8 @@ use brightfield_render::scale::{ColourOverride, Scale, ScaleSet};
 use brightfield_spec::analysis::plot_legend_column;
 use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::layout::{
-    literal_attribute, plot_setting_needs, read_ramp_settings, AxisFormat, RampSettings, ScaleType,
+    literal_attribute, read_ramp_settings, refused_setting_warning, AxisFormat, RampSettings,
+    ScaleType,
 };
 use brightfield_spec::vocab::LegendChannel;
 use brightfield_spec::{ParseWarning, Spec};
@@ -111,7 +112,8 @@ impl Why<'_> {
         let key = format!("{}{ending}", self.prefix);
         literal_attribute(self.node, &self.spec.params, &key)
             .filter(|value| !matches!(value, SpecValue::Null))
-            .filter(|value| plot_setting_needs(&key, value).is_none())
+            .filter(|value| refused_setting_warning(&key, value).is_none())
+            .filter(|value| ending != "Label" || matches!(value, SpecValue::String(_)))
     }
 
     /// Whether the plot asks for something under `ending`. A `false` asks for
@@ -133,6 +135,7 @@ impl Why<'_> {
     fn off_kind(&self, ending: &str, kind: ScaleType, pivot: bool) -> Option<&'static str> {
         match ending {
             "Base" if kind != ScaleType::Log => Some("on a scale that is not `log`"),
+            "Base" if self.settings.nice.is_none() && pivot => Some("without a rounding setting"),
             "Base" if self.settings.nice.is_none() && !self.legend => {
                 Some("without a rounding setting or a legend to show it")
             }
@@ -199,6 +202,10 @@ impl Why<'_> {
         }
         let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2);
         match ending {
+            // A choropleth keeps its own colours, whatever the plot lists.
+            "Clamp" | "Interpolate" if !coloured && self.ranged() => {
+                Some("with the marks this chart draws")
+            }
             "Clamp" if self.settings.clamp == Some(false) && !coloured => {
                 Some("without a `colorRange`")
             }

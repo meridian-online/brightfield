@@ -654,8 +654,8 @@ pub fn right_legends_of(plot: &PlotHandle) -> Vec<PlotLegend> {
         .map(|spec| PlotLegend {
             channel: LegendChannel::Color,
             path: plot.legends.colour_path.clone(),
+            name: colour_legend_name(plot, &spec),
             spec,
-            name: colour_legend_name(plot),
             options: plot.legends.colour_options.clone(),
         });
     colour
@@ -1004,10 +1004,12 @@ const COUNT_NAME: &str = "count";
 const DENSITY_NAME: &str = "density";
 
 /// The name the page draws over `plot`'s colour legend: [`legend_name`], with
-/// `(%)` after a column's or a transform's on a scale in percent, as on an axis.
-fn colour_legend_name(plot: &PlotHandle) -> Option<String> {
+/// `(%)` after a column's or a transform's on a scale of numbers in percent, as
+/// on an axis.
+fn colour_legend_name(plot: &PlotHandle, spec: &LegendSpec) -> Option<String> {
     let name = legend_name(plot)?;
     Some(match plot.legend_label {
+        _ if matches!(spec, LegendSpec::Categorical { .. }) => name.to_string(),
         AxisTitle::Override(_) => name.to_string(),
         _ => plot.legends.colour_options.words.named(name),
     })
@@ -1227,8 +1229,8 @@ pub fn draw_below_legends(
         let legend = PlotLegend {
             channel: LegendChannel::Color,
             path: plot.legends.colour_path.clone(),
+            name: colour_legend_name(plot, &legend),
             spec: legend,
-            name: colour_legend_name(plot),
             options: plot.legends.colour_options.clone(),
         };
         let mut parts = Vec::new();

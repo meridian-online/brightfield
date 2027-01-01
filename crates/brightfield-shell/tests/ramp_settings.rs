@@ -6,7 +6,7 @@
 use crate::support::harness::said;
 use brightfield_render::channel::Channel;
 use brightfield_render::symbol::symbol_path;
-use brightfield_shell::legend::{LegendSpec, PlotLegend};
+use brightfield_shell::legend::{right_legends_of, LegendSpec, PlotLegend};
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_spec::layout::Symbol;
 use brightfield_spec::vocab::LegendChannel;
@@ -323,6 +323,18 @@ fn a_setting_that_cannot_act_is_named() {
             "a `log` scale",
         ),
         (
+            COLOURED,
+            "colorScale: diverging-log\ncolorPivot: 5\ncolorBase: 2\n",
+            "colorBase",
+            "without a rounding setting",
+        ),
+        (
+            named,
+            "colorPercent: true\n",
+            "colorPercent",
+            "a colour scale of names",
+        ),
+        (
             unkeyed,
             "colorTickFormat: '.1f'\n",
             "colorTickFormat",
@@ -369,6 +381,34 @@ fn a_setting_that_cannot_act_is_named() {
                 && lines[0].contains(because),
             "{settings}: {lines:?}"
         );
+    }
+    let names = chart(named, "colorPercent: true\n");
+    let title = &right_legends_of(&names.plots[0])[0].name;
+    assert_eq!(
+        title.as_deref(),
+        Some("k"),
+        "a list of names has no percent"
+    );
+    // A choropleth keeps its own colours beside a list the plot writes.
+    let shapes = "data:\n  t:\n    - { geom: 'POLYGON((0 0, 1 0, 1 1, 0 0))', v: 1 }\n    \
+                  - { geom: 'POLYGON((2 0, 3 0, 3 1, 2 0))', v: 9 }\nplot:\n\
+                  - { mark: geo, data: { from: t }, fill: v }\n\
+                  colorRange: [red, blue]\ncolorInterpolate: lab\n";
+    let lines = said(&compose_spec_str(shapes, None).expect("the map composes"));
+    let mixing: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("`colorInterpolate`"))
+        .collect();
+    assert_eq!(mixing.len(), 1, "{lines:?}");
+    assert!(
+        mixing[0].contains("the marks this chart draws"),
+        "{mixing:?}"
+    );
+    // A value the setting does not take is named once, as refused.
+    for settings in ["colorTickFormat: 7\n", "opacityLabel: 42\n"] {
+        let lines = said(&chart(unkeyed, settings));
+        assert_eq!(lines.len(), 1, "{settings}: {lines:?}");
+        assert!(!lines[0].contains("has no effect"), "{lines:?}");
     }
     // What the scale does anyway is nothing to say.
     for settings in [

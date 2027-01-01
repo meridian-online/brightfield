@@ -395,4 +395,10 @@ fn log_and_quantile_are_named_on_a_mark_that_does_not_draw_them() {
         assert!(on("dot", scale).is_empty(), "{scale}");
         assert!(on("geo", scale).is_empty(), "{scale}");
     }
+    for scale in ["pow", "sqrt", "symlog"] {
+        assert!(on("geo", scale).is_empty(), "{scale}");
+        let about = format!("diverging-{scale}");
+        assert_eq!(on("geo", &about), [pair("colorScale", &about)], "{about}");
+        assert!(on("dot", &about).is_empty(), "{about}");
+    }
 }

@@ -124,8 +124,7 @@ const ENDINGS: [(&str, &[&str]); 12] = [
 ];
 
 /// The scale a plot attribute sets (`color`, `opacity`, `r` or `symbol`) and
-/// the setting it names there, by its ending; `None` for a name that is none of
-/// these. `colorScale` and `colorReverse` are judged with the rest of a plot's colour keys.
+/// the setting it names there, by its ending; `None` for another name. `colorScale` and `colorReverse` are judged with the rest of a plot's colour keys.
 #[must_use]
 pub fn ramp_setting(key: &str) -> Option<(&'static str, &'static str)> {
     ENDINGS.iter().find_map(|(ending, scales)| {
@@ -194,9 +193,11 @@ pub fn read_ramp_settings(
         _ => None,
     };
     let mut scale = read_scale_settings(plot, params, prefix);
+    // A colour scale alone diverges.
     if let Some(name) = scale
         .scale
         .undrawn()
+        .filter(|_| prefix == "color")
         .and_then(|name| name.strip_prefix("diverging-"))
     {
         scale.scale = ScaleReading::of_name(name);
@@ -209,7 +210,8 @@ pub fn read_ramp_settings(
         Some(SpecValue::Null) => "identity",
         _ => "",
     };
-    let diverging = named.starts_with("diverging") && DRAWN_COLOUR_SCALES.contains(&named);
+    let diverging =
+        prefix == "color" && named.starts_with("diverging") && DRAWN_COLOUR_SCALES.contains(&named);
     RampSettings {
         scale,
         diverging,
@@ -273,6 +275,12 @@ mod tests {
         let diverging = read("colorScale: diverging\ncolorNice: true\n", "color");
         assert_eq!(diverging.nice, Some(1));
         assert!(read("rScale: linear\n", "r").linear);
+        for (prefix, asks) in [
+            ("r", "rScale: diverging-pow\n"),
+            ("opacity", "opacityScale: diverging-log\n"),
+        ] {
+            assert_eq!(read(asks, prefix), RampSettings::default(), "{asks}");
+        }
         for asks in ["rScale: identity\n", "rScale: null\n"] {
             assert!(read(asks, "r").identity, "{asks}");
         }
