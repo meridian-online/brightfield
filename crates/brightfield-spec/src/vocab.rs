@@ -679,14 +679,12 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
 ///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
 ///   `ChannelMap::inset` and `MarkStyle`.
-/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `channels`, `symbol`,
+/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `symbol`,
 ///   `rotate`, `frameAnchor`, `z`), `DOT_XY_KEYS` (`r`, `symbol`, `rotate`,
 ///   `frameAnchor`, `z`, `interval`), and `CIRCLE_KEYS` (`r`, `rotate`,
 ///   `frameAnchor`, `z`) — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
-///   drawn by `brightfield_render::mark::DotRenderer` (with `channels` read by
-///   `brightfield_shell::pipeline`'s hover layer as additional `(label, column)`
-///   pairs).
+///   drawn by `brightfield_render::mark::DotRenderer`.
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
 /// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of
@@ -1236,8 +1234,7 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
         || MarkKind::from_wire(mark)
             .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key))
-        || (crate::layout::MARK_FRAME_KEYS.contains(&key)
-            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_meets_the_frame))
+        || (key == "clip" && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_clips))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus

@@ -815,14 +815,12 @@ pub(super) fn consumed_option_shape_is_readable(
             _ => {}
         }
     }
-    if crate::layout::MARK_FRAME_KEYS.contains(&key) {
+    if key == "clip" {
         return match val {
-            serde_yaml::Value::Null => true,
-            serde_yaml::Value::Bool(_) => key == "clip",
+            serde_yaml::Value::Null | serde_yaml::Value::Bool(_) => true,
             serde_yaml::Value::String(word) => {
-                key == "clip" && ["frame", "sphere"].contains(&word.to_ascii_lowercase().as_str())
+                ["frame", "sphere"].contains(&word.to_ascii_lowercase().as_str())
             }
-            serde_yaml::Value::Number(n) => key != "clip" && n.as_f64().is_some_and(f64::is_finite),
             _ => false,
         };
     }

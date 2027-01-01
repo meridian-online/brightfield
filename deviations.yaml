@@ -640,9 +640,9 @@ deviations:
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0034
-    surface: "settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, and picks on a facet grid mark"
+    surface: "settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, and a margin on a mark"
     mosaic_behaviour: |
-      Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked.
+      Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked. A `margin`, `marginTop`, `marginRight`, `marginBottom` or `marginLeft` on a mark is never used: `DEFAULT_ATTRIBUTES` in Mosaic's `plot.js` writes four margins on every plot, and those stand over what a mark asks for.
     brightfield_behaviour: |
       The chart is drawn as it is without them, and a note names each one a file sets, once.
     rationale: |
@@ -707,16 +707,6 @@ deviations:
       They are not used, and a note names each one.
     rationale: |
       The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
-    affected_specs: []
-    conformance_layers_suppressed: []
-  - id: DEV-0041
-    surface: "`margin`, `marginTop`, `marginRight`, `marginBottom` and `marginLeft` on a mark"
-    mosaic_behaviour: |
-      None of them changes the chart. Mosaic gives every plot four margins of its own, and those stand over what a mark asks for.
-    brightfield_behaviour: |
-      A side the plot leaves alone is widened to the most any of its marks asks for, as in Observable Plot.
-    rationale: |
-      A file that asks for room gets it. A plot that writes its margins keeps them, as it does in Mosaic.
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0042

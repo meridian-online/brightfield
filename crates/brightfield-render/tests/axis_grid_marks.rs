@@ -1549,20 +1549,21 @@ fn an_empty_axis_held_in_the_frame_is_said_to_draw_nothing() {
 }
 
 #[test]
-fn a_marks_margin_widens_the_side_its_plot_leaves_alone() {
+fn a_marks_margin_moves_nothing() {
     let ink = |mark: &str, rest: &str| {
         let spec = format!(
             "{ROWS}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y{mark} }}\n{rest}"
         );
         scene_fingerprint(&render_spec(&spec).0.scene)
     };
-    assert_eq!(ink(", marginLeft: 90", ""), ink("", "marginLeft: 90\n"));
-    assert_eq!(ink(", margin: 90", ""), ink("", "margin: 90\n"));
-    assert_eq!(
-        ink(", marginLeft: 90", "marginLeft: 50\n"),
-        ink("", "marginLeft: 50\n")
-    );
-    assert_eq!(ink(", margin: 5", ""), ink("", ""));
+    for (mark, rest) in [
+        (", marginLeft: 90", ""),
+        (", margin: 90", ""),
+        (", marginLeft: 90", "marginLeft: 50\n"),
+    ] {
+        assert_eq!(ink(mark, rest), ink("", rest), "{mark} {rest}");
+    }
+    assert_ne!(ink("", "marginLeft: 90\n"), ink("", ""));
 }
 
 /// Six rows in two halves, whose labels are not their places.

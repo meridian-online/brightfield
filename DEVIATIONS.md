@@ -708,9 +708,9 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** Rows past the ends of a written domain are drawn in that room, and a brush drawn over them keeps them.
 
 
-## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, and picks on a facet grid mark
+## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, and a margin on a mark
 
-**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked.
+**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked. A `margin`, `marginTop`, `marginRight`, `marginBottom` or `marginLeft` on a mark is never used: `DEFAULT_ATTRIBUTES` in Mosaic's `plot.js` writes four margins on every plot, and those stand over what a mark asks for.
 
 
 **Brightfield behaviour.** The chart is drawn as it is without them, and a note names each one a file sets, once.
@@ -783,17 +783,6 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 
 
 **Rationale.** The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
-
-
-## DEV-0041 — `margin`, `marginTop`, `marginRight`, `marginBottom` and `marginLeft` on a mark
-
-**Mosaic behaviour.** None of them changes the chart. Mosaic gives every plot four margins of its own, and those stand over what a mark asks for.
-
-
-**Brightfield behaviour.** A side the plot leaves alone is widened to the most any of its marks asks for, as in Observable Plot.
-
-
-**Rationale.** A file that asks for room gets it. A plot that writes its margins keeps them, as it does in Mosaic.
 
 
 ## DEV-0042 — a `raster`, `heatmap`, `contour`, `density`, `densityX` or `densityY` split by a column with very many values, and a `denseLine` or a `rasterTile` split into more cells than can be held at once

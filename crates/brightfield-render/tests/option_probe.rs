@@ -288,7 +288,6 @@ fn values(key: &str) -> &'static [&'static str] {
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
         "clip" => &["false", "true"],
-        "margin" | "marginTop" | "marginRight" | "marginBottom" | "marginLeft" => &["60"],
         "facetAnchor" => &["left", "top"],
         "filter" => &["{ sql: a % 2 = 1 }", "{ sql: c = 'p' }"],
         "frameAnchor" => &["top-left", "bottom-right"],
@@ -844,12 +843,6 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             // and an error bar has no length.
             if (own.is_some() || mark.starts_with("errorbar")) && key == "reverse" {
                 with.retain(|(name, _)| *name != "z");
-            }
-            // A margin moves the ticks that stand at its side.
-            match (mark, key) {
-                ("axisX", "marginTop") => with.push(("anchor", "top")),
-                ("axisY", "marginRight") => with.push(("anchor", "right")),
-                _ => {}
             }
             if mark == "frame" && key == "facet" {
                 with.push(("fx", "u"));

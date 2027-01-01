@@ -83,6 +83,16 @@ const EXCEPTIONS: &[(&str, ExceptionReason)] = &[
 /// have no line along their names.
 const NO_EFFECT: &[&str] = &["fxLine", "fyLine"];
 
+/// The mark options Mosaic draws the same chart without: a plot's own four
+/// margins are always written, and they stand over any a mark asks for.
+const NO_EFFECT_ON_MARK: &[&str] = &[
+    "margin",
+    "marginBottom",
+    "marginLeft",
+    "marginRight",
+    "marginTop",
+];
+
 /// The options an axis mark takes from the marks it is made of and draws nothing
 /// for: a tick is not a line with ends. A grid mark draws rules, which have.
 const NO_EFFECT_ON_AXIS: &[&str] = &["marker", "markerEnd", "markerMid", "markerStart"];
@@ -232,6 +242,9 @@ pub fn mark_exception_for(mark: &str, key: &str) -> Option<ExceptionReason> {
     if without_rows.contains(&key) {
         return Some(ExceptionReason::NoRows);
     }
+    if NO_EFFECT_ON_MARK.contains(&key) {
+        return Some(ExceptionReason::NoEffect);
+    }
     exception_for(key)
 }
 
@@ -314,6 +327,26 @@ mod tests {
                 Support::Read,
                 "{mark} {key}"
             );
+        }
+    }
+
+    #[test]
+    fn a_margin_acts_on_a_plot_and_not_on_a_mark() {
+        for key in [
+            "margin",
+            "marginTop",
+            "marginRight",
+            "marginBottom",
+            "marginLeft",
+        ] {
+            for mark in ["dot", "axisY", "image"] {
+                assert_eq!(
+                    mark_option_support(mark, key),
+                    Support::Exception(ExceptionReason::NoEffect),
+                    "{mark} {key}"
+                );
+            }
+            assert_eq!(plot_attribute_support(key), Support::Read, "{key}");
         }
     }
 

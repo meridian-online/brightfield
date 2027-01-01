@@ -11,8 +11,8 @@ use brightfield_render::scene::{axes_drawn, shaped_to_aspect, ChartData};
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::ast::PlotNode;
 use brightfield_spec::layout::{
-    left_to_a_mark, margins_beside, read_axes_settings, resolve_aspect_ratio_in,
-    resolve_plot_clip_in, resolve_plot_margins_in, AxesSettings, FrameEdge, PlotClip, SideMargins,
+    margins_beside, read_axes_settings, resolve_aspect_ratio_in, resolve_plot_clip_in,
+    resolve_plot_margins_in, AxesSettings, AxisSettings, FrameEdge, PlotClip, SideMargins,
 };
 use brightfield_spec::Spec;
 
@@ -26,6 +26,25 @@ pub(super) struct FrameShape {
     declared: SideMargins,
     /// Whether an `axisX` mark draws an x axis.
     x_marked: bool,
+}
+
+/// `axis` without what places its parts, where a mark draws it in the plot's
+/// stead with options of its own: the frame keeps no room for a part not drawn.
+/// Its ticks, their format and its gridlines are still the plot's.
+fn left_to_a_mark(axis: AxisSettings, marked: bool) -> AxisSettings {
+    if !marked || axis.side.is_some() {
+        return axis;
+    }
+    AxisSettings {
+        tick_size: None,
+        tick_padding: None,
+        tick_rotate: None,
+        line: None,
+        label_anchor: None,
+        label_arrow: None,
+        label_offset: None,
+        ..axis
+    }
 }
 
 impl FrameShape {
