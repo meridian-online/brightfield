@@ -112,7 +112,7 @@ At most one button on a screen is filled, and it is the next move. `window/fille
 4. A saved step that has not run, or has changed since it ran, fills Run.
 5. Otherwise no button is filled.
 
-A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws.
+A line whose button the window cannot offer now does not apply, and the next line is read. Over the model pane the step states read are those of the spine the pane draws. Every step of the Protocol is read, checks and steps folded away in the graph included, so folding never changes which button is filled or the number on Run.
 
 Open a file, Run and `Keep as a step` (in the Column Explorer filter bar) are drawn filled by this rule. Save is not yet drawn as a filled button in the title band, and the rule is built with all five lines so that Run never fills while an earlier line applies: a brush not yet kept, or unsaved work, leaves Run quiet. A file just opened fills no button. A report's *Run Protocol* button (`docs/bound-reports.md`) gives up its fill and resting key whenever the screen already has a filled move or while it cannot run, so the screen shows at most one filled button and respects the order above.
 
