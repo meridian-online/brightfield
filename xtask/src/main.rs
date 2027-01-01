@@ -187,6 +187,8 @@ fn main() -> ExitCode {
             for step in STEPS {
                 let tag = if step.only_in_ci.is_some() {
                     "  (CI only)"
+                } else if runner::WHEN_ARC_MOVES.contains(&step.name) {
+                    "  (nightly, and when Cargo.lock moves arc)"
                 } else if step.only_at_night.is_some() {
                     "  (nightly only)"
                 } else {
@@ -240,6 +242,7 @@ fn main() -> ExitCode {
             let mode = RunMode {
                 keep_going: nightly,
                 nightly,
+                arc_moved: !nightly && parity_is_due(&ctx.root),
             };
             let rows = run_with_pair(STEPS, ("test-one-thread", "test-default"), mode, |step| {
                 let position = STEPS.iter().position(|s| s.name == step.name).unwrap_or(0) + 1;
@@ -279,6 +282,27 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+    }
+}
+
+/// Whether this run starts the DuckDB parity check: when the tree pins another
+/// arc than `main`, and when that cannot be read, rather than leave the check
+/// out on a guess. Says which on the terminal, and so in a gate's log.
+fn parity_is_due(root: &Path) -> bool {
+    match steps::arc_move(root) {
+        Ok(None) => false,
+        Ok(Some((from, to))) => {
+            eprintln!(
+                "cargo xtask ci: Cargo.lock moves arc from {from} to {to}, so the DuckDB parity check runs"
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!(
+                "cargo xtask ci: cannot tell whether Cargo.lock moves arc, so the DuckDB parity check runs: {e}"
+            );
+            true
         }
     }
 }
