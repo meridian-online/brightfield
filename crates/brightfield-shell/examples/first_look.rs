@@ -4,6 +4,8 @@
 //!
 //! ```sh
 //! scripts/stage-finetype-bundle-for-source-run.sh
+//! scripts/fetch-duckdb-cli.sh "$(rustc -vV | sed -n 's/^host: //p')" target/duckdb-cli
+//! export ARC_DUCKDB_BIN="$PWD/target/duckdb-cli/duckdb"
 //! cargo build -p brightfield-shell --bin brightfield-shell --example first_look
 //! target/debug/examples/first_look --bundle target/debug/finetype some.csv
 //! ```
@@ -19,8 +21,8 @@
 //!
 //! The Protocol, its database and history, and the records an open keeps beside
 //! Brightfield's settings go to a temporary folder that is removed after, so
-//! nothing a person has set changes what is printed and nothing of theirs is
-//! written.
+//! no setting of a person's changes what is printed and none is written.
+//! Brightfield's caches are the person's own, as in the window.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -50,7 +52,7 @@ fn main() -> ExitCode {
     let Some(shell) = shell
         .or_else(built_beside_this)
         .filter(|p| p.is_file())
-        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| std::path::absolute(p).ok())
     else {
         eprintln!("first_look: no brightfield-shell to run a Protocol with: build it or name it with --shell");
         return ExitCode::FAILURE;
@@ -133,6 +135,8 @@ fn temporary_folders() -> std::io::Result<tempfile::TempDir> {
         std::fs::create_dir_all(&dir)?;
         std::env::set_var(variable, dir);
     }
+    // An inherited model folder would be taken over the one in `--bundle`.
+    std::env::remove_var("FINETYPE_MODEL_DIR");
     Ok(work)
 }
 
@@ -190,7 +194,7 @@ fn first_look(path: &Path, bundle: &Path, runner: &Runner) -> Result<Vec<Value>,
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     // The open runs in the Protocol's folder, where a relative path is lost.
-    let path = &path.canonicalize().map_err(|e| e.to_string())?;
+    let path = &std::path::absolute(path).map_err(|e| e.to_string())?;
     let source = Some(TypeSourceSpec::Bundle(bundle.to_path_buf()));
     let (opened, own) = match data_file::open_any_with_type_source(path, runner, source)? {
         Opened::OneTable(opened, own) => (opened, own),
@@ -220,9 +224,16 @@ fn first_look(path: &Path, bundle: &Path, runner: &Runner) -> Result<Vec<Value>,
 
     for profile in &profiles {
         let facts = protocol.columns.iter().find(|f| f.column == profile.name);
-        let loaded = raw.iter().find(|p| p.name == profile.name);
-        if loaded.is_some_and(|p| p.type_name != profile.type_name) {
-            cast.push(profile.name.clone());
+        // A text column converted to a struct is listed by its fields, each
+        // with the reading of the column they came from.
+        let loaded = raw.iter().find(|p| p.name == profile.name).or_else(|| {
+            let column = profile.struct_path.first()?;
+            raw.iter().find(|p| &p.name == column)
+        });
+        if let Some(p) = loaded.filter(|p| p.type_name != profile.type_name) {
+            if !cast.contains(&p.name) {
+                cast.push(p.name.clone());
+            }
         }
         let coordinate = facts.is_some_and(|f| f.coordinate);
         lines.push(json!({
@@ -231,6 +242,7 @@ fn first_look(path: &Path, bundle: &Path, runner: &Runner) -> Result<Vec<Value>,
             "column": profile.name,
             "storage": profile.type_name,
             "loaded_as": loaded.map(|p| p.type_name.clone()),
+            "loaded_non_null": loaded.map(|p| p.non_null),
             "loaded": loaded.map(|p| reading(&p.semantic)),
             "opened": reading(&profile.semantic),
             "shown": facts.map(|f| f.leaf.clone()),

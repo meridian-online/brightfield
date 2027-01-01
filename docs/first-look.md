@@ -6,13 +6,15 @@ Someone who opens a file sees Brightfield's guesses before they do anything: a t
 
 ```sh
 scripts/stage-finetype-bundle-for-source-run.sh
+scripts/fetch-duckdb-cli.sh "$(rustc -vV | sed -n 's/^host: //p')" target/duckdb-cli
+export ARC_DUCKDB_BIN="$PWD/target/duckdb-cli/duckdb"
 cargo build -p brightfield-shell --bin brightfield-shell --example first_look
 target/debug/examples/first_look --bundle target/debug/finetype some.csv
 ```
 
 `crates/brightfield-shell/examples/first_look.rs` opens each file with `data_file::open_any_with_type_source`, the way a file chosen or dropped on the start screen opens: a Protocol is made of it and run, the loaded table is typed, its columns are converted, and the converted table is opened. It prints one JSON object a line:
 
-- **`column`**: the DuckDB type as loaded (`loaded_as`) and after conversion (`storage`); what FineType said of each (`loaded` and `opened`, with the label, its state, and the values checked and failed); the type shown, the colour, and the chart the dashboard gave it (`tile`) or why it gave none (`because`).
+- **`column`**: the DuckDB type as loaded (`loaded_as`) and after conversion (`storage`); what FineType said of each (`loaded` and `opened`, with the label, its state, and the values checked and failed); the values present before (`loaded_non_null`) and after (`non_null`), so a drop is the number the conversion emptied; the type shown, the colour, and the chart the dashboard gave it (`tile`) or why it gave none (`because`).
 - **`chart`**: each chart of the generated dashboard, and each of the four suggestions a new chart opens on.
 - **`file`**: rows, columns, whether a point map was drawn, and the columns whose DuckDB type the conversion changed.
 
@@ -26,7 +28,7 @@ A `state` is one of:
 
 A label that stands in `loaded` is carried to `opened` and not checked again. A dropped or missing one is asked for again on the converted table, with another sample, so the two can differ. `opened` is what the reader sees.
 
-The Protocol, its database and history, and Brightfield's settings all go to a temporary folder, so nothing a person has set changes the output and nothing of theirs is written. The command stops with an error when every column is `not asked`, since that means the bundle did not load.
+The Protocol, its database and history, and Brightfield's settings all go to a temporary folder, so no setting of a person's changes the output and none is written. Brightfield's own caches are used as they are in the window. The command stops with an error when every column is `not asked`, since that means the bundle did not load.
 
 A file named on Brightfield's command line takes another route, with no Protocol. It draws a different sample and keeps a column as text unless every value converts (`docs/column-formats.md`), so its types can differ from these.
 
@@ -34,13 +36,13 @@ A file named on Brightfield's command line takes another route, with no Protocol
 
 | Cause | How to tell |
 |---|---|
-| **a. Brightfield** | FineType's own command gives the right type, or the type is right and the check, the cast or the choice of chart lost it. |
+| **a. Brightfield** | The label is right and the check, the conversion or the choice of chart lost it. Or `finetype_profile` in the bundled extension gives the right label for most other samples of the column, and Brightfield's sample gives a wrong one. |
 | **b. A FineType rule** | `finetype profile -f FILE -o json` names a rule in `disambiguation_rule`, or the label is right and its own rule refuses the values. |
-| **c. The FineType model** | The command gives the same wrong label with no rule named. |
+| **c. The FineType model** | The extension gives the wrong label on most samples, and the command names no rule. |
 
 Two traps:
 
-- **The command and the extension differ.** Brightfield uses FineType's DuckDB extension. The command has a fallback the extension lacks, so on the same 100 rows they disagreed on 25 of 275 columns.
+- **The command and the extension differ.** Brightfield uses FineType's DuckDB extension. The command has a fallback the extension lacks, so on the same 100 rows they disagreed on 25 of 275 columns. A right answer from the command alone does not put the fault in Brightfield: ask the extension about the same values under the same column name.
 - **One answer is one sample.** Brightfield asks about 100 values from each column. Ask again with other samples before blaming a rule or the model.
 
 ## The audit of 1 January 2027
