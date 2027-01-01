@@ -12,19 +12,20 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::layout::{Series, Symbol, SymbolOrColumn, CURVE_OPTION_KEYS, DENSITY_WORD};
+use brightfield_spec::vocab::MarkKind;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 
 use super::area::{stacked_spans_extent, AreaAxis, AreaRenderer};
-use super::density::DensityAxis;
+use super::density::{plain_curve_rows, DensityAxis};
 use super::dot::{DotAxis, DotRenderer};
 use super::line::{LineAxis, LineRenderer};
 use super::pixel_grid::{group_labels, number_colour, MOST_GROUPS};
 use super::{array_as_f64, column_as_f64, MarkRenderer, DENSITY_COUNT_COL};
 
 /// The column a curve's height is returned in.
-const HEIGHT: &str = "__bf_density";
+pub(super) const HEIGHT: &str = "__bf_density";
 /// The column that tells one curve from another.
 const SERIES: &str = "__bf_curve";
 
@@ -50,6 +51,8 @@ pub(super) struct Curves {
     /// The scales with the colours of curves split by a number, which are drawn
     /// by name. `None` where the plot's own scales hold their colours.
     pub(super) scales: Option<ScaleSet>,
+    /// The kind of mark the curves are drawn as.
+    kind: MarkKind,
     /// Whether the curves stand on one another: an area does, and lines and dots
     /// are each drawn at their own height.
     stacks: bool,
@@ -274,6 +277,21 @@ pub(super) fn curves(
         style.series = Series::Column(SERIES.to_string());
     }
     let kind = options.text("type").unwrap_or("area");
+    let (x_marks, y_marks) = (
+        (MarkKind::LineX, MarkKind::AreaX),
+        (MarkKind::LineY, MarkKind::AreaY),
+    );
+    let (as_line, as_area) = match axis {
+        DensityAxis::X => y_marks,
+        DensityAxis::Y => x_marks,
+    };
+    let drawn_as = if kind.starts_with("line") {
+        as_line
+    } else if kind.starts_with("dot") || matches!(kind, "circle" | "hexagon") {
+        MarkKind::Dot
+    } else {
+        as_area
+    };
     let renderer: Box<dyn MarkRenderer> = if kind.starts_with("line") {
         drawn.insert(rises, HEIGHT.to_string());
         Box::new(LineRenderer {
@@ -319,8 +337,40 @@ pub(super) fn curves(
         channels: drawn,
         renderer,
         scales: named,
+        kind: drawn_as,
         stacks: area && options.is_on("stack"),
     })
+}
+
+/// A curve as a readout reads it: the kind of mark it is drawn as, its rows, the
+/// channels they are on, and the scales with its groups' colours where those are
+/// not the plot's own.
+pub(super) fn curve_rows(
+    axis: DensityAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<(MarkKind, RecordBatch, ChannelMap, Option<ScaleSet>)> {
+    if in_pixels(axis, batch, channel_map) {
+        let made = curves(axis, batch, channel_map, scales)?;
+        return Some((made.kind, made.rows, made.channels, made.scales));
+    }
+    let (along, rises) = channels(axis);
+    let column = channel_map.get(along)?;
+    let (on, high) = plain_curve_rows(axis, batch, channel_map)?;
+    let rows = RecordBatch::try_from_iter([
+        (column, Arc::new(Float64Array::from(on)) as ArrayRef),
+        (HEIGHT, Arc::new(Float64Array::from(high)) as ArrayRef),
+    ])
+    .ok()?;
+    let mut drawn = ChannelMap::new();
+    drawn.insert(along, column.to_string());
+    drawn.insert(rises, HEIGHT.to_string());
+    let kind = match axis {
+        DensityAxis::X => MarkKind::AreaY,
+        DensityAxis::Y => MarkKind::AreaX,
+    };
+    Some((kind, rows, drawn, None))
 }
 
 fn area_axis(axis: DensityAxis) -> AreaAxis {

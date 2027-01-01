@@ -862,6 +862,7 @@ fn label_words(attribute: &str) -> (String, &'static str) {
         "title" => ("title".to_string(), "left it out"),
         "colorLabel" => ("colour legend title".to_string(), "used the column's name"),
         "opacityLabel" => ("opacity legend title".to_string(), "used the column's name"),
+        "rLabel" => ("radius name".to_string(), "used the column's name"),
         other => (
             format!("{} title", axis_name(other)),
             if other.starts_with('f') {
@@ -1225,6 +1226,11 @@ impl fmt::Display for ParseWarning {
                     f,
                     "The setting `{setting}` changes nothing on the axis or grid mark that sets \
                      it in a Mosaic chart, so it changes nothing here."
+                ),
+                ExceptionReason::NoRows => write!(
+                    f,
+                    "The setting `{setting}` acts on a mark's rows, and the mark that sets it \
+                     draws none of its own, so it was not used."
                 ),
                 ExceptionReason::Typeface => write!(
                     f,

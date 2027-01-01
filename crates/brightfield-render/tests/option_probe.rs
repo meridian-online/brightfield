@@ -8,7 +8,7 @@
 //! split a chart into panels are drawn as a whole plot, panels and all.
 //!
 //! The readout under the pointer is the window's, so the options it alone reads
-//! are named in `WINDOW_OPTIONS`, which `brightfield-shell`'s own probe covers.
+//! are left to `brightfield-shell`'s own probe.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::layout::{
     AxesSettings, AxisEnds, AxisReverse, CURVE_OPTION_KEYS, FACET_OPTION_KEYS, GRID_OPTION_KEYS,
+    READOUT_OPTION_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 use brightfield_spec::vocab::MarkKind;
@@ -32,9 +33,6 @@ use brightfield_spec::{parse_spec, Format, ImplStatus};
 use brightfield_sql::{collect_marks, plot_of_each_mark};
 use vello::Scene;
 use vello_encoding::Patch;
-
-/// Options only the window reads, by mark.
-const WINDOW_OPTIONS: &[(&str, &str)] = &[("geo", "tip"), ("dot", "channels")];
 
 /// Options with nothing to act on, on a mark that has no such part. Observable
 /// Plot takes them there and draws no difference either.
@@ -621,7 +619,7 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
         .iter()
         .copied()
         .filter(|key| mark_option_support(mark, key) == Support::Read)
-        .filter(|key| !WINDOW_OPTIONS.contains(&(mark, *key)) && !acts_on_nothing(mark, key))
+        .filter(|key| !READOUT_OPTION_KEYS.contains(key) && !acts_on_nothing(mark, key))
         .filter(|&key| {
             let mut with = base.clone();
             // A line named a fill and no stroke is drawn in the fill's colour.

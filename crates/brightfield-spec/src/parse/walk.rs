@@ -1456,6 +1456,18 @@ impl Walker {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
             };
+            // A tip's own settings are read one by one.
+            if let ("tip", true, Some(ValueOrParamRef::Value(tip))) =
+                (key, consumed, mark.options.get(key))
+            {
+                for key in crate::layout::unread_tip_parts(tip) {
+                    self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                        mark: mark_name.to_string(),
+                        key,
+                    });
+                }
+                continue;
+            }
             let excepted = crate::support::mark_exception_for(mark_name, key);
             // `sort` has a diagnostic of its own, `UnconsumedSort`.
             if excepted.is_none() && matches!(key, "mark" | "data" | "sort")
@@ -1784,8 +1796,9 @@ impl Walker {
     }
 }
 
-/// The plot attributes that set an axis, colour-legend, or plot label.
-const PLOT_LABEL_KEYS: [&str; 8] = [
+/// The plot attributes that set the label of an axis, a legend, a tip's radius or
+/// the plot.
+const PLOT_LABEL_KEYS: [&str; 9] = [
     "xLabel",
     "yLabel",
     "fxLabel",
@@ -1793,6 +1806,7 @@ const PLOT_LABEL_KEYS: [&str; 8] = [
     "facetLabel",
     "colorLabel",
     "opacityLabel",
+    "rLabel",
     "title",
 ];
 
@@ -2947,8 +2961,7 @@ plot:
 
     /// **A `select: toggle` that names no channel is a click on a shape where
     /// the plot draws shapes, and is named as doing nothing on any other
-    /// plot.** The geo plot's `tip` is read too, so a choropleth parses clean;
-    /// the same two keys on a dot plot each earn their warning.
+    /// plot.** The geo plot's `tip` is read too, so a choropleth parses clean.
     #[test]
     fn a_toggle_on_a_plot_of_shapes_is_read_and_elsewhere_is_named() {
         let shapes = r#"
@@ -2979,7 +2992,6 @@ plot:
     data: { from: t }
     x: a
     y: b
-    tip: true
   - select: toggle
     as: $sel
 "#;
@@ -2992,14 +3004,6 @@ plot:
                     if interactor == "toggle" && channel == "channels"
             )),
             "{bindings:?}"
-        );
-        assert!(
-            out.warnings.iter().any(|w| matches!(
-                w,
-                ParseWarning::UnconsumedMarkOption { mark, key } if mark == "dot" && key == "tip"
-            )),
-            "{:?}",
-            out.warnings
         );
         assert!(crate::analysis::build_brushable_bindings(&out.spec).is_empty());
     }

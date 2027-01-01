@@ -774,3 +774,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A curve whose peak stands away from its rows misreads the data.
 
 
+## DEV-0040 — `title`, `tip` and `channels` on a `raster` or a `heatmap`, and `channels` on a mark that draws a summary or on a `frame`
+
+**Mosaic behaviour.** None of them shows anything. A `title` that names a column also splits a raster's cells by it, and draws one picture over another.
+
+
+**Brightfield behaviour.** They are not used, and a note names each one.
+
+
+**Rationale.** The picture or the summary has no row for a readout to name, and laying pictures over each other hides all but the last.
+
+

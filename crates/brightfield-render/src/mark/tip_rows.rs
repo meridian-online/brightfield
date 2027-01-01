@@ -1,0 +1,395 @@
+//! What a mark's readout is read from: a row for each thing the pointer can be
+//! near, where it is, and the shape the pointer is over.
+//!
+//! A mark that draws its rows is read from them. One that draws a summary is
+//! read from rows worked out here: a curve's own points, a grid's cells, a fitted
+//! line's values. Each carries the columns of the group it is of.
+
+use std::sync::Arc;
+
+use arrow::array::{ArrayRef, Float64Array, UInt64Array};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use brightfield_spec::layout::FrameEdge;
+use brightfield_spec::vocab::MarkKind;
+use kurbo::{BezPath, Point, Rect, Shape};
+
+use crate::channel::{AxisMarkKind, Channel, ChannelMap};
+use crate::pick::{self, Along, Element, Outline};
+use crate::scale::{Scale, ScaleSet};
+
+use super::area::{area_points, AreaAxis};
+use super::axis_mark::resolve_axis_anchor;
+use super::contour::contour_cells;
+use super::density::{density_cells, DensityAxis};
+use super::density_curve::{curve_rows, HEIGHT};
+use super::drawn::{elements, row_points_for};
+use super::hexbin::{HEX_DX_COL, HEX_DY_COL};
+use super::regression::fit_points;
+use super::specialist::frame;
+use super::{column_as_f64, DENSITY_COUNT_COL, LINE_STROKE_WIDTH};
+
+/// How far past the plot's edge the labels of an axis's ticks are looked for,
+/// and how far to each side of a tick.
+const TICK_REACH: (f64, f64) = (20.0, 12.0);
+
+/// The rows a mark's readout is read from, and where each one is drawn.
+#[derive(Clone, Debug)]
+pub struct TipRows {
+    /// The rows, which are the mark's own where it draws them.
+    pub rows: RecordBatch,
+    /// The column of `rows` each channel is read from.
+    pub channels: ChannelMap,
+    /// What the columns worked out here are called, as `(column, name)`.
+    pub names: Vec<(&'static str, &'static str)>,
+    elements: Vec<Element>,
+    points: Vec<Option<Point>>,
+}
+
+impl TipRows {
+    /// What a mark of `kind` drew from `batch`. `None` where nothing was drawn.
+    #[must_use]
+    pub fn of(
+        kind: MarkKind,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &ScaleSet,
+    ) -> Option<Self> {
+        let own = |elements, points| Self {
+            rows: batch.clone(),
+            channels: channel_map.clone(),
+            names: vec![(DENSITY_COUNT_COL, "count")],
+            elements,
+            points,
+        };
+        Some(match kind {
+            MarkKind::DensityX => curve(DensityAxis::Y, batch, channel_map, scales)?,
+            MarkKind::DensityY => curve(DensityAxis::X, batch, channel_map, scales)?,
+            MarkKind::Density => cells(
+                density_cells(batch, channel_map, scales)?,
+                batch,
+                channel_map,
+                scales,
+            )?,
+            MarkKind::Contour => cells(
+                contour_cells(batch, channel_map, scales)?,
+                batch,
+                channel_map,
+                scales,
+            )?,
+            MarkKind::RegressionX | MarkKind::RegressionY => fit(batch, channel_map, scales)?,
+            MarkKind::Hexbin => {
+                let found = hexagons(batch, channel_map, scales)?;
+                let points = centres(&found, batch.num_rows());
+                own(found, points)
+            }
+            MarkKind::Frame => {
+                let found = vec![boxed(0, frame(scales)?)];
+                let points = centres(&found, batch.num_rows());
+                own(found, points)
+            }
+            MarkKind::AxisX | MarkKind::AxisY => {
+                let found = labels(kind, batch, channel_map, scales)?;
+                let points = centres(&found, batch.num_rows());
+                own(found, points)
+            }
+            MarkKind::GridX | MarkKind::GridY => {
+                let rule = if kind == MarkKind::GridX {
+                    MarkKind::RuleX
+                } else {
+                    MarkKind::RuleY
+                };
+                let found = elements(rule, batch, channel_map, scales);
+                let points = centres(&found, batch.num_rows());
+                own(found, points)
+            }
+            _ => {
+                let found = elements(kind, batch, channel_map, scales);
+                let points = points(kind, &found, batch, channel_map, scales);
+                own(found, points)
+            }
+        })
+    }
+
+    /// The row of the topmost shape under `p`, a point in the plot's pixels. A
+    /// line or an area is one shape, and answers with its first row.
+    #[must_use]
+    pub fn at(&self, p: Point) -> Option<usize> {
+        pick::at(&self.elements, p)
+    }
+
+    /// The row nearest `p` along `along` and within `reach` pixels of it, and how
+    /// far away it is.
+    #[must_use]
+    pub fn nearest(&self, p: Point, along: Along, reach: f64) -> Option<(usize, f64)> {
+        let row = pick::nearest(&self.points, p, along, reach)?;
+        Some((row, pick::distance(self.points[row]?, p, along)))
+    }
+}
+
+/// Where each row is measured to: its own place for a mark drawn at one, the
+/// middle of its band for an area, and the middle of its shape for the rest.
+fn points(
+    kind: MarkKind,
+    found: &[Element],
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Vec<Option<Point>> {
+    let axis = match kind {
+        MarkKind::Dot
+        | MarkKind::DotX
+        | MarkKind::DotY
+        | MarkKind::Circle
+        | MarkKind::Line
+        | MarkKind::LineX
+        | MarkKind::LineY
+        | MarkKind::Text
+        | MarkKind::TextX
+        | MarkKind::TextY => return row_points_for(kind, batch, map, scales),
+        MarkKind::Area => AreaAxis::Both,
+        MarkKind::AreaX => AreaAxis::X,
+        MarkKind::AreaY => AreaAxis::Y,
+        _ => return centres(found, batch.num_rows()),
+    };
+    let mut points = area_points(axis, batch, map, scales).unwrap_or_default();
+    if let super::MarkFilterRows::Filtered { rows, .. } = super::filter_rows_for_mark(batch, map) {
+        for (row, point) in points.iter_mut().enumerate() {
+            if rows.binary_search(&row).is_err() {
+                *point = None;
+            }
+        }
+    }
+    points
+}
+
+fn centres(found: &[Element], rows: usize) -> Vec<Option<Point>> {
+    let mut points = vec![None; rows];
+    for element in found {
+        let bounds = match &element.outline {
+            Outline::Circle(circle) => circle.bounding_box(),
+            Outline::Box(rect) => *rect,
+            Outline::Stroke { path, .. } | Outline::Filled(path) => path.bounding_box(),
+        };
+        if let Some(point) = points.get_mut(element.row) {
+            *point = Some(bounds.center());
+        }
+    }
+    points
+}
+
+fn boxed(row: usize, rect: Rect) -> Element {
+    Element {
+        row,
+        outline: Outline::Box(rect),
+    }
+}
+
+fn hexagons(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<Vec<Element>> {
+    let ends = |channel, half: &str| {
+        let scale = scales.get(channel)?;
+        let at = column_as_f64(batch, map.get(channel)?)?;
+        let half = column_as_f64(batch, half)?;
+        Some(
+            at.into_iter()
+                .zip(half)
+                .map(|(at, half)| {
+                    let (at, half) = (at?, half?);
+                    Some((scale.map_f64(at - half), scale.map_f64(at + half)))
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (across, up) = (ends(Channel::X, HEX_DX_COL)?, ends(Channel::Y, HEX_DY_COL)?);
+    Some(
+        across
+            .into_iter()
+            .zip(up)
+            .enumerate()
+            .filter_map(|(row, (x, y))| {
+                let (x, y) = (x?, y?);
+                Some(boxed(row, Rect::from_points((x.0, y.0), (x.1, y.1))))
+            })
+            .collect(),
+    )
+}
+
+/// The labels of the ticks an axis mark's rows place, each as the strip of the
+/// margin beside its tick.
+fn labels(
+    kind: MarkKind,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Element>> {
+    let edges = frame(scales)?;
+    let (out, side) = TICK_REACH;
+    let (rule, axis) = if kind == MarkKind::AxisX {
+        (MarkKind::RuleX, AxisMarkKind::AxisX)
+    } else {
+        (MarkKind::RuleY, AxisMarkKind::AxisY)
+    };
+    let edge = resolve_axis_anchor(axis, map);
+    let found = elements(rule, batch, map, scales);
+    Some(
+        centres(&found, batch.num_rows())
+            .into_iter()
+            .enumerate()
+            .filter_map(|(row, at)| {
+                let Point { x, y } = at?;
+                let strip = match edge {
+                    FrameEdge::Top => Rect::new(x - side, edges.y0 - out, x + side, edges.y0),
+                    FrameEdge::Bottom => Rect::new(x - side, edges.y1, x + side, edges.y1 + out),
+                    FrameEdge::Left => {
+                        Rect::new(edges.x0 - 2.0 * out, y - side, edges.x0, y + side)
+                    }
+                    FrameEdge::Right => {
+                        Rect::new(edges.x1, y - side, edges.x1 + 2.0 * out, y + side)
+                    }
+                };
+                Some(boxed(row, strip))
+            })
+            .collect(),
+    )
+}
+
+fn curve(
+    axis: DensityAxis,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<TipRows> {
+    let (kind, rows, channels, own) = curve_rows(axis, batch, map, scales)?;
+    let scales = own.as_ref().unwrap_or(scales);
+    let found = elements(kind, &rows, &channels, scales);
+    let points = points(kind, &found, &rows, &channels, scales);
+    Some(TipRows {
+        rows,
+        channels,
+        names: vec![(HEIGHT, "density")],
+        elements: found,
+        points,
+    })
+}
+
+/// A cell of a grid: the row whose group it is of, its box and its density.
+pub(super) struct TipCell {
+    pub row: usize,
+    pub area: Rect,
+    pub density: f64,
+}
+
+fn cells(
+    found: Vec<TipCell>,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<TipRows> {
+    let at: Vec<(usize, Point)> = found.iter().map(|c| (c.row, c.area.center())).collect();
+    let density = found.iter().map(|cell| cell.density).collect();
+    let rows = worked_out(&at, Some(density), batch, map, scales)?;
+    Some(TipRows {
+        points: at.iter().map(|(_, point)| Some(*point)).collect(),
+        elements: found
+            .iter()
+            .enumerate()
+            .map(|(row, cell)| boxed(row, cell.area))
+            .collect(),
+        names: vec![(HEIGHT, "density")],
+        channels: held(map, &rows),
+        rows,
+    })
+}
+
+fn fit(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<TipRows> {
+    let at = fit_points(batch, scales)?;
+    let rows = worked_out(&at, None, batch, map, scales)?;
+    let mut lines: Vec<(usize, usize, BezPath)> = Vec::new();
+    for (row, (group, point)) in at.iter().enumerate() {
+        match lines.last_mut() {
+            Some((of, _, path)) if of == group => path.line_to(*point),
+            _ => {
+                let mut path = BezPath::new();
+                path.move_to(*point);
+                lines.push((*group, row, path));
+            }
+        }
+    }
+    Some(TipRows {
+        points: at.iter().map(|(_, point)| Some(*point)).collect(),
+        elements: lines
+            .into_iter()
+            .map(|(_, row, path)| Element {
+                row,
+                outline: Outline::Stroke {
+                    path,
+                    width: LINE_STROKE_WIDTH,
+                },
+            })
+            .collect(),
+        names: Vec::new(),
+        channels: held(map, &rows),
+        rows,
+    })
+}
+
+/// The channels of `map` whose column `rows` hold.
+fn held(map: &ChannelMap, rows: &RecordBatch) -> ChannelMap {
+    let mut kept = ChannelMap::new();
+    for (channel, column) in map.iter() {
+        if rows.column_by_name(column).is_some() {
+            kept.insert(*channel, column.to_string());
+        }
+    }
+    kept
+}
+
+/// Rows for the places `at`, each the group of `batch` it is of and a point in
+/// the plot's pixels: where it is in the units of x and y, its `density`, and the
+/// columns of its group.
+fn worked_out(
+    at: &[(usize, Point)],
+    density: Option<Vec<f64>>,
+    batch: &RecordBatch,
+    map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<RecordBatch> {
+    let (x, y) = (map.get(Channel::X)?, map.get(Channel::Y)?);
+    let placed = |channel, pixel: fn(&Point) -> f64| -> Option<ArrayRef> {
+        let scale = scales.get(channel)?;
+        let values: Float64Array = at
+            .iter()
+            .map(|(_, point)| scale.inverse_f64(pixel(point)))
+            .collect();
+        let values: ArrayRef = Arc::new(values);
+        if !matches!(scale, Scale::Time { .. }) {
+            return Some(values);
+        }
+        let whole = arrow::compute::cast(&values, &DataType::Int64).ok()?;
+        let micros = DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None);
+        arrow::compute::cast(&whole, &micros).ok()
+    };
+    let mut columns = vec![
+        (x.to_string(), placed(Channel::X, |p| p.x)?),
+        (y.to_string(), placed(Channel::Y, |p| p.y)?),
+    ];
+    if let Some(density) = density {
+        columns.push((HEIGHT.to_string(), Arc::new(Float64Array::from(density))));
+    }
+    let of: UInt64Array = at.iter().map(|(row, _)| Some(*row as u64)).collect();
+    for (field, values) in batch.schema().fields().iter().zip(batch.columns()) {
+        let reserved = field.name() == DENSITY_COUNT_COL;
+        if !reserved && !columns.iter().any(|(name, _)| name == field.name()) {
+            let held = arrow::compute::take(values, &of, None).ok()?;
+            columns.push((field.name().clone(), held));
+        }
+    }
+    let schema = Schema::new(
+        columns
+            .iter()
+            .map(|(name, values)| Field::new(name, values.data_type().clone(), true))
+            .collect::<Vec<_>>(),
+    );
+    let values = columns.into_iter().map(|(_, values)| values).collect();
+    RecordBatch::try_new(Arc::new(schema), values).ok()
+}

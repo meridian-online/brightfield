@@ -14,7 +14,8 @@ use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    paint_option_reads, MarkStyle, NumberOrColumn, ScaleType, Series, SymbolOrColumn,
+    mark_kind_reads_out, paint_option_reads, MarkReadout, MarkStyle, NumberOrColumn, ScaleType,
+    Series, SymbolOrColumn,
 };
 use brightfield_spec::vocab::{
     mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
@@ -162,6 +163,10 @@ pub fn mark(dash: &mut LiveDashboard, composed: &Composed, index: usize) -> Enco
             .iter()
             .map(|c| ("fy".to_string(), c.clone())),
     );
+    if mark_kind_reads_out(kind, "title") {
+        let title = MarkReadout::of(marks[index], &spec.params).title;
+        names.extend(title.map(|column| ("title".to_string(), column)));
+    }
     if out.returned.iter().any(|c| c == GEOMETRY) {
         names.push(("geometry".to_string(), GEOMETRY.to_string()));
     }
@@ -331,6 +336,24 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
     "select",
 ];
 
+/// Options compared as the file writes them.
+const WHOLE_OPTION_KEYS: &[&str] = &["tip"];
+
+fn as_json(value: &SpecValue) -> Value {
+    match value {
+        SpecValue::Bool(on) => json!(on),
+        SpecValue::Integer(number) => json!(number),
+        SpecValue::Float(number) => json!(number),
+        SpecValue::String(word) => json!(word),
+        SpecValue::Array(held) => held.iter().map(as_json).collect(),
+        SpecValue::Object(held) => held
+            .iter()
+            .map(|(key, value)| (key.clone(), as_json(value)))
+            .collect(),
+        _ => Value::Null,
+    }
+}
+
 /// The paint, line and shape options `mark` sets to one value, where its
 /// renderer reads them. `brightfield-render`'s option probe holds each to
 /// changing what is drawn, so what is reported here is the value the mark was
@@ -382,6 +405,14 @@ fn painted(mark: &Mark, params: &IndexMap<String, ParamNode>, out: &mut Encoded)
             _ => continue,
         };
         out.constants.insert((*key).to_string(), value);
+    }
+    // Options whose whole value is read, whatever shape it has.
+    for key in WHOLE_OPTION_KEYS {
+        if mark_option_is_consumed_by(mark.kind.wire_name(), key) {
+            if let Some(value) = resolve(key) {
+                out.constants.insert((*key).to_string(), as_json(value));
+            }
+        }
     }
     for key in ["rx", "ry"] {
         if !mark_option_is_consumed_by(mark.kind.wire_name(), key) {

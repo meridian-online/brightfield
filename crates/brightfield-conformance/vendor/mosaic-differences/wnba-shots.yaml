@@ -4,11 +4,6 @@
   brightfield: nothing written, nothing set
   cause: hexagons
 - layer: 3
-  at: plot 1, mark 3 (hexbin), tip
-  mosaic: '{"format":{"x":false,"y":false}}'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 3 (hexbin), r
   mosaic: 663 values, 1 to 1745, sum 32943
   brightfield: not read

@@ -694,7 +694,6 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// [`mark_option_is_consumed_by`] asks those rather than listing them here kind
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
-    ("geo", &["tip"]),
     ("raster", crate::layout::GRID_OPTION_KEYS),
     ("heatmap", crate::layout::GRID_OPTION_KEYS),
     ("contour", crate::layout::GRID_OPTION_KEYS),
@@ -764,7 +763,7 @@ const ERRORBAR_KEYS: &[&str] = &["ci", "marker", "markerStart", "markerMid", "ma
 const REGRESSION_KEYS: &[&str] = &["ci", "precision", "z"];
 
 /// Read by `DotRenderer` for `dot`.
-const DOT_KEYS: &[&str] = &["r", "channels", "symbol", "rotate", "frameAnchor", "z"];
+const DOT_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z"];
 
 /// Read by `DotRenderer` for `dotX` and `dotY`.
 const DOT_XY_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z", "interval"];
@@ -1208,7 +1207,8 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
 /// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
 /// kind which can be split ([`crate::layout::mark_kind_splits`]), `facetAnchor`
 /// on one a split plot can hold ([`crate::layout::mark_kind_takes_facet_anchor`]),
-/// or `filter` on a row-level kind ([`crate::layout::mark_kind_filters`]).
+/// `filter` on a row-level kind ([`crate::layout::mark_kind_filters`]), or one
+/// the readout under the pointer shows ([`crate::layout::mark_kind_reads_out`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     if mark_passes_over(mark, key) {
@@ -1227,6 +1227,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
         || (key == "select"
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
+        || MarkKind::from_wire(mark)
+            .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -1697,7 +1699,16 @@ mod tests {
         assert!(mark_option_is_consumed_by("dot", "r"));
         assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
-        assert!(!mark_option_is_consumed_by("line", "channels"));
+        for (mark, key) in [("line", "channels"), ("geo", "tip"), ("barX", "title")] {
+            assert!(mark_option_is_consumed_by(mark, key), "{mark} {key}");
+        }
+        for (mark, key) in [
+            ("image", "tip"),
+            ("density", "channels"),
+            ("axisFx", "title"),
+        ] {
+            assert!(!mark_option_is_consumed_by(mark, key), "{mark} {key}");
+        }
         for key in ["dx", "dy", "fontSize", "frameAnchor"] {
             assert!(mark_option_is_consumed_by("text", key));
         }

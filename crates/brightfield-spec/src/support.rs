@@ -42,6 +42,9 @@ pub enum ExceptionReason {
     /// Observable Plot takes it on this axis or grid mark, which has nothing for
     /// it to act on, and draws the same mark without it.
     NoEffectOnAxis,
+    /// The mark draws one picture or a summary and not its rows, or has none, so
+    /// there is no row for it to act on.
+    NoRows,
 }
 
 impl ExceptionReason {
@@ -53,6 +56,7 @@ impl ExceptionReason {
             Self::BrowserDrawing => "DEV-0027",
             Self::Typeface => "DEV-0028",
             Self::NoEffect | Self::NoEffectOnAxis => "DEV-0034",
+            Self::NoRows => "DEV-0040",
         }
     }
 }
@@ -86,6 +90,14 @@ const NO_EFFECT_ON_AXIS: &[&str] = &["marker", "markerEnd", "markerMid", "marker
 /// The options that change no line of a facet grid mark: each says which of a
 /// panel's rows is drawn, and they all draw the same one.
 const NO_EFFECT_ON_FACET_GRID: &[&str] = &["reverse", "select", "sort", "z"];
+
+/// The options of a `raster` or a `heatmap`, which is one picture, that act on a
+/// mark's rows.
+const NO_ROWS_IN_A_PICTURE: &[&str] = &["channels", "tip", "title"];
+
+/// The same of the marks that draw a summary and of a `frame`, whose readout
+/// shows what the summary holds.
+const NO_ROWS_IN_A_SUMMARY: &[&str] = &["channels"];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
 /// size, shape, name, margins and clip, its small charts' margins, its colour,
@@ -153,6 +165,7 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "rConstant",
     "rDomain",
     "rExponent",
+    "rLabel",
     "rNice",
     "rPercent",
     "rRange",
@@ -204,6 +217,15 @@ pub fn mark_exception_for(mark: &str, key: &str) -> Option<ExceptionReason> {
     };
     if silent.contains(&key) {
         return Some(ExceptionReason::NoEffectOnAxis);
+    }
+    let without_rows = match mark {
+        "raster" | "heatmap" => NO_ROWS_IN_A_PICTURE,
+        "density" | "densityX" | "densityY" | "contour" | "regressionX" | "regressionY"
+        | "frame" => NO_ROWS_IN_A_SUMMARY,
+        _ => &[],
+    };
+    if without_rows.contains(&key) {
+        return Some(ExceptionReason::NoRows);
     }
     exception_for(key)
 }

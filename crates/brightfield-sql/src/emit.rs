@@ -963,7 +963,7 @@ fn lower_mark_plan_with_params(
     };
     let plan = match computed {
         Some(plan) => plan,
-        None => lowerer.lower(&read, &ctx)?,
+        None => crate::readout_keys::split_by_readout(lowerer.lower(&read, &ctx)?, &read),
     };
     Ok((plan, (*mark_path).to_string()))
 }

@@ -8,12 +8,13 @@ use crate::paint::Paint;
 use crate::scale::{ScaleSet, SequentialScheme};
 
 use super::density::KdeGrid;
-use super::density::{build_kde_grid_with_steps, kde_cell_steps};
+use super::density::{build_kde_grid_with_steps, grid_cells, kde_cell_steps};
 use super::grid_field::{
     by_density, draw_levels, fit_level_ramp, frame_size, levels_of, pixel_fields, pixel_grids,
     Field,
 };
 use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
+use super::tip_rows::TipCell;
 use super::{HighlightState, MarkRenderer, LINE_STROKE_WIDTH};
 
 /// Default iso-level count when the mark declares no `thresholds` (Mosaic's
@@ -65,6 +66,23 @@ impl ContourRenderer {
         );
         Some((grid, levels))
     }
+}
+
+/// The cells inside the lowest line of a contour, for a readout.
+pub(super) fn contour_cells(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<TipCell>> {
+    let bandwidth = channel_map.specialist().number("bandwidth");
+    let cells = grid_cells(batch, channel_map, scales, 0.0, bandwidth)?;
+    let most = cells.iter().map(|cell| cell.density).fold(0.0, f64::max);
+    let lines = channel_map
+        .style()
+        .thresholds
+        .unwrap_or(DEFAULT_CONTOUR_LEVELS as f64);
+    let inside = |cell: &TipCell| cell.density > 0.0 && cell.density >= most / lines;
+    Some(cells.into_iter().filter(inside).collect())
 }
 
 impl MarkRenderer for ContourRenderer {

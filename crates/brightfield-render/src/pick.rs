@@ -146,21 +146,31 @@ pub fn touching(elements: &[Element], area: Rect) -> Vec<usize> {
 /// one.
 const OFF_AXIS: f64 = 0.01;
 
-/// The row whose point lies nearest `p` and within `max_radius` pixels of it.
-/// `points` holds the rows' positions, `None` for a row without one. Of two equally near, the later row is picked.
-#[must_use]
-pub fn nearest(points: &[Option<Point>], p: Point, along: Along, max_radius: f64) -> Option<usize> {
+fn distance_squared(point: Point, p: Point, along: Along) -> f64 {
     let (sx, sy) = match along {
         Along::X => (1.0, OFF_AXIS),
         Along::Y => (OFF_AXIS, 1.0),
         Along::Both => (1.0, 1.0),
     };
+    let (dx, dy) = (sx * (point.x - p.x), sy * (point.y - p.y));
+    dx * dx + dy * dy
+}
+
+/// How far `point` is from `p` as [`nearest`] measures it along `along`.
+#[must_use]
+pub fn distance(point: Point, p: Point, along: Along) -> f64 {
+    distance_squared(point, p, along).sqrt()
+}
+
+/// The row whose point lies nearest `p` and within `max_radius` pixels of it.
+/// `points` holds the rows' positions, `None` for a row without one. Of two equally near, the later row is picked.
+#[must_use]
+pub fn nearest(points: &[Option<Point>], p: Point, along: Along, max_radius: f64) -> Option<usize> {
     let mut best = max_radius * max_radius;
     let mut row = None;
     for (i, point) in points.iter().enumerate() {
         let Some(point) = point else { continue };
-        let (dx, dy) = (sx * (point.x - p.x), sy * (point.y - p.y));
-        let distance = dx * dx + dy * dy;
+        let distance = distance_squared(*point, p, along);
         if distance <= best {
             best = distance;
             row = Some(i);

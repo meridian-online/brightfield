@@ -170,6 +170,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `stack.rs` | Shared stack ordering, stack offsets, `StackBucketKey`, and interval snapping helpers for `area*`, `bar*`, `rect*`, and `rule*`. |
 | `text.rs` | `TextRenderer` (`text`), `column_as_labels`, and `number_labels`. |
 | `tick.rs` | `TickAxis` and `TickRenderer` (`tickX` and `tickY` band or frame ticks). |
+| `tip_rows.rs` | `TipRows`: the rows a mark's readout is read from and where each is drawn, with rows worked out for a curve, a grid and a fitted line. |
 | `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |
 | `waffle.rs` | `WaffleRenderer` (`waffleX` and `waffleY`). |
 
@@ -235,6 +236,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `scale.rs` | `PlotAxis`, `ScaleType`, `PlotScales`, `StackOffset`, `STACK_OFFSET_KEY`, `resolve_plot_stack_offset`, `plot_scale_key`, `ScaleReading`, `PlotScaleReadings`, `read_plot_scales_in`, and `resolve_plot_scales*`. |
 | `scale_settings.rs` | `ScaleSettings`, `read_scale_settings`, `ScaleCurve`, `PlotCurves`, `resolve_plot_curves_in`, `data_domains_in`, `positional_scale_setting`, and `scale_setting_needs`: what a plot writes for one scale, read by the scale's prefix. |
 | `shape_words.rs` | `ArrowSweep`, `Curve`, `FrameEdge`, `Marker`, and `Symbol`: the words a file names an arrow's sweep, a curve, a frame edge, a marker or a dot's symbol by. |
+| `tip.rs` | `READOUT_OPTION_KEYS`, `TIP_RADIUS`, `MarkReadout`, `MarkTip`, `TipFormat`, `mark_kind_reads_out` and `unread_tip_parts`: what a mark's `title`, `tip` and `channels` ask for. |
 
 `crates/brightfield-spec/src/parse.rs` holds `LIFT_SURFACE_FIELDS`, `Format`, `ParseOutput`, `parse_spec`, `parse_spec_path`, `refuse_unframed_plots`, `REGIONS_KEY`, `REGIONS_OFF`, `is_regions_off`, `written_value_text`, value-lifting and version/JSON conversion helpers, `mod` and `pub use` re-exports keeping every public item at `brightfield_spec::parse`, and entry-point and lifting tests. Its four child modules under `crates/brightfield-spec/src/parse/` hold:
 
@@ -251,6 +253,7 @@ A channel's expression or transform has a module in two crates (`docs/channel-tr
 | --- | --- |
 | `crates/brightfield-spec/src/transform.rs` | `ComputedChannel`, `ChannelExpr`, `TransformCall`, `TransformName` and the list of transforms, their SQL, `channel_output`, `read_channel`, `takes_aggregate`, `draws_bin_span`, and the search of SQL text for aggregates and windows. |
 | `crates/brightfield-sql/src/computed.rs` | The plans of a mark with a computed channel: row by row, or grouped. |
+| `crates/brightfield-sql/src/readout_keys.rs` | `split_by_readout`: the columns a grouped mark's `title` and `channels` name, as group keys. |
 | `crates/brightfield-sql/src/bins.rs` | A bin's low and high edges over numbers and dates, and which values a spec bins. |
 
 ## The protocol crate's grouping and filtering modules
@@ -309,6 +312,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
 | `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
 | `scale_notes.rs` | `inert_scale_settings`, `inert_frame_settings` and `inert_facet_settings`: the notes for scale, axis, frame and small chart settings nothing in the plot acts on. |
+| `tips.rs` | `TipLayer`, `found`, `shape_tip` and `idle_readouts`: what a mark's `title`, `tip` and `channels` read out, and the notes for one that cannot. |
 
 In `crates/brightfield-shell/src/pipeline.rs`, private `OneShot` groups what a page composed once is loaded and drawn with for `compose_with`.
 

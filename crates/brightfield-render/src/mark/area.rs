@@ -396,6 +396,65 @@ pub(super) fn area_shapes(
     Some(shapes)
 }
 
+/// The middle of each row's band, in pixels: where a tip over the area measures
+/// to. `None` for a row with no band.
+pub(super) fn area_points(
+    axis: AreaAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<Option<Point>>> {
+    let (xs, ys) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    let values = |channel, other| {
+        channel_values(batch, channel_map, channel)
+            .or_else(|| channel_values(batch, channel_map, other))
+    };
+    let ends = [Channel::X1, Channel::X2, Channel::Y1, Channel::Y2];
+    if axis == AreaAxis::Both && ends.iter().any(|ch| has_channel(channel_map, *ch)) {
+        let middle = |low, high, whole, scale: &Scale| -> Option<Vec<Option<f64>>> {
+            let (low, high) = (values(low, whole)?, values(high, whole)?);
+            let pairs = low.into_iter().zip(high);
+            Some(
+                pairs
+                    .map(|(a, b)| Some(f64::midpoint(scale.map_f64(a?), scale.map_f64(b?))))
+                    .collect(),
+            )
+        };
+        let across = middle(Channel::X1, Channel::X2, Channel::X, xs)?;
+        let up = middle(Channel::Y1, Channel::Y2, Channel::Y, ys)?;
+        let placed = across.into_iter().zip(up);
+        return Some(placed.map(|(x, y)| Some(Point::new(x?, y?))).collect());
+    }
+    let (along_ch, value_ch, along_scale, value_scale) = match axis {
+        AreaAxis::X => (Channel::Y, Channel::X, ys, xs),
+        _ => (Channel::X, Channel::Y, xs, ys),
+    };
+    let along = channel_values(batch, channel_map, along_ch)?;
+    let oriented = if axis == AreaAxis::X {
+        axis
+    } else {
+        AreaAxis::Y
+    };
+    let spans = match explicit_oriented_spans(oriented, batch, channel_map) {
+        Some(explicit) => explicit,
+        None => {
+            let heights = channel_values(batch, channel_map, value_ch)?;
+            area_spans(batch, channel_map, &along, &heights)
+        }
+    };
+    let place = |(at, span): (Option<f64>, Option<(f64, f64)>)| {
+        let (at, (from, to)) = (along_scale.map_f64(at?), span?);
+        let value = f64::midpoint(value_scale.map_f64(from), value_scale.map_f64(to));
+        let point = if axis == AreaAxis::X {
+            Point::new(value, at)
+        } else {
+            Point::new(at, value)
+        };
+        point.is_finite().then_some(point)
+    };
+    Some(along.into_iter().zip(spans).map(place).collect())
+}
+
 /// Merge a pair of optional bound channels (column or literal) into `axis`.
 fn merge_bound_channels(
     scales: &mut ScaleSet,

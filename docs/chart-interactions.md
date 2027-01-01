@@ -37,6 +37,18 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 - **Nearest.** `nearestX` counts the distance along y at a hundredth, and `nearestY` the distance along x. `maxRadius` is 40 pixels unless the file sets it. The last of several equally near rows wins. The distance is to where the axes put the row, as Mosaic measures it, so a mark moved by `dx` or `dy` is still hovered at its data. The exception is a label placed by `frameAnchor` or at a number written in the file: the distance is to the middle of the label as it is printed. A click and a region follow the shape as it is drawn.
 - **Occlusion is ignored.** A click tries the interaction's own mark, whatever is painted over it.
 
+## What a resting pointer reads out
+
+Most charts have a readout with nothing written for it. A mark's `title`, `tip` and `channels` say what it holds, and are read for every mark but the specialist ones, a `raster`, a `heatmap` and the small charts' axes. `spec/src/layout/tip.rs` reads them, `render/src/mark/tip_rows.rs` keeps the rows and places a mark drew, and `shell/src/pipeline/tips.rs` finds the row and words its lines. No query runs.
+
+- **`tip`** reads out the row nearest the pointer, within 40 pixels or the tip's own `maxRadius`. `x` and `y` count the other direction at a hundredth. A rule, a tick, a bar and an area take the direction Observable Plot gives them when `tip: true` is written. An area is measured to the middle of its band and a bar to the middle of its box. Of several marks with tips, the nearest row's is shown. `tip: false` turns a mark's own readout off.
+- **`title`** is shown by itself, with no other line. With a `tip` it is the nearest row's. Without one it is that of the shape the pointer is over, and a line or an area is one shape, named by its first row. It names a column, except on a `frame`, where it is the words themselves. A frame's tip is at its middle.
+- **`channels`** adds a line for each name and column. On a mark with no readout and no `tip`, they bring up a tip of their own, since a name written for the readout is a request for one. Plot shows nothing there.
+- **The order of the lines** is the channels the tip's `format` names, then `channels`, then the mark's own. `format` takes `null` or `false` to leave a channel out, or a number or date format. A radius goes by the plot's `rLabel`.
+- **A mark drawn from groups** has only the columns it is grouped by, so a `title` or a `channels` column becomes one of them (`sql/src/readout_keys.rs`), as in Mosaic: a bar of a sum is split into a piece for each title.
+- **A density, a contour and a fitted line** have no rows, so the tip reads the place on the curve, the cell or the line, its density where it has one, and the columns of its group. A title can name only those columns, and `channels` is named in a note.
+- **Named when it cannot act.** A note names a readout option on a chart split into small charts, one for a column the mark's rows do not hold, an `rLabel` no tip shows, and the parts of `tip` that only place its box.
+
 ## Clauses
 
 - One value on one field, or several, makes a `Point`, the clause a click on a bar has always made, so what is served from a pre-aggregated table still is. Several fields, or a null among the values, make a `PointSet`.

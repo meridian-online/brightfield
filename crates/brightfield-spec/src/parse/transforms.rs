@@ -723,7 +723,7 @@ pub(super) fn is_drawn_unasked(mark_name: &str, key: &str, val: &serde_yaml::Val
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
 /// readout actually reads, for keys whose consumption depends on value shape
-/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels` on `dot`, and
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels`, and
 /// `shape` on the vector marks).
 /// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
@@ -731,7 +731,7 @@ pub(super) fn consumed_option_shape_is_readable(
     key: &str,
     val: &serde_yaml::Value,
 ) -> bool {
-    if (mark_name, key) == ("dot", "channels") {
+    if key == "channels" {
         if maybe_lift(val).is_some() {
             return false;
         }
@@ -749,6 +749,14 @@ pub(super) fn consumed_option_shape_is_readable(
     // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
+        // A frame has no rows, and its title is its text. Any other mark's is a
+        // column or a value of each row.
+        "title" => {
+            return matches!(val, serde_yaml::Value::Null)
+                || val.as_str().is_some_and(|text| !text.is_empty())
+                || maybe_lift(val).is_some()
+                || (mark_name != "frame" && names_a_transform(val));
+        }
         // A frame has no rows, and names the value of the panel it is drawn in.
         "fx" | "fy" if mark_name == "frame" => {
             return maybe_lift(val).is_none()

@@ -1,70 +1,161 @@
 //! **A mark option only the window reads changes what the pointer reads out.**
 //!
 //! `brightfield-render`'s probe of the same name draws a chart with and without
-//! each option said to be read. The options listed in its `WINDOW_OPTIONS`
-//! change the readout under a resting pointer and not the drawing, so they are
-//! held here: the same chart is opened in a window with and without each one,
-//! and the lines it reads out must differ. An option added to that list is
-//! added to [`CASES`].
+//! each option said to be read. `title`, `tip` and `channels` change the readout
+//! under a resting pointer and not the drawing, so they are held here, over every
+//! mark said to read them.
 
 use brightfield_render::channel::Channel;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_spec::support::{mark_option_support, Support};
+use brightfield_spec::layout::READOUT_OPTION_KEYS;
+use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 
-/// An option, and a chart it acts on.
-struct Case {
-    mark: &'static str,
-    key: &'static str,
-    value: &'static str,
-    /// The chart without the option. Its mark is the last one written.
-    chart: &'static str,
-    /// Where the pointer rests, in the chart's own units.
-    at: (f64, f64),
-    /// What the readout holds with the option set, and not without it.
-    says: &'static str,
-}
-
-const CASES: [Case; 2] = [
-    Case {
-        mark: "geo",
-        key: "tip",
-        value: "true",
-        chart: r#"data:
-  shapes:
-    - { name: Square, geom: '{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}' }
-plot:
-  - mark: geo
-    data: { from: shapes }
-    fill: steelblue
-"#,
-        at: (5.0, 5.0),
-        says: "Square",
-    },
-    Case {
-        mark: "dot",
-        key: "channels",
-        value: "{ town: name }",
-        chart: "data:
+/// Rows every chart below is drawn from. Each mark's pointer rests on Birch's.
+const ROWS: &str = "data:
   towns:
-    - { name: Ash, east: 1.5, north: 2.5 }
-    - { name: Birch, east: 4.5, north: 7.5 }
-    - { name: Cedar, east: 8.5, north: 3.5 }
+    - { name: Ash, a: 2, b: 3, lo: 1, hi: 4, c: p }
+    - { name: Birch, a: 5, b: 7, lo: 4, hi: 9, c: q }
+    - { name: Cedar, a: 8, b: 4, lo: 6, hi: 10, c: r }
 plot:
-  - mark: dot
-    data: { from: towns }
-    x: east
-    y: north
-",
-        at: (4.5, 7.5),
-        says: "Birch",
-    },
+";
+
+/// Two groups of towns, for the marks drawn from a summary.
+const GROUPS: &str = "data:
+  towns:
+    - { a: 2, b: 2, c: p }
+    - { a: 3, b: 4, c: p }
+    - { a: 4, b: 3, c: p }
+    - { a: 5, b: 5, c: p }
+    - { a: 6, b: 6, c: q }
+    - { a: 7, b: 8, c: q }
+    - { a: 8, b: 7, c: q }
+    - { a: 9, b: 9, c: q }
+plot:
+";
+
+const SHAPES: &str = r#"data:
+  towns:
+    - { name: Birch, geom: '{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}' }
+plot:
+"#;
+
+/// A place on an axis, in the axis's own units.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Value(f64),
+    Name(&'static str),
+    /// A share of the way along the frame.
+    Share(f64),
+}
+use At::{Name, Share, Value};
+
+/// A mark's channels, and where the pointer rests on what it draws.
+type Chart = (&'static str, &'static str, (At, At));
+
+const CHARTS: &[Chart] = &[
+    (
+        "area",
+        "x1: a, y1: lo, x2: a, y2: hi",
+        (Value(5.0), Value(6.0)),
+    ),
+    ("areaX", "y: a, x: b", (Value(3.0), Value(5.0))),
+    ("areaY", "x: a, y: b", (Value(5.0), Value(3.0))),
+    (
+        "arrow",
+        "x1: a, y1: b, x2: lo, y2: hi",
+        (Value(4.5), Value(8.0)),
+    ),
+    ("axisX", "x: a", (Value(5.0), Share(1.02))),
+    ("axisY", "y: b", (Share(-0.01), Value(7.0))),
+    ("barX", "x: b, y: c", (Value(3.0), Name("q"))),
+    ("barY", "x: c, y: b", (Name("q"), Value(3.0))),
+    ("cell", "x: c, y: name, fill: b", (Name("q"), Name("Birch"))),
+    ("cellX", "x: c, fill: b", (Name("q"), Share(0.5))),
+    ("cellY", "y: c, fill: b", (Share(0.5), Name("q"))),
+    ("circle", "x: a, y: b", (Value(5.0), Value(7.0))),
+    ("dot", "x: a, y: b", (Value(5.0), Value(7.0))),
+    ("dotX", "x: a, y: c", (Value(5.0), Name("q"))),
+    ("dotY", "x: c, y: b", (Name("q"), Value(7.0))),
+    ("errorbarX", "x: a, y: name", (Value(5.0), Name("Birch"))),
+    ("errorbarY", "x: name, y: b", (Name("Birch"), Value(7.0))),
+    ("geo", "fill: steelblue", (Share(0.5), Share(0.5))),
+    ("gridX", "x: a", (Value(5.0), Share(0.5))),
+    ("gridY", "y: b", (Share(0.5), Value(7.0))),
+    (
+        "hexbin",
+        "x: a, y: b, fill: { count: }",
+        (Value(4.9), Value(6.83)),
+    ),
+    ("line", "x: a, y: b", (Value(5.0), Value(7.0))),
+    ("lineX", "x: b, y: a", (Value(7.0), Value(5.0))),
+    ("lineY", "x: a, y: b", (Value(5.0), Value(7.0))),
+    (
+        "link",
+        "x1: a, y1: b, x2: lo, y2: hi",
+        (Value(4.5), Value(8.0)),
+    ),
+    (
+        "rect",
+        "x1: lo, x2: hi, y1: a, y2: b",
+        (Value(5.9), Value(6.0)),
+    ),
+    ("rectX", "x: b, y1: lo, y2: hi", (Value(3.5), Value(5.9))),
+    ("rectY", "x1: lo, x2: hi, y: b", (Value(5.9), Value(3.5))),
+    ("ruleX", "x: a", (Value(5.0), Share(0.5))),
+    ("ruleY", "y: b", (Share(0.5), Value(7.0))),
+    ("text", "x: a, y: b, text: c", (Value(5.0), Value(7.0))),
+    ("textX", "x: a, y: c, text: c", (Value(5.0), Name("q"))),
+    ("textY", "x: c, y: b, text: c", (Name("q"), Value(7.0))),
+    ("tickX", "x: a, y: c", (Value(5.0), Name("q"))),
+    ("tickY", "x: c, y: b", (Name("q"), Value(7.0))),
 ];
 
+/// Marks drawn from a summary of their rows, each with a group to name.
+const SUMMARIES: &[Chart] = &[
+    ("contour", "x: a, y: b, stroke: c", (Value(7.5), Value(7.5))),
+    ("density", "x: a, y: b, fill: c", (Value(7.5), Value(7.5))),
+    (
+        "densityX",
+        "y: b, fill: c, bandwidth: 20",
+        (Share(0.05), Value(7.0)),
+    ),
+    (
+        "densityY",
+        "x: a, fill: c, bandwidth: 20",
+        (Value(7.0), Share(0.95)),
+    ),
+    ("regressionX", "x: a, y: b", (Value(5.5), Value(5.5))),
+    (
+        "regressionY",
+        "x: a, y: b, stroke: c",
+        (Value(7.5), Value(7.5)),
+    ),
+];
+
+/// A chart of one mark, which is the last written. A rule, a grid or an axis
+/// stands over dots that read out nothing, since it needs a scale on each axis.
+fn chart(mark: &str, channels: &str, extra: &str) -> String {
+    let rows = match mark {
+        "geo" => SHAPES,
+        _ if SUMMARIES.iter().any(|(summary, ..)| *summary == mark) => GROUPS,
+        _ => ROWS,
+    };
+    let under = if ["rule", "grid", "axis"].iter().any(|m| mark.starts_with(m)) {
+        "  - { mark: dot, data: { from: towns }, x: a, y: b, tip: false }\n"
+    } else {
+        ""
+    };
+    let comma = if extra.is_empty() { "" } else { ", " };
+    format!(
+        "{rows}{under}  - {{ mark: {mark}, data: {{ from: towns }}, {channels}{comma}{extra} }}\n"
+    )
+}
+
 /// The lines a window over `spec` reads out under a pointer resting at `at`.
-fn read_out(spec: &str, at: (f64, f64)) -> Vec<String> {
+fn read_out(spec: &str, at: (At, At)) -> Vec<String> {
     let mut live = LiveDashboard::load_str(spec, None).unwrap_or_else(|e| panic!("{e}\n{spec}"));
     let composed = live.present().expect("the chart composes");
     let mut boot = Boot::charts(composed);
@@ -88,11 +179,23 @@ fn read_out(spec: &str, at: (f64, f64)) -> Vec<String> {
 
     let page = app.chart_doc().raster_rect.expect("the page was drawn");
     let plot = &app.chart_doc().composed.plots[0];
-    let place = |channel, value| {
-        plot.scales
-            .get(channel)
-            .expect("the plot has the scale")
-            .map_f64(value)
+    let place = |channel, at: At| {
+        let scale = plot.scales.get(channel);
+        match at {
+            Value(value) => scale.expect("a scale").map_f64(value),
+            Name(name) => scale
+                .expect("a scale")
+                .map_category(name)
+                .expect("a name on it"),
+            Share(share) => {
+                let run = if channel == Channel::X {
+                    (plot.layout.plot_x_start(), plot.layout.plot_x_end())
+                } else {
+                    (plot.layout.plot_y_start(), plot.layout.plot_y_end())
+                };
+                run.0 + share * (run.1 - run.0)
+            }
+        }
     };
     #[allow(clippy::cast_possible_truncation)]
     let pointer = egui::pos2(
@@ -111,20 +214,176 @@ fn read_out(spec: &str, at: (f64, f64)) -> Vec<String> {
 }
 
 #[test]
-fn each_option_only_the_window_reads_changes_the_readout() {
-    for case in CASES {
-        let name = format!("{}: {}", case.mark, case.key);
-        assert_eq!(
-            mark_option_support(case.mark, case.key),
-            Support::Read,
-            "{name}"
+fn every_mark_reads_out_its_title_its_tip_and_its_channels() {
+    let mut wrong = Vec::new();
+    for &(mark, channels, at) in CHARTS {
+        for key in READOUT_OPTION_KEYS {
+            assert_eq!(
+                mark_option_support(mark, key),
+                Support::Read,
+                "{mark} {key}"
+            );
+        }
+        let read = |extra: &str| read_out(&chart(mark, channels, extra), at);
+        let mut expect = |extra: &str, holds: bool, lines: Vec<String>| {
+            if !holds {
+                wrong.push(format!("{mark} {extra}: {lines:?}"));
+            }
+        };
+        // `name` is a place on some of these charts, and so read out already.
+        let plain = read("");
+        if !channels.contains("name") && mark != "geo" {
+            expect("", !plain.iter().any(|l| l.contains("Birch")), plain);
+        }
+        let titled = read("title: name");
+        // A line or an area is one shape, which goes by its first row's.
+        let one = mark.starts_with("line") || mark.starts_with("area");
+        let name = if one { "Ash" } else { "Birch" };
+        expect("title", titled == [name], titled);
+        let extra = read("channels: { town: name }");
+        expect(
+            "channels",
+            extra.contains(&"town: Birch".to_string()),
+            extra,
         );
-        let says = |lines: &[String]| lines.iter().any(|line| line.contains(case.says));
-
-        let without = read_out(case.chart, case.at);
-        assert!(!says(&without), "{name} is not set: {without:?}");
-        let set = format!("{}    {}: {}\n", case.chart, case.key, case.value);
-        let with = read_out(&set, case.at);
-        assert!(says(&with), "{name} is set: {with:?}");
+        let tipped = read("tip: true");
+        expect("tip", !tipped.is_empty(), tipped);
+        let silent = read("tip: false");
+        expect("tip off", silent.is_empty(), silent);
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A summary has no rows of its own to name, so its title is one of the columns
+/// it is split by.
+#[test]
+fn a_summary_reads_out_its_group_and_its_tip() {
+    let mut wrong = Vec::new();
+    for &(mark, channels, at) in SUMMARIES {
+        let read = |extra: &str| read_out(&chart(mark, channels, extra), at);
+        for (extra, holds) in [("tip: true", true), ("tip: false", false)] {
+            let lines = read(extra);
+            if lines.is_empty() == holds {
+                wrong.push(format!("{mark} {extra}: {lines:?}"));
+            }
+        }
+        if channels.contains("c") {
+            let titled = read("tip: true, title: c");
+            if !["p", "q", "r"].iter().any(|name| titled == [*name]) {
+                wrong.push(format!("{mark} title: {titled:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The charts above are every mark said to read a readout option, but for the
+/// frame, which is held below.
+#[test]
+fn no_mark_that_reads_a_readout_option_is_left_out() {
+    let held: Vec<&str> = CHARTS
+        .iter()
+        .chain(SUMMARIES)
+        .map(|(mark, ..)| *mark)
+        .collect();
+    for (mark, keys) in SCHEMA_MARK_OPTIONS {
+        for key in READOUT_OPTION_KEYS {
+            if keys.contains(key) && mark_option_support(mark, key) == Support::Read {
+                assert!(held.contains(mark) || *mark == "frame", "{mark}: {key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frame_reads_out_its_own_words() {
+    let frame = "plot:\n  - { mark: dot, data: { from: towns }, x: a, y: b }\n  - { mark: frame";
+    let chart = |extra: &str| format!("{}{extra} }}\n", ROWS.replace("plot:\n", frame));
+    let corner = (Share(0.1), Share(0.9));
+    let middle = (Share(0.5), Share(0.52));
+    assert_eq!(read_out(&chart(", title: Hello"), corner), ["Hello"]);
+    assert_eq!(
+        read_out(&chart(", title: Hello, tip: true"), middle),
+        ["Hello"]
+    );
+    assert!(read_out(&chart(", title: Hello, tip: true"), corner).is_empty());
+}
+
+#[test]
+fn a_tip_follows_its_settings() {
+    let dots = "x: a, y: b, r: lo";
+    let near = (Value(5.3), Value(7.0));
+    let read = |extra: &str, at| read_out(&chart("dot", dots, extra), at);
+    assert_eq!(read("tip: true", near), ["a: 5", "b: 7", "lo: 4"]);
+    // What the format names comes first, and a name given null is left out.
+    assert_eq!(
+        read("tip: { format: { y: '.1f', x: null } }", near),
+        ["b: 7.0", "lo: 4"]
+    );
+    assert!(read("tip: { maxRadius: 2 }", near).is_empty());
+    // Along x the height does not count.
+    let low = (Value(5.1), Value(3.2));
+    assert!(read("tip: true", low).is_empty());
+    assert_eq!(read("tip: x", low), ["a: 5", "b: 7", "lo: 4"]);
+}
+
+#[test]
+fn the_radius_goes_by_the_plots_name_for_it() {
+    let spec = chart("dot", "x: a, y: b, r: lo", "tip: true") + "rLabel: Size\n";
+    let lines = read_out(&spec, (Value(5.0), Value(7.0)));
+    assert!(lines.contains(&"Size: 4".to_string()), "{lines:?}");
+}
+
+/// A bar of a sum is split by its title, as Mosaic groups by every channel that
+/// is not a summary, and each piece goes by its own.
+#[test]
+fn a_bar_of_a_sum_is_split_by_its_title() {
+    let spec = "data:
+  towns:
+    - { name: Ash, b: 4, c: p }
+    - { name: Birch, b: 6, c: p }
+plot:
+  - { mark: barX, data: { from: towns }, x: { sum: b }, y: c, title: name }
+";
+    assert_eq!(read_out(spec, (Value(2.0), Name("p"))), ["Ash"]);
+    assert_eq!(read_out(spec, (Value(7.0), Name("p"))), ["Birch"]);
+}
+
+/// The notes of a chart drawn from `spec`, as the window words them.
+fn notes(spec: &str) -> Vec<String> {
+    let mut live = LiveDashboard::load_str(spec, None).unwrap_or_else(|e| panic!("{e}\n{spec}"));
+    let composed = live.present().expect("the chart composes");
+    let found = composed.diagnostics.diagnostics.iter();
+    found.map(|note| note.message.clone()).collect()
+}
+
+#[test]
+fn a_readout_that_cannot_act_is_named() {
+    let named = |spec: &str, key: &str| {
+        let found = notes(spec);
+        assert!(
+            found.iter().any(|note| note.contains(&format!("`{key}`"))),
+            "{key}: {found:?}"
+        );
+    };
+    let split = chart(
+        "dot",
+        "x: a, y: b, fx: c",
+        "title: name, channels: { t: name }",
+    );
+    named(&split, "title");
+    named(&split, "channels");
+    named(&chart("dot", "x: a, y: b, fx: c", "tip: true"), "tip");
+    named(&chart("densityY", "x: a", "title: c"), "title");
+    named(
+        &(chart("dot", "x: a, y: b", "tip: true") + "rLabel: Size\n"),
+        "rLabel",
+    );
+
+    let acts = chart(
+        "dot",
+        "x: a, y: b, r: lo",
+        "tip: true, channels: { t: name }",
+    );
+    assert!(notes(&(acts + "rLabel: Size\n")).is_empty());
 }

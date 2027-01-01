@@ -110,6 +110,10 @@ pub struct PlotHandle {
     /// names a column their data does not have. Neither a hover nor the named
     /// regions read one.
     pub undrawn_splits: Vec<usize>,
+    /// **The marks that say what they read out**, by a `title`, a `tip` or extra
+    /// `channels`, in drawing order. They answer a resting pointer before
+    /// [`Self::hover`] does. Empty on a plot split into small charts.
+    pub tips: Vec<super::tips::TipLayer>,
     /// **The shapes this plot's `geo` layer drew**, when it has one — what a
     /// click on a shape and its tip read. See [`ShapeLayer`].
     pub shapes: Option<ShapeLayer>,

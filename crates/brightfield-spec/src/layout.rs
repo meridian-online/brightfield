@@ -28,6 +28,7 @@ mod ramp_settings;
 mod scale;
 mod scale_settings;
 mod shape_words;
+mod tip;
 
 use indexmap::IndexMap;
 
@@ -118,6 +119,10 @@ pub use shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LabelAnchor, LabelArrow,
     LineAnchor, MarkStackOffset, Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn,
     TextAnchorWord, TextOverflow, TimeIntervalUnit,
+};
+pub(crate) use tip::unread_tip_parts;
+pub use tip::{
+    mark_kind_reads_out, MarkReadout, MarkTip, TipFormat, READOUT_OPTION_KEYS, TIP_RADIUS,
 };
 
 // ---------------------------------------------------------------------------

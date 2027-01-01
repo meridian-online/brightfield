@@ -162,6 +162,32 @@ impl Default for RegressionRenderer {
     }
 }
 
+/// How many places along each fitted line a readout finds.
+const FIT_PLACES: u32 = 100;
+
+/// Places along each fitted line of `batch`, in pixels, each with the row of
+/// `batch` whose line it is on.
+pub(super) fn fit_points(batch: &RecordBatch, scales: &ScaleSet) -> Option<Vec<(usize, Point)>> {
+    let (xs, ys) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    let (lo, hi) = (xs.domain_min()?, xs.domain_max()?);
+    let column = |name| column_as_f64(batch, name);
+    let (slopes, rises, counts) = (column("slope")?, column("intercept")?, column("n")?);
+    let mut points = Vec::new();
+    for row in 0..batch.num_rows() {
+        let (Some(slope), Some(rise), Some(n)) = (slopes[row], rises[row], counts[row]) else {
+            continue;
+        };
+        if n < 2.0 {
+            continue;
+        }
+        points.extend((0..=FIT_PLACES).map(|i| {
+            let x = lo + (hi - lo) * f64::from(i) / f64::from(FIT_PLACES);
+            (row, Point::new(xs.map_f64(x), ys.map_f64(slope * x + rise)))
+        }));
+    }
+    Some(points)
+}
+
 impl RegressionRenderer {
     /// The one drawing routine. `beyond_frame` decides only how the fitted line
     /// and the band's edges are stroked — everything the fit CLAIMS is computed

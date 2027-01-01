@@ -26,6 +26,7 @@ pub mod lower;
 pub mod navigation_filter_pass;
 pub mod passes;
 pub mod pixel_grid;
+mod readout_keys;
 pub mod regions;
 pub mod render;
 pub(crate) mod source;

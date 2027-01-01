@@ -51,8 +51,8 @@ use brightfield_spec::layout::{
     resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scheme_name, resolve_fixed_domains, resolve_plot_insets,
     resolve_plot_stack_offset, resolve_projection_insets, AxesSettings, AxisEnds, AxisFormat,
-    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect,
-    StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
+    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, MarkReadout,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::{ParseWarning, Spec};
@@ -66,6 +66,7 @@ use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::ramp_notes::inert_ramp_settings;
 use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
+use super::tips::{idle_readouts, TipLayer, TipPlot};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -256,6 +257,7 @@ fn skipped_plot_handle(
         rows_past: PastEnds::default(),
         hover: None,
         undrawn_splits: Vec::new(),
+        tips: Vec::new(),
         navigated_empty: false,
         fill_column: None,
         column_labels: Vec::new(),
@@ -1747,13 +1749,19 @@ pub(super) fn compose_from_results(
                     })
                 })
                 .collect();
+            // A mark that writes `tip: false` has no readout.
+            let speaking: Vec<usize> = hover_marks
+                .iter()
+                .copied()
+                .filter(|&mi| !MarkReadout::of(marks[mi], &spec.params).silent)
+                .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &hover_marks,
+                        &speaking,
                         &marks,
                         &channel_maps,
                         &scales,
@@ -1762,6 +1770,39 @@ pub(super) fn compose_from_results(
                     )
                 })
                 .flatten();
+            let tip_plot = TipPlot {
+                node: plot_node.copied(),
+                params: &spec.params,
+                scales: &scales,
+                tick_counts,
+                tick_formats: &tick_formats,
+                reads_out: hover.is_some(),
+            };
+            let asked: Vec<(&Mark, &RecordBatch)> = hover_marks
+                .iter()
+                .filter_map(|&mi| Some((marks[mi], batches[mi].as_ref()?)))
+                .collect();
+            let chart_name = plot_nodes
+                .iter()
+                .position(|(path, _)| *path == plot.path)
+                .and_then(|index| chart_label(index, plot_nodes.len(), plot_nodes[index].1));
+            for note in idle_readouts(chart_name.as_deref(), &asked, &tip_plot) {
+                if !composed_warnings.contains(&note) {
+                    composed_warnings.push(note);
+                }
+            }
+            let tips: Vec<TipLayer> = hover_marks
+                .iter()
+                .filter(|_| !scales.is_split())
+                .filter_map(|&mi| {
+                    TipLayer::of(
+                        marks[mi],
+                        batches[mi].as_ref()?,
+                        &channel_maps[mi],
+                        &tip_plot,
+                    )
+                })
+                .collect();
             let shapes = shape_layer(
                 &drawn,
                 &marks,
@@ -1848,6 +1889,7 @@ pub(super) fn compose_from_results(
                 rows_past,
                 hover,
                 undrawn_splits,
+                tips,
                 shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot

@@ -3,13 +3,3 @@
   mosaic: currentColor
   brightfield: the mark's default colour
   cause: inherited-colour
-- layer: 3
-  at: plot 1, mark 2 (dot), tip
-  mosaic: 'true'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 2 (dot), title
-  mosaic: '56 values, 56 different: Alabama x1, Alaska x1, American Samoa x1 (#2738e599)'
-  brightfield: not read
-  cause: mark-options

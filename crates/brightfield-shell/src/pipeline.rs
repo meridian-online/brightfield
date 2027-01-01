@@ -35,6 +35,7 @@ mod live;
 mod ramp_notes;
 mod reshape;
 mod scale_notes;
+pub mod tips;
 
 use std::path::{Path, PathBuf};
 

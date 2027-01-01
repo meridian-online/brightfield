@@ -58,6 +58,7 @@ mod specialist;
 mod stack;
 mod text;
 mod tick;
+mod tip_rows;
 mod vector;
 mod waffle;
 
@@ -107,6 +108,7 @@ pub use rule::{RuleAxis, RuleRenderer};
 pub use specialist::{is_specialist, reads_specialist_options, Colouring, SpecialistOptions};
 pub use text::{TextAxis, TextAxisRenderer, TextRenderer};
 pub use tick::{TickAxis, TickRenderer};
+pub use tip_rows::TipRows;
 pub use vector::{
     hexagon, length_unit, vector_placement, HexagonRenderer, VectorRenderer, VectorShape,
 };

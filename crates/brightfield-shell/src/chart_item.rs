@@ -85,7 +85,8 @@ use crate::navigation::{self, verb::RESET_EXTENT};
 use crate::outcomes::Part;
 use crate::pick::{as_value, Pick};
 use crate::pipeline::{
-    AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer,
+    tips, AxisBound, AxisHit, AxisPart, GestureBinding, HoverKind, HoverLayer, PlotHandle,
+    ShapeLayer,
 };
 use crate::starts;
 use crate::window::HERO_PLOT;
@@ -1495,6 +1496,7 @@ fn part_clicked(doc: &mut ChartDoc, pressed: PartPress, p: kurbo::Point) -> Opti
                 .peekable();
             let selects = clicked.peek().is_some();
             let answers = handle.hover.is_some()
+                || !handle.tips.is_empty()
                 || answering_shapes(handle).is_some()
                 || clicked.any(|g| g.pick.is_some());
             let part = if !answers || mark_under(doc, HERO_PLOT, p) {
@@ -1519,7 +1521,9 @@ fn mark_under_without_query(handle: &PlotHandle, p: kurbo::Point) -> bool {
     }) {
         return true;
     }
+    let tipped = |tips: &[tips::TipLayer]| tips.iter().any(|tip| tip.is_over(on_plot(handle, p)));
     answering_shapes(handle).is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+        || tipped(&handle.tips)
 }
 
 /// `handle`'s shapes where they answer the pointer, with a tip or a selection.
@@ -1542,7 +1546,20 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
     if mark_under_without_query(handle, p) {
         return true;
     }
-    hover_read(doc, p, egui::Pos2::ZERO).is_some()
+    row_read(doc, p, egui::Pos2::ZERO).is_some()
+}
+
+/// **What a pointer resting at `p` reads out**: what a mark's own `title` or
+/// `tip` asks for, or else what [`row_read`] finds.
+fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<HoverReadout> {
+    let facts = doc.column_facts();
+    let plots = &doc.composed.plots;
+    let plot = plots.get(plot_at(plots, p)?)?;
+    let asked = tips::found(plot, on_plot(plot, p)).and_then(|tip| tip.lines(facts.shown()));
+    match asked {
+        Some(lines) => Some(HoverReadout { at, lines }),
+        None => row_read(doc, p, at),
+    }
 }
 
 /// **What the mark under `p` is**, as one engine query returning one row or
@@ -1563,7 +1580,7 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
 /// query produced is assembled, read and dropped inside
 /// [`brightfield_engine::Session::nearest_row`] or
 /// [`brightfield_engine::Session::bin_at`]. See [`HoverReadout`].
-fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<HoverReadout> {
+fn row_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<HoverReadout> {
     enum HoverTarget {
         Rows(NearestProbe),
         Bin {
@@ -1583,7 +1600,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         if let Some(lines) = plot
             .shapes
             .as_ref()
-            .and_then(|s| shape_tip(s, &plot.rect, p))
+            .and_then(|s| tips::shape_tip(s, &plot.rect, p))
         {
             return Some(HoverReadout { at, lines });
         }
@@ -1700,9 +1717,9 @@ fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<
 
 /// A date or a time in microseconds since 1970, as DuckDB writes one: a date
 /// alone when it falls at midnight.
-fn moment(micros: f64) -> String {
+pub(crate) fn moment(micros: f64) -> String {
     let Some(at) = chrono::DateTime::from_timestamp_micros(micros as i64) else {
-        return tip_number(micros);
+        return micros.to_string();
     };
     let midnight = at.time() == chrono::NaiveTime::MIN;
     at.format(if midnight {
@@ -1818,44 +1835,6 @@ fn bin_hover_lines(
     lines
 }
 
-/// **What the tip of the shape under `p` says**: its name, and the value its
-/// fill was drawn from, as `count: 12`. `None` where no shape is drawn, on a layer that
-/// asks for no tip, and for a shape with neither a name nor a value to show.
-/// Read off the rows the layer drew, so it costs no query.
-fn shape_tip(
-    shapes: &ShapeLayer,
-    rect: &brightfield_spec::layout::Rect,
-    p: kurbo::Point,
-) -> Option<Vec<String>> {
-    if !shapes.tip {
-        return None;
-    }
-    let row = shapes.row_at(rect, p)?;
-    let mut lines = Vec::new();
-    if let Some(name) = shapes.names.get(row).cloned().flatten() {
-        lines.push(name);
-    }
-    if let Some(label) = &shapes.value_label {
-        let value = shapes
-            .values
-            .get(row)
-            .copied()
-            .flatten()
-            .map_or_else(|| "no rows".to_string(), tip_number);
-        lines.push(format!("{label}: {value}"));
-    }
-    (!lines.is_empty()).then_some(lines)
-}
-
-/// A tip's number: whole numbers without a fraction, others to two places.
-fn tip_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.2}")
-    }
-}
-
 /// One readout line: the column a cell is of, and its value in that column's unit.
 ///
 /// A cell is read on the axes of `layer` that its column is on, and printed the way that axis
@@ -1865,7 +1844,7 @@ fn tip_number(value: f64) -> String {
 /// the column the expression reads when it quotes exactly one known column, and its value is left
 /// as the engine wrote it, since the expression may have changed its unit. An expression that
 /// quotes several or none keeps its text.
-fn hover_line(
+pub(crate) fn hover_line(
     shown: &crate::data_grid::Shown,
     layer: &HoverLayer,
     label_override: Option<&str>,
@@ -4687,6 +4666,7 @@ mod tests {
                 kind: HoverKind::Rows,
             }),
             undrawn_splits: Vec::new(),
+            tips: Vec::new(),
             shapes: None,
             navigated_empty: false,
             committed_rect: None,
