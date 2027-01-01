@@ -533,30 +533,32 @@ fn rows_selected_for_another_plot_keep_the_earlier_rows() {
     assert_eq!(held(&win), 1, "{said}");
 }
 
-/// A menu's own default is set again as the page loads, so it holds nothing back; a choice the
-/// reader made there does.
+/// Draw the chart written in `text` over 50 rows, as the saved chart of a window in `dir`.
+fn window_with_chart(dir: &Path, text: &str) -> Window {
+    let mut win = window_with_its_chart_shown(dir);
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::write(&chart, text).expect("the chart");
+    write_csv(dir, 50);
+    run(&mut win);
+    win
+}
+
+const MENU: &str = "params:\n  picked: { select: intersect }\nvconcat:\n  - input: menu\n    \
+                    as: $picked\n    from: quakes\n    column: place\n    value: place 0\n  \
+                    - plot:\n      - mark: dot\n        data: { from: quakes, filterBy: $picked }\n\
+                    \u{20}       x: id\n        y: mag\n";
+
+/// A menu's own default is set again as the page loads, so it holds nothing back. One the reader
+/// cleared would come back with the new rows, so it keeps the page.
 #[test]
 fn a_menu_at_its_default_goes_over_the_rows_the_run_made() {
-    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    use brightfield_model::inputs::InputAction;
     let dir = tempfile::tempdir().expect("a folder");
-    let mut win = window_with_its_chart_shown(dir.path());
-    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
-    std::fs::write(
-        &chart,
-        "params:\n  picked: { select: intersect }\nvconcat:\n  - input: menu\n    as: $picked\n    \
-         from: quakes\n    column: place\n    value: place 0\n  - plot:\n      - mark: dot\n        \
-         data: { from: quakes, filterBy: $picked }\n        x: id\n        y: mag\n",
-    )
-    .expect("the chart");
-    write_csv(dir.path(), 50);
-    run(&mut win);
+    let mut win = window_with_chart(dir.path(), MENU);
     let held = |win: &Window| {
         let live = win.app.chart_doc().live_dashboard().expect("a live page");
-        let clauses = live.chart_gesture_clauses();
-        clauses
-            .iter()
-            .map(|(_, c)| c.to_string())
-            .collect::<Vec<_>>()
+        let held = live.session().current_selections().get("picked").cloned();
+        held.unwrap_or_default()
     };
     let default = held(&win);
     assert_eq!(default.len(), 1, "{default:?}");
@@ -567,25 +569,37 @@ fn a_menu_at_its_default_goes_over_the_rows_the_run_made() {
     assert_eq!(id_figures(&win)[1], 65, "{said}");
     assert_eq!(held(&win), default);
 
-    let live = win.app.chart_doc().live_dashboard().expect("a live page");
-    let by = live
-        .session()
-        .current_selections()
-        .get("picked")
-        .and_then(|c| c.first());
-    let contributor = by.expect("the menu's clause").0.clone();
-    assert!(win
-        .app
-        .chart_doc_mut()
-        .apply_interaction(Interaction::Select {
-            name: "picked".to_string(),
-            contributor,
-            predicate: SqlPredicate::Expr("place = 'place 1'".to_string()),
-        }));
+    let name = "picked".to_string();
+    let contributor = default[0].0.clone();
+    let cleared = InputAction::ClearSelect { name, contributor };
+    assert!(win.app.chart_doc_mut().apply_input_action(cleared));
     win.settle();
     run(&mut win);
     let said = win.said();
-    assert!(said.contains("a selection made on a chart"), "{said}");
+    assert!(said.contains("set on one of its controls"), "{said}");
+    assert_eq!(held(&win), Vec::new(), "the default came back");
+}
+
+/// A value set on a slider is kept with the page too.
+#[test]
+fn a_slider_the_reader_moved_keeps_the_earlier_rows() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let chart =
+        "params:\n  size: 2\nplot:\n  - mark: dot\n    data: { from: quakes }\n    x: id\n    \
+                 y: mag\n    r: $size\n";
+    let mut win = window_with_chart(dir.path(), chart);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
+
+    assert!(win.app.chart_doc_mut().set_param("size", 5.0));
+    win.settle();
+    write_csv(dir.path(), 70);
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("set on one of its controls"), "{said}");
+    let size = win.app.chart_doc().param_value("size").cloned();
+    assert_eq!(size, Some(brightfield_spec::ast::SpecValue::Float(5.0)));
 }
 
 /// Click the spine's row for `table`.

@@ -161,6 +161,8 @@ pub(super) enum KeptOverOldRows {
     Selection,
     /// The marked rows shown alone.
     Marks,
+    /// A value set on one of the page's controls.
+    Control,
 }
 
 /// What the reader has on a page that goes over its new rows once it is read again.
@@ -591,8 +593,13 @@ impl MeridianApp {
         {
             return Some(KeptOverOldRows::Edits);
         }
-        if (doc.live_dashboard()).is_some_and(|live| live.reader_narrowed_a_plot()) {
-            return Some(KeptOverOldRows::Selection);
+        if let Some(live) = doc.live_dashboard() {
+            if live.gesture_narrows_a_plot() {
+                return Some(KeptOverOldRows::Selection);
+            }
+            if live.controls_used() {
+                return Some(KeptOverOldRows::Control);
+            }
         }
         (doc.row_marks().showing().is_some()).then_some(KeptOverOldRows::Marks)
     }

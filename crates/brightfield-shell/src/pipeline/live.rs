@@ -69,6 +69,10 @@ use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 /// specific egui event loop is the chrome layer's concern, not this seam's.
 pub struct LiveDashboard {
     coordinator: Coordinator,
+    /// Whether the reader has used a control of the page, or cleared one:
+    /// what loading the page again would undo. A value the page set itself is
+    /// not theirs.
+    controls_used: bool,
     spec: Spec,
     diagnostics: LoadDiagnostics,
     /// **The directory this dashboard's relative `file:` sources were resolved
@@ -379,6 +383,7 @@ impl LiveDashboard {
         Ok(Self::sampled_by_policy(Self::keyed_by_model(
             Self::raw_hidden(Self {
                 coordinator,
+                controls_used: false,
                 spec,
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
@@ -446,31 +451,26 @@ impl LiveDashboard {
     /// `value:` bound to a selection (such as `sorted-bars.yaml`), so the first
     /// paint opens already filtered to that value.
     fn seed_initial_menu_selections(&mut self) {
-        for (name, contributor, predicate) in self.menu_clauses_at_load() {
-            let session = self.coordinator.session_mut();
-            session.set_selection_state(&name, contributor, predicate);
-        }
-    }
-
-    /// The selection, contributor and clause each menu's declared `value:`
-    /// publishes as the page loads.
-    fn menu_clauses_at_load(&self) -> Vec<(String, ComponentPath, Predicate)> {
         use brightfield_model::inputs::menu::PageMenuModel;
         use brightfield_model::inputs::InputAction;
         use brightfield_spec::layout::collect_input_nodes;
 
-        collect_input_nodes(&self.spec)
+        let actions: Vec<InputAction> = collect_input_nodes(&self.spec)
             .into_iter()
             .filter_map(|(path, inp)| PageMenuModel::from_input(&self.spec, &path, inp))
-            .filter_map(|model| match model.initial_action()? {
-                InputAction::Select {
-                    name,
-                    contributor,
-                    predicate,
-                } => Some((name, contributor, predicate)),
-                _ => None,
-            })
-            .collect()
+            .filter_map(|model| model.initial_action())
+            .collect();
+        let session = self.coordinator.session_mut();
+        for action in actions {
+            if let InputAction::Select {
+                name,
+                contributor,
+                predicate,
+            } = action
+            {
+                session.set_selection_state(&name, contributor, predicate);
+            }
+        }
     }
 
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
@@ -528,6 +528,7 @@ impl LiveDashboard {
         Ok(UnsampledDashboard(Self::keyed_by_model(Self::raw_hidden(
             Self {
                 coordinator,
+                controls_used: false,
                 spec,
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
@@ -2307,14 +2308,8 @@ impl LiveDashboard {
     /// viewport clauses (which are navigation state cleared by Reset view).
     #[must_use]
     pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
-        self.chart_gesture_clauses_apart_from(&[])
-    }
-
-    /// [`Self::chart_gesture_clauses`] without the contributors in `but`.
-    fn chart_gesture_clauses_apart_from(&self, but: &[&str]) -> Vec<(String, Predicate)> {
         let pz = self.pan_zoom_contributor_paths();
-        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len() + but.len());
-        skip.extend(but);
+        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len());
         skip.push(crate::app::GRID_CONTRIBUTOR);
         skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
         skip.extend(pz.iter().map(String::as_str));
@@ -2333,22 +2328,34 @@ impl LiveDashboard {
         })
     }
 
-    /// Whether the reader holds a selection that narrows the rows read at
-    /// [`Self::rows_mark`] or those any mark draws, which reading the page
-    /// again would lose. One that only highlights narrows none, and a menu
-    /// still at the value its file gives it is set again as the page loads.
+    /// Whether the reader has used a control of the page since it loaded.
     #[must_use]
-    pub fn reader_narrowed_a_plot(&self) -> bool {
-        let held = self.coordinator.session().current_selections();
-        let at_load = self.menu_clauses_at_load();
-        let untouched: Vec<&str> = at_load
+    pub const fn controls_used(&self) -> bool {
+        self.controls_used
+    }
+
+    /// Record that the reader used a control of the page.
+    pub(crate) const fn note_control_used(&mut self) {
+        self.controls_used = true;
+    }
+
+    /// Whether a gesture on a chart narrows what any plot of the page draws:
+    /// the rows of [`Self::rows_selected_on_a_chart`], or those of another
+    /// mark. A selection that only highlights narrows none. A menu's clause is
+    /// left out, since the page sets one itself as it loads: what the reader
+    /// chose there is [`Self::controls_used`].
+    #[must_use]
+    pub fn gesture_narrows_a_plot(&self) -> bool {
+        let inputs = brightfield_spec::layout::collect_input_nodes(&self.spec);
+        let menus: Vec<String> = inputs
             .iter()
-            .filter(|(name, by, clause)| {
-                (held.get(name).into_iter().flatten())
-                    .any(|(path, now)| path == by && now == clause)
-            })
-            .map(|(_, by, _)| by.0.as_str())
+            .map(|(path, _)| format!("{path}/input[menu]"))
             .collect();
+        let mut skip: Vec<&str> = menus.iter().map(String::as_str).collect();
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
+        let pz = self.pan_zoom_contributor_paths();
+        skip.extend(pz.iter().map(String::as_str));
         let of_the_rows = self.rows_selection();
         let marks = collect_marks(&self.spec);
         let filters = |name: &str| {
@@ -2358,7 +2365,7 @@ impl LiveDashboard {
                         if by.0 == name)
                 })
         };
-        self.chart_gesture_clauses_apart_from(&untouched)
+        self.clauses_apart_from(&skip)
             .iter()
             .any(|(name, _)| filters(name))
     }
