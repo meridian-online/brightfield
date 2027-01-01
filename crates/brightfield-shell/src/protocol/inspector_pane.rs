@@ -213,6 +213,13 @@ impl Item<ProtocolDoc> for InspectorPane {
             }
             None => {}
         }
+        if let Some(step) = doc
+            .model
+            .inspected_step(doc.canvas_holds.node())
+            .map(str::to_owned)
+        {
+            doc.draw_loss(ui, &step, mode);
+        }
         // A saved operator step is edited in place from under its values, the
         // same schema form that made it opening over what the manifest holds.
         let editable = doc
@@ -355,6 +362,18 @@ pub const REASON_LABEL: &str = "Why";
 
 /// The heading the Step section draws over an asset's recorded content hash.
 pub const CONTENT_HASH_LABEL: &str = "Content hash";
+
+/// Why the last run's step failed.
+pub(super) fn failure_ui(ui: &mut egui::Ui, message: &str, mode: Mode) {
+    field(
+        ui,
+        mode,
+        "Failed",
+        message,
+        "What stopped this step in the last run.",
+        false,
+    );
+}
 
 /// The Step section's button that opens a saved operator step's form to
 /// change its `with:` and description in place.

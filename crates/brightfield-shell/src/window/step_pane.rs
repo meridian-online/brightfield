@@ -223,6 +223,10 @@ fn load_step_preview_params(
         }
     }
     for (key, raw_json) in last_run_params {
+        // Not a value: what the record holds in place of one it leaves out.
+        if brightfield_protocol::checks::is_redacted(raw_json) {
+            continue;
+        }
         // A value from a past run's `--param` (`cli`) must not shadow a
         // manifest default once the Run parameters field is cleared; the next
         // Run will use the default (or a newly typed value overlaid below).
@@ -480,19 +484,42 @@ fn preview_worker_loop(
                 has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
             }
             WorkerCommand::Run(req) => {
-                let reply = handle_worker_request(
-                    &req,
-                    parse_conn.as_ref(),
-                    &mut warm,
-                    &mut warm_key,
-                    &mut last_schema,
-                    &has_warm,
-                );
-                let _ = tx.send(reply);
-                wake.request_repaint();
+                loop {
+                    let reply = handle_worker_request(
+                        &req,
+                        parse_conn.as_ref(),
+                        &mut warm,
+                        &mut warm_key,
+                        &mut last_schema,
+                        &has_warm,
+                    );
+                    let busy = matches!(reply.outcome, WorkerOutcome::RunInProgress);
+                    let _ = tx.send(reply);
+                    wake.request_repaint();
+                    // A run that lands asks for the preview again, and another
+                    // reader of the database does not.
+                    let db = req.db_path.as_deref().filter(|_| busy);
+                    if !db.is_some_and(|db| readers_done(db, &req.stop)) {
+                        break;
+                    }
+                }
             }
         }
     }
+}
+
+/// Wait for the window's other readers of the database at `db`, and say
+/// whether it is free (`a_preview_waits_for_another_reader_and_not_for_a_run`):
+/// it is not once a run starts or `stop` is signalled.
+fn readers_done(db: &Path, stop: &PreviewStop) -> bool {
+    let gate = ProtocolDbGate::for_db(db);
+    while !gate.is_run_active() && !stop.is_stopped() {
+        if crate::own_files::try_database_lock(db).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
 }
 
 fn handle_worker_request(
@@ -2131,6 +2158,9 @@ impl MeridianApp {
             can_execute,
             stop: PreviewStop::default(),
         };
+        // The preview waits for the database's other readers, so a count of
+        // what a step lost is not to hold it up.
+        self.step_loss.give_way();
         self.step_pane.worker.send(ctx, req);
     }
 
@@ -3843,6 +3873,24 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_waits_for_another_reader_and_not_for_a_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("local.duckdb");
+        let gate = ProtocolDbGate::for_db(&db);
+        let reader = crate::own_files::database_lock(&db);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| readers_done(&db, &PreviewStop::default()));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished(), "it waits for the reader");
+            drop(reader);
+            assert!(waiting.join().expect("the wait ends"));
+        });
+        let _reader = crate::own_files::database_lock(&db);
+        let _run = gate.begin_run_guard();
+        assert!(!readers_done(&db, &PreviewStop::default()));
+    }
+
+    #[test]
     fn load_step_preview_params_overlays_given_values_and_uppercases_keys() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(
@@ -3886,6 +3934,17 @@ mod tests {
             initial.get("REQUIRED").map(String::as_str),
             Some("last-cli")
         );
+
+        let redacted = [
+            ("env_only".to_owned(), "\"[redacted]\"".to_owned()),
+            ("required".to_owned(), "\"***REDACTED***\"".to_owned()),
+        ];
+        let without = load_step_preview_params(dir.path(), &redacted, Some(&sources));
+        assert_eq!(
+            without.get("ENV_ONLY").map(String::as_str),
+            Some("fallback")
+        );
+        assert_eq!(without.get("REQUIRED"), None);
 
         crate::run_params::give(dir.path(), "region", "south");
         crate::run_params::give(dir.path(), "env_only", "typed");

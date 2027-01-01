@@ -416,6 +416,7 @@ mod start_interaction;
 mod startup;
 mod startup_trace;
 mod status_rail;
+mod step_loss;
 mod step_pane;
 mod step_rows_open_their_sql;
 mod step_values;

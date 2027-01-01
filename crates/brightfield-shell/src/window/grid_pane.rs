@@ -88,7 +88,7 @@ pub(super) fn grid_pane_body(
 /// drawn in the Grid pane header on the last frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuarantineBadgeDrawn {
-    /// Exact label drawn inside the pill (for example `"353 failed rows"` or
+    /// Exact label drawn inside the pill (for example `"353 values not converted"` or
     /// `"← Back to airports"`).
     pub label: String,
     /// Target table name switched to when clicked.
