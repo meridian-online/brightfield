@@ -682,7 +682,7 @@ deviations:
   - id: DEV-0038
     surface: "the whole globe on a `conic-conformal` map that writes `projectionParallels`"
     mosaic_behaviour: |
-      Mosaic hands the parallels to Observable Plot, which fits the map to the outline of the whole globe. The South pole stands thousands of times further from the cone than the land does, so every place is drawn on one point.
+      Mosaic hands the parallels to Observable Plot, which fits the map to the outline of the whole globe. The pole opposite the cone stands thousands of times further away than the land does, so every place is drawn on one point.
     brightfield_behaviour: |
       The map keeps the frame it has with no parallels written, so the places stay apart. A `projectionDomain` is fitted as it is on any other map.
     rationale: |

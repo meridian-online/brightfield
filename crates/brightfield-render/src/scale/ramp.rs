@@ -138,7 +138,7 @@ impl RampCurve {
     }
 
     /// The powers of the logarithm's base strictly between the ends, low first;
-    /// none off a logarithm. Where there are more than [`MOST_POWERS`] they are
+    /// none off a logarithm. Where there are more than `MOST_POWERS` they are
     /// stepped over as an axis's are, so a base close to one names a few.
     #[must_use]
     pub fn powers(&self) -> Vec<f64> {

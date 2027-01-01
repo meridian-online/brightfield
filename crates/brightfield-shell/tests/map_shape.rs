@@ -84,7 +84,7 @@ fn a_map_is_fitted_and_cut_as_plot_fits_and_cuts_it() {
 }
 
 /// Plot shrinks a conformal globe cut at written parallels to a point, since the
-/// South pole stands so far from its cone. Here the places stay as far apart as
+/// pole opposite the cone stands so far away. Here the places stay as far apart as
 /// on the map with no parallels written.
 #[test]
 fn a_conformal_globe_at_written_parallels_is_not_shrunk_to_a_point() {

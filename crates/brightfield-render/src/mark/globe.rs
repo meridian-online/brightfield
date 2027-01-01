@@ -43,7 +43,7 @@ fn globe(projection: Projection) -> Option<Globe> {
     use std::f64::consts::TAU;
     if let Projection::Conic(conic) = projection {
         let edge = Edge::Latitudes(conic.last_latitude());
-        // The South pole stands so far from a conformal cone that the whole
+        // The pole opposite a conformal cone stands so far away that the whole
         // outline leaves every place on one point, so the map keeps the frame it
         // has with no parallels written.
         if conic.kind == ConicKind::Conformal {
