@@ -226,6 +226,7 @@ pub mod node_activity;
 pub mod node_preview;
 pub mod node_rows;
 pub mod one_step;
+pub mod open_files;
 pub mod open_queue;
 pub mod operation;
 pub mod operation_panel;

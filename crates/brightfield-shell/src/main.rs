@@ -1596,6 +1596,8 @@ fn classify_launch_mode(
 const APP_NAME: &str = "Brightfield";
 
 fn main() -> Result<(), String> {
+    // First, so each child process below and the window itself have the raised limit.
+    brightfield_shell::open_files::raise_limit();
     // Before anything reads the arguments: a child started by the ledger
     // strip's Run control is `arc`, not a window, and `run` is its argument
     // rather than a file to open. `brightfield_shell::run` says why the runner

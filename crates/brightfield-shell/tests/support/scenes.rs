@@ -75,9 +75,16 @@ pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
+/// How many `arc describe` children [`cached_descriptions`] runs at once.
+const DESCRIBE_WORKERS: usize = 16;
+
 /// arc's operation descriptions for built operations, fetched once per test
 /// process from the pinned runner so opening many windows does not spawn
 /// `arc describe` children per operation on each window's first frame.
+///
+/// A few at a time: each child holds pipes open in this process, and one for
+/// every operation at once passes the 256 open files macOS allows a process
+/// by default.
 fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
     static CACHE: OnceLock<BTreeMap<String, brightfield_shell::operation::OperationDescription>> =
         OnceLock::new();
@@ -87,26 +94,25 @@ fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
         let names: Vec<&'static str> = brightfield_shell::operation_ui::built()
             .map(|spec| spec.long_name)
             .collect();
+        let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            let handles: Vec<_> = names
-                .into_iter()
-                .map(|name| {
-                    let runner = runner.clone();
-                    s.spawn(move || {
-                        (
-                            name.to_string(),
-                            brightfield_shell::operation::describe(&runner, name),
-                        )
+            let workers: Vec<_> = (0..DESCRIBE_WORKERS)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut described = Vec::new();
+                        while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let desc = brightfield_shell::operation::describe(&runner, name)
+                                .unwrap_or_else(|e| panic!("describing {name}: {e}"));
+                            described.push((name.to_string(), desc));
+                        }
+                        described
                     })
                 })
                 .collect();
-            let mut out = BTreeMap::new();
-            for handle in handles {
-                let (name, res) = handle.join().expect("describe worker joined");
-                let desc = res.unwrap_or_else(|e| panic!("describing {name}: {e}"));
-                out.insert(name, desc);
-            }
-            out
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("describe worker joined"))
+                .collect()
         })
     });
     brightfield_shell::operation::Descriptions::from_ready(ready.clone())
