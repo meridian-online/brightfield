@@ -120,6 +120,8 @@ impl Drop for RunTableCopy {
     }
 }
 
+/// The banner that names the columns whose filters were cleared as a run landed.
+const FILTERS_LET_GO: &str = "filters-let-go-by-run";
 /// The banner that says a move or post-run re-read could not read a node's
 /// rows.
 pub(super) const MOVE_BANNER: &str = "move-to-node";
@@ -1328,8 +1330,7 @@ impl MeridianApp {
             session_key,
             before_run: false,
         });
-        self.notifications
-            .dismiss(NotificationId::new(super::model_pane::GRID_BEFORE_RUN));
+        self.dismiss_last_run_banners();
         self.wire_chart_columns();
         MoveAwayOutcome::Moved
     }
@@ -1370,8 +1371,7 @@ impl MeridianApp {
                 model.take_figures(page.figures);
                 let page = model.default_held_chart();
                 model.set_held_chart(page);
-                self.notifications
-                    .dismiss(NotificationId::new(super::model_pane::GRID_BEFORE_RUN));
+                self.dismiss_last_run_banners();
                 self.wire_chart_columns();
                 Ok(())
             }
@@ -1379,10 +1379,18 @@ impl MeridianApp {
         }
     }
 
+    /// Take down what the last run's landing said of the rows on the canvas, as other rows take
+    /// their place.
+    pub(super) fn dismiss_last_run_banners(&mut self) {
+        for banner in [super::model_pane::GRID_BEFORE_RUN, FILTERS_LET_GO] {
+            self.notifications.dismiss(NotificationId::new(banner));
+        }
+    }
+
     /// Say that the filters on `columns` were let go as a run landed, or take the last such
     /// banner down where none was.
     fn say_filters_let_go(&mut self, columns: &[String]) {
-        let banner = NotificationId::new("filters-let-go-by-run");
+        let banner = NotificationId::new(FILTERS_LET_GO);
         if columns.is_empty() {
             self.notifications.dismiss(banner);
             return;

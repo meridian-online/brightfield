@@ -569,6 +569,20 @@ fn a_filter_on_a_column_the_run_dropped_is_let_go() {
     assert!(win.app.chart_doc().explorer_filter().is_empty(), "{said}");
     assert_eq!(grid_rows(&win), 65, "{said}");
     assert!(said.contains("filter on mag"), "{said}");
+
+    // The banner is about that table, so it goes as another file opens.
+    let other = tempfile::tempdir().expect("another folder");
+    let next = other.path().join("other.csv");
+    std::fs::write(&next, "a,b\n1,2\n3,4\n").expect("the CSV writes");
+    win.open_path(&next);
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_changes_drawn().is_some() && Instant::now() < deadline {
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(win.app.run_changes(), None);
+    let said = win.said();
+    assert!(!said.contains("filter on mag"), "{said}");
 }
 
 /// So it is over a Protocol of several tables, for the table the run was started from.

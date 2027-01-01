@@ -1840,8 +1840,7 @@ impl MeridianApp {
                 }
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
-                self.notifications
-                    .dismiss(NotificationId::new(GRID_BEFORE_RUN));
+                self.dismiss_last_run_banners();
                 ctx.request_repaint();
                 true
             }
@@ -2125,8 +2124,7 @@ impl MeridianApp {
             self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
-        self.notifications
-            .dismiss(NotificationId::new(GRID_BEFORE_RUN));
+        self.dismiss_last_run_banners();
         let Some(mut model) = self.model.take() else {
             return false;
         };

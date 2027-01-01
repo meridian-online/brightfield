@@ -2698,8 +2698,7 @@ impl MeridianApp {
         self.move_refused = None;
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
-        self.notifications
-            .dismiss(NotificationId::new(model_pane::GRID_BEFORE_RUN));
+        self.dismiss_last_run_banners();
         self.trust_folder_menu_open = false;
         self.trust_folder_menu_anchor = None;
         self.pending_foot_ask = None;
