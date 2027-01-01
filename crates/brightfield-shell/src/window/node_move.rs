@@ -1667,7 +1667,7 @@ impl MeridianApp {
     /// from its folder, which builds it holding the table the file opened as.
     /// With `reread`, after a run landed, its rows are copied again from that
     /// run, so the grid shows what the run made, and a saved chart over the
-    /// node is drawn again over them; only what [`Self::kept_over_old_rows`]
+    /// node is drawn again over them; what [`Self::kept_over_old_rows`]
     /// names keeps the earlier rows. A node the new layout no
     /// longer has, or whose rows can no longer be read, sends the window back
     /// to that table.
