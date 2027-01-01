@@ -41,8 +41,8 @@ impl Extent {
 }
 
 /// The box round `shapes` under `projection`, in its own units. `None` where
-/// they have no extent there: a single place, nothing, or shapes out of the
-/// map's sight.
+/// they have no extent there: a single place, an empty list, or shapes out of
+/// the map's sight.
 #[must_use]
 pub fn shapes_frame(projection: Projection, shapes: &[GeoShape]) -> Option<Frame> {
     let mut extent = Extent::default();

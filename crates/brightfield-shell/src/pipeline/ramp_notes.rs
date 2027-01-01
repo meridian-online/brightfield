@@ -71,7 +71,7 @@ pub(super) fn inert_ramp_settings(
             }
         }
         if settings.curve().kind == ScaleType::Log {
-            for (ending, because) in why.off_the_logarithm(scales) {
+            for (ending, because) in why.off_the_logarithm(scales, colour) {
                 out.push(unused(&format!("{prefix}{ending}"), plot, because));
             }
         }
@@ -186,7 +186,11 @@ impl Why<'_> {
     /// What the plot writes that a scale along a logarithm has no place for, by
     /// the setting's ending: the scale itself where the column has no value
     /// above zero, and otherwise a pivot or a domain that reaches zero.
-    fn off_the_logarithm(&self, scales: &ScaleSet) -> Vec<(&'static str, &'static str)> {
+    fn off_the_logarithm(
+        &self,
+        scales: &ScaleSet,
+        written: &ColourOverride,
+    ) -> Vec<(&'static str, &'static str)> {
         let reaches_zero = self.ends().is_some_and(|(lo, _)| lo <= 0.0);
         let domain = ("Domain", "reaching zero or below on a `log` scale");
         match self.prefix {
@@ -202,14 +206,18 @@ impl Why<'_> {
                     let pivot = self.written("Pivot").and_then(number);
                     let off = pivot.is_some_and(|pivot| pivot <= 0.0) && self.settings.diverging;
                     let pivot = ("Pivot", "at or below zero on a `log` scale");
-                    // A straight or stepped scale beside it takes the written ends.
-                    let taken = drawn.into_iter().flatten().any(|scale| match scale {
-                        Scale::Sequential { .. }
-                        | Scale::Quantized { .. }
-                        | Scale::Diverging { .. } => true,
-                        Scale::Ramp(ramp) => ramp.curve.kind != ScaleType::Log,
-                        _ => false,
-                    });
+                    // A straight or stepped scale beside it takes the written
+                    // ends, where the marks leave them to the chart.
+                    let taken = written.domain.is_some()
+                        && [Channel::Fill, Channel::Stroke]
+                            .into_iter()
+                            .filter(|channel| {
+                                !(written.categorical_only && *channel == Channel::Fill)
+                            })
+                            .filter_map(|channel| scales.get(channel))
+                            .any(|scale| {
+                                matches!(scale, Scale::Sequential { .. } | Scale::Quantized { .. })
+                            });
                     return [(off, pivot), (reaches_zero && !taken, domain)]
                         .into_iter()
                         .filter_map(|(off, note)| off.then_some(note))

@@ -588,6 +588,13 @@ fn a_choropleth_keeps_its_colours_beside_a_written_range() {
             && line.contains("the marks this chart draws")),
         "{lines:?}"
     );
+    let lines = said(&map(outlined, "colorScale: log\ncolorDomain: [0, 100]\n"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("`colorDomain`") && line.contains("zero or below")),
+        "{lines:?}"
+    );
     // A list that names no colours is no list.
     let line = "- { mark: line, data: { from: t }, x: i, y: i, stroke: m }\n";
     for items in [COLOURED, line] {
