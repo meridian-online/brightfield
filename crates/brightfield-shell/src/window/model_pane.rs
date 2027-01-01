@@ -1946,10 +1946,22 @@ impl MeridianApp {
         true
     }
 
-    /// Say that `table` keeps its unsaved edits over rows from before the last run, and how to
+    /// Say that `table` keeps what `kept` names over rows from before the last run, and how to
     /// see the new ones: from the Model where the Protocol has one (`from_the_model`), and by
     /// Reload data otherwise.
-    pub(super) fn say_rows_before_run(&mut self, table: &str, from_the_model: bool) {
+    pub(super) fn say_rows_before_run(
+        &mut self,
+        table: &str,
+        from_the_model: bool,
+        kept: super::node_move::KeptOverOldRows,
+    ) {
+        use super::node_move::KeptOverOldRows;
+        let (holds, first) = match kept {
+            KeptOverOldRows::Edits => ("unsaved edits", "Save or undo the edits"),
+            KeptOverOldRows::Selection => {
+                ("a selection made on a chart", "Clear or keep the selection")
+            }
+        };
         let how = if from_the_model {
             "open the table again from the Model"
         } else {
@@ -1962,8 +1974,8 @@ impl MeridianApp {
                 format!("{table} shows rows from before the last run"),
             )
             .body(format!(
-                "It holds unsaved edits, so its rows were not read again. Save or undo the \
-                 edits, then {how} to see the new rows."
+                "It holds {holds}, so its rows were not read again. {first}, then {how} to \
+                 see the new rows."
             )),
         );
     }
@@ -2026,7 +2038,7 @@ impl MeridianApp {
             return;
         };
         if held && self.has_evictable_chart_or_editor_work() {
-            self.say_rows_before_run(&table, true);
+            self.say_rows_before_run(&table, true, super::node_move::KeptOverOldRows::Edits);
             return;
         }
         if !self.back_to_model() {

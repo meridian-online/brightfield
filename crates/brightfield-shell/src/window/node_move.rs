@@ -147,11 +147,31 @@ impl CanvasTarget {
     }
 }
 
+/// What a table read before a run keeps its rows for, once the run has landed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeptOverOldRows {
+    /// Edits not saved, or a chart or an operation being made.
+    Edits,
+    /// Rows selected on a chart, which reading the page again would let go.
+    Selection,
+}
+
+/// The figures `opened` was profiled with.
+fn figures_of(opened: &crate::one_step::OneStepProtocol) -> crate::protocol::HeldFigures {
+    crate::protocol::HeldFigures {
+        columns: opened.columns.clone(),
+        tiles: opened.tiles.clone(),
+        profiles: opened.profiles.clone(),
+        casts: opened.casts.clone(),
+    }
+}
+
 /// Prepared boot state for reopening the opening file's page on return.
 struct ReopenedPage {
     boot: Boot,
     unread: Option<(std::path::PathBuf, String)>,
     chart: std::path::PathBuf,
+    figures: crate::protocol::HeldFigures,
 }
 
 impl MeridianApp {
@@ -411,8 +431,10 @@ impl MeridianApp {
     /// is read again by [`Self::hold_moved_node`], and one behind a step when the step is left
     /// ([`Self::settle_canvas_behind_step`]).
     ///
-    /// Unsaved edits, a draft and an operation being made are kept, over the rows from before the
-    /// run, and a banner says so.
+    /// What the reader has on the page stays: the saved chart shown and the column explorer's
+    /// filter go over the new rows. Unsaved edits, a draft, an operation being made and rows
+    /// selected on a chart are kept over the rows from before the run instead, and a banner says
+    /// so.
     pub(super) fn read_own_rows_again(&mut self, dir: &std::path::Path) {
         use brightfield_render::model_scene::Selection;
         let held = self.protocol.doc.model.source();
@@ -420,10 +442,18 @@ impl MeridianApp {
             return;
         }
         let behind_a_step = matches!(self.canvas_holds, CanvasHolds::Step { .. });
-        let kept = self.moved.is_none()
-            && (self.has_evictable_chart_or_editor_work()
-                || self.charts.draft.is_some()
-                || self.grid_holds_work());
+        let kept = if self.moved.is_some() {
+            None
+        } else if self.has_evictable_chart_or_editor_work()
+            || self.charts.draft.is_some()
+            || self.grid_holds_work()
+        {
+            Some(KeptOverOldRows::Edits)
+        } else if self.charts.doc.chart_brush_sql().is_some() {
+            Some(KeptOverOldRows::Selection)
+        } else {
+            None
+        };
         let (table, copied) = if let Some(model) = self.model.as_ref() {
             let Some(table) = self.model_grid_table().map(str::to_string) else {
                 return;
@@ -431,8 +461,8 @@ impl MeridianApp {
             if behind_a_step {
                 return;
             }
-            if kept {
-                self.say_rows_before_run(&table, true);
+            if let Some(kept) = kept {
+                self.say_rows_before_run(&table, true, kept);
                 return;
             }
             let copied = model.doc.grid_snapshot(&Selection::Dataset(table.clone()));
@@ -442,8 +472,8 @@ impl MeridianApp {
                 return;
             };
             let (table, file) = (source.name.clone(), source.data.clone());
-            if kept {
-                self.say_rows_before_run(&table, false);
+            if let Some(kept) = kept {
+                self.say_rows_before_run(&table, false, kept);
                 return;
             }
             // A file opened flat is what its page reads, so there is no copy to write.
@@ -461,14 +491,23 @@ impl MeridianApp {
             if self.moved.is_some() {
                 return Ok(());
             }
+            // The Protocol was laid out afresh, which holds its table's own page.
+            self.hold_the_saved_chart_shown();
             let model = &self.protocol.doc.model;
             let saved = (self.charts.doc.drawn_over.is_some())
                 .then(|| model.held_chart().cloned().zip(model.table().cloned()))
                 .flatten();
+            let filter = self.charts.doc.explorer_filter().clone();
             match saved {
-                Some((chart, table)) => self.open_chart_file(&chart, &table),
-                None => self.restore_opened_table_page(),
+                Some((chart, table)) => {
+                    let figures = figures_of(&self.open_the_held_file()?.protocol);
+                    self.protocol.doc.model.take_figures(figures);
+                    self.open_chart_file(&chart, &table)?;
+                }
+                None => self.restore_opened_table_page()?,
             }
+            self.charts.doc.carry_explorer_filter(filter);
+            Ok(())
         });
         let banner = NotificationId::new(super::model_pane::GRID_BEFORE_RUN);
         match read {
@@ -1281,6 +1320,8 @@ impl MeridianApp {
                     moved.opened_tiles,
                     None,
                 );
+                // Read with the page, so they are of the rows it draws.
+                model.take_figures(page.figures);
                 let page = model.default_held_chart();
                 model.set_held_chart(page);
                 self.notifications
@@ -1292,7 +1333,8 @@ impl MeridianApp {
         }
     }
 
-    fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
+    /// The file of the table the window opened as, read and profiled again.
+    fn open_the_held_file(&self) -> Result<crate::data_file::OpenedFile, String> {
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             return Err("This Protocol has no data file to open.".to_string());
         };
@@ -1306,9 +1348,15 @@ impl MeridianApp {
         opened.protocol.dir.clone_from(&source.dir);
         opened.protocol.model_grid = source.model_grid;
         opened.protocol.through_arc = source.through_arc;
+        Ok(opened)
+    }
+
+    fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
+        let mut opened = self.open_the_held_file()?;
+        let figures = figures_of(&opened.protocol);
         let chart = opened.protocol.chart_file();
-        let step_parquets = self.step_parquets_for(&source.dir);
-        let unread = if source.through_arc {
+        let step_parquets = self.step_parquets_for(&opened.protocol.dir);
+        let unread = if opened.protocol.through_arc {
             None
         } else {
             Boot::read_saved_chart_tried_with_step_parquets(&mut opened, self.mode, &step_parquets)
@@ -1318,6 +1366,7 @@ impl MeridianApp {
             boot: Boot::of_opened_file(opened),
             unread,
             chart,
+            figures,
         })
     }
 
@@ -1370,6 +1419,7 @@ impl MeridianApp {
         let page = self.prepare_the_page_again()?;
         self.park_moved_session();
         self.adopt_chart_of(page.boot, Vec::new());
+        self.protocol.doc.model.take_figures(page.figures);
         if let Some(dir) = dir {
             self.attach_recorded_step_parquets(&dir);
         }

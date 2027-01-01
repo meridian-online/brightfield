@@ -403,6 +403,108 @@ fn the_grid_under_the_sheet_holds_the_rows_the_run_made() {
         sheet(&win)
     );
     assert_eq!(grid_rows(&win), 65, "{}", win.said());
+    assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
+}
+
+/// How many rows the held table's `id` column was measured over, as the Protocol's columns and
+/// the grid's header band have it.
+fn id_figures(win: &Window) -> [u64; 2] {
+    let model = win.app.protocol_model().columns();
+    let model = model.iter().find(|c| c.column == "id").expect("the column");
+    let header = win.app.chart_doc().column_facts();
+    [model.rows, header.get("id").expect("its facts").rows]
+}
+
+/// A filter from the column explorer goes over the new rows.
+#[test]
+fn the_column_explorers_filter_goes_over_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .toggle_explorer_value("mag", Some("1.5".to_string())));
+    win.settle();
+    assert_eq!(grid_rows(&win), 6, "{}", win.said());
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert!(!win.app.chart_doc().explorer_filter().is_empty());
+    assert_eq!(grid_rows(&win), 10, "{}", win.said());
+}
+
+/// Rows selected on a chart cannot be selected again over other rows, so they stay, and a banner
+/// says what holds them.
+#[test]
+fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
+    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name,
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: SqlPredicate::Expr("id < 5".to_string()),
+        }));
+    win.settle();
+    assert_eq!(grid_rows(&win), 5, "{}", win.said());
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 5, "{}", win.said());
+    let said = win.said();
+    assert!(said.contains("a selection made on a chart"), "{said}");
+}
+
+/// A saved chart shown over the table is drawn again over the new rows, and stays.
+#[test]
+fn a_saved_chart_shown_stays_over_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let csv = write_csv(dir.path(), 40);
+    std::fs::create_dir_all(dir.path().join("charts")).expect("a folder");
+    std::fs::write(
+        dir.path().join("charts/mags.yaml"),
+        "plot:\n  - mark: dot\n    data: { from: quakes }\n    x: id\n    y: mag\n",
+    )
+    .expect("the chart");
+    let mut win = window_over(&csv);
+    run(&mut win);
+    win.expand_spine();
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.label == "mags")
+        .map(|r| r.rect.center())
+        .expect("the chart's row");
+    win.click(row);
+    win.settle();
+    let shown = |win: &Window| {
+        let doc = win.app.chart_doc();
+        (
+            doc.spec_path.clone(),
+            win.app.protocol_model().held_chart().cloned(),
+        )
+    };
+    let before = shown(&win);
+    assert!(
+        before
+            .0
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/mags.yaml")),
+        "{before:?}: {}",
+        win.said()
+    );
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert_eq!(shown(&win), before, "{}", win.said());
+    assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
+    let said = win.said();
+    assert!(!said.contains("Could not read"), "{said}");
 }
 
 /// So it is over a Protocol of several tables, for the table the run was started from.

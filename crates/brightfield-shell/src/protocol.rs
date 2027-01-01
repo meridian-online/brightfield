@@ -174,6 +174,15 @@ pub enum Pick {
     Step(StepId),
 }
 
+/// What a data file's table was measured as when it was read: its columns, its dashboard's tiles,
+/// the engine's profiles, and the casts it is read through.
+pub(crate) struct HeldFigures {
+    pub(crate) columns: Vec<crate::one_step::ColumnFacts>,
+    pub(crate) tiles: Vec<crate::one_step::ColumnFacts>,
+    pub(crate) profiles: Vec<brightfield_engine::ColumnProfile>,
+    pub(crate) casts: Vec<(String, String)>,
+}
+
 /// The Protocol panel's pure state: the single full graph, the unified fold and
 /// filter state, the nav/sheet cores, the selection, and the view toggles. No
 /// GPU, no egui rendering — just the model the panes render and the key grammar
