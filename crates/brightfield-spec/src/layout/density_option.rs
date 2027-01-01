@@ -61,8 +61,7 @@ pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Opt
         "normalize" if curve => switch || word(&["none", "sum", "max"]),
         "normalize" if kind == M::DenseLine => switch,
         "stack" if curve => switch,
-        "bins" | "thresholds" if curve => unset || number().is_some_and(|n| n >= 1.0),
-        "thresholds" if kind == M::Contour => unset || number().is_some_and(|n| n >= 1.0),
+        "bins" | "thresholds" if curve || field => unset || number().is_some_and(|n| n >= 1.0),
         "origin" if kind == M::RasterTile => match value {
             SpecValue::Array(ends) => {
                 ends.len() == 2
@@ -97,9 +96,16 @@ pub fn held_option<'a>(
     }
 }
 
+/// Whether `key` is the number of cells a density of `kind` counts its rows into.
+fn counts_cells(kind: MarkKind, key: &str) -> bool {
+    let density = matches!(kind, MarkKind::DensityX | MarkKind::DensityY)
+        || super::grid_defaults(kind).is_some();
+    density && (key == "bins" || (key == "thresholds" && kind != MarkKind::Contour))
+}
+
 /// Whether `mark` holds under `key` a value it does not take, written out or held
-/// by a `$param`. A curve's `bins` and `thresholds` are read as written numbers
-/// only, so a `$param` there is one.
+/// by a `$param`. A number of cells is read as a written number only, so a
+/// `$param` there is one; a contour's `thresholds` counts its levels.
 #[must_use]
 pub fn density_option_is_refused(
     mark: &Mark,
@@ -110,8 +116,7 @@ pub fn density_option_is_refused(
         mark.options.get(key),
         Some(ValueOrParamRef::Param(_) | ValueOrParamRef::Value(SpecValue::Param(_)))
     );
-    let curve = matches!(mark.kind, MarkKind::DensityX | MarkKind::DensityY);
-    if named && curve && matches!(key, "bins" | "thresholds") {
+    if named && counts_cells(mark.kind, key) {
         return true;
     }
     held_option(mark, key, params)
@@ -139,7 +144,7 @@ pub fn idle_density_options(
 ) -> Vec<(&'static str, &'static str)> {
     let held = |key: &str| {
         held_option(mark, key, params)
-            .filter(|value| density_option_takes(mark.kind, key, value) != Some(false))
+            .filter(|_| !density_option_is_refused(mark, key, params))
             .filter(|value| !matches!(value, SpecValue::Null))
     };
     if matches!(mark.kind, MarkKind::DensityX | MarkKind::DensityY) {
@@ -153,6 +158,13 @@ pub fn idle_density_options(
     }
     if held("pixelSize").is_some() && held("width").is_some() && held("height").is_some() {
         idle.push(("pixelSize", "beside a `width` and a `height`"));
+    }
+    if super::density_in_pixels(mark) {
+        for key in ["bins", "thresholds"] {
+            if counts_cells(mark.kind, key) && held(key).is_some() {
+                idle.push((key, "on a density whose cells are sized in pixels"));
+            }
+        }
     }
     let summed = matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap)
         && match mark.options.get("fill") {
@@ -290,6 +302,13 @@ mod tests {
         assert_eq!(keys(&format!("{summed}: linear")), ["interpolate"]);
         assert!(keys(&format!("{summed}: nearest")).is_empty());
         assert!(keys("mark: heatmap, interpolate: linear").is_empty());
+        for counted in ["raster, bins: 20", "heatmap, thresholds: 20"] {
+            assert!(keys(&format!("mark: {counted}")).is_empty(), "{counted}");
+        }
+        assert_eq!(keys("mark: raster, bins: 20, fill: species"), ["bins"]);
+        assert_eq!(keys("mark: heatmap, bins: 20, bandwidth: 5"), ["bins"]);
+        let levels = "mark: contour, thresholds: 6, bins: 20, bandwidth: 5";
+        assert_eq!(keys(levels), ["bins"]);
     }
 
     /// An option with a value it does not take is as good as not written, so it

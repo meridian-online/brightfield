@@ -494,6 +494,9 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
         ("denseLine", "bandwidth", &["-4"], &["3"]),
         ("raster", "pad", &["-1", "'1'"], &["0", "1"]),
         ("densityY", "bins", &["many", "0"], &["200"]),
+        ("heatmap", "bins", &["many", "0"], &["20"]),
+        ("raster", "thresholds", &["many", "0"], &["20"]),
+        ("contour", "bins", &["many"], &["20"]),
         ("contour", "thresholds", &["many", "-3"], &["6"]),
         (
             "rasterTile",
@@ -535,8 +538,9 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
                     "{mark} {key}: {value}, held {held}"
                 );
             }
-            // A curve is counted into a number of cells the file writes.
-            for value in taken.iter().filter(|_| !(held && key == "bins")) {
+            // The number of cells is read as the file writes it.
+            let counted = key == "bins" || (mark, key) == ("raster", "thresholds");
+            for value in taken.iter().filter(|_| !(held && counted)) {
                 assert!(
                     !named(mark, key, value, held),
                     "{mark} {key}: {value}, held {held}"
@@ -544,5 +548,7 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
             }
         }
     }
-    assert!(named("densityY", "bins", "200", true));
+    for mark in ["densityY", "raster", "contour"] {
+        assert!(named(mark, "bins", "200", true), "{mark}");
+    }
 }

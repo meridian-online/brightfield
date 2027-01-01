@@ -604,7 +604,12 @@ impl MarkLower for PixelGridLowerer {
                     Some(ValueOrParamRef::Value(SpecValue::Bool(on))) => on.to_string(),
                     Some(written) => param_of(written).map_or_else(
                         || "true".to_string(),
-                        |p| format!("coalesce(TRY_CAST(CAST(${p} AS VARCHAR) AS BOOLEAN), true)"),
+                        |p| {
+                            format!(
+                                "CASE WHEN typeof(${p}) = 'BOOLEAN' \
+                                 THEN TRY_CAST(CAST(${p} AS VARCHAR) AS BOOLEAN) ELSE true END"
+                            )
+                        },
                     ),
                     None => "true".to_string(),
                 },
@@ -619,10 +624,20 @@ impl MarkLower for PixelGridLowerer {
                         ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
                     ) => match ctx.params.get(&p.0) {
                         // Read where the query is written, so a new value moves
-                        // the grid. DuckDB counts a list from one.
+                        // the grid, where it is the pair of numbers an
+                        // origin takes. DuckDB counts a list from one.
                         Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(_))) => {
-                            let value = format!("(${})[{}]", p.0, at + 1);
-                            Some(format!("COALESCE(TRY_CAST({value} AS DOUBLE), 0)"))
+                            let p = &p.0;
+                            let end =
+                                |at| format!("TRY_CAST(CAST((${p})[{at}] AS VARCHAR) AS DOUBLE)");
+                            Some(format!(
+                                "CASE WHEN typeof(${p}) NOT IN ('VARCHAR[]', 'BOOLEAN[]') \
+                                 AND len(${p}) = 2 AND isfinite({}) AND isfinite({}) \
+                                 THEN {} ELSE 0 END",
+                                end(1),
+                                end(2),
+                                end(at + 1)
+                            ))
                         }
                         _ => None,
                     },

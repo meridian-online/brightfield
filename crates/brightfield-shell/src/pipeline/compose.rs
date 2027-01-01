@@ -1475,7 +1475,13 @@ pub(super) fn compose_from_results(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
-            let density_notes = density_notes(&refs, &plot_marks, &scales);
+            let density_notes = {
+                let chart = plot_nodes
+                    .iter()
+                    .position(|(path, _)| *path == plot.path)
+                    .and_then(|i| chart_label(i, plot_nodes.len(), plot_nodes[i].1));
+                density_notes(chart.as_deref(), &refs, &plot_marks, &scales)
+            };
             // Where the axes just drawn put their title, labels and line, taken
             // from the routine that drew them and kept on the plot's handle.
             let AxisParts {

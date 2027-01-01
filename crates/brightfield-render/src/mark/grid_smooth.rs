@@ -73,7 +73,7 @@ enum Blur {
 }
 
 impl Blur {
-    /// The smoothing of a line of `cells` by `sigma`. `None` for none.
+    /// The smoothing of a line of `cells` by `sigma`, or `None` where it changes no cell.
     fn of(sigma: f64, cells: usize, exact: bool) -> Option<Self> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let by = (sigma.min(FLAT) / FINE) as usize;

@@ -103,14 +103,15 @@ impl<'a> Groups<'a> {
 }
 
 /// How many of the values that split a density of `kind` are drawn on their own,
-/// and how many values there are, where the rest are drawn together.
+/// and how many values there are, where the rest are drawn together. The last
+/// part is whether larger cells would draw more of them apart.
 #[must_use]
 pub fn groups_drawn_together(
     kind: MarkKind,
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scales: &ScaleSet,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, usize, bool)> {
     use MarkKind as M;
     let Division { rows, labels, most } = match kind {
         M::DensityX | M::DensityY => {
@@ -130,7 +131,10 @@ pub fn groups_drawn_together(
     for row in rows {
         groups.place(row);
     }
-    groups.shared()
+    let (own, total) = groups.shared()?;
+    let tiled = matches!(kind, M::DenseLine | M::RasterTile);
+    let curve = matches!(kind, M::DensityX | M::DensityY);
+    Some((own, total, !curve && (tiled || most < MOST_GROUPS)))
 }
 
 #[cfg(test)]

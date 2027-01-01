@@ -1,5 +1,5 @@
-//! `denseLine`, `rasterTile` and `hexagon` on a plot that sets nothing ask what
-//! they asked before a plot's written margins sized their cells.
+//! `denseLine`, `rasterTile` and `hexagon` with no option written, on a plot with
+//! no settings, ask what they asked before written margins sized their cells.
 
 use brightfield_spec::{parse_spec, Format};
 use brightfield_sql::emit::emit_all_queries;

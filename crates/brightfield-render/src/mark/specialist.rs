@@ -195,13 +195,16 @@ impl SpecialistOptions {
     }
 
     /// Whether `key` was written to do something: with a value the mark takes that
-    /// is not zero, `none` or nothing.
+    /// is not zero, `none` or nothing. Nor is `linear` one: beside a summary of
+    /// each cell's rows, `idle_density_options` names it from the file alone.
     #[must_use]
     pub fn asks(&self, key: &str) -> bool {
         self.values.get(key).is_some_and(|value| match value {
             SpecValue::Null | SpecValue::Integer(0) => false,
             SpecValue::Float(n) => *n != 0.0,
-            SpecValue::String(word) => !word.eq_ignore_ascii_case("none"),
+            SpecValue::String(word) => !["none", "linear"]
+                .iter()
+                .any(|idle| word.eq_ignore_ascii_case(idle)),
             _ => true,
         })
     }

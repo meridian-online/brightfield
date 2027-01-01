@@ -15,7 +15,7 @@ A file that writes any of `bandwidth`, `pixelSize`, `pad`, `width`, `height` or 
 | `density` | 20 | 2 | 0 | `linear` |
 
 - **`bandwidth`** is the spread of the smoothing in pixels of the plot. 0 is none.
-- **`width` and `height`** are numbers of cells, and take the place of `pixelSize` on their axis. No side has more than 4,096. `pixelSize` beside both of them does nothing, and a note says so.
+- **`width` and `height`** are numbers of cells, and take the place of `pixelSize` on their axis. No side has more than 4,096. `pixelSize` beside both of them does nothing, and neither do `bins` and `thresholds` on a grid sized in pixels (a contour's `thresholds` still counts its levels). A note says so of each.
 - **`interpolate`** is `none`, `linear` (each row shared among the four nearest cells), or `nearest`, `barycentric` and `random-walk`, which fill the cells that hold no rows from the ones that do. `random-walk` is seeded, so a chart draws the same each time. Each cell that holds rows stands at its middle, where Mosaic places it at its corner.
 
 An option with a value it does not take (`interpolate: cubic`, `pixelSize: '3'`, a negative `bandwidth`) is named in a note and read as if it were not written, whether the file writes the value or a `$param` holds it. `density_option_takes` in `layout/density_option.rs` is the one judge: the parser, the query and the renderer all ask it. An option that the others leave with nothing to do is named too (`idle_density_options`).

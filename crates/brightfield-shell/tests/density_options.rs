@@ -34,6 +34,11 @@ fn a_density_says_how_many_of_its_values_are_drawn_apart() {
             "mark: raster, x: x, y: y, fill: many, width: 2400, height: 2000",
             5,
         ),
+        // No limit but the one on cells, which leaves room for 262 here.
+        (
+            "mark: rasterTile, x: x, y: y, fill: many, width: 400, height: 320",
+            261,
+        ),
     ] {
         let mut notes = notes(mark, "");
         // The colours run out long before, which has a note of its own.
@@ -43,7 +48,7 @@ fn a_density_says_how_many_of_its_values_are_drawn_apart() {
             panic!("{mark}: {notes:?}");
         };
         assert!(note.contains(&said), "{note}");
-        assert_eq!(note.contains("pixelSize"), own < 99, "{note}");
+        assert_eq!(note.contains("pixelSize"), own != 99, "{note}");
     }
     for mark in [
         "mark: heatmap, x: x, y: y, fill: v",
@@ -69,6 +74,9 @@ fn a_density_says_which_options_its_cells_leave_idle() {
         "interpolate"
     ));
     assert!(notes(&format!("{named}, interpolate: none, bandwidth: 0"), "").is_empty());
+    // The file alone tells that `linear` does nothing there, so it is said once.
+    let linear = notes(&format!("{named}, interpolate: linear"), "");
+    assert_eq!(linear.len(), 1, "{linear:?}");
     let summed = "mark: heatmap, x: x, y: y, fill: { sum: v }";
     assert!(about(
         &format!("{summed}, interpolate: linear"),
@@ -119,4 +127,21 @@ fn a_cell_named_by_an_enum_or_a_time_has_a_colour() {
         assert_eq!(categories.len(), 2, "{column}: {categories:?}");
         assert!(said(&drawn).is_empty(), "{column}: {:?}", said(&drawn));
     }
+}
+
+/// Two charts on a page that leave the same option idle are each named.
+#[test]
+fn an_idle_option_says_which_chart_it_is_in() {
+    let plot = "  - plot:\n    - { mark: raster, data: { from: t }, x: x, y: y, \
+                pixelSize: 40, fill: { mode: kind }, bandwidth: 5 }\n    \
+                width: 300\n    height: 200\n";
+    let text = format!(
+        "data:\n  t:\n    type: table\n    query: SELECT i % 9 AS x, i % 5 AS y, \
+         'k' || (i % 2) AS kind FROM range(90) AS r(i)\nvconcat:\n{plot}{plot}"
+    );
+    let drawn = compose_spec_str(&text, None).expect("the page draws");
+    let mut notes = said(&drawn);
+    notes.retain(|note| note.contains("`bandwidth` setting has no effect"));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_ne!(notes[0], notes[1]);
 }

@@ -1267,8 +1267,10 @@ impl MarkLower for DensityLowerer {
             }
         };
 
-        let bin_count = opt_f64(&mark.options, "thresholds")
-            .or_else(|| opt_f64(&mark.options, "bins"))
+        // A count below one is none, here as in the renderer's own reading of it.
+        let count = |key| opt_f64(&mark.options, key).filter(|n| *n >= 1.0);
+        let bin_count = count("thresholds")
+            .or_else(|| count("bins"))
             .map(|f| f as i64)
             .unwrap_or(100);
 
