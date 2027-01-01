@@ -167,7 +167,7 @@ fn png_of_a_panel_with_an_option_nothing_draws_says_so_and_still_succeeds() {
     std::fs::write(
         ran.dir.join("panels/labelled.yaml"),
         "plot:\n  - mark: text\n    data: { from: co2_per_capita_change }\n    \
-         x: change_pct\n    y: country\n    text: change_pct\n    rotate: -10\n",
+         x: change_pct\n    y: country\n    text: change_pct\n    length: 10\n",
     )
     .expect("the panel writes");
     let out = export(&["export-png", path_arg(&ran.dir), "labelled"]);
@@ -178,7 +178,7 @@ fn png_of_a_panel_with_an_option_nothing_draws_says_so_and_still_succeeds() {
     );
     assert_eq!(
         stderr(&out),
-        "panels/labelled.yaml: The `rotate` option on `text` is not supported yet, so it had no \
+        "panels/labelled.yaml: The `length` option on `text` is not supported yet, so it had no \
          effect.\n"
     );
 }

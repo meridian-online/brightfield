@@ -1822,7 +1822,9 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
         saw_busy
             || matches!(
                 win.app.step_pane_snapshot().status,
-                StepPreviewStatus::Ready
+                // The run may not have taken the database when the preview asked, or may have
+                // landed just now, with the ask that follows it still out.
+                StepPreviewStatus::Ready | StepPreviewStatus::Pending
             ),
         "unexpected status during run: {:?}",
         win.app.step_pane_snapshot()

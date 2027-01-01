@@ -816,7 +816,9 @@ impl Discovery for SampleGated {
         }
         let model = self
             .sample
-            .recv_timeout(Duration::from_secs(60))
+            // Longer than the edits a test makes first, each of which saves the model and runs
+            // the Protocol: over a minute between them on a busy machine.
+            .recv_timeout(Duration::from_secs(300))
             .map_err(|_| "the test never answered the sample pass".to_string())?;
         let _ = self.asked.send(cancel.requested());
         Ok(model)
