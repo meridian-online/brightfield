@@ -117,23 +117,21 @@ const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 ///
 /// Individual hung tests are already terminated by `.config/nextest.toml`'s
 /// `slow-timeout` (12 to 20 minutes) and a locked Mac screen is stopped by the
-/// 2-minute watchdog below. This outer backstop stays safely above a healthy
-/// loaded nightly (`docs/pull-request-gate.md` notes ~375 minutes of summed
-/// shell end-to-end test time, which takes over an hour at 6 threads under
-/// two-lane contention and up to 3h 19m in recorded loaded runs), as
-/// `nextest_step_timeout_scales_with_suite_and_threads` checks:
+/// 2-minute watchdog below. This outer backstop stays above a healthy loaded
+/// nightly. `nextest_step_timeout_scales_with_suite_and_threads` checks it:
 /// - PR gate (`!whole_suite`, leaving out shell-only targets): 60 minutes.
 /// - Full suite (`whole_suite`) at > 8 threads or default core count: 120 minutes.
-/// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 240 minutes.
+/// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 360 minutes.
 ///
-/// A whole-suite run carries on past failing tests, so these cover every test:
-/// the slowest stopped nightlies of December 2026 scale to about 150 minutes
-/// for `test-default` at 6 threads and 120 for the `gpu` suite, which runs at 1.
+/// A whole-suite run carries on past failing tests, so these cover every test.
+/// On 2027-01-01 `test-default` at 6 threads ran 4,835 of its 5,716 tests in 239
+/// minutes, a pace that needs about 290 for them all. The `gpu` suite, which
+/// runs at 1 thread, took 101 minutes beside it.
 fn nextest_step_timeout(whole_suite: bool, threads: Option<usize>) -> Duration {
     if !whole_suite {
         Duration::from_secs(60 * 60)
     } else if threads.is_some_and(|n| n <= 8) {
-        Duration::from_secs(240 * 60)
+        Duration::from_secs(360 * 60)
     } else {
         Duration::from_secs(120 * 60)
     }
@@ -3109,7 +3107,7 @@ error: doctest failed, to rerun pass `-p three --doc`
         );
         assert_eq!(
             nextest_step_timeout(true, Some(6)),
-            Duration::from_secs(240 * 60)
+            Duration::from_secs(360 * 60)
         );
     }
 
