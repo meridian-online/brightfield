@@ -3146,16 +3146,19 @@ fn a_kept_table_of_several_shows_the_runs_rows_on_the_way_back() {
     };
     let before = drawn_rows(&win);
 
-    let live = win.app.chart_doc().live_dashboard().expect("a live page");
-    let name = live.rows_selection().expect("the rows' selection");
-    assert!(win.app.chart_doc_mut().apply_interaction(
-        brightfield_engine::coordinator::Interaction::Select {
-            name,
-            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
-            predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
-        }
-    ));
-    win.frame(Vec::new());
+    let select = |win: &mut Window| {
+        let live = win.app.chart_doc().live_dashboard().expect("a live page");
+        let name = live.rows_selection().expect("the rows' selection");
+        assert!(win.app.chart_doc_mut().apply_interaction(
+            brightfield_engine::coordinator::Interaction::Select {
+                name,
+                contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+                predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
+            }
+        ));
+        win.frame(Vec::new());
+    };
+    select(&mut win);
     write_sales(21);
     run_and_land(&mut win);
     assert_eq!(drawn_rows(&win), before, "{:?}", said(&win));
@@ -3174,6 +3177,17 @@ fn a_kept_table_of_several_shows_the_runs_rows_on_the_way_back() {
     go(&mut win, &named);
     go(&mut win, &sales);
     assert_eq!(drawn_rows(&win), 21, "{:?}", said(&win));
+
+    // Those are the run's rows, so leaving a step over them says nothing of an earlier run.
+    select(&mut win);
+    let step = win.drawn_row("sales_named").step_rect.expect("its mark");
+    win.click(step.center());
+    assert!(step_on_canvas(&win).is_some(), "no step opened");
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    assert_eq!(step_on_canvas(&win), None, "the row left the step up");
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    assert_eq!(said(&win), Vec::<String>::new());
 
     go(&mut win, &named);
     let database = arc::spec::protocol_db_path(&dir).expect("the database's path");

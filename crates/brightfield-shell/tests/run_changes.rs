@@ -520,6 +520,32 @@ fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
     assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
 }
 
+/// The banner over rows kept as a run landed goes once the table's dashboard is opened again from
+/// a saved chart, since that reads the run's rows.
+#[test]
+fn opening_the_dashboard_again_takes_the_banner_over_kept_rows_down() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let open = |win: &mut Window, label: &str| {
+        let rows = win.app.spine_rows();
+        let row = rows.iter().find(|r| r.label == label).map(|r| r.rect);
+        win.click(row.expect("its row").center());
+        win.settle();
+    };
+    open(&mut win, "dashboard");
+    select_five_rows(&mut win);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("from before the last run"), "{said}");
+
+    open(&mut win, "mags");
+    open(&mut win, "dashboard");
+    let said = win.said();
+    assert_eq!(id_figures(&win), [65, 65], "{said}");
+    assert!(!said.contains("from before the last run"), "{said}");
+}
+
 /// A window over a CSV of 40 rows that has run, with its saved chart `charts/mags.yaml` shown.
 fn window_with_its_chart_shown(dir: &Path) -> Window {
     let csv = write_csv(dir, 40);
