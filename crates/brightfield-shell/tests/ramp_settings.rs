@@ -448,12 +448,22 @@ fn a_choropleth_keeps_its_colours_beside_a_written_range() {
             .any(|note| note.contains("`colorInterpolate`") || note.contains("`colorClamp`"));
         (format!("{:?}", stroke.expect("a stroke scale")), named)
     };
-    let plain = strokes("");
-    for settings in ["colorInterpolate: lab\n", "colorClamp: false\n"] {
-        let (stroke, named) = strokes(settings);
-        assert_ne!(plain.0, stroke, "{settings}");
-        assert!(!named, "{settings} acts on the line");
+    for scale in ["", "colorScale: quantile\n"] {
+        let plain = strokes(scale);
+        for settings in ["colorInterpolate: lab\n", "colorClamp: false\n"] {
+            let (stroke, named) = strokes(&format!("{scale}{settings}"));
+            assert_ne!(plain.0, stroke, "{scale}{settings}");
+            assert!(!named, "{scale}{settings} acts on the line");
+        }
     }
+    // The map's own outline, coloured by a number, does not take it.
+    let outlined = "- { mark: geo, data: { from: t }, fill: v, stroke: v }\n";
+    let lines = said(&map(outlined, "colorInterpolate: lab\n"));
+    assert!(
+        lines.iter().any(|line| line.contains("`colorInterpolate`")
+            && line.contains("the marks this chart draws")),
+        "{lines:?}"
+    );
     // A list that names no colours is no list.
     let lines = said(&chart(
         COLOURED,

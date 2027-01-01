@@ -172,10 +172,29 @@ impl Why<'_> {
         scales: &ScaleSet,
         written: &ColourOverride,
     ) -> Option<&'static str> {
-        let fill = scales.get(Channel::Fill);
-        let Some(scale) = fill.or_else(|| scales.get(Channel::Stroke)) else {
-            return Some("on a chart with no colour scale");
-        };
+        let drawn = [Channel::Fill, Channel::Stroke]
+            .into_iter()
+            .filter_map(|channel| Some((channel, scales.get(channel)?)));
+        let mut why = None;
+        for (channel, scale) in drawn {
+            let because = self.on_scale(ending, channel, scale, written);
+            // The legend that writes the values is the first scale's.
+            if because.is_none() || matches!(ending, "Percent" | "TickFormat") {
+                return because;
+            }
+            why = why.or(because);
+        }
+        why.or(Some("on a chart with no colour scale"))
+    }
+
+    /// Why a colour setting is passed over by the scale drawn on `channel`.
+    fn on_scale(
+        &self,
+        ending: &str,
+        channel: Channel,
+        scale: &Scale,
+        written: &ColourOverride,
+    ) -> Option<&'static str> {
         let (kind, pivot) = match scale {
             Scale::Colour { .. } => return Some("on a colour scale of names"),
             Scale::Quantized { .. } | Scale::Quantile { .. } if BENDS.contains(&ending) => {
@@ -194,26 +213,14 @@ impl Why<'_> {
             "TickFormat" => return self.on_legend(ending),
             _ => {}
         }
-        // A plot of a cell, a raster or a heatmap keeps the ramp its marks build.
-        if written.ramp != *self.settings
-            || (fill.is_some() && written.categorical_only && !written.bends_fill)
-        {
+        // A fill that keeps the colours its marks give it, whatever the plot
+        // lists: a choropleth's, which is bent, and a cell's, which is not.
+        let keeps = channel == Channel::Fill && written.categorical_only;
+        if written.ramp != *self.settings || (keeps && !written.bends_fill) {
             return Some("with the marks this chart draws");
         }
-        // A choropleth keeps its own colours, whatever the plot lists, and a line
-        // over it coloured by a number takes the list.
-        let lined = matches!(
-            scales.get(Channel::Stroke),
-            Some(
-                Scale::Sequential { .. }
-                    | Scale::LogSequential { .. }
-                    | Scale::Diverging { .. }
-                    | Scale::Ramp(_)
-            )
-        );
-        let keeps = fill.is_some() && written.categorical_only && !lined;
         let coloured = !keeps && written.range.as_ref().is_some_and(|r| r.len() >= 2);
-        let no_colours = if keeps && self.ranged() {
+        let no_colours = if written.categorical_only && self.ranged() {
             "with the marks this chart draws"
         } else {
             "without a `colorRange`"
