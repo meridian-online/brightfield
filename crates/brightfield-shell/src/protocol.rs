@@ -48,6 +48,7 @@ mod console_panes;
 mod filter_bar;
 mod inspector_pane;
 mod load;
+mod loss;
 mod nav;
 mod outline_pane;
 mod queries;
@@ -103,6 +104,11 @@ pub use load::{
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
 pub(crate) use load::{embedded_sources, load_manifest_with_typed};
+pub(crate) use loss::LossAsk;
+pub use loss::{
+    repair_label, LossOffer, Repair, Showing, BACK_TO_TABLE, KEEP_REPAIR, LOSS_LABEL,
+    LOSS_NEEDS_RUN, LOST_ROWS_MAY_DIFFER, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
+};
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
     PUT_COLUMN_VERBS, REMOVE_STEP,
@@ -184,6 +190,8 @@ pub struct ProtocolModel {
     graph_full: AssetGraph,
     /// SQL source text keyed by step id, kept ready for [`ClassificationInput`].
     sql_sources: BTreeMap<StepId, String>,
+    /// The text of each step file, where `sql_sources` may hold a stand-in.
+    step_files: BTreeMap<StepId, String>,
     /// Own-files source ingest step ids, kept ready for [`ClassificationInput`].
     source_steps: BTreeSet<StepId>,
     /// Unified user-controlled fold state shared across Spine and Graph.
@@ -202,6 +210,8 @@ pub struct ProtocolModel {
     /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
     /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
     cte_measurements: BTreeMap<AssetId, CteMeasurement>,
+    /// What the window has read of the steps to say what each lost.
+    step_readings: crate::step_loss::StepReadings,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -424,6 +434,7 @@ impl ProtocolModel {
             protocol: inputs.protocol,
             graph_full: inputs.graph_full,
             sql_sources: inputs.sql_sources,
+            step_files: inputs.step_files,
             source_steps,
             fold_state,
             folded,
@@ -432,6 +443,7 @@ impl ProtocolModel {
             filter_search_focused: false,
             spine_filter_open: false,
             cte_measurements: BTreeMap::new(),
+            step_readings: crate::step_loss::StepReadings::default(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -888,6 +900,11 @@ pub struct ProtocolDoc {
     /// An asset pill clicked in the Step Inspector (`Reads`/`Writes`), drained
     /// by the window to open Grid for tabular assets or select non-tabular ones.
     asset_jump_ask: Option<AssetId>,
+    /// What a reader asked of the Step section's account of what a step lost,
+    /// taken by the window as [`Self::asset_jump_ask`] is.
+    loss_ask: Option<LossAsk>,
+    /// What the Step section offers beside that account this frame.
+    pub loss_offer: LossOffer,
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
@@ -1785,6 +1802,8 @@ impl ProtocolDoc {
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1861,6 +1880,8 @@ impl ProtocolDoc {
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1943,6 +1964,11 @@ impl ProtocolDoc {
     /// Take the step clicked in the spine this frame, if one was clicked.
     pub fn take_step_pick(&mut self) -> Option<StepId> {
         self.step_pick.take()
+    }
+
+    /// Take what was asked of the Step section's account of what a step lost.
+    pub(crate) fn take_loss_ask(&mut self) -> Option<LossAsk> {
+        self.loss_ask.take()
     }
 
     /// Record an asset pill clicked in the Step Inspector for the window to jump to.
@@ -2048,11 +2074,11 @@ impl ProtocolDoc {
         {
             // Carry forward in-memory edit markers that `mark_stale_edits` does
             // not re-derive from disk SQL (saved operator steps whose adopted
-            // record has no `sql_text`, and `through_arc` or non-data-file
-            // reloads that bypass `mark_stale_edits`). Applied before
+            // record has no `sql_text`, and reloads of a run's record alone).
+            // Applied before
             // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
             // sheet as well as the Spine and Inspector.
-            let recomputes_sql = inputs.source.as_ref().is_some_and(|s| !s.through_arc);
+            let recomputes_sql = inputs.source.is_some() || inputs.reading.is_some();
             for step in prev_edited {
                 let recorded = inputs.steps.get(&step).is_some_and(|view| {
                     run_state_recorded(Some(view.state), view.skip_reason_kind())
@@ -3349,8 +3375,8 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 2. Reload on a `through_arc` Protocol preserves SQL + operator edits and updates StepsSheet.
-        doc.open_for_reload(load(Some(true)), false);
+        // 2. Reload from a run's record alone preserves SQL + operator edits and updates StepsSheet.
+        doc.open_for_reload(load(None), false);
         assert_eq!(
             doc.model.step_run_state("build_orders"),
             brightfield_workbench::RunState::StaleOwnEdit
@@ -3362,21 +3388,24 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 3. Reload on a data-file Protocol (`through_arc: false`) drops SQL edits
+        // 3. Reload with a table held, through arc's reading or not, drops SQL edits
         //    (deferring to `mark_stale_edits`) while keeping operator edits and StepsSheet sync.
-        doc.open_for_reload(load(Some(false)), false);
-        assert_eq!(
-            doc.model.step_run_state("build_orders"),
-            brightfield_workbench::RunState::Fresh
-        );
-        assert_eq!(
-            doc.model.step_run_state("export_stata"),
-            brightfield_workbench::RunState::StaleOwnEdit
-        );
-        assert_eq!(
-            row_status(&doc, "build_orders"),
-            Some(brightfield_protocol::sheet::UP_TO_DATE)
-        );
-        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        for through_arc in [true, false] {
+            doc.model.mark_steps_edited(&["build_orders".to_string()]);
+            doc.open_for_reload(load(Some(through_arc)), false);
+            assert_eq!(
+                doc.model.step_run_state("build_orders"),
+                brightfield_workbench::RunState::Fresh
+            );
+            assert_eq!(
+                doc.model.step_run_state("export_stata"),
+                brightfield_workbench::RunState::StaleOwnEdit
+            );
+            assert_eq!(
+                row_status(&doc, "build_orders"),
+                Some(brightfield_protocol::sheet::UP_TO_DATE)
+            );
+            assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        }
     }
 }

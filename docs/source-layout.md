@@ -61,6 +61,7 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `command_host.rs` | The window's side of the command form: opening it, keeping its draft as a step not yet saved, and dropping it. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
+| `step_loss.rs` | What the window reads on workers to say what each step lost: each SQL step's kind, a layout step's count, the rows or values opened from the Step section, and the repair it offers. The words and the count are `src/step_loss.rs`, and the reading of the run's record is `src/protocol/loss.rs`. |
 | `cte_measure.rs` | Background read-only DuckDB `DESCRIBE` and `EXPLAIN` measurement cache and worker for expanded SQL CTE nodes, coordinated via `ProtocolDbGate`. |
 | `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |

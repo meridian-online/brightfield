@@ -885,9 +885,9 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         });
     assert!(
         warn_mark.tooltip.contains("clean_readings__failed")
-            && warn_mark.tooltip.contains("2 rows")
+            && warn_mark.tooltip.contains("2 values not converted")
             && warn_mark.tooltip.contains("ok"),
-        "quarantine mark tooltip should name table, row count, and state, got {:?}",
+        "quarantine mark tooltip should name table, value count, and state, got {:?}",
         warn_mark.tooltip
     );
     // Verify the ok quarantine mark paints an outlined hollow diamond + centre
@@ -960,7 +960,7 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         "ok quarantine mark should paint its centre dot inside the outlined diamond"
     );
 
-    // 2. Grid header draws clickable "2 failed rows" badge.
+    // 2. Grid header draws clickable "2 values not converted" badge.
     let badge = app
         .quarantine_badge_drawn()
         .cloned()
@@ -968,8 +968,8 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
     assert_eq!(badge.failed_rows, Some(2));
     assert_eq!(badge.target_table, "clean_readings__failed");
     assert!(
-        badge.label.contains("2 failed rows"),
-        "badge label should read '2 failed rows', got {:?}",
+        badge.label.contains("2 values not converted"),
+        "badge label should read '2 values not converted', got {:?}",
         badge.label
     );
 
