@@ -2322,6 +2322,22 @@ impl LiveDashboard {
         })
     }
 
+    /// Whether a gesture on a chart narrows what any plot of the page draws:
+    /// the rows of [`Self::rows_selected_on_a_chart`], or those of another
+    /// mark. A selection that only highlights narrows none.
+    #[must_use]
+    pub fn selection_narrows_a_plot(&self) -> bool {
+        let marks = collect_marks(&self.spec);
+        let filters = |name: &str| {
+            marks.iter().any(|mark| {
+                matches!(&mark.data, Some(MarkData::From { filter_by: Some(by), .. })
+                    if by.0 == name)
+            })
+        };
+        self.rows_selected_on_a_chart()
+            || (self.chart_gesture_clauses().iter()).any(|(name, _)| filters(name))
+    }
+
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,
     /// when that mark names one.
     #[must_use]

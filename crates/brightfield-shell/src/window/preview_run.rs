@@ -422,6 +422,8 @@ impl MeridianApp {
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
             self.say_possible_copies();
+            // It may have made the opened table again, whether or not it finished.
+            self.opened_before_run = true;
         }
         if holds_folder {
             self.refresh_step_preview_after_run(ctx);

@@ -593,7 +593,7 @@ impl MeridianApp {
         {
             return Some(KeptOverOldRows::Edits);
         }
-        if (doc.live_dashboard()).is_some_and(|live| live.rows_selected_on_a_chart()) {
+        if (doc.live_dashboard()).is_some_and(|live| live.selection_narrows_a_plot()) {
             return Some(KeptOverOldRows::Selection);
         }
         (doc.row_marks().showing().is_some()).then_some(KeptOverOldRows::Marks)
@@ -1538,10 +1538,10 @@ impl MeridianApp {
         })
     }
 
-    /// Whether the opened table's page holds rows from before the last run that landed: of a
-    /// table opened from the Model, or of the file the window opened.
+    /// Whether the opened table's page may hold rows from before the last run or preview that
+    /// landed on its folder.
     fn opened_rows_before_run(&self) -> bool {
-        (self.model.as_ref()).map_or(self.opened_before_run, |model| model.grid_before_run)
+        self.opened_before_run || (self.model.as_ref()).is_some_and(|model| model.grid_before_run)
     }
 
     /// Copy the opened table's rows again for its page, where a run landed since they were read

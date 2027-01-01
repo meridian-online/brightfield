@@ -847,8 +847,8 @@ pub struct MeridianApp {
     /// closed, the Protocol runs again or another document opens
     /// ([`MeridianApp::run_changes`]).
     run_changes: Option<crate::run_changes::RunChanges>,
-    /// Whether the rows of the table the file opened as were read before the last run that landed
-    /// on its Protocol. A table opened from the Model keeps the same with the Model.
+    /// Whether a run or preview of its folder has landed, finished or not, since the rows of the
+    /// opened table were read.
     opened_before_run: bool,
     /// The resolved folder of that run, and how many previews of it had started when the run
     /// landed ([`crate::preview_writes::started_in`]).

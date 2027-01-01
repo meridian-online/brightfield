@@ -473,6 +473,66 @@ fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
     assert!(said.contains("a selection made on a chart"), "{said}");
 }
 
+/// Draw frames until `done`.
+fn wait_for(win: &mut Window, done: impl Fn(&Window) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done(win) {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} over {:?}: {}",
+            win.app.canvas_holds(),
+            win.app.protocol_model().table(),
+            win.said()
+        );
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+}
+
+/// A selection that narrows the page's second plot alone is kept too.
+#[test]
+fn rows_selected_for_another_plot_keep_the_earlier_rows() {
+    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::write(
+        &chart,
+        "params:\n  brush: { select: intersect }\n  other: { select: intersect }\nvconcat:\n  - plot:\n      - mark: dot\n        \
+         data: { from: quakes, filterBy: $other }\n        x: id\n        y: mag\n      - { select: intervalX, as: \
+         $brush }\n  - plot:\n      - mark: dot\n        data: { from: quakes, filterBy: $brush }\n        \
+         x: mag\n        y: id\n",
+    )
+    .expect("the chart");
+    write_csv(dir.path(), 50);
+    run(&mut win);
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "brush".to_string(),
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: SqlPredicate::Expr("id < 5".to_string()),
+        }));
+    win.settle();
+    let held = |win: &Window| {
+        let live = win.app.chart_doc().live_dashboard().expect("a live page");
+        live.chart_gesture_clauses().len()
+    };
+    assert_eq!(held(&win), 1);
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    assert!(
+        !live.rows_selected_on_a_chart(),
+        "it narrows the grid's rows"
+    );
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("a selection made on a chart"), "{said}");
+    assert_eq!(held(&win), 1, "{said}");
+}
+
 /// Click the spine's row for `table`.
 fn open_row(win: &mut Window, table: &str) {
     let rows = win.app.spine_rows();
@@ -485,11 +545,8 @@ fn open_row(win: &mut Window, table: &str) {
     win.settle();
 }
 
-/// A window that opened a CSV of 40 rows with a second table, `ids`, made from it, where a run over
-/// 65 rows landed while five were selected, so the 40 are kept.
-fn window_kept_over_earlier_rows(dir: &Path) -> Window {
-    let mut win = window_that_opened(&write_csv(dir, 40));
-    run(&mut win);
+/// Make the table `ids` from the opened one.
+fn make_ids(win: &mut Window) {
     let request = brightfield_shell::operation::StepRequest {
         long_name: "hide-column".to_string(),
         on: Some("quakes".to_string()),
@@ -501,6 +558,14 @@ fn window_kept_over_earlier_rows(dir: &Path) -> Window {
     let ctx = win.ctx.clone();
     assert!(win.app.keep_draft(&ctx, "ids".to_string(), request, model));
     win.settle();
+}
+
+/// A window that opened a CSV of 40 rows with a second table, `ids`, made from it, where a run over
+/// 65 rows landed while five were selected, so the 40 are kept.
+fn window_kept_over_earlier_rows(dir: &Path) -> Window {
+    let mut win = window_that_opened(&write_csv(dir, 40));
+    run(&mut win);
+    make_ids(&mut win);
     run(&mut win);
     win.expand_spine();
     open_row(&mut win, "quakes");
@@ -527,6 +592,33 @@ fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
     open_row(&mut win, "quakes");
     assert_eq!(grid_rows(&win), 65, "{}", win.said());
     assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
+}
+
+/// Going back to the opened table reads the rows a run made before it failed at a later step.
+#[test]
+fn coming_back_to_a_table_after_a_failed_run_shows_what_it_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_that_opened(&write_csv(dir.path(), 40));
+    run(&mut win);
+    make_ids(&mut win);
+    run(&mut win);
+    win.expand_spine();
+    open_row(&mut win, "ids");
+    let folder = win.app.held_protocol_dir().expect("the file's Protocol");
+    let step = folder.join("models/03_ids.sql");
+    assert!(step.is_file(), "{}", step.display());
+    std::fs::write(
+        step,
+        "CREATE OR REPLACE TABLE ids AS SELECT error('no') AS id FROM quakes;\n",
+    )
+    .expect("the step");
+    write_csv(dir.path(), 65);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    wait_for(&mut win, |win| !win.app.run_outstanding());
+    assert_ne!(win.app.protocol_model().last_run_word(), "success");
+    open_row(&mut win, "quakes");
+    assert_eq!(grid_rows(&win), 65, "{}", win.said());
 }
 
 /// Going back to such a table while a run is under way leaves the database to the run, and its rows

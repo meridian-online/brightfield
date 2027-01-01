@@ -1303,6 +1303,8 @@ impl MeridianApp {
             .source()
             .is_some_and(|source| source.dir == dir)
         {
+            // A run that failed may have made this table before the step that did not finish.
+            self.opened_before_run = true;
             if let Some(moved) = self.moved.as_mut().filter(|_| reread) {
                 moved.before_run = true;
             }
@@ -1431,7 +1433,6 @@ impl MeridianApp {
                     })
                     .flatten();
                 if finished.succeeded {
-                    self.opened_before_run = true;
                     earlier_rows_stand = self.read_own_rows_again(&dir);
                 }
                 self.hold_moved_node(reread);
