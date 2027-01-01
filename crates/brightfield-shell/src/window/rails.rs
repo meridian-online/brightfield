@@ -262,8 +262,8 @@ pub(super) struct InspectorDocs<'a> {
 }
 
 /// Draw the one inspector into `body`: each of `sections`, stacked, with the
-/// design system's section header over the body of the pane that describes
-/// it.
+/// rail's folding header ([`crate::rail_section`]) over the body of the pane
+/// that describes it.
 ///
 /// A section's body is the pane that drew it when the rail held three panes,
 /// drawn without its frame: Operation is the operation panel, Column, Reads

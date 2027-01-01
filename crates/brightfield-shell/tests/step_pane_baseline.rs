@@ -1,7 +1,7 @@
 //! Committed light and dark GPU baselines for `StepPane` (SQL split editor,
-//! CTE chips, active clause wash, and live output grid with
-//! the sheet headed by what it makes) and the Protocol graph with a step picked via `s`
-//! (`AssetInk` part-node and edge highlights).
+//! active clause wash, and the sheet under it, headed by what the step makes,
+//! with its CTE chips and live output grid) and the Protocol graph with a step
+//! picked via `s` (`AssetInk` part-node and edge highlights).
 //!
 //! Each test asserts structural and state facts before taking its snapshot so
 //! a red baseline separates a moved fact from moved pixels.

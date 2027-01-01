@@ -1580,7 +1580,7 @@ impl InspectorPane {
 /// rail that describes one aspect of the selection.
 ///
 /// The rail draws the sections [`sections_for`] gives, most specific first,
-/// each with the design system's section header over its body.
+/// each with the rail's folding header over its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     /// The operation a foot field or an operation form is asking.
