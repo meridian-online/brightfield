@@ -1223,9 +1223,11 @@ impl MeridianApp {
                         // from a freshly materialised step so it reads the
                         // run's database rows and drops its temporary snapshot
                         // handle. An edited chart keeps its edits on screen and
-                        // keeps its `kept_step_dirs` handle alive.
+                        // keeps its `kept_step_dirs` handle alive, and so does
+                        // one with rows selected on it.
                         if !pruned_steps.is_empty()
                             && !self.has_unsaved_work()
+                            && self.charts.doc.chart_brush_sql().is_none()
                             && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
                                 d.rows.iter().any(|(name, _)| {
                                     pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))
@@ -1236,7 +1238,10 @@ impl MeridianApp {
                                 self.protocol.doc.model.held_chart().cloned(),
                                 self.protocol.doc.model.table().cloned(),
                             ) {
-                                let _ = self.open_chart_file(&chart, &table);
+                                let filter = self.charts.doc.explorer_filter().clone();
+                                if self.open_chart_file(&chart, &table).is_ok() {
+                                    self.charts.doc.carry_explorer_filter(filter);
+                                }
                             }
                         }
                     }

@@ -460,14 +460,12 @@ fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
     assert!(said.contains("a selection made on a chart"), "{said}");
 }
 
-/// A saved chart shown over the table is drawn again over the new rows, and stays.
-#[test]
-fn a_saved_chart_shown_stays_over_the_rows_the_run_made() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let csv = write_csv(dir.path(), 40);
-    std::fs::create_dir_all(dir.path().join("charts")).expect("a folder");
+/// A window over a CSV of 40 rows that has run, with its saved chart `charts/mags.yaml` shown.
+fn window_with_its_chart_shown(dir: &Path) -> Window {
+    let csv = write_csv(dir, 40);
+    std::fs::create_dir_all(dir.join("charts")).expect("a folder");
     std::fs::write(
-        dir.path().join("charts/mags.yaml"),
+        dir.join("charts/mags.yaml"),
         "plot:\n  - mark: dot\n    data: { from: quakes }\n    x: id\n    y: mag\n",
     )
     .expect("the chart");
@@ -483,28 +481,49 @@ fn a_saved_chart_shown_stays_over_the_rows_the_run_made() {
         .expect("the chart's row");
     win.click(row);
     win.settle();
+    let shown = win.app.chart_doc().spec_path.clone();
+    assert!(
+        shown
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/mags.yaml")),
+        "{shown:?}: {}",
+        win.said()
+    );
+    win
+}
+
+/// A saved chart shown over the table is drawn again over the new rows, and stays.
+#[test]
+fn a_saved_chart_shown_stays_over_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
     let shown = |win: &Window| {
-        let doc = win.app.chart_doc();
         (
-            doc.spec_path.clone(),
+            win.app.chart_doc().spec_path.clone(),
             win.app.protocol_model().held_chart().cloned(),
         )
     };
     let before = shown(&win);
-    assert!(
-        before
-            .0
-            .as_ref()
-            .is_some_and(|p| p.ends_with("charts/mags.yaml")),
-        "{before:?}: {}",
-        win.said()
-    );
     write_csv(dir.path(), 65);
     run(&mut win);
     assert_eq!(shown(&win), before, "{}", win.said());
     assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
     let said = win.said();
     assert!(!said.contains("Could not read"), "{said}");
+}
+
+/// Where the chart cannot be read again the earlier rows stay, and so do their figures.
+#[test]
+fn a_chart_that_cannot_be_read_again_keeps_the_figures_of_the_rows_it_draws() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let folder = win.app.protocol_model().source().expect("its file");
+    std::fs::write(folder.dir.join("charts/mags.yaml"), "plot: [").expect("the chart");
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("Could not read the rows of quakes"), "{said}");
+    assert_eq!(id_figures(&win), [40, 40], "{said}");
 }
 
 /// So it is over a Protocol of several tables, for the table the run was started from.

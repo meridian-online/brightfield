@@ -501,8 +501,12 @@ impl MeridianApp {
             match saved {
                 Some((chart, table)) => {
                     let figures = figures_of(&self.open_the_held_file()?.protocol);
-                    self.protocol.doc.model.take_figures(figures);
-                    self.open_chart_file(&chart, &table)?;
+                    let before = self.protocol.doc.model.take_figures(figures);
+                    if let Err(e) = self.open_chart_file(&chart, &table) {
+                        // The earlier rows stay, so their figures do.
+                        self.protocol.doc.model.take_figures(before);
+                        return Err(e);
+                    }
                 }
                 None => self.restore_opened_table_page()?,
             }

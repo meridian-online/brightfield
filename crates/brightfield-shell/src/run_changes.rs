@@ -562,9 +562,9 @@ fn draw_row(
     painter.galley(centred(counts_left, &counts), counts, ink);
 
     // The bar has the same place on every row, so the lengths line up.
-    let bars = earlier && row.width() >= LEAST_WIDTH_FOR_BARS;
     let bar_left = row.left() + row.width() * 0.3;
     let bar_right = right - columns.counts;
+    let bars = earlier && row.width() >= LEAST_WIDTH_FOR_BARS && bar_right > bar_left;
     let name_end = if bars { bar_left } else { counts_left };
     let mut job = egui::text::LayoutJob::simple_singleline(change.table.clone(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(
@@ -574,7 +574,7 @@ fn draw_row(
     let cut = name.elided;
     painter.galley(centred(row.left(), &name), name, ink);
 
-    if let (true, Some(before)) = (bars && bar_right > bar_left, change.before) {
+    if let (true, Some(before)) = (bars, change.before) {
         let track = egui::Rect::from_min_max(
             egui::pos2(bar_left, row.center().y - BAR_HEIGHT / 2.0),
             egui::pos2(bar_right, row.center().y + BAR_HEIGHT / 2.0),

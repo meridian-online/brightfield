@@ -582,16 +582,23 @@ impl ProtocolModel {
     }
 
     /// Take the figures of the table the file opened as, read again, for the held columns and
-    /// tiles and for the source a later layout of this Protocol takes them from.
-    pub(crate) fn take_figures(&mut self, figures: super::HeldFigures) {
-        self.columns.clone_from(&figures.columns);
-        self.tiles.clone_from(&figures.tiles);
+    /// tiles and for the source a later layout of this Protocol takes them from. Returns the ones
+    /// they replace.
+    pub(crate) fn take_figures(&mut self, figures: super::HeldFigures) -> super::HeldFigures {
+        use std::mem::replace;
+        let mut before = super::HeldFigures {
+            columns: replace(&mut self.columns, figures.columns.clone()),
+            tiles: replace(&mut self.tiles, figures.tiles.clone()),
+            profiles: Vec::new(),
+            casts: Vec::new(),
+        };
         if let Some(source) = self.source.as_mut() {
             source.columns = figures.columns;
             source.tiles = figures.tiles;
-            source.profiles = figures.profiles;
-            source.casts = figures.casts;
+            before.profiles = replace(&mut source.profiles, figures.profiles);
+            before.casts = replace(&mut source.casts, figures.casts);
         }
+        before
     }
 
     /// Update the display representation of `column` across the held table's columns, tiles, and
