@@ -119,6 +119,7 @@ fn spans(scale: &Scale, selected: &Selected) -> Vec<(f64, f64)> {
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
             | Scale::Sqrt { .. }
             | Scale::Symbol { .. } => Vec::new(),

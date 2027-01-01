@@ -31,10 +31,10 @@ An option is counted once for each mark that takes it, and those not supported a
 | --- | ---: | ---: | --- |
 | `inherited-colour` | 14 | 17 | `currentColor` is drawn in the mark's default colour. |
 | `mark-options` | 12 | 22 | An option written on the mark is not read, such as a title, a tip or a clip. |
-| `cell-size` | 11 | 39 | Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's. |
+| `cell-size` | 11 | 41 | Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's. |
 | `grid-colours` | 9 | 17 | The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for. |
-| `scale-options` | 5 | 8 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`. |
 | `hexagons` | 3 | 27 | Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them. |
+| `scale-options` | 3 | 5 | A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. |
 | `DEV-0026` | 2 | 4 | Deliberate: see `DEVIATIONS.md` |
 | `DEV-0027` | 2 | 2 | Deliberate: see `DEVIATIONS.md` |
 | `density-curves` | 2 | 4 | The marks densityX and densityY are not drawn. |
@@ -110,6 +110,6 @@ An option is counted once for each mark that takes it, and those not supported a
 | voronoi | 0 | 0 |
 | walmart-openings | 3 | no interaction |
 | weather | 0 | 0 |
-| wind-map | 2 | 2 |
+| wind-map | 1 | 2 |
 | window-frame | 0 | no interaction |
 | wnba-shots | 7 | 8 |

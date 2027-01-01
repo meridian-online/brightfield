@@ -9,8 +9,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{
-    anchor_scale, diverging_scale, diverging_stops, merge_linear_scale, ColourScale, Scale,
-    ScaleSet, SequentialScheme,
+    diverging_stops, merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use crate::symbol::symbol_path;
 
@@ -506,6 +505,7 @@ impl<'a> NumberFill<'a> {
                     | Scale::Diverging { .. }
                     | Scale::Quantized { .. }
                     | Scale::LogSequential { .. }
+                    | Scale::Ramp(_)
                     | Scale::Quantile { .. }
             )
         })?;
@@ -577,17 +577,18 @@ impl DotRenderer {
         if let ColourScale::Diverging {
             pivot,
             scheme: written,
+            ends,
         } = colour_scale
         {
             let drawn: Vec<f64> = values.iter().flatten().copied().collect();
             let stops = diverging_stops(written, &scales.ink());
-            let Some(fresh) = diverging_scale(&drawn, pivot, stops) else {
+            let Some(fresh) = ends.scale(&drawn, pivot, stops) else {
                 return;
             };
             // Another layer's ramp, or this mark's own earlier call, keeps its
             // pivot and stops and has its domain widened about that pivot.
             let ramp = match scales.get(Channel::Fill) {
-                Some(existing @ Scale::Diverging { .. }) => anchor_scale(existing, &fresh),
+                Some(existing @ Scale::Diverging { .. }) => ends.widened(existing, &fresh),
                 Some(Scale::Linear { .. }) | None => fresh,
                 Some(_) => return,
             };

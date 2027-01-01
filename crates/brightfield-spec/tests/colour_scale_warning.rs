@@ -10,10 +10,12 @@
 
 use std::path::PathBuf;
 
+use brightfield_spec::ast::Component;
 use brightfield_spec::layout::{
     collect_plot_nodes, read_colour_scale, resolve_colour_pivot, resolve_colour_scale_diverging,
     ColourScaleReading, DRAWN_COLOUR_SCALES,
 };
+use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseWarning, SpecValue};
 
 fn parsed(params: &str, attrs: &str) -> brightfield_spec::ParseOutput {
@@ -50,8 +52,8 @@ const KEYS: [&str; 2] = ["colorScale", "colorPivot"];
 #[test]
 fn a_scale_brightfield_does_not_draw_is_named_with_its_key_and_value() {
     for (attrs, value) in [
-        ("colorScale: symlog\n", "symlog"),
-        ("colorScale: diverging-log\n", "diverging-log"),
+        ("colorScale: threshold\n", "threshold"),
+        ("colorScale: diverging-threshold\n", "diverging-threshold"),
         ("colorScale: Diverging\n", "Diverging"),
         ("colorScale: 3\n", "3"),
         ("colorScale: [a, b]\n", "<non-string>"),
@@ -78,11 +80,24 @@ fn a_drawn_scale_null_and_a_param_raise_no_warning() {
     }
     assert_eq!(
         DRAWN_COLOUR_SCALES,
-        ["linear", "diverging", "quantize", "log", "quantile"]
+        [
+            "linear",
+            "pow",
+            "sqrt",
+            "log",
+            "symlog",
+            "diverging",
+            "diverging-pow",
+            "diverging-sqrt",
+            "diverging-log",
+            "diverging-symlog",
+            "quantize",
+            "quantile",
+        ]
     );
     for (params, attrs, what) in [
         (
-            "params:\n  s: symlog\n",
+            "params:\n  s: threshold\n",
             "colorScale: $s\n",
             "a param holding another name",
         ),
@@ -199,10 +214,13 @@ fn a_plot_defaults_scale_is_judged_once_where_it_is_declared() {
             .unwrap_or_else(|e| panic!("the spec parses: {e}\n{source}"))
             .warnings
     };
-    let found = warned(&two_plots("plotDefaults:\n  colorScale: symlog\n"), &KEYS);
+    let found = warned(
+        &two_plots("plotDefaults:\n  colorScale: threshold\n"),
+        &KEYS,
+    );
     assert_eq!(
         found,
-        [pair("colorScale", "symlog")],
+        [pair("colorScale", "threshold")],
         "named once, not per plot"
     );
     let found = warned(
@@ -236,6 +254,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     assert_eq!(check("", ""), (false, None));
     assert_eq!(check("", "colorScale: linear\n"), (false, None));
     assert_eq!(check("", "colorScale: symlog\n"), (false, None));
+    assert_eq!(check("", "colorScale: diverging-log\n"), (true, None));
     assert_eq!(
         check("", "colorScale: diverging\ncolorPivot: 2\n"),
         (true, Some(2.0))
@@ -258,7 +277,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     );
     assert_eq!(
         check(
-            "params:\n  s: symlog\n  p: x\n",
+            "params:\n  s: threshold\n  p: x\n",
             "colorScale: $s\ncolorPivot: $p\n"
         ),
         (false, None),
@@ -306,6 +325,17 @@ fn the_vendored_examples_that_write_a_scale_outside_the_drawn_names_are_warned()
                 None | Some(SpecValue::Null) | Some(SpecValue::Param(_)) => {}
                 Some(SpecValue::String(s)) if s == "diverging" => {
                     diverging_files.push(name.clone())
+                }
+                // A curve over values a raster or a heatmap measured is not drawn:
+                // those marks keep a straight ramp.
+                Some(SpecValue::String(s))
+                    if s == "symlog"
+                        && plot.items.iter().any(|item| {
+                            matches!(item, Component::Mark(m)
+                                if matches!(m.kind, MarkKind::Raster | MarkKind::Heatmap))
+                        }) =>
+                {
+                    expected.push(s.clone());
                 }
                 Some(SpecValue::String(s)) if DRAWN_COLOUR_SCALES.contains(&s.as_str()) => {}
                 Some(SpecValue::String(s)) => expected.push(s.clone()),

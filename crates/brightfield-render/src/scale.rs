@@ -13,7 +13,9 @@ use crate::ink::ChartInk;
 mod anchor;
 mod colour;
 mod infer;
+mod mix;
 mod pin;
+mod ramp;
 mod tuning;
 
 pub(crate) use anchor::anchor_scale;
@@ -21,7 +23,7 @@ pub use anchor::anchor_scales;
 use colour::folds_into_other;
 pub use colour::{
     diverging_pivot, diverging_scale, diverging_stops, is_harbour_palette, is_own_diverging_range,
-    own_diverging_range, ColourScale, SequentialScheme, OTHER_CATEGORY,
+    own_diverging_range, ColourScale, DivergingEnds, SequentialScheme, OTHER_CATEGORY,
 };
 #[cfg(test)]
 pub(crate) use infer::decimal_twin_batch;
@@ -35,6 +37,8 @@ pub use pin::{
     written_domain_applies, written_ends_apply, ColourOverride, ColourPin, PinnedDomain,
     PinnedDomains,
 };
+pub(crate) use ramp::tunes;
+pub use ramp::{apply_ramp_settings, Ramp, RampCurve};
 pub use tuning::{AxisTuning, BandSpacing, BandWords, Tuning};
 
 /// Put a colour scale's category list into the order that fixes each category's
@@ -243,6 +247,10 @@ pub enum Scale {
         /// of that many rows or fewer keeps each at weight one.
         values: Vec<(f64, f64)>,
     },
+    /// A ramp a plot's own settings bend: along a power or a symmetric logarithm,
+    /// with its ends carried to zero or to round numbers, or with its colours
+    /// mixed or run past its ends as the plot asks.
+    Ramp(Ramp),
     /// Square-root scale for radial encodings (`r` on `dot`), so a circle's
     /// visual area is proportional to its data value (Observable Plot default).
     ///
@@ -257,6 +265,9 @@ pub enum Scale {
         /// Whether the domain or output range was inferred from the drawn rows
         /// (true unless both `rDomain` and `rRange` were written explicitly).
         anchored_to_data: bool,
+        /// The curve over the same domain that the plot's own radius settings
+        /// ask for, in place of the square root.
+        bent: Option<RampCurve>,
     },
     /// Categorical symbol scale mapping discrete values to dot shapes.
     Symbol {
@@ -455,6 +466,12 @@ impl Scale {
                 range_start + t * (range_end - range_start)
             }
             Self::Sqrt {
+                range_start,
+                range_end,
+                bent: Some(curve),
+                ..
+            } => range_start + curve.fraction(value) * (range_end - range_start),
+            Self::Sqrt {
                 domain_min,
                 domain_max,
                 range_start,
@@ -555,6 +572,7 @@ impl Scale {
                     ((value.ln() - domain_min.ln()) / span).clamp(0.0, 1.0),
                 )
             }
+            Self::Ramp(ramp) => ramp.colour(value),
             Self::Quantized { colours, .. } | Self::Quantile { colours, .. } => {
                 match self.step_of(value) {
                     Some(step) => colours[step],
@@ -945,6 +963,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Sqrt { .. }
             | Self::Symbol { .. } => None,
@@ -1090,6 +1109,7 @@ impl Scale {
             | Self::Diverging { domain_min, .. }
             | Self::LogSequential { domain_min, .. }
             | Self::Quantized { domain_min, .. } => Some(*domain_min),
+            Self::Ramp(ramp) => Some(ramp.curve.min),
             Self::Quantile { thresholds, .. } => thresholds.first().copied(),
             _ => None,
         }
@@ -1109,6 +1129,7 @@ impl Scale {
             | Self::Diverging { domain_max, .. }
             | Self::LogSequential { domain_max, .. }
             | Self::Quantized { domain_max, .. } => Some(*domain_max),
+            Self::Ramp(ramp) => Some(ramp.curve.max),
             Self::Quantile { thresholds, .. } => thresholds.last().copied(),
             _ => None,
         }
@@ -1130,6 +1151,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Symbol { .. } => 0.0,
         }
@@ -1151,6 +1173,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Symbol { .. } => 0.0,
         }
@@ -1239,6 +1262,10 @@ impl Scale {
                     domain_max,
                     colours,
                 }
+            }
+            Self::Ramp(mut ramp) => {
+                ramp.stops.reverse();
+                Self::Ramp(ramp)
             }
             Self::LogSequential {
                 domain_min,

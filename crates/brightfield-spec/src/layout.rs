@@ -22,6 +22,7 @@ mod frame;
 mod mark_style;
 mod placed;
 mod projection;
+mod ramp_settings;
 mod scale;
 mod scale_settings;
 mod shape_words;
@@ -72,10 +73,10 @@ pub use filter::{
 };
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,
-    resolve_colour_label, resolve_plot_insets, resolve_plot_margins, resolve_plot_margins_in,
-    resolve_plot_title, AxisTitle, AxisTitles, FrameAnchor, SideInsets, SideMargins,
-    DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
-    PLOT_TITLE_BAND, TITLE_BAND,
+    resolve_colour_label, resolve_opacity_label, resolve_plot_insets, resolve_plot_margins,
+    resolve_plot_margins_in, resolve_plot_title, AxisTitle, AxisTitles, FrameAnchor, SideInsets,
+    SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT,
+    DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
 };
 pub use mark_style::{
     mark_kind_row_selects, mark_row_select, paint_option_reads, read_sort_spec, read_stack_offset,
@@ -90,6 +91,9 @@ pub use placed::{
 };
 pub use projection::{
     resolve_geometry_column, resolve_projection, ResolvedProjection, DEFAULT_GEOMETRY_COLUMN,
+};
+pub use ramp_settings::{
+    ramp_setting, ramp_setting_needs, read_ramp_settings, ColourMix, RampSettings,
 };
 pub use scale::{
     plot_scale_key, read_plot_scales_in, resolve_plot_scales, resolve_plot_scales_in,

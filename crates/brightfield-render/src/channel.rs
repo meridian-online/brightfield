@@ -12,10 +12,10 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::layout::{
     data_domains_in, declared_plot_size, mark_kind_row_selects, plot_scale_key,
-    read_axis_mark_settings, read_scale_settings, resolve_fixed_domains, resolve_mark_facets,
-    resolve_plot_scales_in, resolve_plot_stack_offset, AxisSettings, FixedDomains, FrameAnchor,
-    MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales, RowSelect,
-    ScaleType, StackOffset, Symbol,
+    read_axis_mark_settings, read_ramp_settings, read_scale_settings, resolve_fixed_domains,
+    resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset, AxisSettings,
+    FixedDomains, FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis,
+    PlotScales, RowSelect, ScaleType, StackOffset, Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -450,6 +450,8 @@ pub struct ChannelMap {
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     literal_texts: Option<Vec<Option<String>>>,
+    r_settings: brightfield_spec::layout::RampSettings,
+    symbol_identity: bool,
     symbol_domain: Option<Vec<String>>,
     symbol_range: Option<Vec<Symbol>>,
     symbol_filled: Option<bool>,
@@ -1185,6 +1187,19 @@ impl ChannelMap {
     #[must_use]
     pub fn r_range(&self) -> Option<(f64, f64)> {
         self.r_range
+    }
+
+    /// What the plot writes for its radius scale beside its ends and its range.
+    #[must_use]
+    pub fn r_settings(&self) -> &brightfield_spec::layout::RampSettings {
+        &self.r_settings
+    }
+
+    /// Whether the plot's symbol column holds the names of the shapes to draw
+    /// (`symbolScale: identity`).
+    #[must_use]
+    pub fn symbol_identity(&self) -> bool {
+        self.symbol_identity
     }
 
     /// Set inline literal text values (`text: ['2019']` or dataless literal text).
@@ -2187,8 +2202,10 @@ impl ChannelMap {
                     stroke: Some(domain),
                 });
             }
+            cm.r_settings = read_ramp_settings(plot, params, "r");
+            cm.symbol_identity = read_ramp_settings(plot, params, "symbol").identity;
             if let Some(domain) = numeric_pair_attr(plot, "rDomain", params) {
-                cm.set_r_domain(domain);
+                cm.set_r_domain(cm.r_settings.in_data(domain));
             }
             if let Some(range) = numeric_pair_attr(plot, "rRange", params) {
                 cm.set_r_range(range);

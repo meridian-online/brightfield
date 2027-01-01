@@ -109,6 +109,8 @@ The band is as wide as the legend it holds (`legend::right_band_width_of`), for 
 
 ## `log` and `quantile` colour scales
 
+A choropleth also takes the plot's other `color` settings, such as `colorScale: symlog` and `colorNice`, which `docs/legends.md` lists. It does not draw a scale that diverges.
+
 `log` and `quantile` are drawn colour scales in `crates/brightfield-spec/src/layout/colour.rs` (`DRAWN_COLOUR_SCALES`) with their own render scales and legends (`crates/brightfield-render/src/{scale,legend}.rs`):
 
 - **`colorScale: log`** (`Scale::LogSequential`): maps `ln(v)` linearly across the positive domain; values `<= 0` map to the low end of the ramp rather than producing NaN or missing fill.

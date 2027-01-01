@@ -32,6 +32,7 @@ mod compose;
 mod frame_shape;
 mod handles;
 mod live;
+mod ramp_notes;
 mod reshape;
 mod scale_notes;
 

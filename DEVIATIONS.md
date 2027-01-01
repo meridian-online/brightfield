@@ -730,3 +730,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** An axis with no labels cannot be read, and a file that names a column there has most likely left out its `data` or its `x`.
 
 
+## DEV-0036 — values past the ends of a colour or opacity scale (`colorClamp`, `opacityClamp`)
+
+**Mosaic behaviour.** Mosaic runs a colour or opacity scale on past its ends unless `colorClamp` or `opacityClamp` is `true`. Under a `colorRange` a value past the domain is drawn in a colour past the range's last, and under a named scheme it wears the scheme's end.
+
+
+**Brightfield behaviour.** A value past an end is drawn as the end is, whether or not the clamp is written. `colorClamp: false` beside a `colorRange`, and `opacityClamp: false` beside an `opacityRange`, run the scale on past its ends as Mosaic does. With no range written, `false` changes nothing and a note says so.
+
+
+**Rationale.** A colour past the ends of a legend is one the legend does not show, so a reader cannot look it up. A file that wants it says so.
+
+

@@ -110,6 +110,7 @@ impl MarkRenderer for HexbinRenderer {
                 | Scale::Diverging { .. }
                 | Scale::Quantized { .. }
                 | Scale::LogSequential { .. }
+                | Scale::Ramp(_)
                 | Scale::Quantile { .. }),
             ) => Some(scale),
             _ => None,

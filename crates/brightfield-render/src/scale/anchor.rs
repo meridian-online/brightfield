@@ -124,6 +124,13 @@ pub(crate) fn anchor_scale(launch: &Scale, fresh: &Scale) -> Scale {
             domain_max: lmax.max(*fmax),
             stops: stops.clone(),
         },
+        // A ramp the plot's settings bend widens along its own curve.
+        (Scale::Ramp(held), Scale::Ramp(now)) => {
+            let mut held = held.clone();
+            held.curve.min = held.curve.min.min(now.curve.min);
+            held.curve.max = held.curve.max.max(now.curve.max);
+            Scale::Ramp(held)
+        }
         // A diverging ramp keeps the launch pivot and stops and widens about
         // that pivot, so the two ends stay the same distance from it.
         (

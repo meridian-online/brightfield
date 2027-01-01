@@ -1,8 +1,16 @@
 //! Continuous colour schemes, diverging palettes, and categorical overflow folding.
 
+use brightfield_spec::ast::{ParamNode, PlotNode};
+use brightfield_spec::layout::{
+    read_ramp_settings, resolve_colour_pivot, resolve_colour_scale_diverging,
+    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scheme_name,
+    resolve_colour_steps, RampSettings, ScaleType, DEFAULT_QUANTILE_STEPS,
+};
+use indexmap::IndexMap;
+
 use crate::ink::ChartInk;
 
-use super::Scale;
+use super::{anchor_scale, Scale};
 
 /// A built-in continuous colour scheme. Wire names are lowercase and
 /// Mosaic-aligned, so a `colorScheme:` value stays portable across renderers.
@@ -187,6 +195,8 @@ pub enum ColourScale {
         /// The plot's own `colorScheme`, or `None` when it wrote no scheme, which is
         /// the design system's blue-red pair rather than the sequential default.
         scheme: Option<SequentialScheme>,
+        /// Where the scale's ends are taken from.
+        ends: DivergingEnds,
     },
     /// The ramp runs along the logarithm of the value, so a column that spans
     /// orders of magnitude uses all of it. A value at or below zero takes the
@@ -198,6 +208,104 @@ pub enum ColourScale {
         /// How many steps: the plot's `colorN`, or nine when the plot omits it.
         steps: usize,
     },
+}
+
+impl ColourScale {
+    /// The scale `plot` writes, a `$param` read as it stands now. A name no mark
+    /// draws a ramp of its own for is [`ColourScale::Linear`]; a power or a
+    /// symmetric logarithm is too, since the plot's settings bend that ramp once
+    /// the marks have built it ([`crate::scale::apply_ramp_settings`]).
+    #[must_use]
+    pub fn of_plot(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Self {
+        if resolve_colour_scale_diverging(plot, params) {
+            let settings = read_ramp_settings(plot, params, "color");
+            Self::Diverging {
+                pivot: resolve_colour_pivot(plot, params).map(|pivot| pivot / settings.shown()),
+                scheme: resolve_colour_scheme_name(plot, params)
+                    .and_then(SequentialScheme::from_wire),
+                ends: DivergingEnds::of(&settings),
+            }
+        } else if resolve_colour_scale_log(plot, params) {
+            Self::Log
+        } else if resolve_colour_scale_quantile(plot, params) {
+            Self::Quantile {
+                steps: resolve_colour_steps(plot, params).unwrap_or(DEFAULT_QUANTILE_STEPS),
+            }
+        } else {
+            Self::Linear
+        }
+    }
+}
+
+/// Where a diverging scale's ends are taken from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DivergingEnds {
+    /// Even about the pivot, as far from it as the rows reach.
+    #[default]
+    Even,
+    /// The rows' own, for the plot's settings to even along a transform or to
+    /// leave as they are.
+    Own,
+    /// The ends of the rows above zero, the only ones a logarithm has a place
+    /// for.
+    Positive,
+}
+
+impl DivergingEnds {
+    /// The ends the plot's colour settings ask for.
+    #[must_use]
+    pub fn of(settings: &RampSettings) -> Self {
+        match settings.curve().kind {
+            ScaleType::Log => Self::Positive,
+            ScaleType::Linear if settings.symmetric != Some(false) => Self::Even,
+            _ => Self::Own,
+        }
+    }
+
+    /// A diverging fill scale over `values`, the rows drawn, with these ends:
+    /// [`diverging_scale`]'s where they are even. A pivot with no logarithm is
+    /// passed over on a scale that runs along one.
+    #[must_use]
+    pub fn scale(self, values: &[f64], pivot: Option<f64>, stops: Vec<[f32; 4]>) -> Option<Scale> {
+        if self == Self::Even {
+            return diverging_scale(values, pivot, stops);
+        }
+        let drawn = |v: &f64| v.is_finite() && (self == Self::Own || *v > 0.0);
+        let kept: Vec<f64> = values.iter().copied().filter(drawn).collect();
+        let pivot = diverging_pivot(&kept, pivot.filter(drawn))?;
+        Some(Scale::Diverging {
+            domain_min: kept.iter().copied().fold(pivot, f64::min),
+            domain_max: kept.iter().copied().fold(pivot, f64::max),
+            pivot,
+            stops,
+        })
+    }
+
+    /// `held`, another layer's scale, widened over `fresh`.
+    pub(crate) fn widened(self, held: &Scale, fresh: &Scale) -> Scale {
+        match (self, held, fresh) {
+            (
+                Self::Own | Self::Positive,
+                Scale::Diverging {
+                    domain_min,
+                    domain_max,
+                    pivot,
+                    stops,
+                },
+                Scale::Diverging {
+                    domain_min: low,
+                    domain_max: high,
+                    ..
+                },
+            ) => Scale::Diverging {
+                domain_min: domain_min.min(*low),
+                domain_max: domain_max.max(*high),
+                pivot: *pivot,
+                stops: stops.clone(),
+            },
+            _ => anchor_scale(held, fresh),
+        }
+    }
 }
 
 /// The ramp a diverging scale maps through, low pole → midpoint → high pole.

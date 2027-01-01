@@ -631,12 +631,13 @@ impl Walker {
             if PLOT_COLOUR_KEYS.contains(&key.as_str()) {
                 self.warn_colour_key(&key, &value);
             }
-            // `log` and `quantile` are drawn by a dot, a geo mark and the
+            // `log`, `quantile`, a power, a symmetric logarithm and the scales
+            // that diverge along one of them are drawn by a dot, a geo mark and the
             // specialist marks that take a dot's colours; a plot whose marks are
             // others (a raster, a heatmap, a cell, a hexbin) keeps
             // its linear ramp, so name the value there as before it was drawn.
             if key == "colorScale"
-                && matches!(&value, SpecValue::String(name) if name == "log" || name == "quantile")
+                && matches!(&value, SpecValue::String(name) if bends_a_colour_scale(name))
             {
                 let marks: Vec<MarkKind> = plot_items
                     .iter()
@@ -645,29 +646,32 @@ impl Walker {
                         _ => None,
                     })
                     .collect();
+                let hexbin_too = !matches!(&value, SpecValue::String(name)
+                    if name == "log" || name == "quantile" || name.starts_with("diverging"));
                 let draws = marks.iter().any(|k| {
-                    matches!(
-                        k,
-                        MarkKind::Dot
-                            | MarkKind::DotX
-                            | MarkKind::DotY
-                            | MarkKind::Circle
-                            | MarkKind::Geo
-                            | MarkKind::Hexagon
-                            | MarkKind::WaffleX
-                            | MarkKind::WaffleY
-                            | MarkKind::Vector
-                            | MarkKind::VectorX
-                            | MarkKind::VectorY
-                            | MarkKind::Spike
-                            | MarkKind::Voronoi
-                            | MarkKind::VoronoiMesh
-                            | MarkKind::DelaunayMesh
-                            | MarkKind::DelaunayLink
-                            | MarkKind::Hull
-                            | MarkKind::DenseLine
-                            | MarkKind::RasterTile
-                    )
+                    (hexbin_too && *k == MarkKind::Hexbin)
+                        || matches!(
+                            k,
+                            MarkKind::Dot
+                                | MarkKind::DotX
+                                | MarkKind::DotY
+                                | MarkKind::Circle
+                                | MarkKind::Geo
+                                | MarkKind::Hexagon
+                                | MarkKind::WaffleX
+                                | MarkKind::WaffleY
+                                | MarkKind::Vector
+                                | MarkKind::VectorX
+                                | MarkKind::VectorY
+                                | MarkKind::Spike
+                                | MarkKind::Voronoi
+                                | MarkKind::VoronoiMesh
+                                | MarkKind::DelaunayMesh
+                                | MarkKind::DelaunayLink
+                                | MarkKind::Hull
+                                | MarkKind::DenseLine
+                                | MarkKind::RasterTile
+                        )
                 });
                 if !marks.is_empty() && !draws {
                     self.warnings.push(ParseWarning::UnreadColourKey {
@@ -1778,22 +1782,36 @@ impl Walker {
 }
 
 /// The plot attributes that set an axis, colour-legend, or plot label.
-const PLOT_LABEL_KEYS: [&str; 7] = [
+const PLOT_LABEL_KEYS: [&str; 8] = [
     "xLabel",
     "yLabel",
     "fxLabel",
     "fyLabel",
     "facetLabel",
     "colorLabel",
+    "opacityLabel",
     "title",
 ];
 
 /// The plot attributes that set an axis's target tick count.
 const PLOT_TICK_COUNT_KEYS: [&str; 4] = ["xTicks", "yTicks", "fxTicks", "fyTicks"];
 
-/// The plot attributes that set an axis's tick format.
-const PLOT_TICK_FORMAT_KEYS: [&str; 4] =
-    ["xTickFormat", "yTickFormat", "fxTickFormat", "fyTickFormat"];
+/// Whether `name` is a colour scale Brightfield draws that is neither straight
+/// nor stepped in equal widths.
+fn bends_a_colour_scale(name: &str) -> bool {
+    !matches!(name, "linear" | "diverging" | "quantize")
+        && crate::layout::DRAWN_COLOUR_SCALES.contains(&name)
+}
+
+/// The plot attributes that set the tick format of an axis or a legend.
+const PLOT_TICK_FORMAT_KEYS: [&str; 6] = [
+    "xTickFormat",
+    "yTickFormat",
+    "fxTickFormat",
+    "fyTickFormat",
+    "colorTickFormat",
+    "opacityTickFormat",
+];
 
 /// The plot attributes that set a colour, whose values
 /// [`ParseWarning::UnreadColourKey`] judges.

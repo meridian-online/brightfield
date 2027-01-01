@@ -248,6 +248,9 @@ fn every_margin_legend_is_accurate_to_its_plots_displayed_scale() {
                 }
                 (Some(LegendSpec::Sequential { .. }), Some(Scale::Sequential { .. })) => {}
                 (Some(LegendSpec::Log { .. }), Some(Scale::LogSequential { .. })) => {}
+                (Some(LegendSpec::Curved { curve, .. }), Some(Scale::Ramp(ramp))) => {
+                    assert_eq!(curve, ramp.curve, "{name} plot {i}");
+                }
                 (Some(LegendSpec::Steps { colours, edges }), Some(Scale::Quantile { .. })) => {
                     assert_eq!(
                         edges.len(),
@@ -262,6 +265,7 @@ fn every_margin_legend_is_accurate_to_its_plots_displayed_scale() {
                         Scale::Colour { .. }
                         | Scale::Sequential { .. }
                         | Scale::LogSequential { .. }
+                        | Scale::Ramp(_)
                         | Scale::Quantile { .. },
                     ),
                 ) => {

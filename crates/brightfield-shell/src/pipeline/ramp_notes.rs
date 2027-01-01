@@ -1,0 +1,242 @@
+//! Notes for the colour, opacity, radius and symbol scale settings a plot
+//! writes and nothing in it acts on.
+
+use brightfield_render::channel::Channel;
+use brightfield_render::scale::{ColourOverride, Scale, ScaleSet};
+use brightfield_spec::analysis::plot_legend_column;
+use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::layout::{
+    literal_attribute, plot_setting_needs, read_ramp_settings, AxisFormat, RampSettings, ScaleType,
+};
+use brightfield_spec::vocab::LegendChannel;
+use brightfield_spec::{ParseWarning, Spec};
+
+/// The settings of a ramp that move it or its colours, by their endings.
+const BENDS: [&str; 9] = [
+    "Base",
+    "Clamp",
+    "Constant",
+    "Exponent",
+    "Interpolate",
+    "Nice",
+    "Reverse",
+    "Symmetric",
+    "Zero",
+];
+
+/// The warnings for a plot's colour, opacity, radius and symbol scale settings
+/// that do nothing to what it draws: one on a chart with no such scale, one of
+/// another kind of scale, and one that only a legend would show where there is
+/// none. `legends` says whether a colour legend, and an opacity legend, could
+/// be this plot's.
+pub(super) fn inert_ramp_settings(
+    plot: Option<&str>,
+    node: &PlotNode,
+    spec: &Spec,
+    scales: &ScaleSet,
+    colour: &ColourOverride,
+    legends: [bool; 2],
+) -> Vec<ParseWarning> {
+    let mut out = Vec::new();
+    for prefix in ["color", "opacity", "r"] {
+        let settings = read_ramp_settings(node, &spec.params, prefix);
+        let why = Why {
+            node,
+            spec,
+            prefix,
+            settings: &settings,
+            legend: match prefix {
+                "color" => legends[0],
+                "opacity" => legends[1],
+                _ => false,
+            },
+        };
+        for ending in BENDS.into_iter().chain(["Percent", "TickFormat", "Label"]) {
+            // The reversal and the title of a colour scale have rules of their
+            // own, and a plot's `rLabel` names itself as one not read.
+            if matches!((prefix, ending), ("color" | "r", "Label" | "Reverse")) {
+                continue;
+            }
+            if !why.asks(ending) {
+                continue;
+            }
+            let because = match prefix {
+                "color" => why.colour(ending, scales, colour),
+                "opacity" => why.opacity(ending),
+                _ => why.radius(ending, scales.get(Channel::R).is_some()),
+            };
+            if let Some(because) = because {
+                out.push(unused(&format!("{prefix}{ending}"), plot, because));
+            }
+        }
+    }
+    if read_ramp_settings(node, &spec.params, "symbol").identity {
+        if scales.get(Channel::Symbol).is_none() {
+            let because = "on a chart with no `symbol` column";
+            out.push(unused("symbolScale", plot, because));
+        } else {
+            for key in ["symbolDomain", "symbolRange"] {
+                if literal_attribute(node, &spec.params, key)
+                    .is_some_and(|value| !matches!(value, SpecValue::Null))
+                {
+                    let because = "on a chart whose column names its shapes";
+                    out.push(unused(key, plot, because));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn unused(attribute: &str, plot: Option<&str>, because: &str) -> ParseWarning {
+    ParseWarning::FrameSettingUnused {
+        attribute: attribute.to_string(),
+        plot: plot.map(str::to_string),
+        because: because.to_string(),
+    }
+}
+
+/// One scale's settings, and what a reason for passing one over is read from.
+struct Why<'a> {
+    node: &'a PlotNode,
+    spec: &'a Spec,
+    prefix: &'a str,
+    settings: &'a RampSettings,
+    /// Whether a legend could be drawn for the scale.
+    legend: bool,
+}
+
+impl Why<'_> {
+    fn written(&self, ending: &str) -> Option<&SpecValue> {
+        let key = format!("{}{ending}", self.prefix);
+        literal_attribute(self.node, &self.spec.params, &key)
+            .filter(|value| !matches!(value, SpecValue::Null))
+            .filter(|value| plot_setting_needs(&key, value).is_none())
+    }
+
+    /// Whether the plot asks for something under `ending`. A `false` asks for
+    /// what the scale does without it, except for a clamp or an evening, which
+    /// it turns off.
+    fn asks(&self, ending: &str) -> bool {
+        self.written(ending).is_some_and(|value| {
+            matches!(ending, "Clamp" | "Symmetric") || !matches!(value, SpecValue::Bool(false))
+        })
+    }
+
+    /// Whether the plot lists two colours or opacities or more.
+    fn ranged(&self) -> bool {
+        matches!(self.written("Range"), Some(SpecValue::Array(items)) if items.len() >= 2)
+    }
+
+    /// Why a setting of the scale's transform is passed over on a scale that
+    /// runs along `kind`, about a pivot or not.
+    fn off_kind(&self, ending: &str, kind: ScaleType, pivot: bool) -> Option<&'static str> {
+        match ending {
+            "Base" if kind != ScaleType::Log => Some("on a scale that is not `log`"),
+            "Base" if self.settings.nice.is_none() && !self.legend => {
+                Some("without a rounding setting or a legend to show it")
+            }
+            "Constant" if kind != ScaleType::Symlog => Some("on a scale that is not `symlog`"),
+            "Exponent" if kind != ScaleType::Pow => Some("on a scale that is not `pow`"),
+            "Zero" if kind == ScaleType::Log => Some("on a `log` scale"),
+            "Zero" if pivot => Some("on a diverging scale"),
+            "Symmetric" if !pivot => Some("on a scale that is not diverging"),
+            _ => None,
+        }
+    }
+
+    /// Why a percent is passed over where no legend writes the values and no
+    /// number is written in percent.
+    fn percent(&self) -> Option<&'static str> {
+        let moved = ["Domain", "Pivot", "Constant", "Nice"]
+            .iter()
+            .any(|ending| self.asks(ending));
+        (!self.legend && !moved).then_some("without a domain or a legend to show it")
+    }
+
+    /// Why a legend's own setting is passed over.
+    fn on_legend(&self, ending: &str) -> Option<&'static str> {
+        if !self.legend {
+            return Some("on a chart with no legend for it");
+        }
+        let dated = matches!(self.settings.tick_format, Some(AxisFormat::Date(_)));
+        (ending == "TickFormat" && dated).then_some("as a date format on a legend of numbers")
+    }
+
+    fn colour(
+        &self,
+        ending: &str,
+        scales: &ScaleSet,
+        written: &ColourOverride,
+    ) -> Option<&'static str> {
+        let fill = scales.get(Channel::Fill);
+        let Some(scale) = fill.or_else(|| scales.get(Channel::Stroke)) else {
+            return Some("on a chart with no colour scale");
+        };
+        let (kind, pivot) = match scale {
+            Scale::Colour { .. } => return Some("on a colour scale of names"),
+            Scale::Quantized { .. } | Scale::Quantile { .. } if BENDS.contains(&ending) => {
+                return Some("on a colour scale in steps");
+            }
+            Scale::Quantized { .. } | Scale::Quantile { .. } | Scale::Sequential { .. } => {
+                (ScaleType::Linear, false)
+            }
+            Scale::Diverging { .. } => (ScaleType::Linear, true),
+            Scale::LogSequential { .. } => (ScaleType::Log, false),
+            Scale::Ramp(ramp) => (ramp.curve.kind, ramp.curve.pivot.is_some()),
+            _ => return Some("on a chart with no colour scale"),
+        };
+        match ending {
+            "Percent" => return self.percent(),
+            "TickFormat" => return self.on_legend(ending),
+            _ => {}
+        }
+        // A plot of a cell, a raster or a heatmap keeps the ramp its marks build.
+        if written.ramp != *self.settings
+            || (fill.is_some() && written.categorical_only && !written.bends_fill)
+        {
+            return Some("with the marks this chart draws");
+        }
+        let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2);
+        match ending {
+            "Clamp" if self.settings.clamp == Some(false) && !coloured => {
+                Some("without a `colorRange`")
+            }
+            "Interpolate" if self.settings.mix.is_none() => {
+                Some("as `number`, which mixes no colours")
+            }
+            "Interpolate" if !coloured => Some("without a `colorRange`"),
+            _ => self.off_kind(ending, kind, pivot),
+        }
+    }
+
+    fn opacity(&self, ending: &str) -> Option<&'static str> {
+        if plot_legend_column(self.node, LegendChannel::Opacity).is_none() {
+            return Some("on a chart with no opacity column");
+        }
+        let steps = matches!(self.written("Scale"), Some(SpecValue::String(s)) if s == "quantize");
+        match ending {
+            "Percent" => self.percent(),
+            "TickFormat" | "Label" => self.on_legend(ending),
+            "Reverse" => None,
+            _ if steps => Some("on an opacity scale in steps"),
+            "Clamp" if self.settings.clamp == Some(false) && !self.ranged() => {
+                Some("without an `opacityRange`")
+            }
+            _ => self.off_kind(ending, self.settings.curve().kind, false),
+        }
+    }
+
+    fn radius(&self, ending: &str, sized: bool) -> Option<&'static str> {
+        if !sized {
+            return Some("on a chart with no `r` column");
+        }
+        if self.settings.identity {
+            return Some("on a scale that draws each value as its own radius");
+        }
+        match ending {
+            "Percent" => self.percent(),
+            _ => self.off_kind(ending, self.settings.curve().kind, false),
+        }
+    }
+}

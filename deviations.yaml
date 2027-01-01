@@ -659,3 +659,13 @@ deviations:
       An axis with no labels cannot be read, and a file that names a column there has most likely left out its `data` or its `x`.
     affected_specs: []
     conformance_layers_suppressed: []
+  - id: DEV-0036
+    surface: "values past the ends of a colour or opacity scale (`colorClamp`, `opacityClamp`)"
+    mosaic_behaviour: |
+      Mosaic runs a colour or opacity scale on past its ends unless `colorClamp` or `opacityClamp` is `true`. Under a `colorRange` a value past the domain is drawn in a colour past the range's last, and under a named scheme it wears the scheme's end.
+    brightfield_behaviour: |
+      A value past an end is drawn as the end is, whether or not the clamp is written. `colorClamp: false` beside a `colorRange`, and `opacityClamp: false` beside an `opacityRange`, run the scale on past its ends as Mosaic does. With no range written, `false` changes nothing and a note says so.
+    rationale: |
+      A colour past the ends of a legend is one the legend does not show, so a reader cannot look it up. A file that wants it says so.
+    affected_specs: []
+    conformance_layers_suppressed: []

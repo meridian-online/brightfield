@@ -8,7 +8,7 @@ This note records what each legend draws and from what, where a plot's legends s
 
 | In the file | What is drawn | Read from |
 |---|---|---|
-| `legend: color` | A swatch and a label for each name of a colour that paints names. A ramp with its two ends for a colour that paints numbers, with a label at each power of ten on a `log` scale and the pivot at the middle of a diverging one. A block for each step of a `quantize` or `quantile` scale, with the value at each edge. | The plot's colour scale: its fill, or its stroke when nothing is filled, as a line is coloured. |
+| `legend: color` | A swatch and a label for each name of a colour that paints names. A ramp with its two ends for a colour that paints numbers, with a label at each power of ten on a `log` scale and the pivot at the middle of a diverging one. A ramp a setting bends (see "The colour scale's settings") is drawn along its own curve. A block for each step of a `quantize` or `quantile` scale, with the value at each edge. | The plot's colour scale: its fill, or its stroke when nothing is filled, as a line is coloured. |
 | `legend: opacity` | A ramp of the legend's own ink, from the opacity the low end is drawn at to the opacity the high end is drawn at. `opacityScale: log` labels the powers of ten and `opacityScale: quantize` draws steps. | The plot's opacity scale, over `opacityDomain` or, without one, the two values its first opacity column is clear and solid at. |
 | `legend: symbol` | A row for each name, with the shape that name takes and its label. | `symbolDomain`, or without one the different values of the plot's symbol column: text in the order a colour scale lists it, dates oldest first, numbers lowest first. |
 
@@ -93,6 +93,19 @@ A legend that filters its own plot would otherwise lose the rows it has not chos
 - **When the pin clears.** It is kept and dropped with the pin on a colour's ends: a pan or a zoom leaves it, and a rebuilt dashboard starts without it. Setting `fixed` on the chart shelf's domain row rebuilds the dashboard, which drops any held selection, so the pin is taken from the unfiltered rows.
 - **A number column's two ends are pinned beside the names**, on the fill and on the stroke, each of which has a scale of its own (DEV-0016).
 
+## The colour scale's settings
+
+A plot's `color` settings are read by `read_ramp_settings` (`brightfield-spec/src/layout/ramp_settings.rs`) and put on the plot's one colour scale by `apply_ramp_settings` (`brightfield-render/src/scale/ramp.rs`), after the marks have built it, so the marks and the legend always move together. A plot that writes none of them keeps the plain scale it had. They are applied in Observable Plot's order: reversed, carried to zero or made even about the pivot, then rounded.
+
+- **`colorScale: pow`, `sqrt` and `symlog`**, and `diverging-pow`, `diverging-sqrt`, `diverging-log` and `diverging-symlog`, bend the ramp. `colorExponent`, `colorConstant` and `colorBase` set the curve, and each is noted on a scale of another kind.
+- **`colorZero` and `colorNice`** move the scale's ends. `colorNice` takes `true` or a count of steps. On a diverging scale `true` asks for one step, as it does in Mosaic, which often leaves the ends alone; a count such as `10` rounds them as on any other scale.
+- **`colorSymmetric: true`** makes the ends of a diverging scale even about its pivot, also when `colorDomain` wrote them. Without it a written domain is drawn as written (DEV-0010), and `false` leaves the rows' own ends.
+- **`colorInterpolate`** is the space (`rgb`, `hsl`, `hcl` or `lab`) the colours of a `colorRange` are mixed in.
+- **`colorClamp: false`** lets a value past the ends of a `colorRange` go on past its colours. Without it each value past an end wears that end's colour (DEV-0036).
+- **`colorPercent`** writes the legend's values times a hundred, with a percent sign in its title, and reads `colorDomain`, `colorPivot` and `colorConstant` as percentages.
+- **`colorTickFormat`** writes the legend's values.
+- **A setting with nothing to act on is noted** (`pipeline/ramp_notes.rs`): on a colour of names, on steps, on a chart with no colour column, and on a cell, a raster or a heatmap, which draw a straight ramp of their own.
+
 ## The opacity scale
 
 Marks and the opacity legend read one scale, built in `brightfield-render/src/opacity.rs` as a ramp of one ink whose alpha is the opacity. A value on the legend's ramp is as solid as a mark drawn at that value.
@@ -101,8 +114,9 @@ Marks and the opacity legend read one scale, built in `brightfield-render/src/op
 - **`opacityRange`** is two numbers or more: the opacities the scale runs between. Without it they run from 0 to 1.
 - **`opacityScale: log`** runs along the logarithm. With no `opacityDomain` the ends are the smallest value above zero and the largest, since zero has no logarithm. A `log` scale whose low end is not above zero, or whose two ends are one value, is drawn straight.
 - **`opacityScale: quantize`** runs in steps: one for each opacity `opacityRange` lists when it lists more than two, and five spread between its ends otherwise.
-- **A plot that writes none of the three is drawn as before.**
-- **Keys not read.** Any other name for `opacityScale` is drawn straight, and the plot's other `opacity` keys are not read.
+- **A plot that writes none of these settings is drawn as before.**
+- **`opacityScale: pow`, `sqrt` and `symlog`** bend the scale by `opacityExponent` and `opacityConstant`. Any other name is drawn straight.
+- **`opacityZero`, `opacityNice`, `opacityReverse`, `opacityClamp`, `opacityBase` and `opacityPercent`** do to the opacity scale what the `color` form does to the colour scale, and `opacityLabel` and `opacityTickFormat` write its legend's title and values.
 - **Three options, one scale.** A column on a mark's `opacity:`, `fillOpacity:` or `strokeOpacity:` is drawn through the one scale, as the three share one opacity scale in Mosaic, and a number written there is the opacity itself. The legend shows the first of the three that holds a column on the first mark that has one.
 
 ## Warnings

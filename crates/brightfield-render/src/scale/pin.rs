@@ -2,8 +2,8 @@
 
 use brightfield_spec::ast::{ParamNode, PlotNode};
 use brightfield_spec::layout::{
-    resolve_colour_domain, resolve_colour_range, resolve_colour_scale_quantize,
-    resolve_colour_steps, ColourDomain, DomainReading, DomainReadings, FixedDomains,
+    read_ramp_settings, resolve_colour_domain, resolve_colour_range, resolve_colour_scale_quantize,
+    resolve_colour_steps, ColourDomain, DomainReading, DomainReadings, FixedDomains, RampSettings,
     DEFAULT_COLOUR_STEPS,
 };
 use indexmap::IndexMap;
@@ -12,7 +12,7 @@ use crate::channel::Channel;
 use crate::facet::HeldPanels;
 
 use super::colour::{diverging_stops, is_own_diverging_range};
-use super::{ramp_at, Scale, ScaleSet};
+use super::{ramp_at, Ramp, Scale, ScaleSet};
 
 /// One positional axis's pinned domain — the frame of reference a
 /// `xDomain: Fixed` / `yDomain: Fixed` plot keeps while filters move the rows
@@ -64,6 +64,7 @@ impl PinnedDomain {
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
             | Scale::Sqrt { .. }
             | Scale::Symbol { .. } => None,
@@ -221,6 +222,15 @@ impl ColourPin {
                 lo: *domain_min,
                 hi: *domain_max,
                 pivot: Some(*pivot),
+                cuts: None,
+            }),
+            // The settings move a held domain's ends as they moved these.
+            Scale::Ramp(Ramp {
+                curve, unsettled, ..
+            }) => Some(Self {
+                lo: unsettled.0,
+                hi: unsettled.1,
+                pivot: curve.pivot,
                 cuts: None,
             }),
             _ => None,
@@ -521,6 +531,12 @@ pub struct ColourOverride {
     /// fill ramp as it is: how a plot with no dot reads the keys. A stroke ramp
     /// is a line's split by a number column, which the keys set.
     pub categorical_only: bool,
+    /// The plot's other settings for its colour scale, which bend a ramp once
+    /// its ends and colours are set. `domain` above is already in the data's
+    /// numbers where these say the file writes percent.
+    pub ramp: RampSettings,
+    /// `ramp` bends a fill ramp even under `categorical_only`: a choropleth's.
+    pub bends_fill: bool,
 }
 
 impl ColourOverride {
@@ -533,9 +549,10 @@ impl ColourOverride {
     /// the keys (`fixed_and_values_that_are_no_domain_draw_as_a_file_without_the_key`).
     #[must_use]
     pub fn of_plot(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Self {
+        let ramp = read_ramp_settings(plot, params, "color");
         let (categories, domain) = match resolve_colour_domain(plot, params) {
             Some(ColourDomain::Categories(names)) => (Some(names), None),
-            Some(ColourDomain::Ends(lo, hi)) => (None, Some((lo, hi))),
+            Some(ColourDomain::Ends(lo, hi)) => (None, Some(ramp.in_data((lo, hi)))),
             None => (None, None),
         };
         let range = resolve_colour_range(plot, params).and_then(|names| {
@@ -552,6 +569,20 @@ impl ColourOverride {
             range,
             steps,
             categorical_only: false,
+            ramp,
+            bends_fill: false,
+        }
+    }
+
+    /// Only the settings that bend a ramp, for a plot whose fill keeps the ends
+    /// and colours its marks give it: a choropleth.
+    #[must_use]
+    pub fn bending_only(self) -> Self {
+        Self {
+            ramp: self.ramp,
+            categorical_only: true,
+            bends_fill: true,
+            ..Self::default()
         }
     }
 
@@ -572,6 +603,7 @@ impl ColourOverride {
             && self.domain.is_none()
             && self.range.is_none()
             && self.steps.is_none()
+            && self.ramp == RampSettings::default()
     }
 }
 
@@ -614,6 +646,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
             Scale::Sequential { .. }
             | Scale::Diverging { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
                 if ov.categorical_only && ch == Channel::Fill =>
             {
@@ -760,6 +793,7 @@ mod tests {
             range: Some(vec![[c1[0], c1[1], c1[2], 1.0], [c2[0], c2[1], c2[2], 1.0]]),
             steps: None,
             categorical_only: false,
+            ..Default::default()
         };
         apply_colour_override(&mut set, &ov);
         let scale = set.get(Channel::Fill).expect("fill scale kept");
@@ -788,6 +822,7 @@ mod tests {
             range: Some(vec![lo, hi]),
             steps: None,
             categorical_only: false,
+            ..Default::default()
         };
         apply_colour_override(&mut set, &ov);
         let scale = set.get(Channel::Fill).expect("fill scale kept");

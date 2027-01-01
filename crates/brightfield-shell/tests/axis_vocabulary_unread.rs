@@ -171,8 +171,8 @@ fn a_line_along_the_names_is_named_as_changing_nothing() {
 #[test]
 fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
     for (top, bottom, carrier, other) in [
-        ("    opacityClamp: true", "", "Chart 1: ", "Chart 2"),
-        ("", "    opacityClamp: true", "Chart 2: ", "Chart 1"),
+        ("    lengthClamp: true", "", "Chart 1: ", "Chart 2"),
+        ("", "    lengthClamp: true", "Chart 2: ", "Chart 1"),
     ] {
         let lines = said(&stacked("", top, bottom));
         assert!(
@@ -186,11 +186,11 @@ fn the_banner_names_the_plot_that_carries_it_not_its_neighbour() {
 /// plot that inherits it; a plot that sets it too is named for its own.**
 #[test]
 fn a_plot_defaults_key_is_named_once_where_it_is_written() {
-    let lines = said(&stacked("  opacityClamp: true", "", ""));
+    let lines = said(&stacked("  lengthClamp: true", "", ""));
     assert!(
         lines.len() == 1
             && lines[0].contains("under `plotDefaults:`")
-            && lines[0].contains("`opacityClamp`"),
+            && lines[0].contains("`lengthClamp`"),
         "one line, naming `plotDefaults:` and the key; got {lines:?}"
     );
     assert!(
@@ -199,9 +199,9 @@ fn a_plot_defaults_key_is_named_once_where_it_is_written() {
     );
 
     let lines = said(&stacked(
-        "  opacityClamp: true",
+        "  lengthClamp: true",
         "",
-        "    opacityClamp: false",
+        "    lengthClamp: false",
     ));
     assert_eq!(
         lines.len(),

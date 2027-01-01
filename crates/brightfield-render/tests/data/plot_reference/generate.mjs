@@ -349,6 +349,81 @@ files.facet_anchors = Object.fromEntries([
   'top-empty', 'right-empty', 'bottom-empty', 'left-empty', 'empty'
 ].map((written) => [JSON.stringify(written), anchorCase(written)]));
 
+// What a colour, opacity or radius scale makes of a number, by the names Mosaic
+// gives its settings. Every colour case writes its range, since the schemes are
+// each program's own, and every colour and opacity case says whether it clamps,
+// since Brightfield holds a value at the ends unless it is told not to.
+const MEASURES = [2.5, 4, 7.3, 9, 31];
+const PROBES = [-20, -3, 0, 1, 2.5, 4, 7.3, 9, 31, 64];
+const ramped = (written) => {
+  const key = ['color', 'opacity', 'r'].find((name) => Object.keys(written)[0].startsWith(name));
+  const options = {};
+  for (const [name, value] of Object.entries(written)) {
+    const ending = name[key.length].toLowerCase() + name.slice(key.length + 1);
+    options[ending === 'scale' ? 'type' : ending] = value;
+  }
+  const channel = key === 'color' ? 'fill' : key;
+  const plot = Plot.plot({
+    ...FRAME, [key]: options, marks: [Plot.dot(MEASURES, {x: () => 5, y: () => 5, [channel]: (d) => d})]
+  });
+  const scale = plot.scale(key);
+  const shown = scale.percent ? 100 : 1;
+  const read = (v) => {
+    // A value with no logarithm has no place on a log scale.
+    if (/(^|-)log$/.test(scale.type) && v <= 0) return null;
+    const out = scale.apply(v * shown);
+    if (key !== 'color') return plain(out);
+    const channels = /^rgba?\(([^)]+)\)$/.exec(out ?? '');
+    return channels && channels[1].split(',').slice(0, 3).map(Number);
+  };
+  return {written, values: PROBES.map((v) => [v, read(v)])};
+};
+const GREYS = ['#000000', '#ffffff'];
+const WARM = ['#1d3557', '#f1a208', '#d62828'];
+const HELD = {colorRange: GREYS, colorClamp: true};
+// Plot reads three colours and no domain as names, unless the scale is named.
+const LOOSE = {colorScale: 'linear', colorRange: WARM, colorClamp: false};
+const DIVERGING = {colorRange: WARM, colorClamp: true, colorPivot: 7.3};
+const CLEAR = {opacityClamp: true};
+files.ramps = Object.fromEntries([
+  {...HELD}, {...LOOSE}, {...LOOSE, colorReverse: true}, {...LOOSE, colorDomain: [1, 9]},
+  {...HELD, colorZero: true}, {...HELD, colorNice: true}, {...HELD, colorNice: 3}, {...HELD, colorZero: true, colorNice: true},
+  {...HELD, colorDomain: [-31, -4], colorZero: true}, {...HELD, colorDomain: [-9, 31], colorZero: true},
+  {...HELD, colorScale: 'pow', colorExponent: 2}, {...HELD, colorScale: 'pow'}, {...HELD, colorScale: 'sqrt'},
+  {...HELD, colorScale: 'sqrt', colorExponent: 3}, {...HELD, colorScale: 'symlog'},
+  {...HELD, colorScale: 'symlog', colorConstant: 10}, {...HELD, colorScale: 'symlog', colorConstant: 10, colorPercent: true},
+  {...HELD, colorScale: 'log'}, {...HELD, colorScale: 'log', colorNice: true},
+  {...HELD, colorScale: 'log', colorNice: true, colorBase: 2}, {...LOOSE, colorScale: 'log', colorDomain: [2, 16]},
+  {...LOOSE, colorScale: 'symlog', colorReverse: true, colorNice: true},
+  {...HELD, colorDomain: [100, 900], colorPercent: true}, {...HELD, colorPercent: true, colorNice: true},
+  ...['rgb', 'hsl', 'hcl', 'lab'].flatMap((colorInterpolate) => [
+    {...LOOSE, colorClamp: true, colorInterpolate}, {...HELD, colorRange: ['#ffffff', '#1d3557'], colorInterpolate},
+    {...LOOSE, colorDomain: [2, 16], colorInterpolate}
+  ]),
+  {...DIVERGING, colorScale: 'diverging'}, {...DIVERGING, colorScale: 'diverging', colorSymmetric: false},
+  {...DIVERGING, colorScale: 'diverging', colorNice: true}, {...DIVERGING, colorScale: 'diverging', colorSymmetric: false, colorNice: true},
+  {...DIVERGING, colorScale: 'diverging', colorReverse: true, colorSymmetric: false},
+  {...DIVERGING, colorScale: 'diverging', colorPivot: 730, colorPercent: true, colorSymmetric: false},
+  {...DIVERGING, colorScale: 'diverging-log'}, {...DIVERGING, colorScale: 'diverging-log', colorSymmetric: false},
+  {...DIVERGING, colorScale: 'diverging-log', colorNice: true, colorBase: 2},
+  {...DIVERGING, colorScale: 'diverging-sqrt'}, {...DIVERGING, colorScale: 'diverging-pow', colorExponent: 2},
+  {...DIVERGING, colorScale: 'diverging-symlog', colorConstant: 5},
+  {...DIVERGING, colorScale: 'diverging', colorInterpolate: 'lab'},
+  {...DIVERGING, colorScale: 'diverging', colorClamp: false, colorSymmetric: false},
+  {...CLEAR}, {opacityClamp: false, opacityRange: [0.2, 0.8]}, {opacityClamp: false, opacityRange: [0.2, 0.8], opacityDomain: [4, 9]},
+  {...CLEAR, opacityReverse: true}, {...CLEAR, opacityNice: true}, {...CLEAR, opacityDomain: [4, 31], opacityZero: true},
+  {...CLEAR, opacityScale: 'pow', opacityExponent: 2}, {...CLEAR, opacityScale: 'sqrt'},
+  {...CLEAR, opacityScale: 'symlog', opacityConstant: 4}, {...CLEAR, opacityScale: 'log', opacityNice: true},
+  {...CLEAR, opacityScale: 'log', opacityNice: true, opacityBase: 2}, {...CLEAR, opacityPercent: true, opacityDomain: [200, 900]},
+  {...CLEAR, opacityPercent: true, opacityNice: true}, {...CLEAR, opacityRange: [0.1, 0.9], opacityReverse: true, opacityNice: true},
+  {rClamp: false}, {rDomain: [1, 9], rClamp: true}, {rDomain: [1, 9], rRange: [2, 12], rClamp: true}, {rNice: true}, {rNice: 2},
+  {rDomain: [4, 31], rZero: true}, {rDomain: [4, 31], rZero: true, rRange: [0, 20]},
+  {rScale: 'linear'}, {rScale: 'pow', rExponent: 2}, {rScale: 'pow'}, {rScale: 'log'}, {rScale: 'log', rRange: [1, 10]},
+  {rScale: 'log', rRange: [1, 10], rNice: true}, {rScale: 'log', rRange: [1, 10], rNice: true, rBase: 2},
+  {rScale: 'symlog', rConstant: 5}, {rPercent: true, rDomain: [0, 900]}, {rPercent: true, rScale: 'symlog', rConstant: 50},
+  {rScale: 'sqrt', rExponent: 3}
+].map((written) => [JSON.stringify(written), ramped(written)]));
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

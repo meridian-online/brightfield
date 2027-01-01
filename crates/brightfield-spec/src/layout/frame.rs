@@ -496,6 +496,13 @@ pub fn resolve_colour_label(plot: &PlotNode) -> AxisTitle {
     resolve_axis_label(plot, "colorLabel")
 }
 
+/// Resolve a plot's opacity legend label from its `opacityLabel` attribute, as
+/// [`resolve_colour_label`] reads the colour legend's.
+#[must_use]
+pub fn resolve_opacity_label(plot: &PlotNode) -> AxisTitle {
+    resolve_axis_label(plot, "opacityLabel")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::plot_with;

@@ -211,7 +211,7 @@ impl MarkRenderer for RasterRenderer {
         // directly through `map_continuous`, matching `DotRenderer`. A missing
         // or non-Sequential Fill scale falls back to alpha-on-default-blue.
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            Some(scale @ (Scale::Sequential { .. } | Scale::Ramp(_))) => Some(scale),
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;

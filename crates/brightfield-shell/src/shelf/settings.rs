@@ -16,14 +16,15 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
-    colour_domain, read_colour_scale, read_domains_in, read_plot_scales_in, read_tick_format,
-    resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles, resolve_colour_pivot,
-    resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
-    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scale_quantize,
-    resolve_colour_scheme_name, resolve_colour_steps, resolve_grid_lines, resolve_tick_counts,
-    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, DomainReading, PlotAxis,
-    ScaleReading, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS,
-    DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
+    colour_domain, literal_attribute, read_colour_scale, read_domains_in, read_plot_scales_in,
+    read_tick_format, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
+    resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scale_quantize, resolve_colour_scheme_name, resolve_colour_steps,
+    resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle, ColourDomain,
+    ColourScaleReading, DomainReading, PlotAxis, ScaleReading, ScaleType, TickFormatReading,
+    DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS, DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS,
+    MAX_TICK_COUNT,
 };
 use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
@@ -1082,7 +1083,7 @@ impl SettingRow {
     /// A row muted only because the shelf leaves the file's own word as written
     /// (a `$param`) does not warn: the chart draws what the
     /// file asks, and the shelf just does not offer that word. One whose word the
-    /// chart cannot draw (`colorScale: symlog`, or `log` on a hexbin) warns by its
+    /// chart cannot draw (`colorScale: threshold`, or `log` on a hexbin) warns by its
     /// `drawn_instead`.
     #[must_use]
     pub fn warns(&self) -> bool {
@@ -2031,6 +2032,10 @@ fn colour_rows(
     let files_quantize = resolve_colour_scale_quantize(plot, &spec.params);
     let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
     let files_log = resolve_colour_scale_log(plot, &spec.params);
+    let files_bent = matches!(
+        literal_attribute(plot, &spec.params, "colorScale"),
+        Some(SpecValue::String(name)) if matches!(name.as_str(), "pow" | "sqrt" | "symlog")
+    );
     let diverging = diverging_applies && files_diverging;
     let quantize = steps_applies && files_quantize;
     let quantile = log_quantile_applies && files_quantile;
@@ -2038,9 +2043,11 @@ fn colour_rows(
     let undrawn_here = bound
         && ((!diverging_applies && files_diverging)
             || (!steps_applies && files_quantize)
-            || (!log_quantile_applies && (files_quantile || files_log)));
+            || (!log_quantile_applies && (files_quantile || files_log))
+            || (!log_quantile_applies && !steps_applies && files_bent));
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
+        Some(Scale::Ramp(ramp)) => ramp.curve.pivot,
         _ => None,
     };
     let written_pivot = resolve_colour_pivot(plot, &spec.params);
@@ -2100,7 +2107,7 @@ fn colour_rows(
     } else {
         "linear"
     };
-    // A word the file writes that no renderer here draws, such as `symlog`,
+    // A word the file writes that no renderer here draws, such as `threshold`,
     // draws the linear ramp: the row keeps the file's word and warns. A `$param`
     // is judged by the value it holds now.
     let undrawn = bound
@@ -2250,6 +2257,7 @@ fn colour_rows(
                 ..
             },
         ) => Ends::new(*domain_min, *domain_max),
+        Some(Scale::Ramp(ramp)) => Ends::new(ramp.curve.min, ramp.curve.max),
         Some(Scale::Quantile { thresholds, .. }) => thresholds
             .first()
             .zip(thresholds.last())

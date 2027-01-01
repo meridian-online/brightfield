@@ -107,6 +107,7 @@ fn is_ramp(scale: &Scale) -> bool {
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
     )
 }

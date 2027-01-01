@@ -33,9 +33,10 @@ use crate::mark::{render_axis_mark_on_panel, HighlightState, MarkRenderer, MarkT
 use crate::past_ends::{count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
-    apply_colour_override, apply_colour_pin, apply_pinned_domains, as_scale_type, infer_scales_in,
-    infer_scales_multi_in, log_ends_refused, order_categories, written_ends_apply, ColourOverride,
-    PinnedDomain, PinnedDomains, Scale, ScaleSet, ViewExtent,
+    apply_colour_override, apply_colour_pin, apply_pinned_domains, apply_ramp_settings,
+    as_scale_type, infer_scales_in, infer_scales_multi_in, log_ends_refused, order_categories,
+    written_ends_apply, ColourOverride, PinnedDomain, PinnedDomains, Ramp, RampCurve, Scale,
+    ScaleSet, ViewExtent,
 };
 use crate::title::ResolvedTitles;
 use axes::{draw_axes, implicit_chrome, whole_frame, FrameOptions};
@@ -1184,6 +1185,7 @@ pub fn draw_plot_with_counting(
     // pinned domain.
     apply_colour_pin(&mut scales, &active_pins);
     apply_colour_override(&mut scales, opts.colour_override);
+    apply_ramp_settings(&mut scales, opts.colour_override);
     apply_colour_reverse(&mut scales, opts.colour_reverse);
     let frame = FrameOptions {
         draw_inline_legend: opts.draw_inline_legend,
@@ -1832,7 +1834,13 @@ pub fn unrestorable_under_sampling(
                 .is_none()
                 .then_some((c, Unrestorable::BandUnmeasured)),
             Some(
-                Scale::Sequential { .. } | Scale::LogSequential { .. } | Scale::Quantized { .. },
+                Scale::Sequential { .. }
+                | Scale::LogSequential { .. }
+                | Scale::Quantized { .. }
+                | Scale::Ramp(Ramp {
+                    curve: RampCurve { pivot: None, .. },
+                    ..
+                }),
             ) => (domains.ramp_for(c) == Some(None)).then_some((c, Unrestorable::RampUnmeasured)),
             Some(Scale::Quantile { .. }) => {
                 domains.ramp_for(c).map(|_| (c, Unrestorable::QuantileCuts))

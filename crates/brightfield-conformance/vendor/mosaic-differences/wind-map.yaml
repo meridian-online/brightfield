@@ -3,11 +3,6 @@
   mosaic: 4800 values, 1 to 4800, sum 11522400
   brightfield: not read
   cause: mark-options
-- layer: 3
-  at: plot 1, color scale
-  mosaic: linear 0 to 12.1845
-  brightfield: linear 0.00732992 to 12.1845
-  cause: scale-options
 - layer: 4
   at: plot 1, legend 1, brush
   mosaic: $selected is [3.04613, 9.13838]

@@ -625,22 +625,21 @@ pub fn refused_setting_warning(key: &str, value: &SpecValue) -> Option<ParseWarn
         "xTicks" | "yTicks" | "fxTicks" | "fyTicks" => read_axis_ticks(value)
             .is_none()
             .then_some(ParseWarning::InvalidTickCount { attribute }),
-        "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" => {
-            match read_tick_format(value) {
-                TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
-                TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
+        "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" | "colorTickFormat"
+        | "opacityTickFormat" => match read_tick_format(value) {
+            TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
+            TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
+                attribute,
+                value: written_value_text(value),
+            }),
+            TickFormatReading::UnreadDirective(directive) => {
+                Some(ParseWarning::UnreadDateDirective {
                     attribute,
                     value: written_value_text(value),
-                }),
-                TickFormatReading::UnreadDirective(directive) => {
-                    Some(ParseWarning::UnreadDateDirective {
-                        attribute,
-                        value: written_value_text(value),
-                        directive,
-                    })
-                }
+                    directive,
+                })
             }
-        }
+        },
         "grid" | "xGrid" | "yGrid" | "facetGrid" | "fxGrid" | "fyGrid" => grid_switch(value)
             .is_none()
             .then_some(ParseWarning::InvalidGridSwitch { attribute }),

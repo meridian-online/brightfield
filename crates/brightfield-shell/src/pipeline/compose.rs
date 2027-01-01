@@ -31,10 +31,11 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     at_axis_ends, axes_of_numbers, axis_ends_apply, axis_keys_apply, colour_categories_apply,
-    colour_override_applies, colour_reverse_applies, complete_ramps, compose_dashboard,
-    draw_plot_with_counting, layer_has_rows_to_draw, plot_axis_parts_with_rows_past,
-    resolve_pinned_scales_and_rows_past, small_charts, unrestorable_under_sampling,
-    why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions, RampExtent, UnsampledDomains,
+    colour_log_quantile_applies, colour_override_applies, colour_reverse_applies, complete_ramps,
+    compose_dashboard, draw_plot_with_counting, layer_has_rows_to_draw,
+    plot_axis_parts_with_rows_past, resolve_pinned_scales_and_rows_past, small_charts,
+    unrestorable_under_sampling, why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions,
+    RampExtent, UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
@@ -47,14 +48,13 @@ use brightfield_spec::layout::{
     chart_label, collect_plot_nodes, data_domains_in, grid_switch, literal_attribute,
     param_held_axis_warnings, param_held_colour_warnings, placed_concat_titles_with,
     placed_plots_with, read_axes_settings, read_domains_in, read_facet_settings,
-    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range,
-    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
-    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
-    resolve_fixed_domains, resolve_plot_insets, resolve_plot_stack_offset, AxesSettings, AxisEnds,
-    AxisFormat, AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge,
-    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_range, resolve_colour_reverse,
+    resolve_colour_scheme_name, resolve_fixed_domains, resolve_plot_insets,
+    resolve_plot_stack_offset, AxesSettings, AxisEnds, AxisFormat, AxisReverse, AxisSide,
+    AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect, StackOffset, TickCounts,
+    TickFormats, PLOT_TITLE_BAND,
 };
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::{ParseWarning, Spec};
 use brightfield_sql::emit::{collect_marks_with_paths, plan_for_mark, plan_returns_rows};
 use brightfield_sql::ir::SampleRate;
@@ -64,6 +64,7 @@ use vello::Scene;
 use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
+use super::ramp_notes::inert_ramp_settings;
 use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
@@ -697,22 +698,9 @@ pub(super) fn compose_from_results(
                 .and_then(|node| resolve_colour_scheme_name(node, &spec.params))
                 .and_then(SequentialScheme::from_wire);
             let scheme = written_scheme.unwrap_or_default();
-            let colour_scale = match plot_node {
-                Some(node) if resolve_colour_scale_diverging(node, &spec.params) => {
-                    ColourScale::Diverging {
-                        pivot: resolve_colour_pivot(node, &spec.params),
-                        scheme: written_scheme,
-                    }
-                }
-                Some(node) if resolve_colour_scale_log(node, &spec.params) => ColourScale::Log,
-                Some(node) if resolve_colour_scale_quantile(node, &spec.params) => {
-                    ColourScale::Quantile {
-                        steps: resolve_colour_steps(node, &spec.params)
-                            .unwrap_or(DEFAULT_QUANTILE_STEPS),
-                    }
-                }
-                _ => ColourScale::Linear,
-            };
+            let colour_scale = plot_node.map_or_else(ColourScale::default, |node| {
+                ColourScale::of_plot(node, &spec.params)
+            });
             let registry = default_renderers_scaled(scheme, colour_scale);
 
             // Backs `chart_data` in the empty-under-navigation fallback below —
@@ -1399,18 +1387,24 @@ pub(super) fn compose_from_results(
             // a cell, a heatmap or a raster keeps the ramp it draws today
             // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
             // `colour_categories_apply` names take the categories and colours the
-            // plot writes for a categorical colour scale and leave a fill ramp
-            // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
+            // plot writes for a categorical colour scale and leave a fill ramp's
+            // ends and colours alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
                 .and_then(|node| {
                     let coloured = crate::shelf::coloured_marks_of(node, Some(&plot_marks));
                     if colour_override_applies(&coloured) {
                         Some(ColourOverride::of_plot(node, &spec.params))
-                    } else if colour_categories_apply(&plot_marks) {
-                        Some(ColourOverride::of_plot(node, &spec.params).categorical_only())
                     } else {
-                        None
+                        let written = ColourOverride::of_plot(node, &spec.params);
+                        let bends = colour_log_quantile_applies(&coloured);
+                        if colour_categories_apply(&plot_marks) {
+                            let mut written = written.categorical_only();
+                            written.bends_fill = bends;
+                            Some(written)
+                        } else {
+                            bends.then(|| written.bending_only())
+                        }
                     }
                 })
                 .unwrap_or_default();
@@ -1546,6 +1540,16 @@ pub(super) fn compose_from_results(
                     spec,
                     &scales,
                     draws_bands,
+                ));
+                found.extend(inert_ramp_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    &colour_override,
+                    [LegendChannel::Color, LegendChannel::Opacity].map(|channel| {
+                        crate::legend::could_govern(Some(node), &standalone_legends, channel)
+                    }),
                 ));
                 found.extend(inert_frame_settings(chart.as_deref(), node, spec, &scales));
                 found.extend(inert_facet_settings(
@@ -2512,6 +2516,7 @@ fn red_green_palette_checks(
             }
             Scale::Sequential { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Diverging { .. }
             | Scale::Quantile { .. }
                 if !ignored_ramp =>

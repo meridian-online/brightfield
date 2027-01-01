@@ -1119,6 +1119,8 @@ fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
         ("linear", ""),
         ("steps", "colorScale: quantize\ncolorN: 4\n"),
         ("log", "colorScale: log\n"),
+        ("symlog", "colorScale: symlog\ncolorConstant: 20\n"),
+        ("nice", "colorNice: true\ncolorZero: true\n"),
     ] {
         let (dir, spec) = fixture(&format!("ramp-{tag}"), &heat_scatter(6_400, keys));
         let path = spec.to_str().expect("utf-8 path");
@@ -1132,7 +1134,8 @@ fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
         match (tag, scale) {
             ("linear", Scale::Sequential { .. })
             | ("steps", Scale::Quantized { .. })
-            | ("log", Scale::LogSequential { .. }) => {}
+            | ("log", Scale::LogSequential { .. })
+            | ("symlog" | "nice", Scale::Ramp(_)) => {}
             (_, other) => panic!("{tag}: fixture check, got {other:?}"),
         }
         assert_eq!(scale.domain_max(), Some(5000.0), "{tag}: fixture check");

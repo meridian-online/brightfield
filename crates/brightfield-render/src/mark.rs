@@ -957,6 +957,7 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
         | Scale::Diverging { .. }
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
+        | Scale::Ramp(_)
         | Scale::Quantile { .. }
         | Scale::Sqrt { .. }
         | Scale::Symbol { .. } => None,

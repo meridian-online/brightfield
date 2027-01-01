@@ -6,8 +6,8 @@
 - layer: 3
   at: plot 1, color scale
   mosaic: pow 0 to 298.083
-  brightfield: linear 0 to 297.417
-  cause: scale-options
+  brightfield: pow 0 to 297.417
+  cause: cell-size
 - layer: 3
   at: plot 2, mark 1 (denseLine), x cells
   mosaic: 1110970000 wide
@@ -16,8 +16,8 @@
 - layer: 3
   at: plot 2, color scale
   mosaic: pow 0 to 307
-  brightfield: linear 0 to 311
-  cause: scale-options
+  brightfield: pow 0 to 311
+  cause: cell-size
 - layer: 4
   at: plot 2, interactor 1, brush, plot 1 mark 1 (denseLine), total
   mosaic: '194015'

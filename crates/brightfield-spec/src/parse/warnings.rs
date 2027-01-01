@@ -341,7 +341,7 @@ pub enum ParseWarning {
     },
 
     /// A plot attribute Mosaic's schema declares, that is not an axis's and
-    /// that no resolver reads: `opacityClamp`, `facetMargin`. The plot draws as
+    /// that no resolver reads: `lengthClamp`, `facetMargin`. The plot draws as
     /// a file without it. [`crate::support::is_unread_plot_setting`] is the
     /// judge.
     UnreadPlotSetting {
@@ -840,6 +840,10 @@ fn axis_name(attribute: &str) -> &'static str {
         "small charts' row axis"
     } else if attribute.starts_with("facet") {
         "small charts' axis"
+    } else if attribute.starts_with("color") {
+        "colour legend"
+    } else if attribute.starts_with("opacity") {
+        "opacity legend"
     } else if attribute.starts_with("xy") {
         "axis"
     } else if attribute.starts_with('x') {
@@ -857,6 +861,7 @@ fn label_words(attribute: &str) -> (String, &'static str) {
     match attribute {
         "title" => ("title".to_string(), "left it out"),
         "colorLabel" => ("colour legend title".to_string(), "used the column's name"),
+        "opacityLabel" => ("opacity legend title".to_string(), "used the column's name"),
         other => (
             format!("{} title", axis_name(other)),
             if other.starts_with('f') {
@@ -920,6 +925,28 @@ fn scale_setting_words(attribute: &str) -> String {
             return "The small charts' margin".to_string();
         }
         _ => {}
+    }
+    if let Some((scale, setting)) = crate::layout::ramp_setting(attribute) {
+        let scale = match scale {
+            "color" => "colour",
+            "r" => "dot size",
+            other => other,
+        };
+        let words = match setting {
+            "Base" => "log base",
+            "Clamp" => "clamp setting",
+            "Constant" => "symlog constant",
+            "Exponent" => "power exponent",
+            "Interpolate" => "mixing setting",
+            "Nice" => "rounding setting",
+            "Percent" => "percent setting",
+            "Reverse" => "reversal",
+            "Scale" => return format!("The {scale} scale"),
+            "Symmetric" => "evening setting",
+            "TickFormat" => "tick format",
+            _ => "start-at-zero setting",
+        };
+        return format!("The {scale} {words}");
     }
     let words = match crate::layout::positional_scale_setting(attribute) {
         Some("Range") => "range",
@@ -1527,7 +1554,7 @@ mod tests {
                 plot: ChartRef::Named(s("Chart 2")),
             },
             W::UnreadPlotSetting {
-                attribute: s("opacityClamp"),
+                attribute: s("lengthClamp"),
                 plot: ChartRef::Named(s("Chart 2")),
             },
             W::SettingLeftOut {

@@ -11,8 +11,8 @@
 use brightfield_render::ink::ChartInk;
 use brightfield_render::opacity::OpacityScale;
 use brightfield_render::scale::{
-    apply_colour_override, diverging_scale, diverging_stops, ColourOverride, Scale, ScaleSet,
-    SequentialScheme,
+    apply_colour_override, apply_ramp_settings, diverging_stops, ColourOverride, DivergingEnds,
+    Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::symbol::{symbol_path, Symbol};
 use brightfield_spec::ast::{
@@ -20,11 +20,13 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::edit::plot_at_path;
 use brightfield_spec::layout::{
-    collect_legend_nodes, literal_attribute, page_legends_with, resolve_colour_label,
-    resolve_colour_pivot, resolve_colour_reverse, resolve_colour_scale_diverging,
-    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scheme_name,
-    resolve_colour_steps, AxisTitle, Rect, DEFAULT_QUANTILE_STEPS,
+    collect_legend_nodes, literal_attribute, page_legends_with, read_ramp_settings,
+    resolve_colour_label, resolve_colour_pivot, resolve_colour_reverse,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_opacity_label, AxisFormat, AxisTitle,
+    Rect, DEFAULT_QUANTILE_STEPS,
 };
+use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::LegendChannel;
 use brightfield_spec::Spec;
 use indexmap::IndexMap;
@@ -79,6 +81,68 @@ pub struct LegendOptions {
     pub margin_top: Option<f32>,
     /// `marginBottom:`, in points.
     pub margin_bottom: Option<f32>,
+    /// How the plot has the legend's values written.
+    pub words: LegendWords,
+}
+
+/// How a ramp's or steps' values are written: what the plot's `colorPercent` and
+/// `colorTickFormat`, or its `opacityPercent` and `opacityTickFormat`, say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LegendWords {
+    /// A value of 0.5 reads 50.
+    pub percent: bool,
+    /// The number format, in place of whole numbers bare and the rest to two
+    /// places.
+    pub format: Option<NumberFormat>,
+}
+
+impl LegendWords {
+    /// What `plot` says of the values on its legend for `channel`. A format for
+    /// dates has no date to write on a ramp of numbers and is passed over.
+    #[must_use]
+    pub fn of(
+        plot: &PlotNode,
+        params: &IndexMap<String, ParamNode>,
+        channel: LegendChannel,
+    ) -> Self {
+        let prefix = match channel {
+            LegendChannel::Color => "color",
+            LegendChannel::Opacity => "opacity",
+            LegendChannel::Symbol => return Self::default(),
+        };
+        let settings = read_ramp_settings(plot, params, prefix);
+        Self {
+            percent: settings.scale.percent,
+            format: match settings.tick_format {
+                Some(AxisFormat::Number(format)) => Some(format),
+                _ => None,
+            },
+        }
+    }
+
+    /// `value` as the legend writes it.
+    #[must_use]
+    pub fn text(&self, value: f64) -> String {
+        // Times a hundred and no further: 0.07 reads 7, not 7.00.
+        let value = if self.percent {
+            (value * 1e12).round() / 1e10
+        } else {
+            value
+        };
+        match &self.format {
+            Some(format) => format.format(value),
+            None => super::format_domain(value),
+        }
+    }
+
+    /// `name`, the legend's own for a column, with `(%)` after it in percent.
+    pub(super) fn named(&self, name: &str) -> String {
+        if self.percent {
+            format!("{name} (%)")
+        } else {
+            name.to_string()
+        }
+    }
 }
 
 impl LegendOptions {
@@ -102,6 +166,7 @@ impl LegendOptions {
             margin_right: unsigned("marginRight"),
             margin_top: unsigned("marginTop"),
             margin_bottom: unsigned("marginBottom"),
+            words: LegendWords::default(),
         }
     }
 
@@ -291,8 +356,9 @@ pub fn legend_ink(mode: Mode) -> [f32; 4] {
 /// over `data`, the two values the rows drawn are clear and solid at. The
 /// opacities are the plot's `opacityRange`, and 0 to 1 without one.
 /// `opacityScale: log` gives a ramp with a label at each power of ten,
-/// `quantize` gives steps, and any other scale gives the ramp with its two
-/// ends. `None` for a plot with neither a domain nor rows to read one from.
+/// `quantize` gives steps, a scale the plot's other settings bend gives that
+/// scale's ramp, and any other gives the ramp with its two ends. `None` for a
+/// plot with neither a domain nor rows to read one from.
 #[must_use]
 pub fn opacity_legend(
     plot: &PlotNode,
@@ -310,6 +376,7 @@ pub fn opacity_legend(
             ticks: scale.log_decades(),
             stops: stops.clone(),
         }),
+        Scale::Ramp(ramp) => Some(LegendSpec::curved(ramp)),
         Scale::Quantized { colours, .. } => Some(LegendSpec::Steps {
             colours: colours.clone(),
             edges: scale.step_edges()?,
@@ -380,6 +447,24 @@ pub fn symbol_legend(
             .collect::<Option<Vec<String>>>(),
         _ => None,
     };
+    if read_ramp_settings(plot, params, "symbol").identity {
+        // The column names its own shapes, so each stands beside its name, and
+        // one that is no shape is not drawn.
+        let filled = symbols_filled(plot, params);
+        let entries: Vec<_> = data?
+            .iter()
+            .filter_map(|name| {
+                let symbol = Symbol::from_wire(name)?;
+                Some(SymbolEntry {
+                    colour: colours.and_then(|scale| scale.map_colour(name)),
+                    symbol,
+                    filled: filled && !symbol.is_lines(),
+                    label: name.clone(),
+                })
+            })
+            .collect();
+        return (!entries.is_empty()).then_some(LegendSpec::Symbols { entries });
+    }
     let names = written
         .or_else(|| data.map(<[String]>::to_vec))
         .filter(|names| !names.is_empty())?;
@@ -466,9 +551,9 @@ fn declared_colour_scales(
     } else {
         let (lo, hi) = written.domain?;
         if resolve_colour_scale_diverging(plot, params) {
-            diverging_scale(
+            DivergingEnds::of(&written.ramp).scale(
                 &[lo, hi],
-                resolve_colour_pivot(plot, params),
+                resolve_colour_pivot(plot, params).map(|pivot| pivot / written.ramp.shown()),
                 diverging_stops(scheme, &ink),
             )?
         } else if resolve_colour_scale_log(plot, params) {
@@ -495,6 +580,7 @@ fn declared_colour_scales(
     let mut scales = ScaleSet::in_ink(ink);
     scales.insert(Channel::Fill, seed);
     apply_colour_override(&mut scales, &written);
+    apply_ramp_settings(&mut scales, &written);
     if resolve_colour_reverse(plot, params) {
         if let Some(reversed) = scales.get(Channel::Fill).map(Scale::colour_reversed) {
             scales.insert(Channel::Fill, reversed);
@@ -522,7 +608,7 @@ pub fn declared_colour_legend(
 /// is left out.
 ///
 /// A legend's name is its `label:`, and for a colour legend without one the
-/// plot's `colorLabel`. There is no column to name it after.
+/// plot's `colorLabel`, for an opacity legend its `opacityLabel`. There is no column to name it after.
 #[must_use]
 pub(crate) fn page_legends(
     spec: &Spec,
@@ -572,6 +658,12 @@ pub(crate) fn page_legends(
                         _ => None,
                     }
                 }
+                AxisTitle::Derive if node.channel == LegendChannel::Opacity => {
+                    match resolve_opacity_label(plot) {
+                        AxisTitle::Override(label) => Some(label),
+                        _ => None,
+                    }
+                }
                 AxisTitle::Derive => None,
             };
             Some(PageLegend {
@@ -580,7 +672,10 @@ pub(crate) fn page_legends(
                     path: Some(at.path),
                     spec: shown,
                     name,
-                    options: LegendOptions::of(node),
+                    options: LegendOptions {
+                        words: LegendWords::of(plot, &spec.params, node.channel),
+                        ..LegendOptions::of(node)
+                    },
                 },
                 plot_path: at.plot_path,
                 rect: at.rect,
@@ -1008,6 +1103,7 @@ mod tests {
                 margin_right: Some(6.0),
                 margin_top: Some(1.0),
                 margin_bottom: Some(2.0),
+                words: LegendWords::default(),
             }
         );
         assert_eq!(options[1], LegendOptions::default());

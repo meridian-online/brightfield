@@ -13,7 +13,7 @@ use brightfield_render::scale::Scale as Drawn;
 use brightfield_shell::pipeline::{Composed, LiveDashboard, PlotHandle};
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    paint_option_reads, MarkStyle, NumberOrColumn, Series, SymbolOrColumn,
+    paint_option_reads, MarkStyle, NumberOrColumn, ScaleType, Series, SymbolOrColumn,
 };
 use brightfield_spec::vocab::{
     mark_option_is_consumed_by, MarkKind, LINE_OPTION_KEYS, PAINT_OPTION_KEYS,
@@ -740,8 +740,23 @@ fn scale(s: &Drawn) -> Scale {
         Drawn::Sqrt {
             domain_min,
             domain_max,
+            bent,
             ..
-        } => ("pow", ends(*domain_min, *domain_max)),
+        } => (
+            bent.map_or("pow", |curve| curve_kind(curve.kind)),
+            ends(*domain_min, *domain_max),
+        ),
+        Drawn::Ramp(ramp) => {
+            let curve = &ramp.curve;
+            let kind = match (curve.pivot.is_some(), curve_kind(curve.kind)) {
+                (true, "log") => "diverging-log",
+                (true, "symlog") => "diverging-symlog",
+                (true, "pow") => "diverging-pow",
+                (true, _) => "diverging",
+                (false, kind) => kind,
+            };
+            (kind, ends(curve.min, curve.max))
+        }
         Drawn::Band { categories, .. } => ("band", names(categories)),
         Drawn::Colour { categories, .. } | Drawn::Symbol { categories, .. } => {
             ("ordinal", names(categories))
@@ -781,6 +796,16 @@ fn scale(s: &Drawn) -> Scale {
     Scale {
         kind: kind.to_string(),
         domain,
+    }
+}
+
+/// What Mosaic calls a scale along `curve`: a square root is a power.
+fn curve_kind(curve: ScaleType) -> &'static str {
+    match curve {
+        ScaleType::Log => "log",
+        ScaleType::Symlog => "symlog",
+        ScaleType::Pow | ScaleType::Sqrt => "pow",
+        _ => "linear",
     }
 }
 

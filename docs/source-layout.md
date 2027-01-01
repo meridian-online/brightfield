@@ -170,14 +170,16 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `vector.rs` | `VectorRenderer` (`vector`, `vectorX`, `vectorY` and `spike`), the default length scale, and `HexagonRenderer`. |
 | `waffle.rs` | `WaffleRenderer` (`waffleX` and `waffleY`). |
 
-`crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its five child modules under `crates/brightfield-render/src/scale/` hold:
+`crates/brightfield-render/src/scale.rs` holds `Scale` and its mapping/inversion methods, `ViewExtent`, `ScaleSet`, `HexLattice`, category and math helpers (`order_categories`, `log_of`, `symlog_of`, `quantile_sorted`, `interpolate`, `ramp_at`), `mod` and `pub use` re-exports, and core scale tests. Its seven child modules under `crates/brightfield-render/src/scale/` hold:
 
 | Module | Holds |
 | --- | --- |
 | `anchor.rs` | `anchor_scales` and `anchor_scale` for widen-only crossfilter scale reconciliation. |
 | `colour.rs` | `SequentialScheme`, built-in colour stop tables, `ColourScale`, diverging scale construction, and `OTHER_CATEGORY` overflow folding. |
 | `infer.rs` | Single- and multi-layer scale inference, scale unioning, radial range inference, `AxisClass`, and Arrow `Decimal128` conversion helpers. |
+| `mix.rs` | `mixed`: a colour between two others in RGB, HSL, HCL or Lab. |
 | `pin.rs` | `PinnedDomain`, `PinnedDomains`, `ColourPin`, `ColourOverride`, and written-end/colour-pin application. |
+| `ramp.rs` | `RampCurve`, `Ramp` and `apply_ramp_settings`: a colour, opacity or radius scale bent by the plot's own settings. |
 | `tuning.rs` | `Tuning`, `BandSpacing`, `BandWords` and `AxisTuning`: a plot's range, clamp, rounding, percent, base, constant, exponent and band spacing, and how a `Scale` takes them. |
 
 In `crates/brightfield-render/src/scene.rs`, `PlotOptions` groups the plot-level composition inputs shared by `build_multi_mark_scene_pinned`, `draw_plot`, and `draw_plot_with_counting`, and private `FrameOptions` groups the frame-drawing inputs shared by `draw_axes` and `draw_multi_mark_scene`. Its child module `scene/tuned.rs` puts a plot's x and y scale settings on the scales its marks inferred, `scene/axes.rs` says which axes a plot draws itself, draws them and says where their parts are, `scene/aspect.rs` gives a plot the shape `aspectRatio` asks for and carries its scales to the ends its axes are drawn to, `scene/clip.rs` says what each layer is held inside, and `scene/facet.rs` draws a plot split into small multiples, with `scene/facet_names.rs` for the names and lines the plot's `fx` and `fy` settings ask for, over the panel geometry in `crates/brightfield-render/src/facet.rs` (`FacetValues`, `HeldPanels`, `FacetGrid`), whose `facet/spacing.rs` says where the panels stand and `facet/names.rs` which side their names do and the room they take.

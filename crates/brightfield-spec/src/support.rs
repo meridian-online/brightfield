@@ -88,21 +88,30 @@ const NO_EFFECT_ON_AXIS: &[&str] = &["marker", "markerEnd", "markerMid", "marker
 const NO_EFFECT_ON_FACET_GRID: &[&str] = &["reverse", "select", "sort", "z"];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
-/// size, shape, name, margins and clip, its small charts' margins, its colour scale, its opacity scale's ends, range
-/// and form, its symbol scale's names and shapes, its radius ends, its length
-/// scale and its projection. The axis attributes read are
+/// size, shape, name, margins and clip, its small charts' margins, its colour,
+/// opacity, symbol and radius scales, its length scale and its projection. The axis attributes read are
 /// [`READ_AXIS_ATTRIBUTES`].
 pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "aspectRatio",
     "clip",
+    "colorBase",
+    "colorClamp",
+    "colorConstant",
     "colorDomain",
+    "colorExponent",
+    "colorInterpolate",
     "colorLabel",
     "colorN",
+    "colorNice",
+    "colorPercent",
     "colorPivot",
     "colorRange",
     "colorReverse",
     "colorScale",
     "colorScheme",
+    "colorSymmetric",
+    "colorTickFormat",
+    "colorZero",
     "facetMargin",
     "facetMarginBottom",
     "facetMarginLeft",
@@ -118,14 +127,33 @@ pub const READ_PLOT_ATTRIBUTES: &[&str] = &[
     "marginTop",
     "margins",
     "name",
+    "opacityBase",
+    "opacityClamp",
+    "opacityConstant",
     "opacityDomain",
+    "opacityExponent",
+    "opacityLabel",
+    "opacityNice",
+    "opacityPercent",
     "opacityRange",
+    "opacityReverse",
     "opacityScale",
+    "opacityTickFormat",
+    "opacityZero",
     "projectionType",
+    "rBase",
+    "rClamp",
+    "rConstant",
     "rDomain",
+    "rExponent",
+    "rNice",
+    "rPercent",
     "rRange",
+    "rScale",
+    "rZero",
     "symbolDomain",
     "symbolRange",
+    "symbolScale",
     "width",
 ];
 
@@ -257,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_plot_setting_is_unread_only_when_the_schema_has_it() {
-        assert!(is_unread_plot_setting("opacityClamp"));
+        assert!(is_unread_plot_setting("lengthClamp"));
         assert!(!is_unread_plot_setting("colorScheme"), "it is read");
         // The marks and the legends are drawn from a plot's opacity scale and
         // its symbol scale.

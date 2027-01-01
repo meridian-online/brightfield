@@ -14,10 +14,11 @@ use crate::ast::{ParamNode, PlotNode, SpecValue};
 use super::facet_settings::facet_setting_needs;
 use super::frame::resolve_axis_label;
 use super::{
-    grid_switch, literal_attribute, positional_scale_setting, read_tick_format,
-    scale_setting_needs, tick_count_target, AxisFormat, AxisTitle, FrameEdge, GridLines,
-    LabelAnchor, LabelArrow, TickCounts, TickFormatReading, TickFormats, DEFAULT_MARGIN_BOTTOM,
-    DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, MAX_TICK_COUNT, TITLE_BAND,
+    grid_switch, literal_attribute, positional_scale_setting, ramp_setting, ramp_setting_needs,
+    read_tick_format, scale_setting_needs, tick_count_target, AxisFormat, AxisTitle, FrameEdge,
+    GridLines, LabelAnchor, LabelArrow, TickCounts, TickFormatReading, TickFormats,
+    DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
+    MAX_TICK_COUNT, TITLE_BAND,
 };
 
 /// Which side of the frame an axis stands on.
@@ -377,6 +378,9 @@ pub fn axis_setting_needs(setting: &str, prefix: &str, value: &SpecValue) -> Opt
 pub fn plot_setting_needs(key: &str, value: &SpecValue) -> Option<&'static str> {
     if let Some(setting) = positional_scale_setting(key) {
         return scale_setting_needs(setting, value);
+    }
+    if let Some((scale, setting)) = ramp_setting(key) {
+        return ramp_setting_needs(scale, setting, value);
     }
     if let Some(setting) = positional_axis_setting(key) {
         let axis = split_axis(key).map_or(key, |(axis, _)| axis);

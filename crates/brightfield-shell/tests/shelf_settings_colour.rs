@@ -2178,18 +2178,19 @@ fn on_steps_over_the_pair_the_count_is_unread() {
 }
 
 /// **A scale or domain the file writes that the shelf does not offer is read as
-/// the file's and left alone**: `symlog` and a `$param` read as written, set,
+/// the file's and left alone**: `threshold` and a `$param` read as written, set,
 /// and muted with the reason, so neither a step, `⌫` nor a click on the dot
 /// writes over them. Where the chart draws the file's word (a `$param`,
-/// the domain) the row does not warn; `symlog`, which it draws as
+/// the domain) the row does not warn; `threshold`, which it draws as
 /// the linear ramp, warns.
 #[test]
 fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     for (attrs, word, warns) in [
-        ("colorScale: symlog", "symlog", true),
+        ("colorScale: threshold", "threshold", true),
+        ("colorScale: symlog", "symlog", false),
         ("colorScale: $scale", "$scale", false),
         ("params:\n  s: log\ncolorScale: $s", "$s", false),
-        ("params:\n  s: symlog\ncolorScale: $s", "$s", true),
+        ("params:\n  s: threshold\ncolorScale: $s", "$s", true),
     ] {
         let rows = colour_rows_bound(attrs, Binding::Column("median_income".to_string()));
         let scale = named(&rows, SCALE_ROW);
@@ -2549,7 +2550,13 @@ fn undrawn_colour_scales_warn_where_no_mark_draws_them() {
         }
     }
 
-    let rows = colour_rows_marked("colorScale: symlog", &[MarkKind::Hexbin]);
+    // A curve is drawn by a hexbin and not by a heatmap.
+    for (mark, drawn) in [(MarkKind::Hexbin, true), (MarkKind::Heatmap, false)] {
+        let rows = colour_rows_marked("colorScale: symlog", &[mark]);
+        assert_eq!(!named(&rows, SCALE_ROW).warns(), drawn, "{mark:?}");
+    }
+
+    let rows = colour_rows_marked("colorScale: threshold", &[MarkKind::Hexbin]);
     assert!(
         foot_sentence(&named(&rows, SCALE_ROW)).contains("which Brightfield cannot draw"),
         "a word no mark draws is not this chart's alone"

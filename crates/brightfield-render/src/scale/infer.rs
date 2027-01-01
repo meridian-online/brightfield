@@ -3,12 +3,13 @@
 use arrow::array::{Array, Decimal128Array, Float64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::layout::ScaleType;
+use brightfield_spec::layout::{RampSettings, ScaleType, Symbol};
 
 use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
 
 use super::anchor::anchor_scale;
+use super::ramp::{radius_scale, tunes};
 use super::{
     date32_to_micros, distinct_day_categories, order_categories, quantile_sorted, signed_sqrt,
     sorted_day_categories, Scale, ScaleSet, Tuning,
@@ -315,12 +316,16 @@ fn infer_radial_range(domain: (f64, f64), h25: Option<f64>) -> (f64, f64) {
     (r0, r1)
 }
 
-/// Infer the square-root radius scale for `Channel::R` across the layers on a
-/// plot, matching Observable Plot's `r` scale:
+/// Infer the radius scale, a square root unless the plot names another, for
+/// `Channel::R` across the layers on a plot, matching Observable Plot's `r` scale:
 /// - Domain defaults to `[0, max]` (zero-anchored) unless `rDomain` is set.
 /// - Range defaults via `infer_radial_range` (`3 * sqrt(d / h25)` using the
 ///   0.25 quantile of positive values, scaled down so the peak is at most
 ///   30 px) unless `rRange` is set.
+///
+/// The plot's other radius settings bend the scale and move its ends after the
+/// range is read from them, as Plot does. Under `rScale: identity` each value is
+/// its own radius.
 fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> {
     let mut values: Vec<f64> = Vec::new();
     let mut r_domain: Option<(f64, f64)> = None;
@@ -346,6 +351,19 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
     if !has_r_channel {
         return None;
     }
+    let settings = entries.iter().map(|(_, cm)| cm.r_settings());
+    let settings = settings.clone().find(|s| **s != Default::default());
+    if settings.is_some_and(|s| s.identity) {
+        return Some(radius_scale(
+            &RampSettings {
+                linear: true,
+                ..Default::default()
+            },
+            (0.0, 1.0),
+            (0.0, 1.0),
+            false,
+        ));
+    }
 
     let mut positives: Vec<f64> = values.iter().copied().filter(|&v| v > 0.0).collect();
     positives.sort_by(f64::total_cmp);
@@ -368,12 +386,25 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
 
     let anchored_to_data = !(r_domain.is_some() && r_range.is_some());
     let (r0, r1) = r_range.unwrap_or_else(|| infer_radial_range((d0, d1), h25));
+    if let Some(settings) = settings.filter(|s| tunes(s) || s.linear || s.scale.scale.is_set()) {
+        // A logarithm has no place for the zero the other scales start from.
+        let positive = positives.first().copied().zip(positives.last().copied());
+        let (ends, range) = match (settings.scale.scale.scale(), r_domain, positive) {
+            (ScaleType::Log, None, Some(ends)) => (
+                ends,
+                r_range.unwrap_or_else(|| infer_radial_range(ends, h25)),
+            ),
+            _ => ((d0, d1), (r0, r1)),
+        };
+        return Some(radius_scale(settings, ends, range, anchored_to_data));
+    }
     Some(Scale::Sqrt {
         domain_min: d0,
         domain_max: d1,
         range_start: r0,
         range_end: r1,
         anchored_to_data,
+        bent: None,
     })
 }
 
@@ -382,6 +413,9 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
 /// `symbolDomain` wins over inferred distinct categories, explicit
 /// `symbolRange` wins over `Symbol::FILLED` / `Symbol::OUTLINED`, and `filled`
 /// comes from the first mark that sets `symbol:`.
+///
+/// Under `symbolScale: identity` the column holds the shapes' own names, so each
+/// name stands for its shape and a name of none is a circle.
 fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) -> Option<Scale> {
     enum SymbolColKind {
         Empty,
@@ -469,6 +503,18 @@ fn infer_symbol_scale(entries: &[(&RecordBatch, &ChannelMap)], ink: ChartInk) ->
     }
 
     let filled = filled.unwrap_or(false);
+    if entries.iter().any(|(_, cm)| cm.symbol_identity()) {
+        let (categories, range) = categories
+            .into_iter()
+            .filter_map(|name| Symbol::from_wire(&name).map(|shape| (name, shape)))
+            .unzip();
+        return Some(Scale::Symbol {
+            categories,
+            range,
+            filled,
+            anchored_to_data: false,
+        });
+    }
     let anchored_to_data = written_domain.is_none();
     let categories = if let Some(domain) = written_domain {
         domain
@@ -1040,6 +1086,7 @@ pub(crate) fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -
         Scale::Quantized { .. }
         | Scale::Quantile { .. }
         | Scale::LogSequential { .. }
+        | Scale::Ramp(_)
         | Scale::Sqrt { .. }
         | Scale::Symbol { .. } => Some(scales[0].clone()),
     }
