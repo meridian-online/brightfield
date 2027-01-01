@@ -403,6 +403,20 @@ impl ChartDoc {
         }
     }
 
+    /// Record that a banner told the reader a run kept the page for a control.
+    pub(crate) fn note_control_told(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.note_control_told();
+        }
+    }
+
+    /// Let go of a control the reader has been told of, as the next run lands.
+    pub(crate) fn let_told_control_go(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.let_told_control_go();
+        }
+    }
+
     /// As [`Self::apply_input_action`], for an action the page takes itself,
     /// such as a slider brought back inside its data's range.
     pub(crate) fn apply_page_action(

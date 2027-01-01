@@ -1286,6 +1286,11 @@ impl MeridianApp {
         let landing = self.landing.take_if(|landing| landing.dir == dir);
         // Whichever document is open: the failure is the folder's.
         self.note_run_landed(&dir, finished.record.is_some());
+        // The banner over a page kept for a control says to run again for the new rows.
+        let source = self.protocol.doc.model.source();
+        if finished.succeeded && source.is_some_and(|source| source.dir == dir) {
+            self.charts.doc.let_told_control_go();
+        }
         // A run that failed has no new rows to tell of over a page that is kept.
         let reread = finished.succeeded || self.kept_over_old_rows().is_none();
         // Whichever of the model's tables the run was started from, the one in the grid was read

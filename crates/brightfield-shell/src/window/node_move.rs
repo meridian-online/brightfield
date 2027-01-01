@@ -161,7 +161,7 @@ pub(super) enum KeptOverOldRows {
     Selection,
     /// The marked rows shown alone.
     Marks,
-    /// A value set on one of the page's controls.
+    /// One of the page's controls changed by the reader, until they have been told.
     Control,
 }
 

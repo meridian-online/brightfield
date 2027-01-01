@@ -1988,11 +1988,13 @@ impl MeridianApp {
                 "Clear or keep the selection",
             ),
             KeptOverOldRows::Marks => ("It shows its marked rows alone", "Show every row"),
-            KeptOverOldRows::Control => (
-                "It holds a value set on one of its controls",
-                "Note the value",
-            ),
+            KeptOverOldRows::Control => {
+                ("One of its controls has been changed", "Note how it is set")
+            }
         };
+        if kept == KeptOverOldRows::Control {
+            self.charts.doc.note_control_told();
+        }
         let source = self.protocol.doc.model.source();
         let how = if self.moved.is_some() || source.is_some_and(|source| source.through_arc) {
             "run the Protocol again"

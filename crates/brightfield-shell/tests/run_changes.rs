@@ -569,6 +569,18 @@ fn a_menu_at_its_default_goes_over_the_rows_the_run_made() {
     assert_eq!(id_figures(&win)[1], 65, "{said}");
     assert_eq!(held(&win), default);
 
+    // Cleared by Clear selection, and then, over the page a second run read again, by its All.
+    let changed = "One of its controls has been changed";
+    win.app.chart_doc_mut().clear_selection();
+    win.settle();
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains(changed), "{said}");
+    assert_eq!(held(&win), Vec::new(), "the default came back");
+    run(&mut win);
+    assert!(!win.said().contains(changed), "{}", win.said());
+    assert_eq!(held(&win), default);
+
     let name = "picked".to_string();
     let contributor = default[0].0.clone();
     let cleared = InputAction::ClearSelect { name, contributor };
@@ -576,11 +588,12 @@ fn a_menu_at_its_default_goes_over_the_rows_the_run_made() {
     win.settle();
     run(&mut win);
     let said = win.said();
-    assert!(said.contains("set on one of its controls"), "{said}");
+    assert!(said.contains(changed), "{said}");
     assert_eq!(held(&win), Vec::new(), "the default came back");
 }
 
-/// A value set on a slider is kept with the page too.
+/// A value set on a slider is kept with the page too, until the reader has been told and runs
+/// again.
 #[test]
 fn a_slider_the_reader_moved_keeps_the_earlier_rows() {
     let dir = tempfile::tempdir().expect("a folder");
@@ -597,9 +610,17 @@ fn a_slider_the_reader_moved_keeps_the_earlier_rows() {
     write_csv(dir.path(), 70);
     run(&mut win);
     let said = win.said();
-    assert!(said.contains("set on one of its controls"), "{said}");
+    assert!(
+        said.contains("One of its controls has been changed"),
+        "{said}"
+    );
     let size = win.app.chart_doc().param_value("size").cloned();
     assert_eq!(size, Some(brightfield_spec::ast::SpecValue::Float(5.0)));
+
+    run(&mut win);
+    let said = win.said();
+    assert!(!said.contains("from before the last run"), "{said}");
+    assert_eq!(id_figures(&win), [70, 70], "{said}");
 }
 
 /// Click the spine's row for `table`.
