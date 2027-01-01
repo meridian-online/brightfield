@@ -60,8 +60,8 @@ const REPORT_STEP: &str = "sibling-manifests";
 const REPORT_LINE: &str = "open-analytics report: ";
 /// GitHub caps a commit status description at 140 characters.
 const DESCRIPTION_LIMIT: usize = 140;
-/// The minute of the day the lock wait ends, 05:30 local, so a full run can
-/// still end before the working day.
+/// The minute of the day the lock wait ends, 05:30 local. A full run that
+/// starts then ends late in the morning.
 const WAIT_ENDS: u32 = 5 * 60 + 30;
 /// From noon on, a nightly started by hand waits until the next 05:30.
 const NOON: u32 = 12 * 60;

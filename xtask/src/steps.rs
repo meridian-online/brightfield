@@ -519,6 +519,9 @@ fn run_monitored_with(
     let deadline = Instant::now() + timeout;
     let mut last_lock_check: Option<Instant> = None;
     let mut locked_since: Option<Instant> = None;
+    // Whether any poll saw the screen locked. A run that carries on past the
+    // tests a short lock fails can end with the screen unlocked again.
+    let mut lock_seen = false;
     // The tests that had failed when the screen was last seen unlocked.
     let mut failed_unlocked: Vec<FailedTest> = Vec::new();
     let logged = || {
@@ -535,7 +538,8 @@ fn run_monitored_with(
                 };
                 return if status.success() {
                     Ok(())
-                } else if is_locked() && output_failed_only_by_screen_lock(&captured) {
+                } else if (lock_seen || is_locked()) && output_failed_only_by_screen_lock(&captured)
+                {
                     Err(format!(
                         "`{shown}` exited with {status} after window tests stopped on a locked Mac screen ({})",
                         screen_lock::LOCKED_MARKER
@@ -569,6 +573,7 @@ fn run_monitored_with(
                     let failed_so_far =
                         failed_tests(&tee.as_ref().map_or_else(logged, |t| t.so_far()));
                     if is_locked() {
+                        lock_seen = true;
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
                             terminate_process_tree(&mut child);
@@ -1680,7 +1685,8 @@ pub fn failure_excerpt(log: &str) -> String {
 }
 
 /// nextest's status word at the head of a line, as in `FAIL [   0.4s] ...`,
-/// or `Summary` on its summary line.
+/// or `Summary` on its summary line. Two statuses are longer than a word,
+/// `FAIL + LEAK` and `ABORT SIG <n>`, and give their first.
 fn nextest_status(line: &str) -> Option<&str> {
     let (word, rest) = line.trim_start().split_once(' ')?;
     let is_word = word == "Summary"
@@ -1688,12 +1694,20 @@ fn nextest_status(line: &str) -> Option<&str> {
             && word
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-'));
+    let rest = rest.trim_start();
+    let rest = match word {
+        "FAIL" => rest.strip_prefix("+ LEAK").unwrap_or(rest),
+        "ABORT" => rest.strip_prefix("SIG ").map_or(rest, |number| {
+            number.trim_start_matches(|c: char| c.is_ascii_digit())
+        }),
+        _ => rest,
+    };
     (is_word && rest.trim_start().starts_with('[')).then_some(word)
 }
 
 /// True for a status nextest gives a test that did not pass.
 fn nextest_failed(word: &str) -> bool {
-    matches!(word, "FAIL" | "TIMEOUT" | "ABORT" | "LEAK-FAIL") || word.starts_with("SIG")
+    matches!(word, "FAIL" | "XFAIL" | "TIMEOUT" | "ABORT" | "LEAK-FAIL") || word.starts_with("SIG")
 }
 
 /// A test a cargo test or cargo-nextest log says failed.
@@ -2612,6 +2626,65 @@ error: doctest failed, to rerun pass `-p three --doc`
         let both = || failed_tests("test a::b ... FAILED\ntest a::c ... FAILED\n");
         assert_eq!(failed_for_real(both(), &early), ["a::b"]);
         assert!(failed_for_real(both(), &[]).is_empty());
+    }
+
+    #[test]
+    fn every_failing_status_nextest_prints_names_its_test() {
+        let marker = screen_lock::LOCKED_MARKER;
+        for status in [
+            "FAIL + LEAK",
+            "XFAIL",
+            "ABORT SIG 9",
+            "LEAK-FAIL",
+            "SIGKILL",
+        ] {
+            let log = format!(
+                "        FAIL [   0.1s] (1/2) app::gpu a::window\n    {marker}\n {status} [   0.2s] (2/2) app::gpu a::b\n    assertion\n────────────\n     Summary [   1.0s] 2 tests run: 0 passed, 2 failed, 0 skipped\n        FAIL [   0.1s] (1/2) app::gpu a::window\n {status} [   0.2s] (2/2) app::gpu a::b\n"
+            );
+            let names = names_of(&failed_tests(&log));
+            assert_eq!(names, ["app::gpu a::window", "app::gpu a::b"], "{status}");
+            assert!(!output_failed_only_by_screen_lock(&log), "{status}");
+        }
+        for status in ["PASS", "LEAK", "SLOW", "TIMEOUT-PASS"] {
+            let log = format!("        {status} [   0.2s] (1/1) app::gpu a::b\n");
+            assert!(failed_tests(&log).is_empty(), "{status}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn failures_from_a_lock_that_ended_before_the_run_did_are_put_down_to_it() {
+        let run = |cause: &str| {
+            let mut command = Command::new("sh");
+            let failed = "        FAIL [   0.1s] (1/2) app::gpu a::window\\n";
+            let summary = "     Summary [   1.0s] 2 tests run: 1 passed, 1 failed, 0 skipped\\n";
+            let line = format!("{failed}    {cause}\\n{summary}{failed}");
+            command.args([
+                "-c",
+                &format!("printf '%b' \"{line}\"; sleep 0.5; exit 100"),
+            ]);
+            let mut polls = 0;
+            run_monitored_with(
+                command,
+                "tests",
+                OutputCapture::Tee,
+                Duration::from_secs(20),
+                Duration::from_secs(10),
+                Duration::from_millis(10),
+                Duration::from_millis(50),
+                Duration::from_millis(200),
+                || {
+                    polls += 1;
+                    polls == 2
+                },
+            )
+            .unwrap_err()
+        };
+        let lock = run(screen_lock::LOCKED_MARKER);
+        assert!(screen_lock::reason_is_screen_locked(&lock), "{lock}");
+        let real = run("assertion");
+        assert!(!screen_lock::reason_is_screen_locked(&real), "{real}");
+        assert!(real.contains("app::gpu a::window"), "{real}");
     }
 
     #[test]
