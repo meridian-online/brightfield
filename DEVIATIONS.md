@@ -785,3 +785,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** The picture or the summary has no row for a readout to name, and laying pictures over each other hides all but the last.
 
 
+## DEV-0041 — `margin`, `marginTop`, `marginRight`, `marginBottom` and `marginLeft` on a mark
+
+**Mosaic behaviour.** None of them changes the chart. Mosaic gives every plot four margins of its own, and those stand over what a mark asks for.
+
+
+**Brightfield behaviour.** A side the plot leaves alone is widened to the most any of its marks asks for, as in Observable Plot.
+
+
+**Rationale.** A file that asks for room gets it. A plot that writes its margins keeps them, as it does in Mosaic.
+
+

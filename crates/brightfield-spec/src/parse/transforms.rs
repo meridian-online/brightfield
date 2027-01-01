@@ -810,6 +810,17 @@ pub(super) fn consumed_option_shape_is_readable(
     if maybe_lift(val).is_some() {
         return true;
     }
+    if crate::layout::MARK_FRAME_KEYS.contains(&key) {
+        return match val {
+            serde_yaml::Value::Null => true,
+            serde_yaml::Value::Bool(_) => key == "clip",
+            serde_yaml::Value::String(word) => {
+                key == "clip" && ["frame", "sphere"].contains(&word.to_ascii_lowercase().as_str())
+            }
+            serde_yaml::Value::Number(n) => key != "clip" && n.as_f64().is_some_and(f64::is_finite),
+            _ => false,
+        };
+    }
     // A paint, line, or text-style option has one reader, which says what it
     // takes. Text marks read their own `dx`/`dy` offsets below.
     if !(matches!(mark_name, "text" | "textX" | "textY") && matches!(key, "dx" | "dy")) {

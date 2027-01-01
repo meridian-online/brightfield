@@ -1229,6 +1229,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
         || MarkKind::from_wire(mark)
             .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
+        || (crate::layout::MARK_FRAME_KEYS.contains(&key)
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_meets_the_frame))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus

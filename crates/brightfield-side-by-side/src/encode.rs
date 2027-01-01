@@ -337,7 +337,7 @@ const SHAPE_OPTION_KEYS: &[&str] = &[
 ];
 
 /// Options compared as the file writes them.
-const WHOLE_OPTION_KEYS: &[&str] = &["tip"];
+const WHOLE_OPTION_KEYS: &[&str] = &["tip", "clip"];
 
 fn as_json(value: &SpecValue) -> Value {
     match value {

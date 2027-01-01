@@ -17,15 +17,15 @@ use brightfield_engine::{concat_batches, Engine, RecordBatch};
 use brightfield_render::channel::ChannelMap;
 use brightfield_render::facet::{FacetGrid, FacetValues, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
-use brightfield_render::layout::ChartLayout;
+use brightfield_render::layout::{ChartLayout, Margins};
 use brightfield_render::mark::{default_renderers, find_renderer, MarkRenderer, Picture, Pictures};
 use brightfield_render::scale::{infer_scales_multi, ColourOverride, PinnedDomains};
 use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::layout::{
-    AxesSettings, AxisEnds, AxisReverse, CURVE_OPTION_KEYS, FACET_OPTION_KEYS, GRID_OPTION_KEYS,
-    READOUT_OPTION_KEYS,
+    resolve_plot_margins_in, AxesSettings, AxisEnds, AxisReverse, CURVE_OPTION_KEYS,
+    FACET_OPTION_KEYS, GRID_OPTION_KEYS, READOUT_OPTION_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 use brightfield_spec::vocab::MarkKind;
@@ -287,6 +287,8 @@ fn values(key: &str) -> &'static [&'static str] {
         "label" => &["value", "percent", "'Axis Title'"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
+        "clip" => &["false", "true"],
+        "margin" | "marginTop" | "marginRight" | "marginBottom" | "marginLeft" => &["60"],
         "facetAnchor" => &["left", "top"],
         "filter" => &["{ sql: a % 2 = 1 }", "{ sql: c = 'p' }"],
         "frameAnchor" => &["top-left", "bottom-right"],
@@ -410,7 +412,15 @@ fn drawn(spec: &str, split: bool) -> Option<String> {
             map
         })
         .collect();
-    let layout = ChartLayout::new(320.0, 240.0);
+    let margins = plots
+        .iter()
+        .flatten()
+        .next()
+        .map_or_else(brightfield_spec::layout::SideMargins::default, |plot| {
+            resolve_plot_margins_in(plot, &parsed.spec.params)
+        });
+    let margins = Margins::default().with_declared(margins);
+    let layout = ChartLayout::with_margins(320.0, 240.0, margins);
     let registry = default_renderers();
     let renderers: Vec<&dyn MarkRenderer> = marks
         .iter()
@@ -824,13 +834,19 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if own.is_some() && key == "reverse" {
                 with.retain(|(name, _)| *name != "z");
             }
+            // A margin moves the ticks that stand at its side.
+            match (mark, key) {
+                ("axisX", "marginTop") => with.push(("anchor", "top")),
+                ("axisY", "marginRight") => with.push(("anchor", "right")),
+                _ => {}
+            }
             if mark == "frame" && key == "facet" {
                 with.push(("fx", "u"));
             }
             // The plot drops the rows a `filter` or `select` leaves out before
             // the mark is asked to draw them.
             let split = FACET_OPTION_KEYS.contains(&key)
-                || matches!(key, "filter" | "select" | "facetAnchor")
+                || matches!(key, "filter" | "select" | "facetAnchor" | "clip")
                 || (axis_or_grid && matches!(key, "sort" | "reverse" | "z"));
             let tried = match (mark, key) {
                 ("frame", "fx") => &["u"][..],

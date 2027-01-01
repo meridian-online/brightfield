@@ -1501,6 +1501,53 @@ fn a_plots_clip_says_what_its_marks_are_held_inside() {
     assert_ne!(globe("clip: sphere\n"), globe("clip: frame\n"));
 }
 
+#[test]
+fn a_marks_own_clip_stands_over_its_plots() {
+    let ink = |mark: &str, rest: &str| {
+        let spec = format!(
+            "{ROWS}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y{mark} }}\n{rest}"
+        );
+        scene_fingerprint(&render_spec(&spec).0.scene)
+    };
+    let free = ink("", "clip: false\n");
+    assert_ne!(ink("", ""), free);
+    assert_eq!(ink(", clip: false", ""), free);
+    assert_eq!(ink(", clip: null", "clip: true\n"), free);
+    assert_eq!(ink(", clip: true", "clip: false\n"), ink("", ""));
+    // Split, each panel holds the mark as the whole plot does.
+    assert_ne!(ink(", fx: g", ""), ink(", fx: g, clip: false", ""));
+    assert_eq!(
+        ink(", fx: g", "clip: false\n"),
+        ink(", fx: g, clip: false", "")
+    );
+    // An axis is drawn outside the frame, and nothing is left of one held in it.
+    let axis = |own: &str| {
+        ink(
+            "",
+            &format!("  - {{ mark: axisX, color: red{own} }}\n  - {{ mark: axisY }}\n"),
+        )
+    };
+    assert_eq!(axis(""), axis(", clip: false"));
+    assert_ne!(axis(""), axis(", clip: true"));
+}
+
+#[test]
+fn a_marks_margin_widens_the_side_its_plot_leaves_alone() {
+    let ink = |mark: &str, rest: &str| {
+        let spec = format!(
+            "{ROWS}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y{mark} }}\n{rest}"
+        );
+        scene_fingerprint(&render_spec(&spec).0.scene)
+    };
+    assert_eq!(ink(", marginLeft: 90", ""), ink("", "marginLeft: 90\n"));
+    assert_eq!(ink(", margin: 90", ""), ink("", "margin: 90\n"));
+    assert_eq!(
+        ink(", marginLeft: 90", "marginLeft: 50\n"),
+        ink("", "marginLeft: 50\n")
+    );
+    assert_eq!(ink(", margin: 5", ""), ink("", ""));
+}
+
 /// Six rows in two halves, whose labels are not their places.
 const ROWS: &str = "data:
   t:

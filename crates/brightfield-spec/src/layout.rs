@@ -20,6 +20,7 @@ mod facet;
 mod facet_settings;
 mod filter;
 mod frame;
+mod mark_frame;
 mod mark_style;
 mod placed;
 mod projection;
@@ -47,6 +48,7 @@ pub use axis::{
     AxisFormat, AxisReverse, DomainReading, DomainReadings, FixedDomains, GridLines, TickCounts,
     TickFormatReading, TickFormats, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
 };
+use axis_settings::plot_clip;
 pub use axis_settings::{
     axis_setting_needs, margins_beside, plot_setting_needs, positional_axis_setting,
     read_axes_settings, read_axis_mark_settings, read_axis_settings, read_axis_ticks,
@@ -78,12 +80,16 @@ pub use filter::{
     mark_is_aggregating, mark_kind_filters, resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN,
     MARK_FILTER_KEY,
 };
+use frame::resolve_written_margins;
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,
     resolve_colour_label, resolve_opacity_label, resolve_plot_insets, resolve_plot_margins,
     resolve_plot_margins_in, resolve_plot_title, resolve_projection_insets, AxisTitle, AxisTitles,
     FrameAnchor, SideInsets, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT,
     DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, PROJECTION_INSET_KEYS, TITLE_BAND,
+};
+pub use mark_frame::{
+    idle_mark_margins, mark_kind_meets_the_frame, resolve_mark_clip, MARK_FRAME_KEYS,
 };
 pub use mark_style::{
     mark_kind_row_selects, mark_row_select, paint_option_reads, read_sort_spec, read_stack_offset,

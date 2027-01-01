@@ -8,8 +8,8 @@ use crate::error::{FrameFault, FrameSide};
 use crate::vocab::MarkKind;
 
 use super::{
-    literal_attribute, margins_beside, plot_height, plot_width, read_axes_settings,
-    resolve_projection, title_bands, AxisSide,
+    literal_attribute, margins_beside, mark_frame::widened_by_marks, plot_height, plot_width,
+    read_axes_settings, resolve_projection, title_bands, AxisSide,
 };
 
 /// The plot frame anchor a `text` mark uses to position itself when `x` or `y`
@@ -184,8 +184,18 @@ pub fn resolve_plot_margins(plot: &PlotNode) -> SideMargins {
 }
 
 /// [`resolve_plot_margins`] with a `$param` read through the number it holds.
+/// On a side the plot leaves alone, the most a mark asks for stands over the
+/// default, as in Observable Plot.
 #[must_use]
 pub fn resolve_plot_margins_in(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+) -> SideMargins {
+    widened_by_marks(resolve_written_margins(plot, params), plot, params)
+}
+
+/// The margins the plot itself writes.
+pub(super) fn resolve_written_margins(
     plot: &PlotNode,
     params: &IndexMap<String, ParamNode>,
 ) -> SideMargins {

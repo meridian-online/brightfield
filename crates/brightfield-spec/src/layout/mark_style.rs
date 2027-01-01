@@ -11,7 +11,7 @@ use super::shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
     Marker, RowSelect, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
 };
-use super::FacetAnchor;
+use super::{resolve_mark_clip, FacetAnchor, PlotClip};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
 use crate::vocab::MarkKind;
@@ -214,6 +214,8 @@ pub struct MarkStyle {
     pub select: Option<RowSelect>,
     /// `facetAnchor:`: which of a split plot's panels the mark is drawn in.
     pub facet_anchor: Option<FacetAnchor>,
+    /// `clip:`, which stands over the plot's.
+    pub clip: Option<PlotClip>,
 }
 
 /// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
@@ -400,6 +402,7 @@ impl MarkStyle {
                 _ => None,
             }),
             facet_anchor: value("facetAnchor").and_then(FacetAnchor::read),
+            clip: resolve_mark_clip(mark, params),
         }
     }
 

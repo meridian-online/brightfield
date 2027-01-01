@@ -76,46 +76,49 @@ pub(super) fn draw_grid(
     let first = grid.panel_layout(0, 0);
     let (columns, rows) = grid.drawn();
     let mut backdrop_drawn = false;
-    let flush_panels =
-        |scene: &mut Scene, backdrop_drawn: &mut bool, range: std::ops::Range<usize>| {
-            if range.is_empty() && *backdrop_drawn {
-                return;
-            }
-            for row in 0..rows {
-                for column in 0..columns {
-                    let place = Affine::translate(grid.offset(column, row));
-                    if !*backdrop_drawn {
-                        if let Some(backdrop) = &backdrop {
-                            scene.append(backdrop, Some(place));
-                        }
-                    }
-                    let mut clipped = false;
-                    for idx in range.clone() {
-                        let entry = entries[idx];
-                        let layer = &layers[idx];
-                        if !anchor(entry).is_none_or(|a| panels.anchored(a, column, row)) {
-                            continue;
-                        }
-                        let needs_clip =
-                            entry.renderer.clips_to_plot() && frame.clip != Some(PlotClip::Off);
-                        if needs_clip && !clipped {
-                            scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
-                            clipped = true;
-                        } else if !needs_clip && clipped {
-                            scene.pop_layer();
-                            clipped = false;
-                        }
-                        for panel in layer.at(column, row) {
-                            scene.append(panel, Some(place));
-                        }
-                    }
-                    if clipped {
-                        scene.pop_layer();
+    let flush_panels = |scene: &mut Scene,
+                        backdrop_drawn: &mut bool,
+                        range: std::ops::Range<usize>| {
+        if range.is_empty() && *backdrop_drawn {
+            return;
+        }
+        for row in 0..rows {
+            for column in 0..columns {
+                let place = Affine::translate(grid.offset(column, row));
+                if !*backdrop_drawn {
+                    if let Some(backdrop) = &backdrop {
+                        scene.append(backdrop, Some(place));
                     }
                 }
+                let mut clipped = false;
+                for idx in range.clone() {
+                    let entry = entries[idx];
+                    let layer = &layers[idx];
+                    if !anchor(entry).is_none_or(|a| panels.anchored(a, column, row)) {
+                        continue;
+                    }
+                    let needs_clip = match entry.channel_map.style().clip {
+                        Some(own) => own != PlotClip::Off,
+                        None => entry.renderer.clips_to_plot() && frame.clip != Some(PlotClip::Off),
+                    };
+                    if needs_clip && !clipped {
+                        scene.push_clip_layer(Fill::NonZero, place, &plot_area_rect(&first));
+                        clipped = true;
+                    } else if !needs_clip && clipped {
+                        scene.pop_layer();
+                        clipped = false;
+                    }
+                    for panel in layer.at(column, row) {
+                        scene.append(panel, Some(place));
+                    }
+                }
+                if clipped {
+                    scene.pop_layer();
+                }
             }
-            *backdrop_drawn = true;
-        };
+        }
+        *backdrop_drawn = true;
+    };
 
     if !frame.strip_chrome {
         draw_facet_grids(&mut scene, grid, scales);
@@ -150,6 +153,13 @@ pub(super) fn draw_grid(
                 && panels.anchored(anchored.unwrap_or(FacetAnchor::Filled), column, row)
         };
         let choice: PanelChoice<'_> = if by_panel { Some(&takes) } else { None };
+        // An axis stands outside the frame, so one that asks to be held inside it
+        // keeps only what it draws over the panels.
+        let held = entry.channel_map.style().clip == Some(PlotClip::Frame);
+        if held {
+            let inside = plot_area_rect(grid.outer());
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &inside);
+        }
         match am.kind {
             AxisMarkKind::AxisFx | AxisMarkKind::AxisFy => {
                 render_facet_axis_mark(
@@ -222,6 +232,9 @@ pub(super) fn draw_grid(
                 );
             }
             AxisMarkKind::GridX | AxisMarkKind::GridY => {}
+        }
+        if held {
+            scene.pop_layer();
         }
         if scene.encoding().draw_tags.len() > before {
             drawn_outside[i] = true;

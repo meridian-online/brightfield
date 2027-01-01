@@ -694,7 +694,7 @@ pub enum PlotClip {
     Sphere,
 }
 
-fn plot_clip(value: &SpecValue) -> Option<PlotClip> {
+pub(super) fn plot_clip(value: &SpecValue) -> Option<PlotClip> {
     match value {
         SpecValue::Null | SpecValue::Bool(false) => Some(PlotClip::Off),
         SpecValue::Bool(true) => Some(PlotClip::Frame),

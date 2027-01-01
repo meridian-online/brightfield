@@ -2117,7 +2117,7 @@ fn draw_multi_mark_scene(
     // area clip; frame-anchored annotations (e.g. `frameAnchor: right, dx: 25`)
     // switch to the outer chart rect so outward offsets into declared margins
     // stay visible. An undrawable layer pushes no clip and emits no geometry.
-    let mut clips = Clips::new(layout, scales, frame.clip);
+    let mut clips = Clips::new(layout, scales, frame.clip, entries);
     if let Some((graticule, true)) = &graticule {
         clips.hold(&mut scene, HeldIn::Frame);
         graticule.stroke(&mut scene, ink.grid);

@@ -709,3 +709,13 @@ deviations:
       The picture or the summary has no row for a readout to name, and laying pictures over each other hides all but the last.
     affected_specs: []
     conformance_layers_suppressed: []
+  - id: DEV-0041
+    surface: "`margin`, `marginTop`, `marginRight`, `marginBottom` and `marginLeft` on a mark"
+    mosaic_behaviour: |
+      None of them changes the chart. Mosaic gives every plot four margins of its own, and those stand over what a mark asks for.
+    brightfield_behaviour: |
+      A side the plot leaves alone is widened to the most any of its marks asks for, as in Observable Plot.
+    rationale: |
+      A file that asks for room gets it. A plot that writes its margins keeps them, as it does in Mosaic.
+    affected_specs: []
+    conformance_layers_suppressed: []

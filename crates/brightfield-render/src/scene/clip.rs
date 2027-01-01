@@ -36,23 +36,35 @@ pub fn sphere_clip_applies(scales: &ScaleSet) -> bool {
 }
 
 impl Clips {
-    pub fn new(layout: &ChartLayout, scales: &ScaleSet, asked: Option<PlotClip>) -> Self {
+    pub fn new(
+        layout: &ChartLayout,
+        scales: &ScaleSet,
+        asked: Option<PlotClip>,
+        entries: &[&ChartData<'_>],
+    ) -> Self {
+        let sphere = |clip| clip == Some(PlotClip::Sphere);
+        let round = sphere(asked) || entries.iter().any(|e| sphere(e.channel_map.style().clip));
         Self {
             tile: Rect::new(0.0, 0.0, layout.width, layout.height),
             frame: plot_area_rect(layout),
-            globe: (asked == Some(PlotClip::Sphere))
-                .then(|| sphere_path(scales))
-                .flatten(),
+            globe: round.then(|| sphere_path(scales)).flatten(),
             asked,
             active: None,
         }
     }
 
-    /// What `entry` is held inside. An axis and a frame are drawn on the edge and
+    /// What `entry` is held inside: what its own `clip` says, or else the plot's.
+    /// Without either, an axis and a frame are drawn on the edge and
     /// are held by the tile alone. A plot that says nothing holds its marks
     /// inside its frame, all but the ones placed from the frame, which may be
     /// moved out into the margin.
     pub fn of(&self, entry: &ChartData<'_>) -> HeldIn {
+        match entry.channel_map.style().clip {
+            Some(PlotClip::Off) => return HeldIn::Tile,
+            Some(PlotClip::Frame) => return HeldIn::Frame,
+            Some(PlotClip::Sphere) if self.globe.is_some() => return HeldIn::Globe,
+            _ => {}
+        }
         if !entry.renderer.clips_to_plot() {
             return HeldIn::Tile;
         }

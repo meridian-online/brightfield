@@ -321,10 +321,27 @@ fn a_tip_follows_its_settings() {
         ["b: 7.0", "lo: 4"]
     );
     assert!(read("tip: { maxRadius: 2 }", near).is_empty());
+    // Nothing else is shown where a tip has nothing to say, or a title is not
+    // under the pointer.
+    let just_off = (Value(5.08), Value(7.0));
+    assert!(!read("", just_off).is_empty());
+    assert!(read("tip: { maxRadius: 2 }", just_off).is_empty());
+    let hidden = "tip: { format: { x: null, y: null, r: null } }";
+    assert!(read(hidden, just_off).is_empty());
     // Along x the height does not count.
     let low = (Value(5.1), Value(3.2));
     assert!(read("tip: true", low).is_empty());
     assert_eq!(read("tip: x", low), ["a: 5", "b: 7", "lo: 4"]);
+}
+
+/// A dot under another mark has no part in the plot's own readout, so its extra
+/// channels bring up a tip.
+#[test]
+fn channels_on_a_mark_the_plots_readout_is_not_of_are_shown() {
+    let spec = chart("dot", "x: a, y: b", "channels: { town: name }")
+        + "  - { mark: text, data: { from: towns }, x: a, y: b, text: c, dy: -40 }\n";
+    let lines = read_out(&spec, (Value(5.0), Value(7.0)));
+    assert!(lines.contains(&"town: Birch".to_string()), "{lines:?}");
 }
 
 #[test]
@@ -358,7 +375,7 @@ fn notes(spec: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_readout_that_cannot_act_is_named() {
+fn an_option_that_cannot_act_is_named() {
     let named = |spec: &str, key: &str| {
         let found = notes(spec);
         assert!(
@@ -379,6 +396,12 @@ fn a_readout_that_cannot_act_is_named() {
         &(chart("dot", "x: a, y: b", "tip: true") + "rLabel: Size\n"),
         "rLabel",
     );
+
+    let dot = |extra: &str| chart("dot", "x: a, y: b", extra);
+    named(&dot("clip: sphere"), "clip");
+    named(&dot("margin: 5"), "margin");
+    named(&(dot("marginTop: 90") + "marginTop: 50\n"), "marginTop");
+    assert!(notes(&dot("marginTop: 90, clip: false")).is_empty());
 
     let acts = chart(
         "dot",
