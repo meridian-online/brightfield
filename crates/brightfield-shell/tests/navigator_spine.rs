@@ -1265,7 +1265,7 @@ fn a_fresh_open_holds_the_dashboard_and_marks_the_row_that_says_so() {
         .collect();
     assert_eq!(
         names,
-        vec!["map", "grid"],
+        vec!["map", "rows"],
         "the dashboard is the canvas's pane group"
     );
 }
@@ -1515,7 +1515,7 @@ fn clicking_a_view_row_moves_the_canvas_and_the_bar_with_it() {
             .iter()
             .map(|p| p.name)
             .collect::<Vec<_>>(),
-        vec!["map", "grid"],
+        vec!["map", "rows"],
         "…and with it the pane group's two panes"
     );
     assert!(
@@ -2134,7 +2134,7 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
             .iter()
             .map(|p| p.name)
             .collect::<Vec<_>>(),
-        vec!["map", "grid"],
+        vec!["map", "rows"],
         "the fresh open draws the dashboard as the pane group"
     );
     assert!(
@@ -2228,7 +2228,7 @@ fn clicking_the_graph_chip_puts_the_graph_on_the_canvas_and_a_second_click_bring
             .iter()
             .map(|p| p.name)
             .collect::<Vec<_>>(),
-        vec!["map", "grid"],
+        vec!["map", "rows"],
         "…and the pane group is back"
     );
     assert!(

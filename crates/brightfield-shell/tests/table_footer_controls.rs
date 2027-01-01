@@ -190,6 +190,7 @@ fn split_view_footer_and_toolbar_filter_and_sort_work_without_prior_cell_click()
     // Switch from the calm Grid opening to the dashboard split view so the
     // chart and rows sit side by side with no cell clicked yet.
     harness.state().open_queue().ask_verb("show-chart");
+    harness.state().open_queue().ask_verb("split-canvas");
     settle(&mut harness);
     assert!(
         harness.state().split_partner().is_some(),
@@ -545,7 +546,9 @@ fn sort_rows_from_ribbon_accepts_immediate_typing_and_renders_clean_inspector_he
     // Open dashboard split view as well so the grid pane is narrower (1440x900
     // split view where the footer is tightest).
     harness.state().open_queue().ask_verb("show-chart");
+    harness.state().open_queue().ask_verb("split-canvas");
     settle(&mut harness);
+    assert!(harness.state().split_partner().is_some());
 
     // Click `order by` while empty then press Escape first so egui's persistent
     // TextEditState holds a stale cursor at index 0 - the exact precondition
@@ -718,6 +721,7 @@ fn wide_csv_split_view_direct_footer_label_clicks_focus_inputs() {
     let (_dir, csv) = airports_csv();
     let mut harness = open_file(&csv, Mode::Dark);
     harness.state().open_queue().ask_verb("show-chart");
+    harness.state().open_queue().ask_verb("split-canvas");
     settle(&mut harness);
     assert!(harness.state().split_partner().is_some());
 

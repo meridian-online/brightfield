@@ -138,6 +138,14 @@ impl Window {
         win
     }
 
+    /// The same window split: the rows in a pane beside the chart.
+    fn split(mut self) -> Self {
+        self.app.open_queue().ask_verb("split-canvas");
+        self.settle();
+        assert!(self.app.split_is_open(), "the canvas did not split");
+        self
+    }
+
     fn run(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(self.screen),
@@ -1145,11 +1153,11 @@ fn marks_on_screen(win: &Window) -> Vec<egui::Pos2> {
 #[test]
 fn a_pointer_resting_on_the_card_raises_no_readout_of_the_mark_under_it() {
     let covered = {
-        let mut win = Window::rail_shut(Mode::Light);
+        let mut win = Window::rail_shut(Mode::Light).split();
         win.open_cell(egui::Key::X, "x");
         win.card().rect.shrink(12.0)
     };
-    let mut win = Window::rail_shut(Mode::Light);
+    let mut win = Window::rail_shut(Mode::Light).split();
     let mark = marks_on_screen(&win)
         .into_iter()
         .find(|at| covered.contains(*at))
@@ -1238,7 +1246,7 @@ fn a_wheel_over_the_card_scrolls_no_plot_under_it() {
 #[test]
 fn a_click_on_the_card_past_the_charts_pane_keeps_the_column_and_the_charts_focus() {
     use brightfield_shell::node_activity::NodeActivity;
-    let mut win = Window::open(Mode::Light);
+    let mut win = Window::open(Mode::Light).split();
     win.open_cell(egui::Key::C, "c");
     assert_eq!(win.list_channel(), Some(ShelfChannel::Colour));
     let card = win.card();

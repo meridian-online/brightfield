@@ -42,6 +42,14 @@ fn open_chart(win: &mut scenes::Window) -> (String, String) {
     }
 }
 
+/// [`open_chart`], with its rows split beside it.
+fn open_split(win: &mut scenes::Window) -> (String, String) {
+    let opened = open_chart(win);
+    win.press("cmd-\\");
+    assert!(win.app.split_partner().is_some(), "Split opened no rows");
+    opened
+}
+
 #[test]
 fn switching_from_chart_to_grid_and_back_keeps_the_node_and_the_selection() {
     let mut win = scenes::data_file();
@@ -641,10 +649,9 @@ fn split_opens_the_same_node_in_the_other_activity_beside_it() {
         "a raw data file opens on Grid alone"
     );
     let (table, chart) = open_chart(&mut win);
-    assert_eq!(
-        panes_showing(&win),
-        [NodeActivity::Chart, NodeActivity::Grid],
-        "switching to Chart opens split, its chart beside its rows"
+    assert!(
+        win.app.split_partner().is_none() && win.app.rows_beneath(),
+        "Chart opens over its rows and not beside them"
     );
 
     // From the table's grid alone, the split opens its chart beside it, and
@@ -676,11 +683,9 @@ fn split_opens_the_same_node_in_the_other_activity_beside_it() {
         "the chart's pane closed"
     );
     win.press("cmd-alt-c");
-    win.choose(SPLIT_CANVAS);
-    assert_eq!(
-        panes_showing(&win),
-        [NodeActivity::Chart],
-        "the rows' pane closed"
+    assert!(
+        win.app.split_partner().is_none(),
+        "the split came back unasked"
     );
     win.choose(SPLIT_CANVAS);
     assert_eq!(win.applied, [SPLIT_CANVAS]);
@@ -698,7 +703,7 @@ fn split_opens_the_same_node_in_the_other_activity_beside_it() {
 #[test]
 fn each_pane_of_a_split_keeps_its_own_header() {
     let mut win = scenes::data_file();
-    let (table, chart) = open_chart(&mut win);
+    let (table, chart) = open_split(&mut win);
     let panes = win.app.canvas_panes();
     assert_eq!(panes.panes.len(), 2);
     assert_eq!(panes.headers.len(), 2, "each pane drew its own node header");
@@ -760,7 +765,7 @@ fn each_pane_of_a_split_keeps_its_own_header() {
 #[test]
 fn the_activity_keys_act_on_the_pane_with_focus() {
     let mut win = scenes::data_file();
-    open_chart(&mut win);
+    open_split(&mut win);
     assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
 
     // With the grid's pane in focus, Grid is the pane's own, and the split
@@ -802,12 +807,15 @@ fn the_activity_keys_act_on_the_pane_with_focus() {
 #[test]
 fn split_again_closes_the_pane_without_focus() {
     let mut win = scenes::data_file();
-    open_chart(&mut win);
+    open_split(&mut win);
     // The chart has focus, so the grid's pane closes.
     win.press("cmd-\\");
     assert_eq!(win.answered, [SPLIT_CANVAS]);
-    assert_eq!(panes_showing(&win), [NodeActivity::Chart]);
     assert_eq!(win.app.split_partner(), None);
+    assert!(
+        win.app.rows_beneath(),
+        "the rows went back beneath the chart"
+    );
 
     // Split again, give the grid focus, and the chart's pane closes.
     win.press("cmd-\\");

@@ -396,6 +396,10 @@ impl<'a> ExplorerInput<'a, '_> {
 pub struct ColumnExplorerState {
     /// The columns whose cards are open, by name.
     pub open: BTreeSet<String>,
+    /// The columns listed before the others, in this order, whose open cards'
+    /// pictures take the list's spare height: the charts the window links to
+    /// the one on the canvas. Empty over a grid.
+    pub leading: Vec<String>,
     /// The filter box's text.
     pub filter: String,
     /// Each open numeric card's scale choice, by column name; `auto` where
@@ -413,6 +417,7 @@ impl ColumnExplorerState {
     /// caller's to restore, since it is saved with the document.
     pub fn table_changed(&mut self) {
         self.open.clear();
+        self.leading.clear();
         self.scale.clear();
         self.filter.clear();
         self.scroll = 0.0;
@@ -593,15 +598,26 @@ fn paint(c: Rgba) -> egui::Color32 {
 // The frame.
 // ---------------------------------------------------------------------------
 
-/// The indices into `columns` of those the filter keeps, in the sort's order.
+/// The indices into `columns` of those the filter keeps: the leading ones
+/// first, in their own order, then the rest in the sort's.
 #[must_use]
 pub fn listed(columns: &[ExplorerColumn<'_>], state: &ColumnExplorerState) -> Vec<usize> {
     let profiles: Vec<&ColumnProfile> = columns.iter().map(|c| c.profile).collect();
     let needle = state.filter.trim().to_lowercase();
-    crate::column_order::ordered_counting(&profiles, state.sort, |i| columns[i].invalid)
-        .into_iter()
-        .filter(|&i| columns[i].matches(&needle))
-        .collect()
+    let mut order: Vec<usize> =
+        crate::column_order::ordered_counting(&profiles, state.sort, |i| columns[i].invalid)
+            .into_iter()
+            .filter(|&i| columns[i].matches(&needle))
+            .collect();
+    // Stable, so the columns that do not lead keep the sort's order.
+    order.sort_by_key(|&i| {
+        state
+            .leading
+            .iter()
+            .position(|name| name == columns[i].name())
+            .unwrap_or(state.leading.len())
+    });
+    order
 }
 
 /// The words the sort control draws for `field`.
@@ -2494,6 +2510,7 @@ mod tests {
         };
         let mut state = ColumnExplorerState {
             open: BTreeSet::from(["a".to_owned()]),
+            leading: vec!["a".to_owned()],
             filter: "x".to_owned(),
             scale: BTreeMap::from([("a".to_owned(), GridScale::Log)]),
             sort,

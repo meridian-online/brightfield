@@ -33,8 +33,8 @@ struct Window {
 }
 
 impl Window {
-    /// The housing sample's dashboard, at the window it opens at, with the
-    /// inspector rail shut so the hero and the grid pane split the canvas.
+    /// The housing sample's dashboard, split, at the window it opens at, with
+    /// the inspector rail shut so the hero and the grid pane split the canvas.
     fn open() -> Self {
         let path = fixture();
         let chosen = path.to_str().expect("utf-8 fixture path");
@@ -53,6 +53,7 @@ impl Window {
         };
         win.idle(3);
         win.app.open_queue().ask_verb("show-chart");
+        win.app.open_queue().ask_verb("split-canvas");
         if !win.app.rail_is_collapsed(arrangement::INSPECTOR_RAIL) {
             win.app.open_queue().ask_verb("toggle-inspector-rail");
         }

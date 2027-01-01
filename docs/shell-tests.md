@@ -132,7 +132,7 @@ Things the audit saw and left alone:
 | `column_header_type_dark` | `column_header_type.rs::compact_band_dark_baseline` | keep | The same in dark, with the dark tints. |
 | `column_header_type_light` | `column_header_type.rs::compact_band_light_baseline` | keep | Two compact header cells: mail icon, name, `Email Address` title, validity bar and count on the type-tinted ground; and an unlabelled one with the text icon. |
 | `dashboard_dark` | `dashboard_baseline.rs::the_generated_dashboard_dark_baseline` | keep | The same Chart view in dark, the theme's ink over map, grid and chrome. |
-| `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines beside the rows grid with its compact header band. |
+| `dashboard_light` | `dashboard_baseline.rs::the_generated_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`) on a data file: hero point map with region outlines at the canvas's full width, a few of its rows with their compact header band beneath, and the Columns tab at the right with three linked cards open. |
 | `grid_view_dark` | `dashboard_baseline.rs::the_grid_view_dark_baseline` | keep | The same grid view in dark. |
 | `grid_view_light` | `dashboard_baseline.rs::the_grid_view_light_baseline` | keep | Whole window at 1440x900 with the grid as the canvas's only pane: compact header band beside the open right rail and List Protocol spine (on-canvas bar on the table row, no redundant `grid` sub-row). |
 | `data_grid_dark` | `data_grid.rs::data_grid_dark_snapshot` | keep | The same in dark. |
@@ -223,7 +223,7 @@ Things the audit saw and left alone:
 | `legend_ring_below_dark` | `legend_ring_baseline.rs::the_ring_below_dark_baseline` | keep | The same in dark. |
 | `legend_ring_below_light` | `legend_ring_baseline.rs::the_ring_below_light_baseline` | keep | Whole window with the shelf's colour list open and the focus ring round the horizontal legend under the plot. |
 | `legend_ring_right_rows_dark` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_dark_baseline` | keep | The same in dark. |
-| `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with the grid beside it drawn as rows. |
+| `legend_ring_right_rows_light` | `legend_ring_baseline.rs::the_ring_at_the_right_on_rows_light_baseline` | keep | Ring round the legend at the hero's right, inside the hero's pane, with a few of the chart's rows beneath it. |
 | `legend_short_chart_dark` | `legend_short_chart.rs::the_short_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground short chart (see Notes). |
 | `legend_short_chart_light` | `legend_short_chart.rs::the_short_chart_legend_light_baseline` | keep | A chart 120 tall whose ramp is shortened to fit the band, with both end labels inside it. |
 | `legend_short_diverging_dark` | `legend_short_chart.rs::the_short_diverging_chart_legend_dark_baseline` | keep | Dark chrome round the same light-ground chart (see Notes). |
@@ -259,7 +259,7 @@ Things the audit saw and left alone:
 | `shelf_settings_scale_time_dark` | `outline_list.rs::a_scale_row_over_an_axis_of_dates_dark_matches_its_baseline` | replace, kept: the date format sample it shows is asserted nowhere | The same scene as `shelf_settings_scale_band_*` with different words: `time`, the date-range reason, a date format sample, the foot naming time. |
 | `shelf_settings_scale_time_light` | `outline_list.rs::a_scale_row_over_an_axis_of_dates_light_matches_its_baseline` | replace, kept: the date format sample it shows is asserted nowhere | The same scene as `shelf_settings_scale_band_*` with different words: `time`, the date-range reason, a date format sample, the foot naming time. |
 | `point_map_dark` | `point_map_baseline.rs::the_point_map_dashboard_dark_baseline` | keep | The same Chart view in dark, backdrop in the dark land tone. |
-| `point_map_light` | `point_map_baseline.rs::the_point_map_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`): hero point map with the countries backdrop filling the plot behind eight dots, and a three-column grid. |
+| `point_map_light` | `point_map_baseline.rs::the_point_map_dashboard_light_baseline` | keep | Whole window at 1662x916 after opening Chart (`⌥⌘C`): hero point map with the countries backdrop filling the plot behind eight dots, its rows in three columns beneath, and the Columns tab at the right with one linked card open. |
 | `preferences_dark` | `dark_appearance.rs::system_dark_appearance_preferences_modal_baseline` | keep | Whole window started under `Appearance::System` with OS dark theme, showing dark chrome, hero map, data grid, and the Preferences modal with the Appearance segmented control (`System` selected). |
 | `shelf_band_marked_dark` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_dark_matches_its_baseline` | keep | The same in dark. |
 | `shelf_band_marked_light` | `shelf_band.rs::the_band_with_a_scale_and_a_value_set_light_matches_its_baseline` | keep | The set-value dot after "x axis · log" and after "y axis": its size, antialiasing and place on the mono line. |
@@ -305,7 +305,7 @@ Things the audit saw and left alone:
 | `chrome_dark` | `snapshot.rs::chrome_dark_snapshot` | keep | The same sheet in dark. |
 | `chrome_light` | `snapshot.rs::chrome_light_snapshot` | keep | The design bridge's sheet: fonts, widget ink, swatches, slider, checkbox, button. |
 | `four_square_dark` | `snapshot.rs::four_square_dark_snapshot` | keep | The same in dark. |
-| `four_square_light` | `snapshot.rs::four_square_light_snapshot` | keep | A draft chart's four suggestion tiles (drawn chart thumbnails) under the shelf, beside the grid in the split. |
+| `four_square_light` | `snapshot.rs::four_square_light_snapshot` | keep | A new chart's suggestions (drawn chart thumbnails) at the full width of the canvas under the shelf, the Columns tab at the right. |
 | `step_pane_sql_split_dark` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | The same `StepPane` SQL split in dark, showing the active clause wash, expression tint, CTE chips, live preview grid with `PREVIEW_STATISTICS`, and unfolded Step inspector. |
 | `step_pane_sql_split_light` | `step_pane_baseline.rs::step_pane_sql_split_light_and_dark_baselines` | keep | Whole window at 1440x900 with `rollup` open in `StepPane`: editable SQL editor with `regional` CTE selected, active clause wash and expression highlight, CTE chips (`regional`, `totals`, `final SELECT`), live output grid with `PREVIEW_STATISTICS`, and unfolded Step section. |
 | `step_values_dark` | `snapshot.rs::step_values_dark_snapshot` | keep | The same in dark. |

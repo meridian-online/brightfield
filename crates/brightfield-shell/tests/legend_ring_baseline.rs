@@ -1,15 +1,15 @@
 //! **The ring round the hero's legend while colour's list is open: committed
 //! baselines, in both themes, with the legend under the plot, and with it at the
-//! plot's right in each of the grid's two layouts, and pixel checks that the
+//! plot's right, and pixel checks that the
 //! ring runs down each side of the band, stands 4 points off it, and keeps out
 //! of the plot's data area.** With the list closed, or with no legend, the
 //! pictures are checked for the ring's absence and not photographed.
 //!
 //! The legend at the right is the shelf's default, and on a generated dashboard
 //! it stands in a band the hero gives up out of its own box, so it is beside the
-//! hero in the hero's pane, whether the grid beside it is drawn as rows or as
-//! columns of tiles. The pictures at the right hold that: the band lies inside
-//! the hero's pane, and the ring round it does too.
+//! hero in the hero's pane, which stands at the canvas's full width over a few
+//! of the chart's rows. The pictures at the right hold that: the band lies
+//! inside the hero's pane, and the ring round it does too.
 //!
 //! The fixture is the housing sample with `median_income` kept on colour, so its
 //! page has a single coloured plot and these tests do not tell the hero's own
@@ -41,7 +41,7 @@ fn fixture() -> PathBuf {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Placement {
     /// The legend at the plot's right, colour's list open on its settings, with
-    /// the grid drawn beside the hero.
+    /// the chart over a few of its rows.
     Right,
     /// The legend under the plot, colour's list open on its settings.
     Below,
@@ -337,8 +337,8 @@ fn the_ring_below_dark_baseline() {
 }
 
 /// The right-hand baseline: the band beside the hero, inside the hero's pane,
-/// and the ring round the legend in it, clear of the data area and of the pane
-/// beside it.
+/// and the ring round the legend in it, clear of the data area and inside the
+/// pane.
 fn right_baseline(name: &str, mode: Mode) {
     let (image, seen) = capture(name, mode, Placement::Right);
     assert!(seen.open, "{name}: colour's list is not open");
@@ -354,7 +354,7 @@ fn right_baseline(name: &str, mode: Mode) {
         "{name}: the band {band:?} leaves the hero's pane {pane:?}"
     );
     // The ring is looked for round the band, past the data area and inside the
-    // hero's pane (not across the divider into the grid pane beside it): the
+    // hero's pane (not into the rows beneath it): the
     // block in the band is the legend, and the ring stands the gap off it.
     let region = band
         .expand(RING_GAP + 3.0)
@@ -378,7 +378,7 @@ fn right_baseline(name: &str, mode: Mode) {
     crate::support::gpu_jitter::image_snapshot(&image, name);
 }
 
-/// **The ring round the legend at the hero's right, the grid on its rows —
+/// **The ring round the legend at the hero's right, the chart over its rows —
 /// light.**
 #[test]
 fn the_ring_at_the_right_on_rows_light_baseline() {

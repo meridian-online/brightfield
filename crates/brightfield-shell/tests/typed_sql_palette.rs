@@ -506,6 +506,7 @@ fn the_typed_grid_title_stays_clear_of_the_next_control_in_a_narrow_window() {
     // Switch from the calm Grid opening to the dashboard split view with the
     // inspector rail collapsed so the grid pane sits beside the chart.
     win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("split-canvas");
     if !win
         .app
         .rail_is_collapsed(brightfield_workbench::arrangement::INSPECTOR_RAIL)
@@ -709,6 +710,7 @@ fn a_statement_that_returns_no_rows_says_so() {
 fn the_no_rows_message_stands_below_a_form_that_would_cover_it() {
     let (mut win, _f) = Window::housing(&TempDir::new("no-rows-split"));
     win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("split-canvas");
     win.settle();
     win.key(egui::Key::Space);
     for line in [

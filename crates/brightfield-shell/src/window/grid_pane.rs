@@ -440,8 +440,9 @@ fn pill_width(ui: &egui::Ui, pill: &HeaderPill) -> f32 {
 
 /// Width the pane header holds back from its title for its buttons (each
 /// with its trailing gap), or `0.0` when it holds none. Only Step back is
-/// counted: New chart is always one key away, so the title keeps its room and
-/// New chart takes what is left, or is not drawn.
+/// counted: New chart is always one key away, so a grid's title keeps its room
+/// and New chart takes what is left, or is not drawn. A chart's header also
+/// holds back [`new_chart_width`] where its title still reads whole.
 pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
     buttons
         .step_back
@@ -450,13 +451,18 @@ pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f3
         .sum()
 }
 
+/// The width New chart takes in a pane header with its trailing gap, or `0.0`
+/// where the header offers none.
+pub(super) fn new_chart_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
+    buttons.new_chart.as_ref().map_or(0.0, |control| {
+        pill_width(ui, &control.pill()) + spacing::SPACE_3
+    })
+}
+
 /// The width the header's buttons take together, `New chart` among them. A
 /// claim wraps, so its header holds room back for them all.
 pub(super) fn claim_reserve(ui: &egui::Ui, buttons: &HeaderButtons) -> u16 {
-    let new_chart = buttons.new_chart.as_ref().map_or(0.0, |control| {
-        pill_width(ui, &control.pill()) + spacing::SPACE_3
-    });
-    (header_buttons_width(ui, buttons) + new_chart)
+    (header_buttons_width(ui, buttons) + new_chart_width(ui, buttons))
         .clamp(0.0, f32::from(u16::MAX))
         .ceil() as u16
 }
@@ -507,10 +513,11 @@ impl HeaderReserves {
 /// the switcher and `Step back` left of it, queueing the verb of any clicked
 /// button. Returns the remaining room to their left and what was drawn.
 ///
-/// New chart is always one key away, so it gives way first when the header
-/// narrows: it leaves the failed-rows quarantine badge, `Step back`, and the
-/// grid's `N of M columns` note their room, and is omitted when it does not
-/// fit.
+/// New chart is always one key away, so in a grid's header it gives way first
+/// when the header narrows: it leaves the failed-rows quarantine badge,
+/// `Step back`, and the grid's `N of M columns` note their room, and is
+/// omitted when it does not fit. In the header of a chart that is not split
+/// the caller reserves its room, and a long title steps down a size for it.
 pub(super) fn draw_header_buttons(
     ui: &mut egui::Ui,
     mut room: egui::Rect,

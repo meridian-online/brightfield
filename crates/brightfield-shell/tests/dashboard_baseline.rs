@@ -654,6 +654,8 @@ fn pane_rects(size: (f32, f32)) -> Vec<brightfield_shell::window::CanvasPane> {
     let chosen = path.to_str().expect("utf-8 fixture path");
     let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let mut app = brightfield_shell::window::MeridianApp::headless(boot, Mode::Light);
+    // A capture draws no shelf, so the page has the room the shelf would take.
+    app.set_shelf_band_drawn(false);
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -701,8 +703,7 @@ fn open_the_console() -> Vec<Vec<egui::Event>> {
 }
 
 /// **The page stays inside the panes it is drawn in**, held over a capture
-/// at 1440 by 900 of the split dashboard: the hero, and the grid beside it at
-/// the canvas's full height.
+/// at 1440 by 900 of the dashboard: the hero, and the rows beneath it.
 ///
 /// Two claims: the frame's tone still shows round each pane's sheet, in the
 /// gap between the two and under each one's rounded foot, and no pixel of the
