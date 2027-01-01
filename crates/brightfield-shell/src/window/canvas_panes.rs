@@ -928,8 +928,11 @@ pub(super) fn draw_canvas_pane_group(
                 DATA,
             );
             // How many of the columns the rows beneath show, beside the row
-            // count in the one header the screen has.
-            rows_note = grid_rows_note(ui, charts, map_room, hero_size_note, mode);
+            // count in the one header the screen has. A claim has no row count
+            // for it to follow.
+            if map_subject.claim.is_none() {
+                rows_note = grid_rows_note(ui, charts, map_room, hero_size_note, mode);
+            }
             panes.push(CanvasPane {
                 name: "rows",
                 activity: crate::node_activity::NodeActivity::Grid,
