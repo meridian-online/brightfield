@@ -964,8 +964,8 @@ fn rows_in(file: &Path, condition: &str) -> u64 {
         .expect("the file reads")
 }
 
-/// A run that lands draws an open saved chart again over a fresh copy of the rows, and only then
-/// deletes the copy it read before. The grid beneath it shows that copy's rows.
+/// After a run lands, an open saved chart reads a fresh copy of the rows, and the copy it read
+/// before is deleted. The grid beneath it shows the fresh copy's rows.
 #[test]
 fn a_run_landing_moves_an_open_saved_chart_to_a_fresh_snapshot() {
     let root = TempDir::new("snapshot-after-run");
