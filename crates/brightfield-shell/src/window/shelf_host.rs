@@ -1485,7 +1485,7 @@ impl MeridianApp {
         }
         let events = ctx.input(|i| i.events.clone());
         let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-        let before_pick = self.protocol.doc.model.pick().cloned();
+        let before_pick = self.protocol.doc.model.held_pick();
         let before_step = self.protocol.doc.model.picked_step().cloned();
         let taken: Vec<bool> = events
             .iter()
@@ -1656,7 +1656,7 @@ impl MeridianApp {
                 parts.push("on this chart".to_string());
             }
             if let Some(rows) = model.node_row_count(&id) {
-                parts.push(format!("{rows} rows"));
+                parts.push(format!("{} rows", crate::column_header::thousands(rows)));
             } else if !is_held && !on_chart && !model.node_has_run(&id) {
                 parts.push("not run yet".to_string());
             }

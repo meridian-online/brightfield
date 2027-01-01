@@ -755,6 +755,9 @@ impl MeridianApp {
         // Its grid shows the rows it writes, which no table holds, so there is
         // nothing for an operation to be on.
         let writes_file = step.is_some_and(crate::generated::writes_file);
+        // Nor does a table hold the rows a step lost.
+        let lost = preview.filter(|p| p.lost_line().is_some());
+        let of_no_table = writes_file || lost.is_some();
         let columns: Vec<String> = if loaded {
             doc.grid_foot().columns.clone()
         } else {
@@ -772,7 +775,7 @@ impl MeridianApp {
             && self.held_untrusted().is_none()
             && preview.is_some_and(|p| !p.is_typed() && p.recorded());
         let in_front =
-            ((!table.is_empty() || !columns.is_empty()) && !writes_file && !self.graph_on_canvas())
+            ((!table.is_empty() || !columns.is_empty()) && !of_no_table && !self.graph_on_canvas())
                 .then(|| InFront {
                     table: table.clone(),
                     loaded,
@@ -852,9 +855,15 @@ impl MeridianApp {
             protocol: source.map(|s| s.dir.clone()),
             takes_sources: self.protocol_taking_sources().is_some(),
             in_front,
-            no_table: step
-                .filter(|_| writes_file && !self.graph_on_canvas())
-                .map(|s| crate::generated::no_table_to(&s.name, "work on")),
+            lost_rows: lost.is_some() && rows && !self.graph_on_canvas(),
+            no_table: if self.graph_on_canvas() {
+                None
+            } else if let Some(lost) = lost {
+                Some(lost.offer())
+            } else {
+                step.filter(|_| writes_file)
+                    .map(|s| crate::generated::no_table_to(&s.name, "work on"))
+            },
             tables,
         }
     }
@@ -3110,6 +3119,7 @@ impl MeridianApp {
                 continue;
             }
             let gate = brightfield_engine::ProtocolDbGate::for_db(&db_path);
+            self.step_loss.give_way();
             let _attach = gate.lock_attach();
             if gate.is_run_active() {
                 return Err(PICK_AFTER_THE_RUN.to_string());
@@ -3194,6 +3204,7 @@ impl MeridianApp {
                 continue;
             };
             let gate = brightfield_engine::ProtocolDbGate::for_db(db_path);
+            self.step_loss.give_way();
             let _attach = gate.lock_attach();
             if gate.is_run_active() {
                 self.operation.copy_due.set(Some(now + COPY_AGAIN_AFTER));
@@ -5824,13 +5835,18 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let held = model.selected().cloned();
         let picked = model.picked_step().cloned();
+        let chosen = model.has_choice();
         self.adopt_saved_protocol();
         let model = &mut self.protocol.doc.model;
+        let mut put_back = true;
         if let Some(step) = picked.filter(|step| model.knows_step(step)) {
             model.select_step(step);
-        } else if let Some(id) = held.filter(|id| model.displayed_graph().nodes.contains_key(id)) {
+        } else if let Some(id) = held.filter(|id| model.label_of(id).is_some()) {
             model.select_id(id);
+        } else {
+            put_back = false;
         }
+        model.keep_choice(chosen && put_back);
     }
 
     /// Drive the open operator form each frame: complete any pending

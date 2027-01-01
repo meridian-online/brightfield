@@ -662,6 +662,21 @@ impl ProtocolModel {
         Some(param_text(value))
     }
 
+    /// The values the last recorded run used, by each parameter's name in
+    /// capitals, as a step's SQL reads them. One the record does not hold is
+    /// left out, so SQL that needs it is refused and not read with a stand-in
+    /// (`a_value_the_record_does_not_hold_is_not_given`).
+    pub(crate) fn last_run_params(&self) -> std::collections::BTreeMap<String, String> {
+        let params = self.run().map(|run| run.params.as_slice());
+        let params = params.unwrap_or_default().iter();
+        params
+            .filter(|(_, value)| {
+                value != "null" && !brightfield_protocol::checks::is_redacted(value)
+            })
+            .map(|(name, value)| (name.to_uppercase(), param_text(value)))
+            .collect()
+    }
+
     /// **The parameters the last run used**, each with its value and where the
     /// value came from, for the line under the Run log's heading. It is read
     /// from the run's record, so it is what arc ran with, and a value arc keeps
@@ -828,15 +843,15 @@ impl ProtocolModel {
     /// recorded run state, pending edits and typed-SQL status — the same rules
     /// `Self::make_step_row` applies to list rows, so the list, the thin
     /// column and the DAG share one state per step.
+    ///
+    /// Every step of the Protocol has a mark, whether or not the graph draws
+    /// it, so the number on Run does not move as the graph is folded
+    /// (`every_step_that_has_not_run_is_marked_however_the_graph_is_folded`).
     #[must_use]
     pub fn step_marks(&self) -> BTreeMap<StepId, meridian_egui::StepMark> {
         let mut out = BTreeMap::new();
         let mut steps: BTreeSet<&StepId> = self.statuses.keys().collect();
-        for node in self.displayed_graph().nodes.values() {
-            if let Some(step) = node.step.as_ref() {
-                steps.insert(step);
-            }
-        }
+        steps.extend(self.graph_full.seams.keys());
         for step in steps {
             let status = self
                 .statuses
@@ -869,6 +884,27 @@ mod tests {
     use super::super::load::load_contract_str;
     use super::super::ProtocolModel;
     use super::{run_state_recorded, step_status_word, EditOverlay};
+
+    #[test]
+    fn a_value_the_record_does_not_hold_is_not_given() {
+        let mut inputs = load_contract_str(chain_json().as_bytes()).expect("the contract loads");
+        let run = inputs.run.as_mut().expect("a run");
+        run.params = [
+            ("region", "\"north\""),
+            ("top", "5"),
+            ("api_token", "\"***REDACTED***\""),
+            ("from_env", "\"[redacted]\""),
+            ("unset", "null"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .to_vec();
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let given: Vec<(String, String)> = model.last_run_params().into_iter().collect();
+        assert_eq!(
+            given,
+            [("REGION", "north"), ("TOP", "5")].map(|(n, v)| (n.to_string(), v.to_string()))
+        );
+    }
 
     // -- Run-state: the data-honesty channel --------------------------------
 
@@ -1144,6 +1180,60 @@ mod tests {
             step_status_word(SeamStatus::Ok, Some(SkipReason::HashClean), false),
             "ok"
         );
+    }
+
+    /// A step inside a folded stage, or a check, which makes no table, is owed
+    /// a run as much as one the graph draws.
+    #[test]
+    fn every_step_that_has_not_run_is_marked_however_the_graph_is_folded() {
+        let yaml = "\
+name: quakes
+steps:
+  - name: load
+    sql: models/load.sql
+  - name: strong
+    sql: models/strong.sql
+  - name: strong_has_rows
+    check: models/strong_has_rows.sql
+    risk: an empty table reads as no strong quakes
+";
+        let models = [
+            (
+                "models/load.sql",
+                "CREATE TABLE quakes AS SELECT * FROM read_csv('quakes.csv')",
+            ),
+            (
+                "models/strong.sql",
+                "CREATE TABLE strong AS SELECT * FROM quakes WHERE mag > 6",
+            ),
+            (
+                "models/strong_has_rows.sql",
+                "SELECT 1 WHERE (SELECT count(*) FROM strong) = 0",
+            ),
+        ];
+        let inputs = super::super::load::load_protocol_str(yaml, &models).expect("inputs");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        let every_step: std::collections::BTreeMap<_, _> = ["load", "strong", "strong_has_rows"]
+            .map(|step| (step.to_string(), meridian_egui::StepMark::NotRun))
+            .into();
+        let drawn = |model: &ProtocolModel, step: &str| {
+            let mut nodes = model.displayed_graph().nodes.values();
+            nodes.any(|n| n.step.as_deref() == Some(step))
+        };
+
+        model.expand_all_folds();
+        assert!(drawn(&model, "strong") && !drawn(&model, "strong_has_rows"));
+        assert_eq!(model.step_marks(), every_step, "expanded");
+
+        let stages: Vec<_> = model.folded.bands.iter().map(|b| b.id.clone()).collect();
+        for stage in stages {
+            model.toggle_stage_fold(&stage);
+        }
+        assert!(!drawn(&model, "load") && !drawn(&model, "strong"));
+        assert_eq!(model.step_marks(), every_step, "every stage folded");
+
+        model.reset_compact();
+        assert_eq!(model.step_marks(), every_step, "compact");
     }
 
     /// Re-adopting the same run record (for example when a node preview lands)

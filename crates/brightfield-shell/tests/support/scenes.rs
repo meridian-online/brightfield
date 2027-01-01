@@ -714,11 +714,14 @@ fn click_a_cell_with_nulls(win: &mut Window) -> bool {
 
 /// Keep a step of the data file's table, its first ten rows, as an operation
 /// keeps its draft, so the Protocol holds a second table, then put the loaded
-/// table's grid back in front.
+/// table's grid back in front, with a column selected in it again when one was
+/// before: opening another grid lets go of the column.
 fn keep_a_second_table(win: &mut Window) -> bool {
     let Some(table) = win.table.clone() else {
         return false;
     };
+    let had_a_column = win.app.chart_doc().grid_cursor_on_cell()
+        || win.app.protocol_model().outline_column().is_some();
     let request = brightfield_shell::operation::StepRequest {
         long_name: "limit-rows".to_string(),
         on: Some(table.clone()),
@@ -746,7 +749,55 @@ fn keep_a_second_table(win: &mut Window) -> bool {
     };
     win.click(asset.rect.center());
     win.settle();
-    win.app.chart_doc().grid_drawn().is_some()
+    wait_for_the_grid(win) && (!had_a_column || click_a_grid_cell(win))
+}
+
+/// Draw frames until a grid is drawn, for up to a minute: a table's rows are read on a worker,
+/// and its grid is drawn once they land.
+fn wait_for_the_grid(win: &mut Window) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.chart_doc().grid_drawn().is_none() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.settle();
+    }
+    true
+}
+
+/// The commands that act on a column of map shapes, which a table read from a CSV has none of:
+/// over one, each is available and answers with a sentence saying what it needs. Four need one
+/// column of shapes, and `test-geometry-relation` needs two. The operations that ask the spine for
+/// a second table first are left out, as they ask before they look for shapes.
+const ACTS_ON_SHAPES: [&str; 5] = [
+    "measure-geometry",
+    "buffer-geometry",
+    "transform-geometry",
+    "test-geometry-relation",
+    "grid-cell",
+];
+
+/// Keep a typed statement that adds two columns of map shapes to the data file's table, and put
+/// the grid's cursor in the rows it gives.
+fn keep_a_table_of_shapes(win: &mut Window) -> bool {
+    let Some(table) = win.table.clone() else {
+        return false;
+    };
+    win.press("space");
+    win.type_text(&format!(
+        "select 'POINT (1 2)'::GEOMETRY as here, 'POINT (3 4)'::GEOMETRY as there, * from {table}"
+    ));
+    if !win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60))
+    {
+        return false;
+    }
+    win.press("cmd-enter");
+    !win.app.chart_doc().typed_steps().is_empty()
+        && wait_for_the_grid(win)
+        && click_a_grid_cell(win)
 }
 
 /// Select an asset on the spine by a click on its row.
@@ -1004,6 +1055,10 @@ pub fn scene_for(longname: &'static str, context: BindingContext) -> Window {
         let mut win = all_scenes[idx]();
         for requirement in verb.needs {
             arrange(&mut win, requirement.need);
+        }
+        if ACTS_ON_SHAPES.contains(&longname) && !keep_a_table_of_shapes(&mut win) {
+            said.push("no table of shapes could be kept".to_owned());
+            continue;
         }
         win.settle();
         match win.app.availability_of(longname) {

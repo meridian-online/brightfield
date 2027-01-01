@@ -192,7 +192,7 @@ impl MeridianApp {
                     ) =>
                 {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
-                    let before_pick = self.protocol.doc.model.pick().cloned();
+                    let before_pick = self.protocol.doc.model.held_pick();
                     taken = self
                         .protocol
                         .doc
@@ -631,6 +631,9 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
         }
+        // …and what was asked of the Step section's account of what a step lost.
+        self.take_loss_ask(ctx);
+        self.take_reads_ask(ctx);
         // …and a Reads/Writes pill clicked in the Step Inspector: open Grid for
         // viewable tabular assets, select non-tabular assets or folded family
         // tiles, and skip assets absent from the collapsed graph.

@@ -1,15 +1,15 @@
 //! The DAG canvas pane: raster presentation, selection framing, canvas hit
-//! testing, and the graph status-band key grammar line.
+//! testing.
 
 use brightfield_keys::BindingContext;
 use brightfield_protocol::graph::{AssetId, AssetKind};
-use brightfield_protocol::layout::{Flow, Layout, Rect};
+use brightfield_protocol::layout::{Layout, Rect};
 use brightfield_render::asset_scene::detail::{GraphDetail, StageHull};
 use brightfield_render::asset_scene::motion::{
     ambient_field_opacity, ambient_field_segments, edge_dot_radius, edge_dots_at_time,
     has_animatable_edges, AmbientFieldMode, AMBIENT_LINE_WIDTH, AMBIENT_STATIC_TIME_MS,
 };
-use brightfield_render::asset_scene::AssetInk;
+use brightfield_render::asset_scene::{AssetInk, Emphasis};
 use brightfield_workbench::{Affordance, EmptyState, Item, ItemCtx, ItemId, Subject};
 use meridian_design::spacing;
 
@@ -53,7 +53,7 @@ impl Item<ProtocolDoc> for CanvasPane {
         let mut empty = EmptyState::new(
             ICON_CANVAS,
             "Nothing to draw",
-            "No protocol is open, or the graph in view holds no assets. \
+            "No Protocol is open, or this one has no tables or steps yet. \
              Start from the example below.",
         );
         if let Some(start) = starts::for_pane(CANVAS) {
@@ -161,11 +161,26 @@ impl Item<ProtocolDoc> for CanvasPane {
         let mut hit: Option<CanvasHit> = None;
         let mut stage: Option<StageHull> = None;
         let mut double_clicked = false;
+        let mut clicked_ground = false;
         let mut flow_dots_drawn = 0usize;
         let mut has_animated_edges = false;
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // The pane beyond a graph smaller than it is ground too. Sensed
+                // first, so the graph's own rectangle lies over it.
+                let beyond = ui.interact(
+                    viewport.intersect(ui.clip_rect()),
+                    ui.id().with("graph-ground"),
+                    egui::Sense::click_and_drag(),
+                );
+                if beyond.clicked() {
+                    // The second click of a double click that opened a fold was
+                    // aimed at the tile, which the new layout moved.
+                    let aimed_at_a_tile = std::mem::take(&mut doc.fold_toggle_consumed_click)
+                        && beyond.double_clicked();
+                    clicked_ground = !aimed_at_a_tile;
+                }
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
                 if let Some(texture) = texture {
@@ -178,19 +193,14 @@ impl Item<ProtocolDoc> for CanvasPane {
                 // off, leaving the static arrowheads as the still frame
                 // otherwise. Dot ink comes from chrome tokens (`AssetInk`).
                 if motion_enabled && detail != GraphDetail::Stages {
-                    let filter_matches = doc
-                        .model
-                        .filter_matches
-                        .active
-                        .then_some(&doc.model.filter_matches);
-                    has_animated_edges = has_animatable_edges(doc.model.layout(), scale);
-                    let dots = edge_dots_at_time(
-                        doc.model.layout(),
-                        doc.model.picked_step(),
-                        filter_matches,
-                        scale,
-                        now_secs,
-                    );
+                    let path = doc.model.graph_path();
+                    let emphasis = Emphasis {
+                        picked_step: doc.model.picked_step(),
+                        filter_matches: Some(&doc.model.filter_matches),
+                        path: Some(&path),
+                    };
+                    has_animated_edges = has_animatable_edges(doc.model.layout(), emphasis, scale);
+                    let dots = edge_dots_at_time(doc.model.layout(), emphasis, scale, now_secs);
                     let radius = edge_dot_radius(scale);
                     let clip = ui.clip_rect().expand(radius + 2.0);
                     let painter = ui.painter();
@@ -314,6 +324,7 @@ impl Item<ProtocolDoc> for CanvasPane {
                     stage = None;
                 } else if clicked_canvas && !double_clicked {
                     doc.fold_toggle_consumed_click = false;
+                    clicked_ground = hit.is_none() && stage.is_none();
                 }
             });
         doc.canvas_chips = chips;
@@ -327,9 +338,11 @@ impl Item<ProtocolDoc> for CanvasPane {
         doc.last_motion_requested_repaint =
             motion_running && (doc.ambient_field || has_animated_edges);
         // A stage's shape has no node of its own to select, so a click on it
-        // goes in: full size, at the stage's first node.
+        // goes in: full size, at the stage's first node, which the reader did
+        // not choose.
         if let Some(first) = stage.and_then(|s| s.nodes.into_iter().next()) {
             doc.model.select_id(first);
+            doc.model.let_go_of_choice();
             doc.model.dispatch(FIT_GRAPH, None);
             // The second click of a double click lands on the full-size graph,
             // which it was not aimed at.
@@ -392,7 +405,12 @@ impl Item<ProtocolDoc> for CanvasPane {
                 doc.canvas_pick = Some(crate::window::CanvasHolds::View { node, view });
                 cx.request_repaint();
             }
-            None => {}
+            // A click on the ground beside the cards lets go of the choice.
+            None => {
+                if clicked_ground && doc.model.let_go_of_choice() {
+                    cx.request_repaint();
+                }
+            }
         }
     }
 }
@@ -529,25 +547,4 @@ pub(super) fn hit_test(
         .rev()
         .find(|(_, r)| inside(r, lx, ly))
         .map(|(id, _)| CanvasHit::Node(id.clone()))
-}
-
-/// The key grammar line for the graph canvas or its steps sheet, drawn in the
-/// status band's centre while the graph holds the canvas.
-#[must_use]
-pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
-    // The motion keys follow the drawn flow: along it, produce/consume; across
-    // it, siblings. Spell out which keys are which for the current axis.
-    if model.show_sheet() {
-        // The sheet takes j/k for row motion, so spell out the way back to the canvas.
-        "j/k rows   S / Esc / ⌫ back to canvas   y yank"
-    } else {
-        match model.flow() {
-            Flow::Vertical => {
-                "k/j producer·consumer   h/l siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
-            }
-            Flow::Horizontal => {
-                "h/l producer·consumer   j/k siblings   s step   za fold   t flip   f fit   Enter expand/open   / filter   Esc unwind   S steps   y yank"
-            }
-        }
-    }
 }

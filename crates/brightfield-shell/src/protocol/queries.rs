@@ -1032,9 +1032,11 @@ impl ProtocolModel {
             .collect()
     }
 
-    /// Restore an earlier exclusive pick when a canvas switch is declined.
-    pub(crate) fn restore_pick(&mut self, pick: Option<super::Pick>) {
+    /// Restore an earlier exclusive pick, and whether the reader chose it
+    /// ([`Self::held_pick`]), when a canvas switch is declined.
+    pub(crate) fn restore_pick(&mut self, (pick, chosen): (Option<super::Pick>, bool)) {
         self.pick = pick;
+        self.keep_choice(chosen);
     }
 
     /// The node of the table the step `name` makes, found by its label in the
@@ -1077,15 +1079,19 @@ impl ProtocolModel {
         }
     }
 
-    /// Select the table the step `name` makes, as a click on its row would.
+    /// Select the table the step `name` makes, for the window to show what it
+    /// has just made or opened. The reader did not pick it, so it is no choice
+    /// (`a_selection_the_window_makes_is_no_choice`).
     pub fn select_step_table(&mut self, name: &str) {
         if let Some(id) = self.node_of_step_table(name).cloned() {
             self.select_id(id);
+            self.keep_choice(false);
         }
     }
 
     /// Select the first non-source asset node produced by `step` (table, file,
     /// or dataset), falling back to the visible tile or drawer anchor if folded.
+    /// The window's own selection, as in [`Self::select_step_table`].
     pub fn select_step_output(&mut self, step: &str) {
         if let Some(id) = self
             .folded
@@ -1097,6 +1103,7 @@ impl ProtocolModel {
             .or_else(|| self.folded.step_to_visible.get(step).cloned())
         {
             self.select_id(id);
+            self.keep_choice(false);
         }
     }
 
@@ -1613,6 +1620,7 @@ impl ProtocolModel {
     /// `h j k l`, a drill and a fold each end here, so the Outline's cursor
     /// leaves a column for a spine row ([`Self::on_column_row`]).
     pub(super) fn select_on_spine(&mut self, id: Option<AssetId>) {
+        self.chosen = id.is_some();
         self.pick = id.map(super::Pick::Asset);
         self.on_column_row = false;
     }
@@ -2401,6 +2409,8 @@ COPY orders TO 'exports/orders.csv' (HEADER);
                     start_ms: None,
                     duration_ms: None,
                     reads: BTreeSet::new(),
+                    place: 0,
+                    writes: Default::default(),
                     check: None,
                     measure: None,
                     stage: None,

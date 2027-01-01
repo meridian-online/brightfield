@@ -608,8 +608,8 @@ fn render_bound_table(table: &BoundTable, at_top_level: bool) -> String {
     let caption = table.truncated.then(|| {
         format!(
             "Showing first {} of {} rows from {}.",
-            table.rows.len(),
-            table.total_rows,
+            thousands(table.rows.len() as u64),
+            thousands(table.total_rows as u64),
             table.name
         )
     });
@@ -623,6 +623,19 @@ fn render_bound_table(table: &BoundTable, at_top_level: bool) -> String {
     })
 }
 
+/// A count with thousands separators.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 fn format_guard_notice(notice: &GuardNotice) -> String {
     let detail = if notice.not_run {
         "(not run)".to_string()
@@ -630,7 +643,7 @@ fn format_guard_notice(notice: &GuardNotice) -> String {
         if rows == 1 {
             "(1 row)".to_string()
         } else {
-            format!("({rows} rows)")
+            format!("({} rows)", thousands(rows))
         }
     } else {
         "(failed)".to_string()
@@ -777,6 +790,20 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_checks_row_count_has_thousands_separators() {
+        for (rows, said) in [(999, "(999 rows)"), (12_345, "(12,345 rows)")] {
+            let notice = GuardNotice {
+                name: "orders_unique".into(),
+                risk: String::new(),
+                rows_returned: Some(rows),
+                not_run: false,
+            };
+            let line = format_guard_notice(&notice);
+            assert!(line.contains(said), "{line}");
+        }
+    }
 
     #[test]
     fn numbers_are_recognised() {

@@ -9,6 +9,8 @@
 #   scripts/check-duckdb-parity.sh --normalise RUNS OUT
 #                                                   write a run's records,
 #                                                   normalised, into OUT
+#   scripts/check-duckdb-parity.sh --ran-tests      whether cargo test's output
+#                                                   on stdin shows a test ran
 #
 # WHY. The Mac App Store edition cannot ship DuckDB's extension files, so it
 # runs on Meridian's own build of DuckDB v2.0.1 with its extensions compiled in
@@ -225,7 +227,17 @@ strip_durations() {
   sed -E 's/ in ([0-9]+m [0-9]{2}s|[0-9]+\.[0-9]{2}s|[0-9]+ms|0\.[0-9]{2}ms)$/ in <duration>/'
 }
 
+# --ran-tests: cargo test's output on stdin; exit 0 when at least one test ran
+# and passed. cargo test also succeeds when its filter matches nothing, so a
+# test file arcform renames would otherwise drop out of this check unseen.
+ran_tests() {
+  grep -qE '^test result: ok\. [1-9][0-9]* passed'
+}
+
 case "${1:-}" in
+  --ran-tests)
+    [ $# -eq 1 ] || fail "usage: --ran-tests < cargo-test-output"
+    ran_tests; exit $? ;;
   --strip-durations)
     [ $# -eq 1 ] || fail "usage: --strip-durations < arc-output"
     strip_durations; exit $? ;;
@@ -247,7 +259,7 @@ case "${1:-}" in
   "") ;;
   --protocols-only) ARC_TESTS=0 ;;
   --arc-tests-only) PROTOCOLS=0 ;;
-  *) fail "usage: scripts/check-duckdb-parity.sh [--protocols-only | --arc-tests-only | --compare A B | --normalise RUNS OUT | --strip-durations]" ;;
+  *) fail "usage: scripts/check-duckdb-parity.sh [--protocols-only | --arc-tests-only | --compare A B | --normalise RUNS OUT | --strip-durations | --ran-tests]" ;;
 esac
 [ $# -le 1 ] || fail "one option at a time"
 
@@ -607,19 +619,27 @@ if [ "$ARC_TESTS" -eq 1 ]; then
   managed_bin_dir=$(dirname "$managed_real")
   arc_tests() {
     say "arc's tests: cargo test $*"
-    PATH="${managed_bin_dir}:${PATH}" ARC_DUCKDB_BIN="$managed_real" ARC_DUCKDB_RECORD_BIN="$managed_real" \
-      arc_cargo_managed test --locked --no-fail-fast "$@" \
-      || { echo "FAIL arc's tests on Meridian's command line and library: cargo test $*"; failed=1; }
+    local out="${PAR}/arc-tests.out"
+    if ! PATH="${managed_bin_dir}:${PATH}" ARC_DUCKDB_BIN="$managed_real" ARC_DUCKDB_RECORD_BIN="$managed_real" \
+      arc_cargo_managed test --locked --no-fail-fast "$@" 2>&1 | tee "$out"; then
+      echo "FAIL arc's tests on Meridian's command line and library: cargo test $*"; failed=1
+    elif ! ran_tests < "$out"; then
+      echo "FAIL arc's tests: cargo test $* ran no test, so arcform has moved or renamed them"; failed=1
+    fi
   }
-  arc_tests --test engine_contract --test engine_change_notice
+  # arcform compiles these test files as modules of its cli and tools test targets.
+  arc_tests --test cli engine_contract::
+  arc_tests --test cli engine_change_notice::
   arc_tests --lib duckdb_lineage -- --include-ignored
   # real_duckdb_reports_statically_linked_extensions asserts the release CLI's
   # non-statically-linked spatial/httpfs; Meridian's build statically links both
   # (checked by scripts/build-duckdb-selftest.sh and the spatial-protocol case).
-  arc_tests --lib -- --include-ignored duckdb_tokens engine::extension_tests \
+  # One filter to a call, so a module arcform renames is missed by its own count.
+  arc_tests --lib duckdb_tokens -- --include-ignored
+  arc_tests --lib engine::extension_tests -- --include-ignored \
     --skip real_duckdb_reports_statically_linked_extensions
-  arc_tests --test duckdb_reader_switch -- --include-ignored
-  arc_tests --test reader_parity -- --include-ignored
+  arc_tests --test cli duckdb_reader_switch:: -- --include-ignored
+  arc_tests --test tools reader_parity:: -- --include-ignored
   [ "$failed" -eq 0 ] && echo "arc's engine and tokenizer tests pass on Meridian's command line and library"
 fi
 

@@ -301,6 +301,7 @@ impl MeridianApp {
         self.poll_step_preview(&ctx);
         // Background read-only DuckDB DESCRIBE/EXPLAIN measurements for expanded CTEs.
         self.poll_cte_measurements(&ctx);
+        self.poll_step_loss(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -498,6 +499,7 @@ impl MeridianApp {
         // …and the canvas's pane header, which a frame with the front door,
         // the graph or the tiles on the canvas does not draw.
         self.pane_header = None;
+        self.drag_invite = None;
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
         self.header_buttons_drawn = HeaderButtonsDrawn::default();
@@ -1425,7 +1427,6 @@ impl MeridianApp {
             self.close_stale_retype();
             self.declare_format_offer();
             let held_ref_joins = self.declare_column_reference_joins(&ctx);
-            let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
@@ -1620,17 +1621,14 @@ impl MeridianApp {
                     .selected_column()
                     .map(|column| column.column.clone()),
             };
-            // What the canvas is showing, which is the leaf of the crumb line
-            // rather than the pane's own kind: each pane of the group below
-            // already carries its own title in its own header band, so a head
-            // band repeating one of them would name a part and not the whole.
+            // What the graph's head says: what the Protocol does, or the Steps
+            // sheet while that is shown. Each pane of the group below already
+            // carries its own title in its own header band, so a head band
+            // repeating one of them would name a part and not the whole.
             let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
                 self.pane_title_of(STEPS)
             } else {
-                crumbs
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| self.pane_title_of(graph))
+                self.protocol.doc.model.graph_title()
             };
             // What a view of a node is named after: the **table**, not the
             // crumb line's leaf. That names the document — the file that
@@ -1646,7 +1644,15 @@ impl MeridianApp {
             // **A statement on the statement form shows its rows instead**,
             // once a read of it has found some, under the name it would be
             // kept as.
-            let typed = self.typed_grid_step();
+            // The rows a step left out, asked for in the Step section, are shown
+            // the same way, and give way to a statement or an operation.
+            let typed = match self.typed_grid_step() {
+                Some(step) => {
+                    self.close_lost_rows();
+                    Some(step)
+                }
+                None => self.lost_rows_grid_step(),
+            };
             let preview = if typed.is_some() {
                 None
             } else {
@@ -1841,6 +1847,7 @@ impl MeridianApp {
             let mut head = CanvasHeader {
                 header: &node_header,
                 drawn: None,
+                invite: None,
             };
             // **The split's two panes, each under its own node header**: the
             // chart's half and the grid's, whichever of them has focus. The
@@ -2726,10 +2733,12 @@ impl MeridianApp {
                                                 CanvasHeader {
                                                     header: chart,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                                 CanvasHeader {
                                                     header: grid,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                             )
                                         });
@@ -2760,6 +2769,7 @@ impl MeridianApp {
                                     );
                                     buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
+                                        head.invite.clone_from(&chart.invite);
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
                                             .flatten()
@@ -2877,6 +2887,7 @@ impl MeridianApp {
                     );
                 });
             regions.push((canvas.id, drawn.response.rect));
+            self.drag_invite = head.invite;
             let header_drawn = head.drawn;
             self.crumb_link_rect = header_drawn
                 .as_ref()
@@ -3599,7 +3610,7 @@ impl MeridianApp {
         pending
     }
 
-    /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
+    /// Derive the Grid pane header's quarantine pill (`<N> values not converted`) or
     /// back link (`← Back to <table>`) for the currently viewed table node.
     fn quarantine_header_control(
         &self,
@@ -3744,7 +3755,10 @@ impl MeridianApp {
             }
         };
         if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
-            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+            if !preview.is_typed()
+                && preview.lost_line().is_none()
+                && preview.step().eq_ignore_ascii_case(&table)
+            {
                 return preview
                     .page()
                     .and_then(crate::model_summary::ModelSummary::from_grid_page);

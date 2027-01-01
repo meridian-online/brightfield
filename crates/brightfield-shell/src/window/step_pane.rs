@@ -223,6 +223,10 @@ fn load_step_preview_params(
         }
     }
     for (key, raw_json) in last_run_params {
+        // Not a value: what the record holds in place of one it leaves out.
+        if brightfield_protocol::checks::is_redacted(raw_json) {
+            continue;
+        }
         // A value from a past run's `--param` (`cli`) must not shadow a
         // manifest default once the Run parameters field is cleared; the next
         // Run will use the default (or a newly typed value overlaid below).
@@ -480,19 +484,42 @@ fn preview_worker_loop(
                 has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
             }
             WorkerCommand::Run(req) => {
-                let reply = handle_worker_request(
-                    &req,
-                    parse_conn.as_ref(),
-                    &mut warm,
-                    &mut warm_key,
-                    &mut last_schema,
-                    &has_warm,
-                );
-                let _ = tx.send(reply);
-                wake.request_repaint();
+                loop {
+                    let reply = handle_worker_request(
+                        &req,
+                        parse_conn.as_ref(),
+                        &mut warm,
+                        &mut warm_key,
+                        &mut last_schema,
+                        &has_warm,
+                    );
+                    let busy = matches!(reply.outcome, WorkerOutcome::RunInProgress);
+                    let _ = tx.send(reply);
+                    wake.request_repaint();
+                    // A run that lands asks for the preview again, and another
+                    // reader of the database does not.
+                    let db = req.db_path.as_deref().filter(|_| busy);
+                    if !db.is_some_and(|db| readers_done(db, &req.stop)) {
+                        break;
+                    }
+                }
             }
         }
     }
+}
+
+/// Wait for the window's other readers of the database at `db`, and say
+/// whether it is free (`a_preview_waits_for_another_reader_and_not_for_a_run`):
+/// it is not once a run starts or `stop` is signalled.
+fn readers_done(db: &Path, stop: &PreviewStop) -> bool {
+    let gate = ProtocolDbGate::for_db(db);
+    while !gate.is_run_active() && !stop.is_stopped() {
+        if crate::own_files::try_database_lock(db).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
 }
 
 fn handle_worker_request(
@@ -1643,7 +1670,7 @@ impl MeridianApp {
             self.step_pane.pending_trust_restore = None;
         }
         if self.protocol.doc.model.picked_step().is_some() {
-            self.protocol.doc.model.restore_pick(None);
+            self.protocol.doc.model.restore_pick((None, false));
         }
         self.step_pane.last_protocol_dir = incoming_dir;
     }
@@ -2131,6 +2158,9 @@ impl MeridianApp {
             can_execute,
             stop: PreviewStop::default(),
         };
+        // The preview waits for the database's other readers, so a count of
+        // what a step lost is not to hold it up.
+        self.step_loss.give_way();
         self.step_pane.worker.send(ctx, req);
     }
 
@@ -2336,6 +2366,7 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
+            let mut chosen = self.protocol.doc.model.has_choice();
             self.protocol.doc.open_for_reload(inputs, false);
             self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
@@ -2348,7 +2379,13 @@ impl MeridianApp {
                 held_step.filter(|step| self.protocol.doc.model.knows_step(step))
             {
                 self.protocol.doc.model.select_step(step);
+            } else {
+                // The edit took away what was selected, so the first source
+                // stands selected and the reader did not choose it
+                // (`a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen`).
+                chosen = false;
             }
+            self.protocol.doc.model.keep_choice(chosen);
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
             self.refresh_clean_step_buffers();
@@ -2359,12 +2396,16 @@ impl MeridianApp {
 
     /// Restore `Pick::Step` after `ProtocolDoc::open` replaces `ProtocolModel`
     /// (whose constructor seeds `pick` with the first source asset) so the
-    /// Inspector keeps `StepFacts` and the spine keeps the step marked.
+    /// Inspector keeps `StepFacts` and the spine keeps the step marked. Whether
+    /// the reader had chosen something is left as it was.
     pub(super) fn restore_step_pick_after_open(&mut self) {
         self.reconcile_step_buffers_with_model();
         if let CanvasHolds::Step { step } = &self.canvas_holds {
-            if self.protocol.doc.model.knows_step(step) {
-                self.protocol.doc.model.select_step(step.clone());
+            let model = &mut self.protocol.doc.model;
+            if model.knows_step(step) {
+                let chosen = model.has_choice();
+                model.select_step(step.clone());
+                model.keep_choice(chosen);
             }
         }
     }
@@ -3325,7 +3366,8 @@ fn status_lead_text(
             if is_check && total_rows == 0 {
                 format!("{scope} \u{b7} 0 failing rows \u{b7} check passes")
             } else {
-                format!("{scope} \u{b7} {total_rows} rows")
+                let rows = crate::column_header::thousands(total_rows);
+                format!("{scope} \u{b7} {rows} rows")
             }
         }
         StepPreviewStatus::ErrorStaleRows(_) => {
@@ -3352,6 +3394,12 @@ struct KeptOperatorSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_previews_row_count_has_thousands_separators() {
+        let lead = status_lead_text(&StepPreviewStatus::Ready, None, 12_345, false);
+        assert_eq!(lead, "final SELECT \u{b7} 12,345 rows");
+    }
 
     #[test]
     fn extract_local_file_signature_clamps_multibyte_utf8_boundary() {
@@ -3825,6 +3873,24 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_waits_for_another_reader_and_not_for_a_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("local.duckdb");
+        let gate = ProtocolDbGate::for_db(&db);
+        let reader = crate::own_files::database_lock(&db);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| readers_done(&db, &PreviewStop::default()));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished(), "it waits for the reader");
+            drop(reader);
+            assert!(waiting.join().expect("the wait ends"));
+        });
+        let _reader = crate::own_files::database_lock(&db);
+        let _run = gate.begin_run_guard();
+        assert!(!readers_done(&db, &PreviewStop::default()));
+    }
+
+    #[test]
     fn load_step_preview_params_overlays_given_values_and_uppercases_keys() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(
@@ -3868,6 +3934,17 @@ mod tests {
             initial.get("REQUIRED").map(String::as_str),
             Some("last-cli")
         );
+
+        let redacted = [
+            ("env_only".to_owned(), "\"[redacted]\"".to_owned()),
+            ("required".to_owned(), "\"***REDACTED***\"".to_owned()),
+        ];
+        let without = load_step_preview_params(dir.path(), &redacted, Some(&sources));
+        assert_eq!(
+            without.get("ENV_ONLY").map(String::as_str),
+            Some("fallback")
+        );
+        assert_eq!(without.get("REQUIRED"), None);
 
         crate::run_params::give(dir.path(), "region", "south");
         crate::run_params::give(dir.path(), "env_only", "typed");

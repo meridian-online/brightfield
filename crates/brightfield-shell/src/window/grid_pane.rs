@@ -88,7 +88,7 @@ pub(super) fn grid_pane_body(
 /// drawn in the Grid pane header on the last frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuarantineBadgeDrawn {
-    /// Exact label drawn inside the pill (for example `"353 failed rows"` or
+    /// Exact label drawn inside the pill (for example `"353 values not converted"` or
     /// `"← Back to airports"`).
     pub label: String,
     /// Target table name switched to when clicked.
@@ -448,6 +448,17 @@ pub(super) fn header_buttons_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f3
         .iter()
         .map(|control| pill_width(ui, &control.pill()) + spacing::SPACE_3)
         .sum()
+}
+
+/// The width the header's buttons take together, `New chart` among them. A
+/// claim wraps, so its header holds room back for them all.
+pub(super) fn claim_reserve(ui: &egui::Ui, buttons: &HeaderButtons) -> u16 {
+    let new_chart = buttons.new_chart.as_ref().map_or(0.0, |control| {
+        pill_width(ui, &control.pill()) + spacing::SPACE_3
+    });
+    (header_buttons_width(ui, buttons) + new_chart)
+        .clamp(0.0, f32::from(u16::MAX))
+        .ceil() as u16
 }
 
 /// The width a grid's `N of M columns` note takes beside its row count, its

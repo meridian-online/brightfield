@@ -171,12 +171,12 @@ pub fn pending_tooltip(summary: &str, step: bool) -> String {
 }
 
 /// Companion FineType failed-rows quarantine table for the active table when
-/// at least one row failed casting (`failed_rows > 0`).
+/// at least one value did not convert (`failed_rows > 0`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuarantineBadgeInfo {
     /// Name of the companion quarantine table (for example `airports__failed`).
     pub table_name: String,
-    /// Number of quarantined rows (`> 0`).
+    /// Its rows (`> 0`): one for each value that did not convert.
     pub failed_rows: u64,
 }
 
@@ -184,25 +184,13 @@ impl QuarantineBadgeInfo {
     /// Label rendered inside the clickable Grid pane header badge.
     #[must_use]
     pub fn label(&self) -> String {
-        if self.failed_rows == 1 {
-            "1 failed row".to_string()
-        } else {
-            format!(
-                "{} failed rows",
-                crate::column_header::thousands(self.failed_rows)
-            )
-        }
+        crate::step_loss::values_not_converted(self.failed_rows)
     }
 
     /// Hover tooltip for the quarantine diamond mark on the thin spine.
     #[must_use]
     pub fn thin_tooltip(&self) -> String {
-        let rows = if self.failed_rows == 1 {
-            "1 row".to_string()
-        } else {
-            format!("{} rows", crate::column_header::thousands(self.failed_rows))
-        };
-        format!("{} \u{b7} {rows}", self.table_name)
+        format!("{} \u{b7} {}", self.table_name, self.label())
     }
 }
 
@@ -993,14 +981,20 @@ mod tests {
             table_name: "airports__failed".to_string(),
             failed_rows: 1,
         };
-        assert_eq!(one.label(), "1 failed row");
-        assert_eq!(one.thin_tooltip(), "airports__failed \u{b7} 1 row");
+        assert_eq!(one.label(), "1 value not converted");
+        assert_eq!(
+            one.thin_tooltip(),
+            "airports__failed \u{b7} 1 value not converted"
+        );
 
         let many = QuarantineBadgeInfo {
             table_name: "airports__failed".to_string(),
             failed_rows: 1_353,
         };
-        assert_eq!(many.label(), "1,353 failed rows");
-        assert_eq!(many.thin_tooltip(), "airports__failed \u{b7} 1,353 rows");
+        assert_eq!(many.label(), "1,353 values not converted");
+        assert_eq!(
+            many.thin_tooltip(),
+            "airports__failed \u{b7} 1,353 values not converted"
+        );
     }
 }

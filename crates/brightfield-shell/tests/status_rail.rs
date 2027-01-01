@@ -651,7 +651,7 @@ fn the_status_bands_right_end_is_the_run_status_then_the_keys_hint() {
 }
 
 #[test]
-fn the_graphs_key_grammar_sits_in_the_status_bands_centre() {
+fn the_status_band_lists_none_of_the_graphs_keys_at_rest() {
     let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/protocol/edgar_gleif/arcform.yaml");
     let inputs = brightfield_shell::protocol::load_protocol_offline(
@@ -662,20 +662,17 @@ fn the_graphs_key_grammar_sits_in_the_status_bands_centre() {
     let mut w = Window::open(boot);
     w.settle();
 
-    let (band, galleys) = status_band_galleys(&mut w);
-    let grammar = galleys
-        .iter()
-        .find(|(_, t)| t.contains("producer·consumer"))
-        .unwrap_or_else(|| {
-            panic!(
-                "the graph's key grammar did not draw in the status band; drew {:?}",
-                galleys.iter().map(|(_, t)| t).collect::<Vec<_>>()
-            )
-        });
+    let (_, galleys) = status_band_galleys(&mut w);
+    let drawn: Vec<&String> = galleys.iter().map(|(_, t)| t).collect();
     assert!(
-        (grammar.0.center().x - band.center().x).abs() < band.width() * 0.2,
-        "the key grammar at {:?} is not centred in the status band {band:?}",
-        grammar.0
+        drawn.iter().any(|t| *t == KEYS_HINT),
+        "the band does not say where the keys are listed: {drawn:?}"
+    );
+    assert!(
+        !drawn
+            .iter()
+            .any(|t| t.contains("siblings") || t.contains("za ")),
+        "the band draws the graph's keys: {drawn:?}"
     );
 }
 

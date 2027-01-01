@@ -433,6 +433,10 @@ fn save_records_views_and_typed_steps_in_the_order_made() {
         "the statement's step is not selected: {:?}",
         model.selected()
     );
+    assert!(
+        !model.has_choice(),
+        "the save's own selection was taken for the reader's choice"
+    );
     assert_ne!(
         win.app.canvas_holds().node(),
         Some(filter),

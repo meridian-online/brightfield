@@ -1228,6 +1228,10 @@ fn move_database(old: Option<PathBuf>, now: &Path) -> Result<(), String> {
     if new == old {
         return Ok(());
     }
+    // This writes the database, so the window's reads of it are held off as a
+    // run holds them off, and a long one is not waited for.
+    let gates = [&old, &new].map(|db| brightfield_engine::ProtocolDbGate::for_db(db));
+    let _run_guards = gates.each_ref().map(|gate| gate.begin_run_guard());
     let _writing = crate::own_files::database_locks(&old, &new);
     let wal = |db: &Path| {
         let mut name = db.as_os_str().to_os_string();
@@ -1288,6 +1292,37 @@ mod tests {
         std::fs::create_dir_all(root.join("p/data")).unwrap();
         std::fs::write(root.join("p/data/x.csv"), "a\n1\n").unwrap();
         root
+    }
+
+    #[test]
+    fn a_move_stops_a_read_of_the_database_and_does_not_wait_it_out() {
+        let root = tree("reading");
+        let now = root.join("p/old");
+        std::fs::write(
+            now.join("arcform.yaml"),
+            "name: moved\nengine: duckdb\nsteps: []\n",
+        )
+        .unwrap();
+        assert!(working_database(&now).is_some(), "arc keeps it elsewhere");
+        let was = root.join("key/moved.duckdb");
+        let (reading, started) = std::sync::mpsc::channel();
+        let read = was.clone();
+        let reader = std::thread::spawn(move || {
+            let gate = brightfield_engine::ProtocolDbGate::for_db(&read);
+            let stop = brightfield_engine::PreviewStop::default();
+            let _stop_guard = gate.register_stop_guard(&stop);
+            let _lock = crate::own_files::database_lock(&read);
+            reading.send(()).unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !stop.is_stopped() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            stop.is_stopped()
+        });
+        started.recv().unwrap();
+        move_database(Some(was), &now).unwrap();
+        assert!(reader.join().unwrap(), "the read was stopped");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

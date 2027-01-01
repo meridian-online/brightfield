@@ -103,17 +103,24 @@ enum ReadOutcome {
     OpenFailed,
 }
 
+/// The settings a connection to a Protocol's database reads under: it reaches no file, no network
+/// and no extension beyond those built in, and a statement cannot turn any of them back on.
+pub(crate) const READ_ONLY_SETTINGS: &str = "SET autoinstall_known_extensions = false; \
+     SET autoload_known_extensions = false; \
+     SET enable_external_access = false; \
+     SET lock_configuration = true;";
+
 /// Watchdog interrupting a running DuckDB query on `conn` as soon as `stop`
 /// flips or `deadline` elapses, keeping `ProtocolDbGate::begin_run_guard`
 /// responsive when Run starts during a slow read.
-struct QueryWatchdog {
+pub(crate) struct QueryWatchdog {
     done: Arc<(Mutex<bool>, Condvar)>,
     interrupted: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl QueryWatchdog {
-    fn start(conn: &Connection, stop: PreviewStop, deadline: Duration) -> Self {
+    pub(crate) fn start(conn: &Connection, stop: PreviewStop, deadline: Duration) -> Self {
         let interrupt = conn.interrupt_handle();
         let done = Arc::new((Mutex::new(false), Condvar::new()));
         let interrupted = Arc::new(AtomicBool::new(false));
@@ -151,7 +158,7 @@ impl QueryWatchdog {
         }
     }
 
-    fn was_interrupted(&self) -> bool {
+    pub(crate) fn was_interrupted(&self) -> bool {
         self.interrupted.load(Ordering::SeqCst)
     }
 }
@@ -326,15 +333,7 @@ fn read_from_duckdb_outcome(db_path: &Path, table: &str, stop: &PreviewStop) -> 
         return ReadOutcome::Deferred;
     }
     let watchdog = QueryWatchdog::start(&conn, stop.clone(), READ_DEADLINE);
-    if conn
-        .execute_batch(
-            "SET autoinstall_known_extensions = false; \
-             SET autoload_known_extensions = false; \
-             SET enable_external_access = false; \
-             SET lock_configuration = true;",
-        )
-        .is_err()
-    {
+    if conn.execute_batch(READ_ONLY_SETTINGS).is_err() {
         return if stop.is_stopped() || watchdog.was_interrupted() {
             ReadOutcome::Deferred
         } else {

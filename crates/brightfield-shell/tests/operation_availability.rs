@@ -8,7 +8,7 @@ use crate::support::operations;
 
 use std::path::PathBuf;
 
-use brightfield_keys::{Condition, Need, Selected, Situation};
+use brightfield_keys::{Availability, Condition, Need, Selected, Situation};
 use brightfield_shell::operation;
 use brightfield_shell::operation_ui::header::Gesture;
 use brightfield_shell::operation_ui::open::{self, InFront, OperationContext};
@@ -122,6 +122,7 @@ fn full_context() -> OperationContext {
             where_held: None,
         }),
         no_table: None,
+        lost_rows: false,
         tables: vec![
             ("housing".to_string(), Some(vec!["house_age".to_string()])),
             ("by_age".to_string(), Some(vec!["house_age".to_string()])),
@@ -138,6 +139,49 @@ fn held(cx: &OperationContext) -> Situation {
     let mut situation = Situation::default();
     open::hold(&mut situation, cx, None);
     situation
+}
+
+/// Over the rows a step lost, each operation on a table says why it cannot
+/// start, from a column's header too, and the rows can still be copied.
+#[test]
+fn the_rows_a_step_lost_are_copied_and_take_no_operation() {
+    let why = "these rows are in no table";
+    let mut cx = full_context();
+    cx.in_front = None;
+    cx.lost_rows = true;
+    cx.no_table = Some(why.to_string());
+    for column in [None, Some("house_age")] {
+        let mut situation = Situation::default();
+        situation.selected.push(Selected::GridCell);
+        open::hold(&mut situation, &cx, column);
+        for ui in operation_ui::built() {
+            let needs = open::needs(ui);
+            let on_a_table = needs.iter().any(|r| {
+                matches!(
+                    r.need,
+                    Need::Selected(Selected::GridRows) | Need::Selected(Selected::GridCell)
+                )
+            });
+            if on_a_table {
+                assert_eq!(
+                    open::availability(ui, &situation),
+                    Availability::Missing(why.to_string()),
+                    "{} on {column:?}",
+                    ui.long_name
+                );
+            }
+        }
+        for verb in ["copy-cell", "copy-row", "copy-column", "copy-rows"] {
+            let entry = brightfield_keys::registry()
+                .into_iter()
+                .find(|v| v.longname == verb)
+                .expect("a verb");
+            assert!(
+                entry.needs.iter().all(|r| situation.meets(r.need)),
+                "{verb}"
+            );
+        }
+    }
 }
 
 #[test]
