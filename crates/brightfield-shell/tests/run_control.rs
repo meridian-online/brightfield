@@ -1483,7 +1483,8 @@ fn run_counts_every_step_however_the_graph_is_folded() {
         Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None).expect("the Protocol opens");
     let mut win = Window::over(boot, Some(runner()));
 
-    let folds: [(&str, fn(&mut MeridianApp)); 3] = [
+    type Fold = fn(&mut MeridianApp);
+    let folds: [(&str, Fold); 3] = [
         ("expanded", |app| {
             app.protocol_model_mut().expand_all_folds()
         }),
