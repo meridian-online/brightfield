@@ -53,17 +53,21 @@ hconcat:
         y: { count: }
 ";
 
+const ORDERS: &str = "order_id,region,amount\n1,North,100\n2,South,250\n3,North,175\n4,West,320\n";
+
 /// A Protocol of one table whose one dashboard is `dashboard`, run and trusted, open at `size`.
 fn open(dir: &Path, dashboard: &str, size: egui::Vec2) -> Window {
+    open_over(dir, ORDERS, dashboard, size)
+}
+
+/// [`open`], with `orders` read from the rows in `csv`.
+fn open_over(dir: &Path, csv: &str, dashboard: &str, size: egui::Vec2) -> Window {
     scenes::scratch();
     for folder in ["data", "models", "dashboards"] {
         std::fs::create_dir_all(dir.join(folder)).expect("a folder");
     }
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect(name);
-    write(
-        "data/orders.csv",
-        "order_id,region,amount\n1,North,100\n2,South,250\n3,North,175\n4,West,320\n",
-    );
+    write("data/orders.csv", csv);
     write(
         "models/01_orders.sql",
         "CREATE OR REPLACE TABLE orders AS SELECT * FROM read_csv_auto('data/orders.csv');\n",
@@ -245,6 +249,32 @@ fn the_grid_of_the_table_has_no_claim() {
     assert_eq!(header.claim, None);
     assert_eq!(win.app.drag_invite(), None);
     assert_eq!(win.app.title(), "morning_orders", "named for its Protocol");
+}
+
+/// One chart's header counts the columns its rows show beside the row count. A claim takes the
+/// place of both, so no count is left standing beside it.
+#[test]
+fn a_claim_over_one_chart_has_no_column_count_beside_it() {
+    const ONE: &str = "plot:\n  - mark: dot\n    data: { from: orders }\n    x: c0\n    y: c1\n";
+    let row = |cell: &dyn Fn(usize) -> String| (0..40).map(cell).collect::<Vec<_>>().join(",");
+    let mut csv = row(&|c| format!("c{c}")) + "\n";
+    for r in 0..6 {
+        csv.push_str(&(row(&|c| format!("{}", r * 7 + c)) + "\n"));
+    }
+    let dir = tempfile::tempdir().expect("a folder");
+    let plain = open_over(dir.path(), &csv, ONE, ROOMY);
+    assert!(plain.app.rows_beneath(), "{}", plain.said());
+    assert!(
+        plain.app.canvas_panes().rows_note.is_some(),
+        "fixture check: every column fits"
+    );
+    let dir = tempfile::tempdir().expect("a folder");
+    // Short, so that it leaves the count room to draw in.
+    let short = format!("meta:\n  title: West leads\n{ONE}");
+    let win = open_over(dir.path(), &csv, &short, ROOMY);
+    assert!(win.app.rows_beneath(), "{}", win.said());
+    assert!(win.app.pane_header().is_some_and(|h| h.claim.is_some()));
+    assert_eq!(win.app.canvas_panes().rows_note, None);
 }
 
 /// Save writes a data file's own dashboard under the file's name. Its author then says what it

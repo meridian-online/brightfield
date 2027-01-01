@@ -230,7 +230,7 @@ pub enum PlotPlacement {
 
 /// Placements that compose a generated dashboard's first plot alone, when
 /// `has_hero`, and skip each of its column tiles, whatever the table's width:
-/// `a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`
+/// `a_wide_table_composes_its_hero_alone_in_the_grid_the_chart_and_the_split`
 /// reads the count composed. The first plot is the hero, or the sole tile of
 /// a table that earned one, which is the whole picture.
 #[must_use]

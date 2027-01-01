@@ -1097,6 +1097,9 @@ impl MeridianApp {
                 if self.charts.draft.is_some() {
                     self.drop_the_draft();
                     self.restore_settled_canvas();
+                    // A notice up now is about the new chart, not the edits of
+                    // the chart put back in its place.
+                    self.take_down_unsaved_notices();
                     self.toasts.push(Toast::new(
                         Severity::Info,
                         format!("Stepped back: {summary}"),

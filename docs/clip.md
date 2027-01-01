@@ -24,7 +24,7 @@ target/debug/brightfield-shot \
 ## The four beats
 
 1. **Open.** The file is dropped on the front door and opens on its grid, each column headed with the type FineType gave it.
-2. **Dashboard.** `New chart` is clicked, the suggestions draw one by one as each is ready, the dashboard is picked, and it draws with the grid beside it. Split (`⌘\`) is pressed only when the window has not split the canvas already.
+2. **Dashboard.** `New chart` is clicked, the suggestions draw one by one as each is ready, the dashboard is picked, and it draws at the canvas's full width. Split (`⌘\`) then sets the grid beside it; it is not pressed when the canvas is split already.
 3. **Brush.** A drag across the first chart filters the other charts and the grid.
 4. **Copy.** `⌘⇧C` puts the chart on the clipboard as a picture, and the window says so.
 

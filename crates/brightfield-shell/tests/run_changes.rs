@@ -478,7 +478,7 @@ fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
 #[test]
 fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
     let dir = tempfile::tempdir().expect("a folder");
-    let mut win = window_over(&write_csv(dir.path(), 40));
+    let mut win = window_that_opened(&write_csv(dir.path(), 40));
     run(&mut win);
     let request = brightfield_shell::operation::StepRequest {
         long_name: "hide-column".to_string(),

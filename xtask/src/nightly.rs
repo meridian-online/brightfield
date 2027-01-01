@@ -60,8 +60,8 @@ const REPORT_STEP: &str = "sibling-manifests";
 const REPORT_LINE: &str = "open-analytics report: ";
 /// GitHub caps a commit status description at 140 characters.
 const DESCRIPTION_LIMIT: usize = 140;
-/// The minute of the day the lock wait ends, 05:30 local, so a full run can
-/// still end before the working day.
+/// The minute of the day the lock wait ends, 05:30 local. A full run that
+/// starts then ends late in the morning.
 const WAIT_ENDS: u32 = 5 * 60 + 30;
 /// From noon on, a nightly started by hand waits until the next 05:30.
 const NOON: u32 = 12 * 60;
@@ -143,6 +143,54 @@ fn today() -> String {
     }
 }
 
+/// The failed steps that make main red: every one but those that post a
+/// status of their own.
+fn gate_failures(verdict: &Verdict) -> Vec<&String> {
+    verdict
+        .failed_all
+        .iter()
+        .filter(|name| ![NETWORK_STEP, DRIFT_STEP, REPORT_STEP].contains(&name.as_str()))
+        .collect()
+}
+
+/// How many of a step's failing tests the `main-red` comment names. The log's
+/// summary has them all.
+const TESTS_NAMED: usize = 100;
+
+/// Each step that makes main red by name, with its failing tests under it, for
+/// the `main-red` comment. A commit status holds 140 characters, so it names
+/// only the first. Empty when no step failed or the run left no summary, as
+/// `the_main_red_comment_names_every_failed_step_and_test` checks.
+fn failures_listed(summary: Option<&Verdict>) -> String {
+    let Some(verdict) = summary else {
+        return String::new();
+    };
+    let failed = gate_failures(verdict);
+    if failed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n\nFailed steps:\n");
+    for step in failed {
+        out.push_str(&format!("- {step}\n"));
+        let tests: Vec<&String> = verdict
+            .failing_tests
+            .iter()
+            .filter(|(of, _)| of == step)
+            .map(|(_, test)| test)
+            .collect();
+        for test in tests.iter().take(TESTS_NAMED) {
+            out.push_str(&format!("  - `{test}`\n"));
+        }
+        if tests.len() > TESTS_NAMED {
+            out.push_str(&format!(
+                "  - and {} more, named in the log's summary\n",
+                tests.len() - TESTS_NAMED
+            ));
+        }
+    }
+    out.trim_end().to_owned()
+}
+
 /// The `nightly-gate` and `nightly-network` statuses a run's summary gives.
 /// A failed `NETWORK_STEP` fails its own status and leaves the gate's, as
 /// `network_failures_post_their_own_status_and_leave_the_gate_green` checks;
@@ -156,11 +204,7 @@ pub fn statuses_of(summary: Option<&Verdict>, took: Duration) -> (Status, Option
         return (("failure", NightStage::NoSummary.phrase().to_owned()), None);
     };
     let time = wall(took);
-    let failed: Vec<&String> = verdict
-        .failed_all
-        .iter()
-        .filter(|name| ![NETWORK_STEP, DRIFT_STEP, REPORT_STEP].contains(&name.as_str()))
-        .collect();
+    let failed = gate_failures(verdict);
     let gate = match failed.split_first() {
         None => (
             "success",
@@ -205,11 +249,7 @@ pub fn gate_failed_only_by_screen_lock(summary: Option<&Verdict>) -> bool {
     let Some(verdict) = summary else {
         return false;
     };
-    let gate_failed: Vec<&String> = verdict
-        .failed_all
-        .iter()
-        .filter(|name| ![NETWORK_STEP, DRIFT_STEP, REPORT_STEP].contains(&name.as_str()))
-        .collect();
+    let gate_failed = gate_failures(verdict);
     !gate_failed.is_empty()
         && gate_failed
             .iter()
@@ -483,6 +523,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         &day,
         trial,
         &gate,
+        &failures_listed(verdict.as_ref()),
         network.as_ref(),
         drift.as_ref(),
         open_analytics.as_ref(),
@@ -570,6 +611,7 @@ fn report(
     day: &str,
     trial: bool,
     gate: &Status,
+    failures: &str,
     network: Option<&Status>,
     drift: Option<&Status>,
     open_analytics: Option<&Status>,
@@ -620,7 +662,7 @@ fn report(
                     kata,
                     flags::main_red(nights),
                     &key,
-                    &format!("the {key}: {}; log {log}", gate.1),
+                    &format!("the {key}: {}; log {log}{failures}", gate.1),
                 );
             }
             flags::clear_with(
@@ -715,6 +757,34 @@ mod tests {
     }
 
     #[test]
+    fn the_main_red_comment_names_every_failed_step_and_test() {
+        let many: Vec<String> = (0..TESTS_NAMED + 2).map(|n| format!("t{n}")).collect();
+        let steps = serde_json::json!({"steps": [
+            {"name": "fmt", "outcome": "passed"},
+            {"name": "test-one-thread", "outcome": "failed",
+             "reason": crate::runner::with_failing_tests("x".to_owned(), &["app::gpu a::b".to_owned()])},
+            {"name": "test-default", "outcome": "failed",
+             "reason": crate::runner::with_failing_tests("x".to_owned(), &many)},
+            {"name": NETWORK_STEP, "outcome": "failed", "reason": "x"},
+            {"name": "duckdb-parity", "outcome": "failed", "reason": "x"},
+        ]});
+        let verdict = read_summary(&steps.to_string()).unwrap();
+        let listed = failures_listed(Some(&verdict));
+        assert!(
+            listed.starts_with(
+                "\n\nFailed steps:\n- test-one-thread\n  - `app::gpu a::b`\n- test-default\n  - `t0`\n"
+            ),
+            "{listed}"
+        );
+        assert!(
+            listed.ends_with("  - and 2 more, named in the log's summary\n- duckdb-parity"),
+            "{listed}"
+        );
+        assert!(!listed.contains(NETWORK_STEP), "{listed}");
+        assert_eq!(failures_listed(None), "");
+    }
+
+    #[test]
     fn the_wait_ends_at_half_past_five() {
         assert_eq!(deadline_after((2, 30)), Duration::from_secs(3 * 60 * 60));
         assert_eq!(deadline_after((5, 0)), Duration::from_secs(30 * 60));
@@ -773,6 +843,7 @@ mod tests {
             "20261118",
             false,
             &("success", "passed 30 steps in 50m 00s".to_owned()),
+            "",
             Some(&("success", "the network tests passed".to_owned())),
             Some(&(
                 "failure",
@@ -883,6 +954,7 @@ mod tests {
             "20261118",
             true,
             &gate,
+            "",
             Some(&network),
             Some(&("success", "the drift report found nothing".to_owned())),
             Some(&("success", "the pinned arc refuses 1 of 25".to_owned())),
@@ -915,6 +987,7 @@ mod tests {
             "20261118",
             false,
             &gate,
+            "",
             Some(&network),
             Some(&(
                 "failure",
@@ -1008,6 +1081,7 @@ mod tests {
             "20261128",
             false,
             &("failure", "failed at clippy after 3 steps".to_owned()),
+            "",
             None,
             None,
             None,
@@ -1060,6 +1134,7 @@ mod tests {
             "20261118",
             false,
             &("success", "passed 30 steps in 50m 00s".to_owned()),
+            "",
             None,
             None,
             None,
@@ -1072,6 +1147,43 @@ mod tests {
                 && call.contains("Nightly on 0123456: passed 30 steps")),
             "{posted}"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_red_night_carries_its_failed_steps_to_the_main_red_issue() {
+        let dir = scratch("red");
+        let gh = shim(&dir, "gh");
+        // A tracker holding one open issue with no comments.
+        let kata = shim(&dir, "kata");
+        let text = fs::read_to_string(&kata).unwrap();
+        fs::write(
+            &kata,
+            text.replace(
+                r#"{"issues":[]}"#,
+                r#"{"issues":[{"short_id":"abcd"}],"comments":[]}"#,
+            ),
+        )
+        .unwrap();
+        let code = report(
+            gh.as_os_str(),
+            kata.as_os_str(),
+            "0123456789abcdef0123456789abcdef01234567",
+            "20261118",
+            false,
+            &("failure", "failed at test-one-thread and 1 more".to_owned()),
+            "\n\nFailed steps:\n- test-one-thread\n- duckdb-parity",
+            Some(&("success", "the network tests passed".to_owned())),
+            None,
+            None,
+            Path::new("nightly.log"),
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+        let asked = calls(&dir, "kata");
+        assert!(asked.contains("comment abcd --body"), "{asked}");
+        assert!(asked.contains("- duckdb-parity"), "{asked}");
+        let posted = calls(&dir, "gh");
+        assert!(!posted.contains("Failed steps"), "{posted}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1092,6 +1204,7 @@ mod tests {
             "20261118",
             false,
             &("success", "passed 30 steps in 50m 00s".to_owned()),
+            "",
             Some(&("failure", "the network tests failed".to_owned())),
             Some(&(
                 "failure",
@@ -1193,6 +1306,7 @@ mod tests {
             passed_all: vec!["fmt".into()],
             failed_all: vec!["test-one-thread".into(), "test-default".into()],
             screen_locked_steps: vec!["test-one-thread".into(), "test-default".into()],
+            failing_tests: vec![],
         };
         assert!(gate_failed_only_by_screen_lock(Some(&locked_only)));
 
@@ -1202,6 +1316,7 @@ mod tests {
             passed_all: vec!["fmt".into()],
             failed_all: vec!["clippy".into(), "test-one-thread".into()],
             screen_locked_steps: vec!["test-one-thread".into()],
+            failing_tests: vec![],
         };
         assert!(!gate_failed_only_by_screen_lock(Some(&with_code_failure)));
 

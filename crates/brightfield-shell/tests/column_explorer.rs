@@ -674,10 +674,10 @@ fn a_second_ask_puts_the_readers_rail_back() {
     assert_put_back(&win, Section::Operation);
 }
 
-/// **A dashboard with no grid beside it puts the rail on Inspector**, and
-/// the rows split beside it put it back on Columns.
+/// **A chart keeps the rail on Columns**, over its rows or beside them: the
+/// columns' own charts are part of the chart's screen.
 #[test]
-fn a_dashboard_alone_puts_the_rail_on_inspector() {
+fn a_chart_keeps_the_rail_on_columns_with_its_rows_beneath_or_beside() {
     let mut win = scenes::data_file();
     win.press("cmd-alt-g");
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
@@ -685,8 +685,12 @@ fn a_dashboard_alone_puts_the_rail_on_inspector() {
     assert_eq!(
         win.app.right_rail_tab(),
         RightRailTab::Columns,
-        "the dashboard opens split, its rows beside it"
+        "the chart opens over its rows"
     );
+    assert!(win.app.split_partner().is_none(), "it opened split");
+    win.press("cmd-\\");
+    assert!(win.app.split_partner().is_some(), "the rows' pane opened");
+    assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
     win.press("cmd-\\");
     assert!(
         matches!(
@@ -697,9 +701,6 @@ fn a_dashboard_alone_puts_the_rail_on_inspector() {
         win.app.canvas_holds()
     );
     assert!(win.app.split_partner().is_none(), "the rows' pane closed");
-    assert_eq!(win.app.right_rail_tab(), RightRailTab::Inspector);
-    win.press("cmd-\\");
-    assert!(win.app.split_partner().is_some(), "the rows' pane opened");
     assert_eq!(win.app.right_rail_tab(), RightRailTab::Columns);
 }
 
@@ -2201,6 +2202,7 @@ fn a_card_refused_under_a_shelf_preview_in_the_split_is_read_once_backed_out() {
     let path = rebin_file("put-back-split", 100);
     let mut win = rebin_window(&path);
     win.app.open_queue().ask_verb("show-chart");
+    win.app.open_queue().ask_verb("split-canvas");
     win.settle();
     assert!(
         win.app.canvas_panes().pane("grid").is_some(),
@@ -2312,20 +2314,20 @@ fn with_the_rail_shut_the_rails_key_opens_the_columns_tab_the_sentence_names() {
     );
 }
 
-/// **With the dashboard alone on the canvas and the rail shut, the greyed
-/// sentence says how to reach the Columns tab, and following it makes the
-/// command available.** There the rail follows to Inspector, so the sentence
-/// names the rail and the tab rather than a tab on show: open the right
-/// rail, click Columns, click a row.
+/// **Over a chart with the rail shut on Inspector, the greyed sentence says
+/// how to reach the Columns tab, and following it makes the command
+/// available.** The sentence names the rail and the tab rather than a tab on
+/// show: open the right rail, click Columns, click a row.
 #[test]
-fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
+fn over_a_chart_the_greyed_sentence_says_how_to_reach_columns() {
     const VERB: &str = "put-column-on-colour";
     let mut win = scenes::data_file();
     win.press("cmd-alt-c");
-    win.press("cmd-\\");
+    win.app.set_right_rail_tab(RightRailTab::Inspector);
+    win.settle();
     assert!(
         win.app.split_partner().is_none(),
-        "fixture check: the dashboard is not alone on the canvas"
+        "fixture check: the chart opened split"
     );
     if !win.app.rail_is_collapsed(INSPECTOR_RAIL) {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
@@ -2350,7 +2352,7 @@ fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
     assert_eq!(
         win.app.right_rail_tab(),
         RightRailTab::Inspector,
-        "fixture check: over the dashboard alone the rail did not open on Inspector"
+        "fixture check: the rail did not open on the tab the reader picked"
     );
     let columns = win
         .app
@@ -2377,8 +2379,8 @@ fn with_the_dashboard_alone_the_greyed_sentence_says_how_to_reach_columns() {
 }
 
 /// **A column picked in the Columns tab is put on colour from the ribbon**,
-/// by pointer alone. In the split the Columns tab is drawn beside the hero,
-/// and the chart's tab greys `Put column on colour` with a sentence that
+/// by pointer alone. Over a chart and its rows the right rail shows the Columns
+/// tab, and the chart's tab greys `Put column on colour` with a sentence that
 /// points at it; a click on a row there picks the column, the chart is
 /// shown, and a click on the command colours the hero by it.
 #[test]
@@ -3153,11 +3155,46 @@ fn mini_map_renders_pinned_at_top_of_columns_and_collapses_to_one_line() {
     );
 }
 
-/// **Clicking the mini-map preview or `Expand ↗` opens Split view with the full
-/// hero chart and auto-hides the card; returning to Grid-only restores the card
-/// in its previous collapse state.**
+/// The mini-map opens the chart it pictures at full width where another chart
+/// reads the table too, while the Chart command asks which one is meant.
 #[test]
-fn clicking_mini_map_expands_split_and_auto_hides_card() {
+fn the_mini_map_opens_the_chart_it_pictures_among_several() {
+    let saved = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
+    let mut win = scenes::two_tables("minimap-several", &[("charts/a.yaml", saved)]);
+    win.press("cmd-alt-g");
+    win.settle();
+    win.press("cmd-alt-c");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("which-chart"),
+        "one chart alone reads the table: {}",
+        win.said()
+    );
+    win.key(egui::Key::Escape);
+    win.settle();
+    let held = win.app.protocol_model().held_chart().cloned();
+    let preview = win
+        .app
+        .mini_map_card_drawn()
+        .and_then(|c| c.preview_rect)
+        .expect("no mini-map stands over the grid's columns");
+    win.click(preview.center());
+    win.settle();
+    assert_eq!(win.app.open_overlay(), None, "{}", win.said());
+    match win.app.canvas_holds() {
+        brightfield_shell::window::CanvasHolds::Dashboard { node, .. } => {
+            assert_eq!(Some(node), held.as_ref(), "another chart opened");
+        }
+        other => panic!("the canvas holds {other:?}"),
+    }
+    assert!(win.app.split_partner().is_none());
+}
+
+/// **Clicking the mini-map preview or `Expand ↗` opens the Chart view with the
+/// hero chart at full width over its rows, and hides the card; returning to
+/// Grid brings the card back as it was, open or collapsed.**
+#[test]
+fn clicking_the_mini_map_opens_the_chart_at_full_width_and_hides_the_card() {
     let csv = write_airports_14_col_csv("expand-autohide");
     let boot = brightfield_shell::window::Boot::data_file(csv.to_str().expect("utf-8 path"))
         .expect("open airports csv");
@@ -3165,7 +3202,7 @@ fn clicking_mini_map_expands_split_and_auto_hides_card() {
     win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
     win.settle();
 
-    // Click the preview canvas -> opens Split view and auto-hides mini-map card.
+    // A click on the preview opens the Chart view, and the card goes.
     let preview = win
         .app
         .mini_map_card_drawn()
@@ -3178,31 +3215,30 @@ fn clicking_mini_map_expands_split_and_auto_hides_card() {
             win.app.canvas_holds(),
             brightfield_shell::window::CanvasHolds::Dashboard { .. }
         ),
-        "clicking mini-map preview should open Split view, got {:?}",
+        "clicking mini-map preview should open Chart view, got {:?}",
         win.app.canvas_holds()
     );
     assert!(
-        win.app.split_partner().is_some(),
-        "clicking mini-map preview should keep the Grid beside the hero chart in Split view"
+        win.app.split_partner().is_none() && win.app.rows_beneath(),
+        "clicking mini-map preview should open the chart over its rows, not beside them"
     );
     assert!(
         win.app.mini_map_card_drawn().is_none(),
-        "mini-map card must auto-hide while Split view shows the full hero chart"
+        "mini-map card must auto-hide while Chart view shows the full hero chart"
     );
     assert_eq!(
         win.app.chart_doc().composed_plots(),
         1,
-        "Split view should compose HERO_PLOT once at full canvas dimensions"
+        "Chart view should compose HERO_PLOT once at full canvas dimensions"
     );
     assert!(
         win.app.chart_doc().composed.plots[0].rect.height > 200.0,
-        "Split view should restore full canvas HERO_PLOT dimensions, got {}",
+        "Chart view should restore full canvas HERO_PLOT dimensions, got {}",
         win.app.chart_doc().composed.plots[0].rect.height
     );
 
-    // Return to Grid-only via Split toggle (⌘\) -> restores mini-map card in
-    // expanded state.
-    win.app.open_queue().ask_verb("split-canvas");
+    // Back on Grid the card returns, expanded as it was.
+    win.app.open_queue().ask_verb("show-grid");
     win.settle();
     assert_eq!(
         win.app.canvas_holds().view(),
@@ -3216,7 +3252,7 @@ fn clicking_mini_map_expands_split_and_auto_hides_card() {
     assert!(!restored.collapsed);
     assert!(restored.preview_rect.is_some());
 
-    // Collapse the card, then click `Expand ↗` -> opens Split and auto-hides.
+    // Collapse the card, then click `Expand ↗` -> opens the chart and auto-hides.
     win.click(restored.toggle_rect.expect("toggle rect").center());
     let collapsed = win
         .app
@@ -3226,16 +3262,16 @@ fn clicking_mini_map_expands_split_and_auto_hides_card() {
     assert!(collapsed.collapsed);
     win.click(collapsed.expand_rect.expect("expand button").center());
     assert!(
-        win.app.split_partner().is_some(),
-        "clicking Expand should open Split view"
+        win.app.rows_beneath(),
+        "clicking Expand should open Chart view"
     );
     assert!(
         win.app.mini_map_card_drawn().is_none(),
-        "mini-map card must auto-hide in Split view"
+        "mini-map card must auto-hide in Chart view"
     );
 
-    // Returning to Grid-only preserves the collapsed state from before Split.
-    win.app.open_queue().ask_verb("split-canvas");
+    // Returning to Grid-only preserves the collapsed state from before.
+    win.app.open_queue().ask_verb("show-grid");
     win.settle();
     let restored_collapsed = win
         .app

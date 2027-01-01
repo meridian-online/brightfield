@@ -621,7 +621,7 @@ if [ "$ARC_TESTS" -eq 1 ]; then
     say "arc's tests: cargo test $*"
     local out="${PAR}/arc-tests.out"
     if ! PATH="${managed_bin_dir}:${PATH}" ARC_DUCKDB_BIN="$managed_real" ARC_DUCKDB_RECORD_BIN="$managed_real" \
-      arc_cargo_managed test --locked "$@" 2>&1 | tee "$out"; then
+      arc_cargo_managed test --locked --no-fail-fast "$@" 2>&1 | tee "$out"; then
       echo "FAIL arc's tests on Meridian's command line and library: cargo test $*"; failed=1
     elif ! ran_tests < "$out"; then
       echo "FAIL arc's tests: cargo test $* ran no test, so arcform has moved or renamed them"; failed=1

@@ -294,6 +294,7 @@ fn collapsing_rail_on_airports_split_reveals_columns_and_counts_accurately() {
         if app.canvas_holds().view() == Some(NodeView::Grid) {
             app.open_queue().ask_verb("show-chart");
         }
+        app.open_queue().ask_verb("split-canvas");
         if app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
             app.open_queue().ask_verb("cycle-spine-width");
         }

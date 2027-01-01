@@ -259,7 +259,7 @@ impl Window {
         self.settle();
     }
 
-    /// From the node's grid to its chart: the generated hero beside the grid.
+    /// From the node's grid to its chart: the generated hero over a few rows.
     fn show_chart(&mut self) {
         self.app.open_queue().ask_verb("show-chart");
         self.settle();
