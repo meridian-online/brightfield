@@ -1286,10 +1286,14 @@ impl MeridianApp {
         let landing = self.landing.take_if(|landing| landing.dir == dir);
         // Whichever document is open: the failure is the folder's.
         self.note_run_landed(&dir, finished.record.is_some());
+        // A run that failed has no new rows to tell of over a page that is kept.
+        let reread = finished.succeeded || self.kept_over_old_rows().is_none();
         // Whichever of the model's tables the run was started from, the one in the grid was read
         // before it landed, as were any moved-to rows whose reread does not replace them below.
         if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
-            model.grid_before_run = model.in_grid.is_some();
+            if reread {
+                model.grid_before_run = model.in_grid.is_some();
+            }
             model.invalidate_spine();
         }
         if self
@@ -1299,7 +1303,7 @@ impl MeridianApp {
             .source()
             .is_some_and(|source| source.dir == dir)
         {
-            if let Some(moved) = self.moved.as_mut() {
+            if let Some(moved) = self.moved.as_mut().filter(|_| reread) {
                 moved.before_run = true;
             }
         }
@@ -1427,8 +1431,6 @@ impl MeridianApp {
                 if finished.succeeded {
                     earlier_rows_stand = self.read_own_rows_again(&dir);
                 }
-                // A run that failed has no new rows to tell of over a page that is kept.
-                let reread = finished.succeeded || self.kept_over_old_rows().is_none();
                 self.hold_moved_node(reread);
                 if let Some(node) = hold_for_unsaved {
                     self.put_the_canvas_back(&node);

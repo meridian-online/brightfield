@@ -3041,6 +3041,30 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
     let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
     assert_eq!(drawn.rows, rows * 5, "{:?}", said(&win));
 
+    // A run that fails has no new rows to tell of over a selection.
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win.app.chart_doc_mut().apply_interaction(
+        brightfield_engine::coordinator::Interaction::Select {
+            name,
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
+        }
+    ));
+    win.frame(Vec::new());
+    open_step(&mut win);
+    let broken = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM no_such_table;\n";
+    win.app.set_step_sql_text(&ctx, "sales_named", broken);
+    run_and_land(&mut win);
+    assert_ne!(win.app.protocol_model().last_run_word(), "success");
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    let after = said(&win);
+    assert!(
+        !after.iter().any(|t| t.contains("from before the last run")),
+        "{after:?}"
+    );
+
     // Run saves the edits it finds, so these are made once it has landed.
     open_step(&mut win);
     win.app.set_step_sql_text(&ctx, "sales_named", &doubled(4));

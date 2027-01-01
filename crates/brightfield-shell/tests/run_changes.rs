@@ -441,14 +441,9 @@ fn the_column_explorers_filter_goes_over_the_rows_the_run_made() {
     assert_eq!(grid_rows(&win), 10, "{}", win.said());
 }
 
-/// Rows selected on a chart cannot be selected again over other rows, so they stay, and a banner
-/// says what holds them.
-#[test]
-fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
+/// Select the first five rows on a chart of the page.
+fn select_five_rows(win: &mut Window) {
     use brightfield_engine::{coordinator::Interaction, SqlPredicate};
-    let dir = tempfile::tempdir().expect("a folder");
-    let mut win = window_over(&write_csv(dir.path(), 40));
-    run(&mut win);
     let live = win.app.chart_doc().live_dashboard().expect("a live page");
     let name = live.rows_selection().expect("the rows' selection");
     assert!(win
@@ -460,12 +455,69 @@ fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
             predicate: SqlPredicate::Expr("id < 5".to_string()),
         }));
     win.settle();
-    assert_eq!(grid_rows(&win), 5, "{}", win.said());
+    assert_eq!(grid_rows(win), 5, "{}", win.said());
+}
+
+/// Rows selected on a chart cannot be selected again over other rows, so they stay, and a banner
+/// says what holds them.
+#[test]
+fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    select_five_rows(&mut win);
     write_csv(dir.path(), 65);
     run(&mut win);
     assert_eq!(grid_rows(&win), 5, "{}", win.said());
     let said = win.said();
     assert!(said.contains("a selection made on a chart"), "{said}");
+}
+
+/// Rows kept over a selection as a run landed are the run's once the window has been to another
+/// table and back, since the selection has gone with the page.
+#[test]
+fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    let request = brightfield_shell::operation::StepRequest {
+        long_name: "hide-column".to_string(),
+        on: Some("quakes".to_string()),
+        reads: Vec::new(),
+        args: vec![("column".to_string(), "mag".to_string())],
+    };
+    let drafted = brightfield_shell::operation_ui::draft::draft_model(&runner(), "ids", &request);
+    let model = drafted.expect("arc drafts the step").model;
+    let ctx = win.ctx.clone();
+    assert!(win.app.keep_draft(&ctx, "ids".to_string(), request, model));
+    win.settle();
+    run(&mut win);
+    win.expand_spine();
+    let open = |win: &mut Window, table: &str| {
+        let rows = win.app.spine_rows();
+        let row = rows.iter().find(|r| r.label == table).map(|r| r.rect);
+        let at = row.unwrap_or_else(|| {
+            let labels: Vec<_> = rows.iter().map(|r| &r.label).collect();
+            panic!("no row for {table}: {labels:?}")
+        });
+        win.click(at.center());
+        win.settle();
+    };
+    open(&mut win, "quakes");
+    select_five_rows(&mut win);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 5, "{}", win.said());
+
+    open(&mut win, "ids");
+    let table = win.app.protocol_model().table().cloned();
+    assert!(
+        table.as_ref().is_some_and(|t| t.ends_with("ids")),
+        "{table:?}"
+    );
+    open(&mut win, "quakes");
+    assert_eq!(grid_rows(&win), 65, "{}", win.said());
+    assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
 }
 
 /// A window over a CSV of 40 rows that has run, with its saved chart `charts/mags.yaml` shown.

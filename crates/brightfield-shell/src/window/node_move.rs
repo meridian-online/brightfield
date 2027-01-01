@@ -1507,7 +1507,10 @@ impl MeridianApp {
         Ok(opened)
     }
 
+    /// Read the page of the table the file opened as, its grid copy written again first where the
+    /// database has changed since: a run that landed over a page kept as it was did not write it.
     fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
+        self.refresh_the_grid_copy();
         let mut opened = self.open_the_held_file()?;
         let figures = figures_of(&opened.protocol);
         let chart = opened.protocol.chart_file();
@@ -1524,6 +1527,25 @@ impl MeridianApp {
             chart,
             figures,
         })
+    }
+
+    fn refresh_the_grid_copy(&self) {
+        let Some(own) = self.own_protocol.as_ref().filter(|_| self.model.is_none()) else {
+            return;
+        };
+        let [only] = &own.sources.tables[..] else {
+            return;
+        };
+        let source = self.protocol.doc.model.source();
+        let changed = crate::own_files::database_changed(own);
+        if source.is_none_or(|s| s.data != crate::own_files::grid_copy_path(own, &only.name))
+            || crate::own_files::grid_copy_is_current(own, &only.name, changed)
+        {
+            return;
+        }
+        if let Err(e) = crate::own_files::grid_copy(own, &only.name) {
+            eprintln!("the rows of {} could not be copied again: {e}", only.name);
+        }
     }
 
     fn finish_page_again_banners(
