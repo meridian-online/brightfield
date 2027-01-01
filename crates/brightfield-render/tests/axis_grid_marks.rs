@@ -1610,6 +1610,12 @@ fn an_axis_marks_rows_are_filtered_picked_and_named() {
             );
         }
         if split.is_empty() {
+            // A mark that writes its own `x` takes no tick from a list of values.
+            for ticks in ["ticks: 2", "ticks: [1, 5]", "interval: 4"] {
+                let bare = labels(&format!("{{ mark: {mark}, {ticks} }}"));
+                let beside = format!("{{ mark: {mark}, data: [3, 7, 9], x: 5, {ticks} }}");
+                assert_eq!(labels(&beside), bare, "{beside}");
+            }
             for count in ["", ", ticks: 2", ", tickSpacing: 90", ", interval: 4"] {
                 let off = format!("{{ mark: {mark}, data: [{{ x: 50 }}], x: x{count} }}");
                 assert_eq!(labels(&off).len() + 5, plain.len(), "{off}");

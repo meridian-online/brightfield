@@ -719,3 +719,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** The chart is Mosaic's own. The note tells an author who expected a line that none is coming.
 
 
+## DEV-0035 — `text` naming a column on an axis mark whose rows place no ticks
+
+**Mosaic behaviour.** Mosaic hands `text` to Observable Plot, which reads the column from the mark's rows. An axis mark with no `data`, or whose `data` is a list of values, has no such column, so its ticks are drawn with no labels.
+
+
+**Brightfield behaviour.** The ticks keep the labels they would have without `text`, and a note says `text` was not used. An axis mark over a table that names no column for its ticks is drawn the same way. A list of texts is still given to the ticks in order.
+
+
+**Rationale.** An axis with no labels cannot be read, and a file that names a column there has most likely left out its `data` or its `x`.
+
+

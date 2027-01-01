@@ -170,6 +170,7 @@ A chart file can tune its x and y scales with keys the shelf has no row for. `Sc
 
 - **`xAxis`** is `top`, `bottom`, `both` or `null`, and `yAxis` is `left`, `right`, `both` or `null`. `axis` moves the axis that can stand on the side it names and leaves the other. On both sides, the label is drawn once, at the usual side.
 - **An `axisX` or `axisY` mark takes the place of the plot's own axis** unless the plot writes `xAxis` or `yAxis` itself. The mark does not take the plot's settings, so a setting that places the axis (`xTickSize`, `xLabelOffset`) is named in the notes.
+- **A `text` that names a column** labels the ticks an axis mark's rows place. Where its rows place none, or its `data` is a list of values, the ticks keep their own labels and a note says so.
 - **An axis that sets nothing is drawn as it always was**, and its label is centred. Plot puts a label in the corner with an arrow, so a file that wants that writes `xLabelAnchor` and `xLabelArrow`.
 - **Margins** hold the axis on the side it stands. A longer tick or a wider gap widens the margin the file leaves unset. Turned labels do not, as in Plot, so a file that turns long labels sets `marginBottom`. A plot's own margin stands over one `plotDefaults` gives it, whether either is written as `margins` or as `marginLeft`; in one block the later stands.
 - **A short chart** keeps room for what is drawn above it and below it on the sides its axes stand, and drops its x title first (`FrameShape::above`, `FrameShape::below`).

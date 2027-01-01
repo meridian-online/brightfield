@@ -331,6 +331,7 @@ fn a_facet_setting_with_nothing_to_act_on_is_named() {
         "padding: 0.3\nalign: 0",
         // Panels held on the chart, and as many as fit, are the setting at work.
         "fxInset: -20\nfxPaddingOuter: 1",
+        "fxPaddingOuter: 1\nfxAlign: 0\nfxRound: true",
     ] {
         let lines = said(&dots("fx: g", attrs));
         assert!(lines.is_empty(), "`{attrs}`: {lines:?}");
@@ -432,6 +433,11 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
         // No column of the rows places these ticks.
         ("fx: g", format!("axisX, {over}, x: null, ticks: 3")),
         ("fx: g", format!("axisX, {over}, x: 5, tickSpacing: 90")),
+        ("fx: g", "axisX, data: [10, 20], x: 5, ticks: 3".to_string()),
+        (
+            "fx: g",
+            "gridX, data: [10, 20], x: 5, interval: 20".to_string(),
+        ),
         (
             "fx: g",
             format!("axisFx, {over}, fx: g, facet: null, ticks: [north]"),
@@ -442,6 +448,7 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
     }
     let steps = "where the axis has no such steps";
     let rows = "on an axis or grid mark with `data`";
+    let listed = "on an axis mark whose `data` is a list of values";
     let days = "data: [{ date: '2024-02-01' }, { date: '2024-04-01' }]";
     for (split, mark, key, because) in [
         (
@@ -493,6 +500,24 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
             rows,
         ),
         ("fx: g", format!("axisX, {days}, ticks: 2"), "ticks", rows),
+        (
+            "fx: g",
+            "axisFx, data: [north], ticks: [west]".to_string(),
+            "ticks",
+            rows,
+        ),
+        (
+            "fx: g",
+            "axisX, data: [10, 20], text: g".to_string(),
+            "text",
+            listed,
+        ),
+        (
+            "fx: g",
+            "axisFx, data: [north], text: g".to_string(),
+            "text",
+            listed,
+        ),
         (
             "fx: g",
             format!("axisX, {days}, interval: month"),
@@ -567,6 +592,39 @@ fn a_spacing_too_wide_for_the_chart_is_named() {
                 && lines[0].contains("where the small charts would not fit"),
             "`{attrs}`: {lines:?}"
         );
+    }
+}
+
+/// **Where a padding does not fit, the alignment and the rounding written beside
+/// it are not used either, and are named with it.**
+#[test]
+fn what_is_dropped_with_a_padding_is_named_with_it() {
+    for (split, attrs, keys) in [
+        (
+            "fx: g",
+            "fxPaddingInner: 1\nfxAlign: 0\nfxRound: true",
+            ["fxPaddingInner", "fxAlign", "fxRound"],
+        ),
+        (
+            "fy: g",
+            "fyPadding: 900\nfyAlign: 1\nfyRound: true",
+            ["fyPadding", "fyAlign", "fyRound"],
+        ),
+        (
+            "fx: g",
+            "padding: 900\nalign: 0\nfxRound: true",
+            ["padding", "align", "fxRound"],
+        ),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert_eq!(lines.len(), 3, "`{attrs}`: {lines:?}");
+        for key in keys {
+            assert!(
+                lines.iter().any(|line| line.contains(&format!("`{key}`"))
+                    && line.contains("where the small charts would not fit")),
+                "`{key}`: {lines:?}"
+            );
+        }
     }
 }
 

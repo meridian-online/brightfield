@@ -338,19 +338,22 @@ pub(super) fn inert_facet_settings(
             let own = |ending: &str| format!("{prefix}{ending}");
             let ranged = asks(&own("Range"));
             let insets = [own("Inset"), own(before), own(after)];
-            let paddings = [own("Padding"), own("PaddingInner"), own("PaddingOuter")];
             // An inner padding stands in for the one both gaps are read from.
-            let inner = asks(&paddings[1]);
-            let shared = (!asks(&paddings[0])).then(|| "padding".to_string());
-            let paddings: Vec<String> = paddings
+            let whole = (!asks(&own("PaddingInner"))).then_some(("Padding", "padding"));
+            let shared = whole.into_iter().chain([("Align", "align")]);
+            let of_the_plot = |(ending, plots): (&str, &str)| match own(ending) {
+                key if asks(&key) => key,
+                _ => plots.to_string(),
+            };
+            let spacings: Vec<String> = ["PaddingInner", "PaddingOuter", "Round"]
+                .map(own)
                 .into_iter()
-                .chain(shared)
-                .filter(|key| !inner || key.contains("Inner") || key.contains("Outer"))
+                .chain(shared.map(of_the_plot))
                 .collect();
             let written = [(ends && ranged, vec![own("Range")])]
                 .into_iter()
                 .chain([(ends && !ranged, insets.to_vec())])
-                .chain([(spacing, paddings)])
+                .chain([(spacing, spacings)])
                 .filter(|(refused, _)| *refused)
                 .flat_map(|(_, keys)| keys)
                 .filter(|key| asks(key));
@@ -415,6 +418,14 @@ fn inert_axis_mark_options(
         let bound =
             |channel| ChannelMap::from_mark_in_spec(mark, Some(node), &spec.params).has(channel);
         let facets = || resolve_mark_facets(mark, node);
+        // A mark that writes its own `x` or `y` takes no tick from a list of values.
+        let placed_by_list = listed
+            && match (along.as_str(), mark.options.get(&along)) {
+                ("x", Some(ValueOrParamRef::Param(_))) => bound(Channel::X),
+                ("y", Some(ValueOrParamRef::Param(_))) => bound(Channel::Y),
+                ("x" | "y", Some(_)) => false,
+                _ => true,
+            };
         let placed_by_rows = !listed
             && !no_data
             && match along.as_str() {
@@ -430,7 +441,7 @@ fn inert_axis_mark_options(
                 }
             }
         }
-        if listed || placed_by_rows {
+        if placed_by_list || placed_by_rows {
             for key in ["ticks", "tickSpacing", "interval"] {
                 if written(key) {
                     idle(key, "on an axis or grid mark with `data`");
@@ -460,7 +471,12 @@ fn inert_axis_mark_options(
             _ => false,
         };
         if texts && written("text") && !placed_by_rows {
-            idle("text", "on an axis mark whose rows place no ticks");
+            let because = if listed {
+                "on an axis mark whose `data` is a list of values"
+            } else {
+                "on an axis mark whose rows place no ticks"
+            };
+            idle("text", because);
         }
     }
     out
