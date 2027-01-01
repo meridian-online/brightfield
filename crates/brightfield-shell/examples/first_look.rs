@@ -46,7 +46,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Some(shell) = shell.or_else(built_beside_this).filter(|p| p.is_file()) else {
+    // Whole, since a step starts in the Protocol's folder.
+    let Some(shell) = shell
+        .or_else(built_beside_this)
+        .filter(|p| p.is_file())
+        .and_then(|p| p.canonicalize().ok())
+    else {
         eprintln!("first_look: no brightfield-shell to run a Protocol with: build it or name it with --shell");
         return ExitCode::FAILURE;
     };
