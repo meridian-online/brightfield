@@ -757,7 +757,7 @@ pub(crate) const POSITIONAL_CHANNEL_KEYS: &[&str] = &["x", "y", "x1", "y1", "x2"
 /// The projected SQL expression for a mark's `{ sql: ... }` `filter:` option,
 /// aliased to [`brightfield_spec::layout::MARK_FILTER_COLUMN`]. `None` when
 /// the mark writes no `filter:` or names a plain column (already carried by `*`).
-fn mark_filter_projection(mark: &Mark) -> Option<String> {
+pub(crate) fn mark_filter_projection(mark: &Mark) -> Option<String> {
     let filter = brightfield_spec::layout::resolve_mark_filter(mark)?;
     let sql = filter.sql_expression()?;
     Some(format!(

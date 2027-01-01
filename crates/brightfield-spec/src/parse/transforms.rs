@@ -333,8 +333,8 @@ pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<
     })
 }
 
-/// Whether `parent`'s `sort:` option is a row-ordering specification that
-/// `area`, `areaX`, `areaY`, `line`, `lineX`, or `lineY` honours directly.
+/// Whether `parent`'s `sort:` option is a row-ordering specification that a mark
+/// of `kind` honours directly.
 pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping) -> bool {
     if !matches!(
         kind,
@@ -352,7 +352,8 @@ pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping)
             | MarkKind::GridY
             | MarkKind::GridFx
             | MarkKind::GridFy
-    ) {
+    ) && !crate::layout::mark_kind_orders_rows(kind, "sort")
+    {
         return false;
     }
     let Some(raw) = parent.get(serde_yaml::Value::String("sort".to_string())) else {

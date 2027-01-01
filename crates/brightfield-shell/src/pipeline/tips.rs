@@ -7,7 +7,7 @@
 
 use brightfield_render::axis::tick_format_as_drawn;
 use brightfield_render::channel::{Channel, ChannelMap};
-use brightfield_render::mark::TipRows;
+use brightfield_render::mark::{sort_reads_a_column, TipRows};
 use brightfield_render::scale::ScaleSet;
 use brightfield_spec::ast::{Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
@@ -99,7 +99,7 @@ const LISTED: [Channel; 12] = [
 
 impl TipLayer {
     /// What `mark`, drawn from `batch` on `map`, reads out. `None` for a mark with
-    /// no readout option, and for a map that asks only for the tip its shapes have
+    /// no readout option, and for a map whose one readout is the tip its shapes have
     /// ([`ShapeLayer::tip`]).
     pub(super) fn of(
         index: usize,
@@ -423,6 +423,13 @@ pub(super) fn idle_readouts(
         }
     };
     for (mark, batch) in drawn {
+        let map = ChannelMap::from_mark_in_spec(mark, plot.node, plot.params);
+        if !sort_reads_a_column(batch, &map) {
+            idle(
+                "sort",
+                "by a column the mark's rows do not hold".to_string(),
+            );
+        }
         let readout = MarkReadout::of(mark, plot.params);
         if plot.scales.is_split() {
             for (key, asks) in [

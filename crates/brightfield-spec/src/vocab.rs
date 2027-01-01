@@ -1157,25 +1157,30 @@ const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
 /// author of a file that sets one is told it had no effect.
 fn mark_passes_over(mark: &str, key: &str) -> bool {
     match key {
-        "sort" => !matches!(
-            mark,
-            "barX"
-                | "barY"
-                | "area"
-                | "areaX"
-                | "areaY"
-                | "line"
-                | "lineX"
-                | "lineY"
-                | "errorbarX"
-                | "errorbarY"
-                | "axisX"
-                | "axisY"
-                | "axisFx"
-                | "axisFy"
-                | "gridX"
-                | "gridY"
-        ),
+        "sort" => {
+            let apart = MarkKind::from_wire(mark)
+                .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key));
+            !apart
+                && !matches!(
+                    mark,
+                    "barX"
+                        | "barY"
+                        | "area"
+                        | "areaX"
+                        | "areaY"
+                        | "line"
+                        | "lineX"
+                        | "lineY"
+                        | "errorbarX"
+                        | "errorbarY"
+                        | "axisX"
+                        | "axisY"
+                        | "axisFx"
+                        | "axisFy"
+                        | "gridX"
+                        | "gridY"
+                )
+        }
         // A `gridFx` or `gridFy` mark draws one line for each panel with rows,
         // whichever of the rows it is.
         "reverse" | "z" => matches!(mark, "gridFx" | "gridFy"),
@@ -1229,6 +1234,8 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
         || MarkKind::from_wire(mark)
             .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
+        || MarkKind::from_wire(mark)
+            .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key))
         || (crate::layout::MARK_FRAME_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_meets_the_frame))
 }
@@ -1728,7 +1735,8 @@ mod tests {
         assert!(mark_option_is_consumed_by("rectY", "x1"));
         assert!(mark_option_is_consumed_by("rectY", "y1"));
         assert!(mark_option_is_consumed_by("barX", "sort"));
-        assert!(!mark_option_is_consumed_by("dot", "sort"));
+        assert!(mark_option_is_consumed_by("dot", "sort"));
+        assert!(!mark_option_is_consumed_by("frame", "sort"));
     }
 
     /// verification: every variant of every Kind enum exposes an

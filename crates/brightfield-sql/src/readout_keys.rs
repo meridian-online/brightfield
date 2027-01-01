@@ -1,4 +1,5 @@
-//! The columns a grouped mark's `title` and `channels` name, as group keys.
+//! The columns a grouped mark's `title`, `channels` and `filter` name, as group
+//! keys.
 //!
 //! A mark that draws its rows returns every column of them. One that draws a
 //! group of rows returns the keys it groups by, so a column its readout shows is
@@ -6,16 +7,16 @@
 //! titles at one place are two marks there. A mark with a computed
 //! channel is grouped this way in [`crate::computed`].
 
-use brightfield_spec::ast::{Mark, ParamNode};
-use brightfield_spec::layout::MarkReadout;
+use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{resolve_mark_filter, MarkFilter, MarkReadout, MARK_FILTER_COLUMN};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 
 use crate::ir::{AggregateExpr, QueryPlan, SortDir};
-use crate::lower::quoted_name;
+use crate::lower::{mark_filter_projection, quoted_name};
 
-/// `plan` with the columns `mark` reads out among the keys of its grouping.
-/// Unchanged where the mark names none, or groups nothing of its own.
+/// `plan` with the columns `mark` reads out, and the one it is filtered by, among
+/// the keys of its grouping. Unchanged where the mark names none, or groups nothing of its own.
 pub(crate) fn split_by_readout(
     plan: QueryPlan,
     mark: &Mark,
@@ -39,12 +40,26 @@ fn columns(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Vec<String> {
     let readout = MarkReadout::of(mark, params);
     let extra = readout.channels.into_iter().map(|(_, column)| column);
     let mut columns: Vec<String> = Vec::new();
-    for name in readout.title.into_iter().chain(extra) {
+    // A title worked out from a group of rows is no column of those rows.
+    let summed = matches!(
+        mark.options.get("title"),
+        Some(ValueOrParamRef::Value(SpecValue::Transform(title))) if title.expr.aggregates()
+    );
+    let title = readout.title.filter(|_| !summed);
+    for name in title.into_iter().chain(extra) {
         let column = quoted_name(&name);
         if !columns.contains(&column) {
             columns.push(column);
         }
     }
+    // The filter these marks are grouped by is a column of the groups, which are
+    // drawn where it holds.
+    let filter = match resolve_mark_filter(mark) {
+        Some(MarkFilter::Column(column)) => Some(quoted_name(&column)),
+        Some(MarkFilter::Expression(_)) => mark_filter_projection(mark),
+        None => None,
+    };
+    columns.extend(filter.filter(|key| !columns.contains(key)));
     columns
 }
 
@@ -83,7 +98,17 @@ fn group_by(plan: QueryPlan, keys: &[String]) -> QueryPlan {
                 } => missing(keys, group_by, aggregates),
                 _ => Vec::new(),
             };
-            by.extend(more.into_iter().map(|key| (key, SortDir::Asc)));
+            // A filter worked out from the rows is put in order by its own name.
+            let worked_out = format!(" AS {MARK_FILTER_COLUMN}");
+            by.extend(more.into_iter().map(|key| {
+                let named = key.ends_with(&worked_out);
+                let key = if named {
+                    MARK_FILTER_COLUMN.to_string()
+                } else {
+                    key
+                };
+                (key, SortDir::Asc)
+            }));
             QueryPlan::Order {
                 input: inner(input),
                 keys: by,
@@ -200,6 +225,18 @@ mod tests {
         }
     }
 
+    /// A title that is itself a summary is not in the rows the grouping reads.
+    #[test]
+    fn a_title_worked_out_from_a_group_is_not_a_key() {
+        for (mark, options) in [
+            ("hexbin", "x: a\n    y: b\n    fill: { count: }"),
+            ("errorbarX", "x: a\n    y: c"),
+        ] {
+            let text = sql(mark, &format!("{options}\n    title: {{ max: who }}"));
+            assert!(!text.contains("__bf_ch_title"), "{mark}: {text}");
+        }
+    }
+
     /// A column the grouping returns already is not asked for twice, which would
     /// be two columns of one name.
     #[test]
@@ -210,6 +247,30 @@ mod tests {
                 sql("barX", &format!("{options}\n    title: {title}")),
                 sql("barX", options)
             );
+        }
+    }
+
+    /// An error bar and a hexagon are filtered as Mosaic filters them: the rows are
+    /// grouped by the filter too, and the groups it holds for are drawn.
+    #[test]
+    fn a_grouped_marks_filter_is_one_of_its_keys() {
+        for (mark, options) in [
+            ("errorbarX", "x: gold\n    y: nation"),
+            ("hexbin", "x: a\n    y: b\n    fill: { count: }"),
+        ] {
+            let plain = sql(mark, options);
+            let named = sql(mark, &format!("{options}\n    filter: who"));
+            let computed = sql(mark, &format!("{options}\n    filter: {{ sql: a > 2 }}"));
+            assert!(named.contains("\"who\"") && !plain.contains("\"who\""));
+            assert!(computed.contains("(a > 2) AS __bf_filter"), "{computed}");
+            assert!(!computed.contains("AS __bf_filter ASC"), "{computed}");
+            let keys = |text: &str| {
+                text.rsplit("GROUP BY")
+                    .next()
+                    .map(|by| by.matches(',').count())
+            };
+            assert!(keys(&named) > keys(&plain), "{named}");
+            assert!(keys(&computed) > keys(&plain), "{computed}");
         }
     }
 

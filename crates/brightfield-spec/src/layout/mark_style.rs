@@ -218,6 +218,41 @@ pub struct MarkStyle {
     pub clip: Option<PlotClip>,
 }
 
+/// Whether `key`, which is `sort` or `reverse`, puts the rows a mark of `kind`
+/// draws in order, the last of them on top. A line, an area and a bar are not
+/// here: they join or stack their rows, and order them as they do.
+#[must_use]
+pub fn mark_kind_orders_rows(kind: MarkKind, key: &str) -> bool {
+    let apart = matches!(
+        kind,
+        MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
+            | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
+            | MarkKind::RuleX
+            | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
+            | MarkKind::Link
+            | MarkKind::Arrow
+            | MarkKind::Geo
+            | MarkKind::Hexbin
+    );
+    match key {
+        // A rectangle's `reverse` turns its stack.
+        "sort" => apart || matches!(kind, MarkKind::Rect | MarkKind::RectX | MarkKind::RectY),
+        // An error bar's `sort` orders its bands.
+        "reverse" => apart || matches!(kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY),
+        _ => false,
+    }
+}
+
 /// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
 /// `minX`, `maxX`, `minY`, `maxY`).
 #[must_use]
@@ -253,6 +288,14 @@ pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
             | MarkKind::AxisFy
             | MarkKind::GridX
             | MarkKind::GridY
+            | MarkKind::Area
+            | MarkKind::AreaX
+            | MarkKind::AreaY
+            | MarkKind::Line
+            | MarkKind::LineX
+            | MarkKind::LineY
+            | MarkKind::Geo
+            | MarkKind::Hexbin
     )
 }
 

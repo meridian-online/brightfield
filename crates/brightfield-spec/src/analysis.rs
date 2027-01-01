@@ -3949,7 +3949,8 @@ fn interactor_opt_string(interactor: &Interactor, key: &str) -> Option<String> {
 /// bag: `opacity` / `fillOpacity` (numeric), `fill` / `stroke` (literal
 /// colour), `strokeOpacity` (numeric). Absent fields stay `None`; the render
 /// site applies the Mosaic default (opacity 0.2) when every field is `None`.
-fn resolve_highlight_style(interactor: &Interactor) -> HighlightStyle {
+#[must_use]
+pub fn resolve_highlight_style(interactor: &Interactor) -> HighlightStyle {
     HighlightStyle {
         opacity: interactor_opt_f64(interactor, "opacity"),
         fill: interactor_opt_string(interactor, "fill"),

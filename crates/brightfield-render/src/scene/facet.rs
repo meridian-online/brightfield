@@ -137,7 +137,6 @@ pub(super) fn draw_grid(
             continue;
         }
         let layer = &layers[i];
-        let before = scene.encoding().draw_tags.len();
         // A mark that names no panel runs along the grid's edge as a plot's own
         // axis does. One split by its own rows, or anchored, is drawn by the
         // panel, on Observable Plot's own terms.
@@ -160,6 +159,8 @@ pub(super) fn draw_grid(
             let inside = plot_area_rect(grid.outer());
             scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &inside);
         }
+        // The clip's own tags are not the axis's.
+        let before = scene.encoding().draw_tags.len();
         match am.kind {
             AxisMarkKind::AxisFx | AxisMarkKind::AxisFy => {
                 render_facet_axis_mark(
@@ -233,11 +234,9 @@ pub(super) fn draw_grid(
             }
             AxisMarkKind::GridX | AxisMarkKind::GridY => {}
         }
+        drawn_outside[i] |= scene.encoding().draw_tags.len() > before;
         if held {
             scene.pop_layer();
-        }
-        if scene.encoding().draw_tags.len() > before {
-            drawn_outside[i] = true;
         }
     }
     flush_panels(&mut scene, &mut backdrop_drawn, run_start..entries.len());

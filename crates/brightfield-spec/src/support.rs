@@ -93,10 +93,15 @@ const NO_EFFECT_ON_FACET_GRID: &[&str] = &["reverse", "select", "sort", "z"];
 
 /// The options of a `raster` or a `heatmap`, which is one picture, that act on a
 /// mark's rows.
-const NO_ROWS_IN_A_PICTURE: &[&str] = &["channels", "tip", "title"];
+const NO_ROWS_IN_A_PICTURE: &[&str] = &[
+    "channels", "facet", "filter", "fx", "fy", "reverse", "select", "sort", "tip", "title",
+];
 
-/// The same of the marks that draw a summary and of a `frame`, whose readout
-/// shows what the summary holds.
+/// The same of a fitted line and of a `frame`, which have one shape and no rows
+/// to order or leave out.
+const NO_ROWS_IN_ONE_SHAPE: &[&str] = &["channels", "filter", "reverse", "select", "sort"];
+
+/// The same of the density marks, whose readout shows what the summary holds.
 const NO_ROWS_IN_A_SUMMARY: &[&str] = &["channels"];
 
 /// The plot attributes a resolver reads that are not an axis's: the plot's
@@ -220,8 +225,8 @@ pub fn mark_exception_for(mark: &str, key: &str) -> Option<ExceptionReason> {
     }
     let without_rows = match mark {
         "raster" | "heatmap" => NO_ROWS_IN_A_PICTURE,
-        "density" | "densityX" | "densityY" | "contour" | "regressionX" | "regressionY"
-        | "frame" => NO_ROWS_IN_A_SUMMARY,
+        "regressionX" | "regressionY" | "frame" => NO_ROWS_IN_ONE_SHAPE,
+        "density" | "densityX" | "densityY" | "contour" => NO_ROWS_IN_A_SUMMARY,
         _ => &[],
     };
     if without_rows.contains(&key) {

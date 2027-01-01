@@ -27,12 +27,13 @@ use brightfield_shell::shelf::{
     offer_marks, Binding, ListMark, DRAWN_FROM_A_FILE_REASON, MARK_QUERY_PLACEHOLDER, NOW_TAG,
     UNIMPLEMENTED_MARK_REASON,
 };
-use brightfield_shell::shelf_edit::put_mark;
+use brightfield_shell::shelf_edit::{put_column, put_mark};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Component, PlotNode};
 use brightfield_spec::edit::{plot_at_path, ChartEdit};
+use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use brightfield_workbench::arrangement;
@@ -218,6 +219,33 @@ plot:
     }
 }
 
+/// A column put on an axis goes on a mark the shelf does not offer as on any
+/// other, and the rest of what the file wrote on it stays.
+#[test]
+fn a_mark_the_shelf_does_not_offer_is_kept_as_written() {
+    let table = [col("a", "DOUBLE"), col("b", "DOUBLE"), col("c", "DOUBLE")];
+    for mark in ["dotX", "circle", "textX", "tickX", "errorbarX"] {
+        let own = "sort: '-b', tip: true, clip: false, marginLeft: 60";
+        let text = format!("plot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: a, {own} }}\n");
+        let mut spec = parse_spec(&text, Format::Yaml).expect("it parses").spec;
+        let written = spec.clone();
+        let plot = ComponentPath("root".to_string());
+        put_column(&mut spec, &plot, PlotAxis::X, "c", &table).expect("the column goes on");
+        let mark_of = |spec: &brightfield_spec::ast::Spec| match &plot_at_path(spec, "root")
+            .expect("the plot")
+            .items[0]
+        {
+            Component::Mark(mark) => mark.clone(),
+            other => panic!("expected a mark, got {other:?}"),
+        };
+        let (mut before, after) = (mark_of(&written), mark_of(&spec));
+        assert_ne!(before, after, "{mark}");
+        let x = after.options.get("x").expect("an x").clone();
+        before.options.insert("x".to_string(), x);
+        assert_eq!(before, after, "{mark}");
+    }
+}
+
 /// A mark the shelf cannot set up is listed and cannot be picked, unless the
 /// chart is one already.
 #[test]
@@ -234,6 +262,18 @@ fn a_mark_the_shelf_cannot_set_up_is_greyed_out() {
         MarkKind::Hexagon,
         MarkKind::Voronoi,
         MarkKind::Hull,
+        MarkKind::DotX,
+        MarkKind::Circle,
+        MarkKind::TextY,
+        MarkKind::Area,
+        MarkKind::CellX,
+        MarkKind::TickX,
+        MarkKind::ErrorbarX,
+        MarkKind::Link,
+        MarkKind::Arrow,
+        MarkKind::Frame,
+        MarkKind::AxisX,
+        MarkKind::GridY,
     ] {
         assert_eq!(kind.status(), ImplStatus::Implemented);
         assert_eq!(

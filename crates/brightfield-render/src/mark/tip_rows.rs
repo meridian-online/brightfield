@@ -155,8 +155,9 @@ fn points(
     };
     let mut points = area_points(axis, batch, map, scales).unwrap_or_default();
     if let super::MarkFilterRows::Filtered { rows, .. } = super::filter_rows_for_mark(batch, map) {
+        let rows: std::collections::HashSet<usize> = rows.into_iter().collect();
         for (row, point) in points.iter_mut().enumerate() {
-            if rows.binary_search(&row).is_err() {
+            if !rows.contains(&row) {
                 *point = None;
             }
         }

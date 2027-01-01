@@ -177,6 +177,7 @@ A chart file can tune its x and y scales with keys the shelf has no row for. `Sc
 - **The counts of rows past a fixed end of x** move down with the tick labels, and a label at an end of that row stands between them.
 - **`aspectRatio`** shapes a chart that writes no `height`. The chart keeps its place on the page and is drawn shorter, or narrower where it is already too short. The ratio is measured on the axes as drawn, after `xZero` and `xNice`. A heading keeps the width of the tile.
 - **`clip: true`** also holds text and pictures placed by `frameAnchor` inside the frame, and `clip: false` lets every mark run over the axes. `clip: sphere` holds the marks of a map inside the globe's outline. A `clip` on a mark stands over the plot's for that mark alone, and an axis that asks for one keeps only what it draws inside the frame.
+- **`sort`, `reverse`, `filter` and `select`** act on a mark's rows in that order, as in Plot (`filter_rows_for_mark` in `brightfield-render/src/mark.rs`). `filter` leaves rows out, `sort` and `reverse` put the rest in order with the last of them on top, and `select` keeps one of each series. A line, an area and a bar order their own points and pieces by `sort` and `reverse`. An error bar and a hexagon are grouped by their `filter` too, and the groups it holds for are drawn, as in Mosaic.
 - **A setting that cannot act** is named in the notes banner, such as `aspectRatio` beside a `height`.
 
 ## A bar over rows that share a category

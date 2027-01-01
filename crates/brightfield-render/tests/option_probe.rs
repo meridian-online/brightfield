@@ -830,8 +830,9 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                 "contour" if key == "fillOpacity" => with.push(("fill", "density")),
                 _ => {}
             }
-            // In series of one row each, the pick has nothing to choose between.
-            if own.is_some() && key == "reverse" {
+            // In series of one row each, the pick has nothing to choose between,
+            // and an error bar has no length.
+            if (own.is_some() || mark.starts_with("errorbar")) && key == "reverse" {
                 with.retain(|(name, _)| *name != "z");
             }
             // A margin moves the ticks that stand at its side.
@@ -843,11 +844,14 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if mark == "frame" && key == "facet" {
                 with.push(("fx", "u"));
             }
-            // The plot drops the rows a `filter` or `select` leaves out before
-            // the mark is asked to draw them.
+            // The plot drops the rows a `filter` or `select` leaves out, and puts
+            // the rest in order, before the mark is asked to draw them.
             let split = FACET_OPTION_KEYS.contains(&key)
-                || matches!(key, "filter" | "select" | "facetAnchor" | "clip")
-                || (axis_or_grid && matches!(key, "sort" | "reverse" | "z"));
+                || matches!(
+                    key,
+                    "filter" | "select" | "sort" | "reverse" | "facetAnchor" | "clip"
+                )
+                || (axis_or_grid && key == "z");
             let tried = match (mark, key) {
                 ("frame", "fx") => &["u"][..],
                 ("frame", "fy") => &["p"][..],

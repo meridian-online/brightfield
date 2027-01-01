@@ -700,13 +700,13 @@ deviations:
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0040
-    surface: "`title`, `tip` and `channels` on a `raster` or a `heatmap`, and `channels` on a mark that draws a summary or on a `frame`"
+    surface: "`title`, `tip`, `channels`, `sort`, `reverse`, `select`, `filter`, `fx`, `fy` and `facet` on a `raster` or a `heatmap`; `channels`, `sort`, `reverse`, `select` and `filter` on a fitted line or a `frame`; and `channels` on a density or a `contour`"
     mosaic_behaviour: |
-      None of them shows anything. A `title` that names a column also splits a raster's cells by it, and draws one picture over another.
+      None of them has an effect of its own. One that names a column also splits a raster's cells by it, and draws one picture over another.
     brightfield_behaviour: |
       They are not used, and a note names each one.
     rationale: |
-      The picture or the summary has no row for a readout to name, and laying pictures over each other hides all but the last.
+      The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
     affected_specs: []
     conformance_layers_suppressed: []
   - id: DEV-0041

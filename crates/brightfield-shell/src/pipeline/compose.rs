@@ -18,7 +18,7 @@ use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
     default_renderers_scaled, feeds_colour_ramp, find_renderer, zero_baseline_channel_for,
-    MarkRenderer,
+    HighlightState, MarkRenderer,
 };
 use brightfield_render::past_ends::{
     mark_counts_rows_past, render_rows_past, rows_past_band_margins, x_count_baseline, PastEnds,
@@ -63,6 +63,7 @@ use vello::Scene;
 
 use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
+use super::highlight::{mark_highlight, plot_highlight_style};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::ramp_notes::inert_ramp_settings;
 use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
@@ -705,6 +706,18 @@ pub(super) fn compose_from_results(
             });
             let registry = default_renderers_scaled(scheme, colour_scale);
 
+            // Which rows of each mark the plot's highlight leaves lit, held here
+            // because `chart_data` borrows them.
+            let dimmed = plot_node.and_then(|node| plot_highlight_style(node));
+            let highlights: Vec<Option<HighlightState>> = group
+                .mark_indices
+                .iter()
+                .map(|&mi| {
+                    let rows = batches.get(mi).and_then(Option::as_ref)?;
+                    mark_highlight(marks[mi], rows, dimmed.as_ref())
+                })
+                .collect();
+
             // Backs `chart_data` in the empty-under-navigation fallback below —
             // declared here, ahead of `chart_data`, so it outlives the borrows
             // `chart_data` takes of it (Rust drops locals in reverse declaration
@@ -736,7 +749,7 @@ pub(super) fn compose_from_results(
             // cannot be resting on it, and offering it here would hand a reader a
             // row from a layer they cannot see.
             let mut drawn: Vec<usize> = Vec::new();
-            for &mi in &group.mark_indices {
+            for (place, &mi) in group.mark_indices.iter().enumerate() {
                 let without_selection = unselected.get(mi).and_then(Option::as_ref);
                 let Some(batch) = without_selection
                     .map(|unselected| &unselected.rows)
@@ -883,7 +896,7 @@ pub(super) fn compose_from_results(
                     renderer,
                     layout: ChartLayout::new(rect.width, rect.height),
                     view_extent: plot_extent,
-                    highlight: None,
+                    highlight: highlights[place].as_ref(),
                     sample,
                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                 });

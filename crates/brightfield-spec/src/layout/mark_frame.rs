@@ -4,7 +4,8 @@
 use indexmap::IndexMap;
 
 use super::{
-    margins_beside, plot_clip, read_axes_settings, resolve_written_margins, PlotClip, SideMargins,
+    margins_beside, plot_clip, read_axes_settings, resolve_projection, resolve_written_margins,
+    AxesSettings, AxisSettings, PlotClip, SideMargins,
 };
 use crate::ast::{Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
 use crate::vocab::MarkKind;
@@ -19,8 +20,8 @@ pub const MARK_FRAME_KEYS: [&str; 6] = [
     "marginLeft",
 ];
 
-/// Whether a mark of `kind` has the options of [`MARK_FRAME_KEYS`] read: every
-/// mark but the specialist ones.
+/// Whether a mark of `kind` has the options of [`MARK_FRAME_KEYS`] read. The
+/// specialist marks do not.
 #[must_use]
 pub fn mark_kind_meets_the_frame(kind: MarkKind) -> bool {
     !matches!(
@@ -60,7 +61,7 @@ fn option<'a>(
     }
 }
 
-/// A mark's own `clip`, which stands over its plot's. `None` where it writes none.
+/// A mark's own `clip`, which stands over its plot's. `None` where it is unwritten.
 #[must_use]
 pub fn resolve_mark_clip(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Option<PlotClip> {
     mark_kind_meets_the_frame(mark.kind)
@@ -96,9 +97,45 @@ fn asked(mark: &Mark, params: &IndexMap<String, ParamNode>, key: &str) -> Option
     pixels(key).or_else(|| pixels("margin"))
 }
 
-/// The plot's default margins, each of them a side's floor.
+/// `axis` without what places its parts, where a mark draws it in the plot's
+/// stead with options of its own: the frame keeps no room for a part not drawn.
+/// Its ticks, their format and its gridlines are still the plot's.
+#[must_use]
+pub fn left_to_a_mark(axis: AxisSettings, marked: bool) -> AxisSettings {
+    if !marked || axis.side.is_some() {
+        return axis;
+    }
+    AxisSettings {
+        tick_size: None,
+        tick_padding: None,
+        tick_rotate: None,
+        line: None,
+        label_anchor: None,
+        label_arrow: None,
+        label_offset: None,
+        ..axis
+    }
+}
+
+/// The plot's default margins, each of them a side's floor: the room its axes
+/// need, which on a map is none, and less where a mark draws one.
 fn default_margins(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> SideMargins {
-    let beside = margins_beside(&read_axes_settings(plot, params));
+    let has = |is: fn(MarkKind) -> bool| {
+        plot.items
+            .iter()
+            .any(|item| matches!(item, Component::Mark(mark) if is(mark.kind)))
+    };
+    let map = resolve_projection(plot).is_some() && has(MarkKind::draws_through_a_projection);
+    let axes = if map {
+        AxesSettings::default()
+    } else {
+        let axes = read_axes_settings(plot, params);
+        AxesSettings {
+            x: left_to_a_mark(axes.x, has(|kind| kind == MarkKind::AxisX)),
+            y: left_to_a_mark(axes.y, has(|kind| kind == MarkKind::AxisY)),
+        }
+    };
+    let beside = margins_beside(&axes);
     SideMargins {
         left: Some(beside.left),
         right: Some(beside.right),
@@ -213,6 +250,23 @@ mod tests {
         let marks = format!("{DOT}, margin: 5 }}\n");
         let sides = with_plot(&marks, "", resolve_plot_margins_in);
         assert_eq!(sides, SideMargins::default());
+    }
+
+    /// The room a mark's margin is measured against is what the plot's axes take:
+    /// none for a long tick of an axis that a mark draws, or of a map.
+    #[test]
+    fn an_axis_the_plot_does_not_draw_is_no_floor_for_a_marks_margin() {
+        let bottom = |marks: &str, attributes: &str| {
+            let text = format!("xTickSize: 40\n{attributes}");
+            let sides = with_plot(marks, &text, resolve_plot_margins_in);
+            let idle = with_plot(marks, &text, idle_mark_margins);
+            (sides.bottom, idle.len())
+        };
+        let dot = format!("{DOT}, marginBottom: 45 }}\n");
+        assert_eq!(bottom(&dot, ""), (None, 1));
+        let axis = format!("{dot}- {{ mark: axisX }}\n");
+        assert_eq!(bottom(&axis, ""), (Some(45.0), 0));
+        assert_eq!(bottom(&dot, "projectionType: mercator\n"), (Some(45.0), 0));
     }
 
     #[test]

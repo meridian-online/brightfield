@@ -1184,6 +1184,7 @@ impl Walker {
             self.warn_unconsumed_mark_options(&mark, name, parent);
             if sort.is_none()
                 && !row_sort_is_readable(kind, parent)
+                && crate::support::mark_exception_for(name, "sort").is_none()
                 && parent.contains_key(serde_yaml::Value::String("sort".into()))
             {
                 self.warnings

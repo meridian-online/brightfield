@@ -1531,6 +1531,23 @@ fn a_marks_own_clip_stands_over_its_plots() {
     assert_ne!(axis(""), axis(", clip: true"));
 }
 
+/// On a split plot an axis held in the frame that puts no tick there is one that
+/// drew nothing, as it is when it is not held.
+#[test]
+fn an_empty_axis_held_in_the_frame_is_said_to_draw_nothing() {
+    let blank = |own: &str| {
+        let spec = format!(
+            "{ROWS}plot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: g }}\n  \
+             - {{ mark: axisX, data: {{ from: t }}, x: x, label: null{own} }}\nxDomain: [0, 10]\n"
+        );
+        render_spec(&spec).0.blank
+    };
+    let none = ", filter: { sql: x > 99 }";
+    assert_eq!(blank(none), [1]);
+    assert_eq!(blank(&format!("{none}, clip: true")), [1]);
+    assert!(blank(", clip: true").is_empty());
+}
+
 #[test]
 fn a_marks_margin_widens_the_side_its_plot_leaves_alone() {
     let ink = |mark: &str, rest: &str| {

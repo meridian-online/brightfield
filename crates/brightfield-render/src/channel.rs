@@ -11,12 +11,12 @@ use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    curve_bins, data_domains_in, declared_plot_size, density_in_pixels, mark_kind_row_selects,
-    plot_scale_key, read_axis_mark_settings, read_ramp_settings, read_scale_settings,
-    resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
-    resolve_projection_domain, resolve_projection_parallels, AxisSettings, FixedDomains,
-    FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales,
-    RowSelect, ScaleType, StackOffset, Symbol,
+    curve_bins, data_domains_in, declared_plot_size, density_in_pixels, mark_kind_orders_rows,
+    mark_kind_row_selects, plot_scale_key, read_axis_mark_settings, read_ramp_settings,
+    read_scale_settings, resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in,
+    resolve_plot_stack_offset, resolve_projection_domain, resolve_projection_parallels,
+    AxisSettings, FixedDomains, FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle,
+    NumberOrColumn, PlotAxis, PlotScales, RowSelect, ScaleType, StackOffset, Symbol,
 };
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, splitting_channels,
@@ -448,6 +448,8 @@ pub struct ChannelMap {
     stack_series_rank: Option<HashMap<Option<String>, usize>>,
     filter_column: Option<String>,
     row_select: Option<RowSelect>,
+    orders_rows: (bool, bool),
+    orders_points: bool,
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     literal_texts: Option<Vec<Option<String>>>,
@@ -879,6 +881,15 @@ impl MarkProjection {
     }
 }
 
+/// Whether `sort`, and `reverse`, are written on a mark of `kind` whose rows they
+/// put in order.
+fn ordered_rows(kind: MarkKind, style: &MarkStyle) -> (bool, bool) {
+    (
+        style.sort.is_some() && mark_kind_orders_rows(kind, "sort"),
+        style.reverse && mark_kind_orders_rows(kind, "reverse"),
+    )
+}
+
 impl ChannelMap {
     /// Create an empty channel map.
     pub fn new() -> Self {
@@ -1283,6 +1294,19 @@ impl ChannelMap {
     /// this mark.
     pub fn set_row_select(&mut self, select: Option<RowSelect>) {
         self.row_select = select;
+    }
+
+    /// Whether the mark's `sort`, and its `reverse`, put the rows it draws in order
+    /// ([`mark_kind_orders_rows`]).
+    #[must_use]
+    pub fn orders_rows(&self) -> (bool, bool) {
+        self.orders_rows
+    }
+
+    /// Whether the mark is a line, whose `sort` and `reverse` order its points.
+    #[must_use]
+    pub fn orders_points(&self) -> bool {
+        self.orders_points
     }
 
     /// Row-picking mode (`select:`), when this mark kind supports row picking.
@@ -1713,6 +1737,11 @@ impl ChannelMap {
         cm.row_select = mark_kind_row_selects(mark.kind)
             .then_some(cm.style.select)
             .flatten();
+        cm.orders_rows = ordered_rows(mark.kind, &cm.style);
+        cm.orders_points = matches!(
+            mark.kind,
+            MarkKind::Line | MarkKind::LineX | MarkKind::LineY
+        );
         if matches!(mark.kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
             let value_ch = if mark.kind == MarkKind::ErrorbarX {
                 Channel::X
@@ -2139,6 +2168,11 @@ impl ChannelMap {
         cm.row_select = mark_kind_row_selects(mark.kind)
             .then_some(cm.style.select)
             .flatten();
+        cm.orders_rows = ordered_rows(mark.kind, &cm.style);
+        cm.orders_points = matches!(
+            mark.kind,
+            MarkKind::Line | MarkKind::LineX | MarkKind::LineY
+        );
         let parallels = plot.and_then(|plot| resolve_projection_parallels(plot, params));
         cm.set_projection(MarkProjection::of(mark.kind, plot).at_parallels(parallels));
         cm.projection_frame = cm

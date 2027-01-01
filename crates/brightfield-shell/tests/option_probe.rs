@@ -334,6 +334,18 @@ fn a_tip_follows_its_settings() {
     assert_eq!(read("tip: x", low), ["a: 5", "b: 7", "lo: 4"]);
 }
 
+/// A row is read out as itself wherever the mark's order puts it.
+#[test]
+fn a_row_put_in_another_order_is_read_out_as_itself() {
+    let at = (Value(5.0), Value(7.0));
+    for order in ["sort: '-b'", "reverse: true", "filter: { sql: lo > 3 }"] {
+        for (mark, channels) in [("dot", "x: a, y: b"), ("text", "x: a, y: b, text: c")] {
+            let spec = chart(mark, channels, &format!("title: name, {order}"));
+            assert_eq!(read_out(&spec, at), ["Birch"], "{mark} {order}");
+        }
+    }
+}
+
 /// A dot under another mark has no part in the plot's own readout, so its extra
 /// channels bring up a tip.
 #[test]
@@ -398,6 +410,8 @@ fn an_option_that_cannot_act_is_named() {
     );
 
     let dot = |extra: &str| chart("dot", "x: a, y: b", extra);
+    named(&dot("sort: absent"), "sort");
+    assert!(notes(&dot("sort: '-lo', reverse: true")).is_empty());
     named(&dot("clip: sphere"), "clip");
     named(&dot("margin: 5"), "margin");
     named(&(dot("marginTop: 90") + "marginTop: 50\n"), "marginTop");

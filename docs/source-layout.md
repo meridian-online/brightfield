@@ -230,7 +230,7 @@ Outside the `window/` family, `crates/brightfield-shell/src/step_editor.rs` hold
 | `facet_settings.rs` | `FacetSettings`, `FacetSideSettings`, `FacetValue`, `read_facet_settings`, and `is_facet_setting`: what a plot writes for its small charts. |
 | `filter.rs` | `MARK_FILTER_KEY`, `MARK_FILTER_COLUMN`, `MarkFilter`, `mark_kind_filters`, `mark_is_aggregating`, and `resolve_mark_filter`: a mark's own `filter:` column or SQL expression option. |
 | `frame.rs` | `SideInsets`, `resolve_plot_insets`, `SideMargins`, `resolve_plot_margins`, `DEFAULT_MARGIN_*`, `TITLE_BAND`, `PLOT_TITLE_BAND`, `plot_frame_fault`, `chart_label`, `chart_label_at`, `chart_prefix`, `AxisTitle`, `AxisTitles`, `resolve_plot_title`, `resolve_axis_titles`, and `resolve_colour_label`. |
-| `mark_frame.rs` | `MARK_FRAME_KEYS`, `mark_kind_meets_the_frame`, `resolve_mark_clip` and `idle_mark_margins`: a mark's own `clip` and the margins it asks the plot for. |
+| `mark_frame.rs` | `MARK_FRAME_KEYS`, `mark_kind_meets_the_frame`, `resolve_mark_clip`, `idle_mark_margins` and `left_to_a_mark`: a mark's own `clip`, the margins it asks the plot for, and the axes a plot leaves to an axis mark. |
 | `mark_style.rs` | `MarkStyle`, `NumberOrColumn`, `LineCap`, `LineJoin`, `BlendMode`, `Series`, and `paint_option_reads`: the opacity, stroke, dash, offset, curve and marker options every mark shares. |
 | `placed.rs` | `PlacedPlot`, `PlacedConcatTitle`, `placed_concat_titles*`, `placed_plots*`, `PlacedInput`, `placed_inputs`, `collect_input_nodes`, `placed_input_nodes`, `collect_plot_nodes`, `PlacedLegend`, `placed_legends*`, `collect_legend_nodes`, `placed_legend_nodes`, `BelowLegend`, `below_legends*`, `PageLegend`, and `page_legends_with`. |
 | `projection.rs` | `ResolvedProjection`, `resolve_projection`, `DEFAULT_GEOMETRY_COLUMN`, and `resolve_geometry_column`. |
@@ -313,6 +313,7 @@ In `crates/brightfield-shell/src/protocol/spine.rs`, private `PlainSpineRow` gro
 | `live.rs` | `LiveDashboard`, `UnsampledDashboard`, `PlotPlacement`, `hero_placements`, `ViewExtents`, `PlotPins`, `view_extent_of`, live re-querying, overlay inking, and committed-selection painting. |
 | `reshape.rs` | Spec geometry helpers that set a plot's declared width. |
 | `scale_notes.rs` | `inert_scale_settings`, `inert_frame_settings` and `inert_facet_settings`: the notes for scale, axis, frame and small chart settings nothing in the plot acts on. |
+| `highlight.rs` | `plot_highlight_style` and `mark_highlight`: which of a mark's rows a plot's `select: highlight` leaves lit, and the style for the rest. |
 | `tips.rs` | `TipLayer`, `found`, `shape_tip` and `idle_readouts`: what a mark's `title`, `tip` and `channels` read out, and the notes for one that cannot. |
 
 In `crates/brightfield-shell/src/pipeline.rs`, private `OneShot` groups what a page composed once is loaded and drawn with for `compose_with`.

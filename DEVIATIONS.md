@@ -774,15 +774,15 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A curve whose peak stands away from its rows misreads the data.
 
 
-## DEV-0040 — `title`, `tip` and `channels` on a `raster` or a `heatmap`, and `channels` on a mark that draws a summary or on a `frame`
+## DEV-0040 — `title`, `tip`, `channels`, `sort`, `reverse`, `select`, `filter`, `fx`, `fy` and `facet` on a `raster` or a `heatmap`; `channels`, `sort`, `reverse`, `select` and `filter` on a fitted line or a `frame`; and `channels` on a density or a `contour`
 
-**Mosaic behaviour.** None of them shows anything. A `title` that names a column also splits a raster's cells by it, and draws one picture over another.
+**Mosaic behaviour.** None of them has an effect of its own. One that names a column also splits a raster's cells by it, and draws one picture over another.
 
 
 **Brightfield behaviour.** They are not used, and a note names each one.
 
 
-**Rationale.** The picture or the summary has no row for a readout to name, and laying pictures over each other hides all but the last.
+**Rationale.** The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
 
 
 ## DEV-0041 — `margin`, `marginTop`, `marginRight`, `marginBottom` and `marginLeft` on a mark

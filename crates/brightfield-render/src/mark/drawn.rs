@@ -208,29 +208,17 @@ pub fn row_points_for(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Option<Point>> {
-    let mut filter_mask = match channel_map.filter_column() {
-        Some(col) => match super::row_filter_mask(batch, col) {
-            Some(mask) => Some(mask),
-            None => return vec![None; batch.num_rows()],
-        },
-        None => None,
-    };
-    if let Some(select) = channel_map.row_select() {
-        let candidates: Vec<usize> = match &filter_mask {
-            Some(mask) => mask
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &keep)| keep.then_some(i))
-                .collect(),
-            None => (0..batch.num_rows()).collect(),
-        };
-        let chosen = super::select_row_indices(batch, channel_map, &candidates, select);
-        let mut mask = vec![false; batch.num_rows()];
-        for row in chosen {
-            mask[row] = true;
+    let filter_mask = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => None,
+        super::MarkFilterRows::MissingColumn(_) => return vec![None; batch.num_rows()],
+        super::MarkFilterRows::Filtered { rows, .. } => {
+            let mut mask = vec![false; batch.num_rows()];
+            for row in rows {
+                mask[row] = true;
+            }
+            Some(mask)
         }
-        filter_mask = Some(mask);
-    }
+    };
     let dot_axis = match kind {
         MarkKind::DotX => Some((DotAxis::X, false)),
         MarkKind::DotY => Some((DotAxis::Y, false)),

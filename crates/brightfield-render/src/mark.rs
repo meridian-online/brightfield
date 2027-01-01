@@ -1512,6 +1512,16 @@ fn array_truthiness(col: &dyn Array) -> Vec<bool> {
     }
 }
 
+/// Whether the `sort` of a mark that draws its rows apart names a column of
+/// `batch`, or a channel drawn from one. True for a mark with no such `sort`.
+#[must_use]
+pub fn sort_reads_a_column(batch: &RecordBatch, channel_map: &ChannelMap) -> bool {
+    use brightfield_spec::layout::SortSpec;
+    !channel_map.orders_rows().0
+        || matches!(channel_map.style().sort, Some(SortSpec::None))
+        || stack::RowSortKeys::of(batch, channel_map).is_some()
+}
+
 /// Whether `batch` has at least one row that passes `channel_map`'s own
 /// `filter:` option (using the same predicate `render_entry` draws with).
 /// Returns `false` for an empty batch, a missing filter column, or a filter
@@ -1528,10 +1538,11 @@ pub fn mark_draws_any_row(batch: &RecordBatch, channel_map: &ChannelMap) -> bool
     }
 }
 
-/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column
-/// and then apply mark-level `select:` (`first`, `last`, `minX`, `maxX`,
-/// `minY`, `maxY`) per series/facet group, keeping the original row indices for
-/// highlight remapping and element picking.
+/// Filter `batch` to the rows passing `channel_map`'s own `filter:` column, put
+/// them in the order its `sort` and `reverse` ask for where the mark draws its
+/// rows apart ([`ChannelMap::orders_rows`]), and then apply mark-level `select:`
+/// (`first`, `last`, `minX`, `maxX`, `minY`, `maxY`) per series/facet group,
+/// keeping the original row indices for highlight remapping and element picking.
 pub(crate) fn filter_rows_for_mark<'a>(
     batch: &'a RecordBatch,
     channel_map: &'a ChannelMap,
@@ -1550,23 +1561,28 @@ pub(crate) fn filter_rows_for_mark<'a>(
         }
         None => None,
     };
-    let rows = match (base_rows, channel_map.row_select()) {
-        (None, None) => return MarkFilterRows::Unfiltered,
-        (Some(rows), None) => {
-            if rows.len() == batch.num_rows() {
-                return MarkFilterRows::Unfiltered;
-            }
-            rows
-        }
-        (base, Some(select)) => {
-            let candidates: Vec<usize> = base.unwrap_or_else(|| (0..batch.num_rows()).collect());
-            let selected = select_row_indices(batch, channel_map, &candidates, select);
-            if selected.len() == batch.num_rows() {
-                return MarkFilterRows::Unfiltered;
-            }
-            selected
-        }
-    };
+    let select = channel_map.row_select();
+    let (sorts, reverses) = channel_map.orders_rows();
+    if base_rows.is_none() && select.is_none() && !sorts && !reverses {
+        return MarkFilterRows::Unfiltered;
+    }
+    // Filtered, then sorted, then reversed, then picked from, as in Observable Plot.
+    let mut rows = base_rows.unwrap_or_else(|| (0..batch.num_rows()).collect());
+    if let Some(keys) = sorts
+        .then(|| stack::RowSortKeys::of(batch, channel_map))
+        .flatten()
+    {
+        rows.sort_by(|&a, &b| keys.cmp_rows(a, b));
+    }
+    if reverses {
+        rows.reverse();
+    }
+    if let Some(select) = select {
+        rows = select_row_indices(batch, channel_map, &rows, select);
+    }
+    if rows.iter().copied().eq(0..batch.num_rows()) {
+        return MarkFilterRows::Unfiltered;
+    }
     if rows.is_empty() {
         return MarkFilterRows::Filtered {
             batch: RecordBatch::new_empty(batch.schema()),
@@ -1587,7 +1603,7 @@ pub(crate) fn filter_rows_for_mark<'a>(
 }
 
 /// Apply `select` over `candidates`, keeping one row per `(facet, series)`
-/// group in deterministic ascending original-row order.
+/// group in the order `candidates` has them.
 pub(crate) fn select_row_indices(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
@@ -1612,10 +1628,11 @@ pub(crate) fn select_row_indices(
             group_cols.push(column_as_labels(batch, col));
         }
     }
-    // An axis mark draws its ticks one apart from another, so the order `sort` and
-    // `reverse` put its rows in shows only in which of them is first or last.
+    // An axis mark draws its ticks one apart from another, and a line orders its
+    // points itself, so the order `sort` and `reverse` put their rows in shows here
+    // only in which of them is first or last.
     let mut ordered = candidates.to_vec();
-    if channel_map.axis_mark().is_some() {
+    if channel_map.axis_mark().is_some() || channel_map.orders_points() {
         if let Some(keys) = stack::RowSortKeys::of(batch, channel_map) {
             ordered.sort_by(|&a, &b| keys.cmp_rows(a, b));
         }
@@ -1647,7 +1664,7 @@ pub(crate) fn select_row_indices(
         .and_then(|col| column_as_labels(batch, col));
     let want_max = matches!(select, RowSelect::MaxX | RowSelect::MaxY);
 
-    let mut chosen = Vec::with_capacity(groups.len());
+    let mut chosen = std::collections::HashSet::with_capacity(groups.len());
     for rows in groups.into_values() {
         let picked = match select {
             RowSelect::First => rows.first().copied(),
@@ -1701,11 +1718,14 @@ pub(crate) fn select_row_indices(
             }
         };
         if let Some(row) = picked {
-            chosen.push(row);
+            chosen.insert(row);
         }
     }
-    chosen.sort_unstable();
-    chosen
+    candidates
+        .iter()
+        .copied()
+        .filter(|row| chosen.contains(row))
+        .collect()
 }
 
 /// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
@@ -4014,6 +4034,62 @@ mod tests {
         let mut bounded = plain;
         bounded.insert(Channel::Y1, "y1".into());
         assert_eq!(wrapped.zero_baseline_channel_for_map(&bounded), None);
+    }
+
+    /// The rows a mark draws are filtered, sorted, reversed and then picked from,
+    /// and the last of them is on top.
+    #[test]
+    fn rows_are_drawn_in_the_order_their_mark_asks_for() {
+        use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_sql::collect_marks;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("n", DataType::Float64, true),
+            Field::new("keep", DataType::Boolean, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])),
+                Arc::new(Float64Array::from(vec![
+                    Some(7.0),
+                    Some(3.0),
+                    None,
+                    Some(5.0),
+                ])),
+                Arc::new(arrow::array::BooleanArray::from(vec![
+                    true, true, true, false,
+                ])),
+            ],
+        )
+        .expect("batch");
+        let drawn = |mark: &str, options: &str| {
+            let text =
+                format!("plot:\n  - {{ mark: {mark}, data: {{ from: t }}, x: x, {options} }}\n");
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let map = ChannelMap::from_mark(collect_marks(&spec)[0]);
+            match filter_rows_for_mark(&batch, &map) {
+                MarkFilterRows::Filtered { rows, .. } => rows,
+                _ => vec![0, 1, 2, 3],
+            }
+        };
+        for (options, rows) in [
+            ("dx: 1", vec![0, 1, 2, 3]),
+            ("sort: n", vec![1, 3, 0, 2]),
+            ("sort: { channel: '-x' }", vec![3, 2, 1, 0]),
+            ("reverse: true", vec![3, 2, 1, 0]),
+            ("sort: n, reverse: true", vec![2, 0, 3, 1]),
+            ("sort: n, select: first", vec![1]),
+            ("sort: n, reverse: true, select: last", vec![1]),
+            ("sort: n, filter: keep", vec![1, 0, 2]),
+            ("sort: absent", vec![0, 1, 2, 3]),
+        ] {
+            assert_eq!(drawn("dot", options), rows, "{options}");
+        }
+        // A line orders its points itself, and one is picked by that order.
+        assert_eq!(drawn("line", "y: n, sort: n"), [0, 1, 2, 3]);
+        assert_eq!(drawn("line", "y: n, sort: n, select: first"), [1]);
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl MarkFilter {
 /// Whether marks of `kind` can honour a mark-level `filter:` option: the
 /// row-level implemented kinds whose queries return individual rows.
 ///
-/// The density family, regressions, hexbins and dataless hexgrids reduce or
+/// The density family, regressions and dataless hexgrids reduce or
 /// replace their rows in SQL before drawing, so no per-row filter column
 /// reaches the renderer.
 #[must_use]
@@ -94,6 +94,15 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::GridY
             | MarkKind::GridFx
             | MarkKind::GridFy
+    ) || kind_groups_by_its_filter(kind)
+}
+
+/// Whether a mark of `kind` groups its rows by its `filter` too, and then draws
+/// the groups that pass.
+fn kind_groups_by_its_filter(kind: MarkKind) -> bool {
+    matches!(
+        kind,
+        MarkKind::ErrorbarX | MarkKind::ErrorbarY | MarkKind::Hexbin
     )
 }
 
@@ -183,7 +192,8 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
 /// that drops row-level columns.
 #[must_use]
 pub fn resolve_mark_filter(mark: &Mark) -> Option<MarkFilter> {
-    if !mark_kind_filters(mark.kind) || mark_is_aggregating(mark) {
+    let grouped = mark_is_aggregating(mark) && !kind_groups_by_its_filter(mark.kind);
+    if !mark_kind_filters(mark.kind) || grouped {
         return None;
     }
     match mark.options.get(MARK_FILTER_KEY)? {
