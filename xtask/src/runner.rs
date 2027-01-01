@@ -38,7 +38,7 @@ pub enum Outcome {
     Skipped,
     /// Not started, because it runs only in CI; carries the reason.
     OnlyInCi(&'static str),
-    /// Not started, because it runs only in a nightly run; carries the reason.
+    /// Not started, because a nightly run is what starts it; carries the reason.
     OnlyAtNight(&'static str),
 }
 
@@ -285,7 +285,12 @@ pub fn summary(rows: &[Row], steps: &[Step]) -> String {
     // A nightly run starts these, so only a run that did not is told why.
     for row in rows {
         if let Outcome::OnlyAtNight(why) = row.outcome {
-            let _ = writeln!(out, "{} runs only in the nightly run: {why}", row.name);
+            let when = if WHEN_ARC_MOVES.contains(&row.name) {
+                "runs in the nightly run and when Cargo.lock moves arc"
+            } else {
+                "runs only in the nightly run"
+            };
+            let _ = writeln!(out, "{} {when}: {why}", row.name);
         }
     }
     let ran = rows
@@ -484,6 +489,16 @@ mod tests {
             only_in_ci: Some("it reads the event"),
             ..step(name)
         }
+    }
+
+    #[test]
+    fn the_summary_says_a_move_of_arc_also_starts_the_parity_check() {
+        let steps = [step("fmt"), nightly_only("duckdb-parity")];
+        let text = summary(&run_in_order(&steps, STOP, |_| Ok(())), &steps);
+        assert!(
+            text.contains("duckdb-parity runs in the nightly run and when Cargo.lock moves arc: "),
+            "{text}"
+        );
     }
 
     #[test]
