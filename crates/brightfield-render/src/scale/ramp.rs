@@ -312,9 +312,11 @@ pub(crate) fn tunes(settings: &RampSettings) -> bool {
 
 /// `scale` as the plot's colour settings bend it; `None` where the scale
 /// stays the plain one it is.
-fn tuned(scale: &Scale, written: &ColourOverride) -> Option<Scale> {
+fn tuned(scale: &Scale, channel: Channel, written: &ColourOverride) -> Option<Scale> {
     let settings = &written.ramp;
-    let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2);
+    // A fill that keeps the colours its marks give it has none the file lists.
+    let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2)
+        && !(channel == Channel::Fill && written.categorical_only);
     let (ends, pivot, stops, log) = match scale {
         Scale::Sequential {
             domain_min,
@@ -383,7 +385,7 @@ pub fn apply_ramp_settings(set: &mut ScaleSet, written: &ColourOverride) {
         if channel == Channel::Fill && written.categorical_only && !written.bends_fill {
             continue;
         }
-        if let Some(scale) = set.get(channel).and_then(|s| tuned(s, written)) {
+        if let Some(scale) = set.get(channel).and_then(|s| tuned(s, channel, written)) {
             set.insert(channel, scale);
         }
     }

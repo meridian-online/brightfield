@@ -200,19 +200,20 @@ impl Why<'_> {
         {
             return Some("with the marks this chart draws");
         }
-        let coloured = written.range.as_ref().is_some_and(|r| r.len() >= 2);
+        // A choropleth keeps its own colours, whatever the plot lists.
+        let keeps = fill.is_some() && written.categorical_only;
+        let coloured = !keeps && written.range.as_ref().is_some_and(|r| r.len() >= 2);
+        let no_colours = if keeps && self.ranged() {
+            "with the marks this chart draws"
+        } else {
+            "without a `colorRange`"
+        };
         match ending {
-            // A choropleth keeps its own colours, whatever the plot lists.
-            "Clamp" | "Interpolate" if !coloured && self.ranged() => {
-                Some("with the marks this chart draws")
-            }
-            "Clamp" if self.settings.clamp == Some(false) && !coloured => {
-                Some("without a `colorRange`")
-            }
+            "Clamp" if self.settings.clamp == Some(false) && !coloured => Some(no_colours),
             "Interpolate" if self.settings.mix.is_none() => {
                 Some("as `number`, which mixes no colours")
             }
-            "Interpolate" if !coloured => Some("without a `colorRange`"),
+            "Interpolate" if !coloured => Some(no_colours),
             _ => self.off_kind(ending, kind, pivot),
         }
     }

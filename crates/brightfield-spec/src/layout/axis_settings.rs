@@ -404,10 +404,7 @@ pub fn plot_setting_needs(key: &str, value: &SpecValue) -> Option<&'static str> 
             "`frame`, `sphere`, true or false",
         ),
         key if PROJECTION_INSET_KEYS.contains(&key) => (
-            matches!(
-                value,
-                SpecValue::Null | SpecValue::Integer(_) | SpecValue::Float(_)
-            ),
+            matches!(value, SpecValue::Null) || number(value).is_some(),
             "a number",
         ),
         "margins" => (

@@ -135,7 +135,7 @@ pub fn resolve_projection_insets(
     }
     let num = |key: &str| match literal_attribute(plot, params, key) {
         Some(SpecValue::Integer(n)) => Some(*n as f64),
-        Some(SpecValue::Float(f)) => Some(*f),
+        Some(SpecValue::Float(f)) if f.is_finite() => Some(*f),
         _ => None,
     };
     let whole = num("projectionInset");
@@ -647,6 +647,7 @@ mod tests {
         assert_eq!(read(&written), [3.0, 3.0, 4.0, 3.0]);
         written.push(("projectionType", SpecValue::String("mercator".into())));
         assert_eq!(read(&written), [9.0, 3.0, 4.0, 3.0]);
+        written.push(("projectionInsetRight", SpecValue::Float(f64::NAN)));
         written.push(("projectionInset", SpecValue::Float(0.0)));
         assert_eq!(read(&written), [9.0, 0.0, 0.0, 0.0]);
     }

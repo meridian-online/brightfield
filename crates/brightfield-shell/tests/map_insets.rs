@@ -104,10 +104,10 @@ fn a_map_inset_on_a_chart_with_no_map_is_named() {
         assert_eq!(named.len(), 1, "{key}: {notes:?}");
         assert!(named[0].contains("no map projection"), "{named:?}");
     }
-    let refused = map("projectionType: mercator\nprojectionInset: wide\n");
-    assert!(
-        said(&refused)[0].contains("The map's inset"),
-        "{:?}",
-        said(&refused)
-    );
+    for value in ["wide", ".nan"] {
+        let mut refused = said(&map(&format!("projectionInset: {value}\n")));
+        refused.retain(|note| note.contains("projectionInset"));
+        assert_eq!(refused.len(), 1, "{value}: {refused:?}");
+        assert!(refused[0].contains("The map's inset"), "{refused:?}");
+    }
 }

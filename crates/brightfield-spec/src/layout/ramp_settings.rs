@@ -117,14 +117,16 @@ const ENDINGS: [(&str, &[&str]); 12] = [
     ("Nice", &["color", "opacity", "r"]),
     ("Percent", &["color", "opacity", "r"]),
     ("Reverse", &["opacity"]),
-    ("Scale", &["r", "symbol"]),
+    ("Scale", &["opacity", "r", "symbol"]),
     ("Symmetric", &["color"]),
     ("TickFormat", &["color", "opacity"]),
     ("Zero", &["color", "opacity", "r"]),
 ];
 
 /// The scale a plot attribute sets (`color`, `opacity`, `r` or `symbol`) and
-/// the setting it names there, by its ending; `None` for another name. `colorScale` and `colorReverse` are judged with the rest of a plot's colour keys.
+/// the setting it names there, by its ending; `None` for another name.
+/// `colorScale` and `colorReverse` are judged with the rest of a plot's colour
+/// keys.
 #[must_use]
 pub fn ramp_setting(key: &str) -> Option<(&'static str, &'static str)> {
     ENDINGS.iter().find_map(|(ending, scales)| {
@@ -165,6 +167,10 @@ pub fn ramp_setting_needs(scale: &str, setting: &str, value: &SpecValue) -> Opti
         "Scale" if scale == "symbol" => (
             matches!(value, SpecValue::String(name) if name == "ordinal" || name == "identity"),
             "`ordinal` or `identity`",
+        ),
+        "Scale" if scale == "opacity" => (
+            matches!(value, SpecValue::String(name) if name == "quantize" || ScaleType::from_wire(name).is_some()),
+            "`linear`, `pow`, `sqrt`, `log`, `symlog` or `quantize`",
         ),
         "Scale" => (
             matches!(value, SpecValue::String(name) if name == "identity" || ScaleType::from_wire(name).is_some()),
@@ -298,6 +304,9 @@ mod tests {
             ("rBase: 1", "rBase"),
             ("opacityReverse: up", "opacityReverse"),
             ("rScale: band", "rScale"),
+            ("rScale: diverging-pow", "rScale"),
+            ("opacityScale: diverging-log", "opacityScale"),
+            ("opacityScale: $bad", "opacityScale"),
             ("symbolScale: log", "symbolScale"),
         ] {
             let (spec, mut said) = parsed(&format!("{attrs}\n"));

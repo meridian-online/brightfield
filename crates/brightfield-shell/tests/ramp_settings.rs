@@ -389,21 +389,6 @@ fn a_setting_that_cannot_act_is_named() {
         Some("k"),
         "a list of names has no percent"
     );
-    // A choropleth keeps its own colours beside a list the plot writes.
-    let shapes = "data:\n  t:\n    - { geom: 'POLYGON((0 0, 1 0, 1 1, 0 0))', v: 1 }\n    \
-                  - { geom: 'POLYGON((2 0, 3 0, 3 1, 2 0))', v: 9 }\nplot:\n\
-                  - { mark: geo, data: { from: t }, fill: v }\n\
-                  colorRange: [red, blue]\ncolorInterpolate: lab\n";
-    let lines = said(&compose_spec_str(shapes, None).expect("the map composes"));
-    let mixing: Vec<_> = lines
-        .iter()
-        .filter(|line| line.contains("`colorInterpolate`"))
-        .collect();
-    assert_eq!(mixing.len(), 1, "{lines:?}");
-    assert!(
-        mixing[0].contains("the marks this chart draws"),
-        "{mixing:?}"
-    );
     // A value the setting does not take is named once, as refused.
     for settings in ["colorTickFormat: 7\n", "opacityLabel: 42\n"] {
         let lines = said(&chart(unkeyed, settings));
@@ -419,4 +404,50 @@ fn a_setting_that_cannot_act_is_named() {
         let lines = said(&chart(COLOURED, settings));
         assert!(lines.is_empty(), "{settings}: {lines:?}");
     }
+}
+
+/// A choropleth keeps its own colours beside a list the plot writes, alone or
+/// under labels, and says so of the settings that act on a list.
+#[test]
+fn a_choropleth_keeps_its_colours_beside_a_written_range() {
+    let map = |items: &str, settings: &str| {
+        let spec = format!(
+            "data:\n  t:\n    - {{ geom: 'POLYGON((0 0, 1 0, 1 1, 0 0))', v: 1, k: a, x: 0.5, y: 0.4 }}\n    \
+             - {{ geom: 'POLYGON((2 0, 3 0, 3 1, 2 0))', v: 9, k: b, x: 2.5, y: 0.4 }}\nplot:\n\
+             - {{ mark: geo, data: {{ from: t }}, fill: v }}\n{items}\
+             colorRange: [red, blue]\n{settings}"
+        );
+        compose_spec_str(&spec, None).expect("the map composes")
+    };
+    let labels = "- { mark: text, data: { from: t }, x: x, y: y, text: k }\n";
+    for items in ["", labels] {
+        let plain = map(items, "");
+        for (settings, key) in [
+            ("colorInterpolate: lab\n", "`colorInterpolate`"),
+            ("colorClamp: false\n", "`colorClamp`"),
+        ] {
+            let set = map(items, settings);
+            assert_eq!(inks(&plain), inks(&set), "{items}{settings}");
+            let lines = said(&set);
+            let named: Vec<_> = lines.iter().filter(|line| line.contains(key)).collect();
+            assert_eq!(named.len(), 1, "{items}{settings}: {lines:?}");
+            assert!(
+                named[0].contains("the marks this chart draws"),
+                "{items}{settings}: {named:?}"
+            );
+        }
+        assert_eq!(said(&plain), said(&map(items, "colorClamp: true\n")));
+    }
+    // A list that names no colours is no list.
+    let lines = said(&chart(
+        COLOURED,
+        "colorRange: [1, 2]\ncolorInterpolate: lab\n",
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("`colorInterpolate`")
+                && line.contains("without a `colorRange`")),
+        "{lines:?}"
+    );
 }
