@@ -50,15 +50,17 @@ pub const CURVE_OPTION_KEYS: &[&str] = &[
 /// its rows are counted into: the number its file writes, or as many as Mosaic's.
 #[must_use]
 pub fn curve_bins(mark: &Mark) -> i64 {
-    let written = |key| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => Some(*n),
-        #[allow(clippy::cast_possible_truncation)]
-        Some(ValueOrParamRef::Value(SpecValue::Float(n))) => Some(*n as i64),
-        _ => None,
+    let written = |key| {
+        let count = match mark.options.get(key) {
+            Some(ValueOrParamRef::Value(SpecValue::Integer(n))) => *n,
+            #[allow(clippy::cast_possible_truncation)]
+            Some(ValueOrParamRef::Value(SpecValue::Float(n))) => *n as i64,
+            _ => return None,
+        };
+        (count > 0).then_some(count)
     };
     written("thresholds")
         .or_else(|| written("bins"))
-        .filter(|n| *n > 0)
         .map_or(1024, |n| n.clamp(2, MOST_CURVE_BINS))
 }
 
@@ -226,5 +228,29 @@ mod tests {
         let named_as_a_colour = mark("mark: densityY, fill: gold, z: gold");
         assert_eq!(density_groups(&named_as_a_colour), ["gold"]);
         assert!(density_groups(&mark("mark: densityY, fill: gold")).is_empty());
+    }
+
+    /// A count the mark does not take leaves the other one written to be read.
+    #[test]
+    fn a_curve_reads_its_bins_past_a_refused_count() {
+        let counted = |options: &str| {
+            let text = format!(
+                "plot:\n- {{ mark: densityY, data: {{ from: t }}, x: a, bandwidth: 20{options} }}\n"
+            );
+            let spec = crate::parse_spec(&text, crate::Format::Yaml)
+                .expect("parses")
+                .spec;
+            let Some(crate::Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let crate::Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            curve_bins(mark)
+        };
+        assert_eq!(counted(", thresholds: 0, bins: 200"), 200);
+        assert_eq!(counted(", thresholds: 50, bins: 200"), 50);
+        assert_eq!(counted(", thresholds: 0"), 1024);
+        assert_eq!(counted(", bins: 9000"), MOST_CURVE_BINS);
     }
 }
