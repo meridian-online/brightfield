@@ -2051,15 +2051,17 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
             MarkKind::DensityX,
             Box::new(Density1DRenderer {
                 axis: DensityAxis::Y,
+                scheme: SequentialScheme::default(),
             }),
         ),
         (
             MarkKind::DensityY,
             Box::new(Density1DRenderer {
                 axis: DensityAxis::X,
+                scheme: SequentialScheme::default(),
             }),
         ),
-        (MarkKind::Density, Box::new(Density2DRenderer)),
+        (MarkKind::Density, Box::new(Density2DRenderer::default())),
         (MarkKind::Raster, Box::new(RasterRenderer::default())),
         (MarkKind::Heatmap, Box::new(HeatmapRenderer::default())),
         (MarkKind::Cell, Box::new(CellRenderer::default())),
@@ -2333,6 +2335,15 @@ pub fn configured_renderer(
         MarkKind::Hexgrid => Some(Box::new(HexgridRenderer {
             bin_width: bin_width.unwrap_or(DEFAULT_HEX_BIN_WIDTH),
         })),
+        MarkKind::DensityX => Some(Box::new(Density1DRenderer {
+            axis: DensityAxis::Y,
+            scheme,
+        })),
+        MarkKind::DensityY => Some(Box::new(Density1DRenderer {
+            axis: DensityAxis::X,
+            scheme,
+        })),
+        MarkKind::Density => Some(Box::new(Density2DRenderer { scheme })),
         MarkKind::Contour => Some(Box::new(ContourRenderer {
             thresholds,
             bandwidth,

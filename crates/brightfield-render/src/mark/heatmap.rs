@@ -10,7 +10,7 @@ use crate::scale::{merge_cell_extent, ColourScale, Scale, ScaleSet, SequentialSc
 
 use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::outline::outline_stroke;
-use super::pixel_grid::{is_grid, PixelGridRenderer};
+use super::pixel_grid::{fit_group_ramp, is_grid, PixelGridRenderer};
 use super::raster::bin_step;
 use super::specialist::Colouring;
 use super::{HighlightState, MarkRenderer};
@@ -51,6 +51,10 @@ impl HeatmapRenderer {
 }
 
 impl MarkRenderer for HeatmapRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -157,6 +161,8 @@ impl MarkRenderer for HeatmapRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        let channels = self.ramp_channels();
+        fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
         if is_grid(batch) {
             self.in_pixels()
                 .augment_scales(scales, batch, channel_map, x_range, y_range);

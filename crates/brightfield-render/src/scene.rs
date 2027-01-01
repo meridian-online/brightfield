@@ -1267,7 +1267,7 @@ pub fn colour_override_applies(marks: &[MarkKind]) -> bool {
 
 /// Whether a plot's `colorDomain` and `colorRange` set its **categorical** colour
 /// scale: when the plot drew a line, an area, a bar, a rectangle, a cell, text, a
-/// `denseLine` or a `rasterTile`.
+/// density mark, a `denseLine` or a `rasterTile`.
 ///
 /// These marks take their categories from a `stroke` or `fill` column, and an
 /// author who writes the colours (one for the series that matters, grey for the
@@ -1303,6 +1303,12 @@ pub fn colour_categories_apply(marks: &[MarkKind]) -> bool {
                 | MarkKind::Text
                 | MarkKind::TextX
                 | MarkKind::TextY
+                | MarkKind::Raster
+                | MarkKind::Heatmap
+                | MarkKind::Contour
+                | MarkKind::Density
+                | MarkKind::DensityX
+                | MarkKind::DensityY
                 | MarkKind::DenseLine
                 | MarkKind::RasterTile
         )
@@ -5837,6 +5843,21 @@ yDomain: [0, 100]
     fn colour_categories_apply_includes_text_x_and_text_y() {
         assert!(colour_categories_apply(&[MarkKind::TextX]));
         assert!(colour_categories_apply(&[MarkKind::TextY]));
+    }
+
+    /// A density mark split by a column takes the colours its plot writes.
+    #[test]
+    fn colour_categories_apply_to_the_density_marks() {
+        for kind in [
+            MarkKind::Raster,
+            MarkKind::Heatmap,
+            MarkKind::Contour,
+            MarkKind::Density,
+            MarkKind::DensityX,
+            MarkKind::DensityY,
+        ] {
+            assert!(colour_categories_apply(&[kind]), "{kind:?}");
+        }
     }
 
     #[test]

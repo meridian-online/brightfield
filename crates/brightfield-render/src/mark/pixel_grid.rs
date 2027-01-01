@@ -13,13 +13,14 @@ use peniko::{Blob, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Im
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
-use crate::scale::{anchor_scale, infer_scales_in, Scale, ScaleSet};
+use crate::scale::{anchor_scale, infer_scales_in, Scale, ScaleSet, SequentialScheme};
 
 use super::dot::DotRenderer;
 use super::grid_interpolate::{filled, Interpolate, Sample};
+use super::raster::merge_ramp;
 use super::specialist::{frame, Colouring};
 use super::{
-    column_as_f64, column_as_labels, CategoryColumn, HighlightState, MarkRenderer,
+    array_as_f64, column_as_f64, column_as_labels, CategoryColumn, HighlightState, MarkRenderer,
     DENSITY_COUNT_COL,
 };
 
@@ -60,6 +61,22 @@ pub struct DensityGrid {
     pub cells: Vec<f64>,
     /// Which cells hold anything. One whose rows sum to 0 does.
     pub held: Vec<bool>,
+}
+
+/// The most groups a mark is split into. A column with more values than this is
+/// one of measurements, and not of kinds: its later values share the last group,
+/// so no row is lost and the grids stay within memory.
+pub(super) const MOST_GROUPS: usize = 100;
+
+/// What each row of `batch` is called in `column`, for telling the groups it
+/// splits a mark into apart. A time is written out as DuckDB's type prints it.
+pub(super) fn group_labels(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
+    column_as_labels(batch, column).or_else(|| {
+        let values = batch.column_by_name(column)?;
+        let text = arrow::compute::cast(values, &DataType::Utf8).ok()?;
+        let text = text.as_any().downcast_ref::<arrow::array::StringArray>()?;
+        Some(text.iter().map(|v| v.map(str::to_string)).collect())
+    })
 }
 
 /// The grids `batch` holds, one for each value of `group`, smoothed by a
@@ -105,7 +122,7 @@ pub(super) fn grids_of(
     };
     let labels: Vec<_> = groups
         .iter()
-        .filter_map(|column| column_as_labels(batch, column))
+        .filter_map(|column| group_labels(batch, column))
         .collect();
     let mut names: Vec<Vec<Option<&str>>> = Vec::new();
     let mut grids: Vec<DensityGrid> = Vec::new();
@@ -119,7 +136,9 @@ pub(super) fn grids_of(
             continue;
         }
         let name: Vec<_> = labels.iter().map(|l| l[row].as_deref()).collect();
-        let at = names.iter().position(|n| *n == name).unwrap_or_else(|| {
+        let known = names.iter().position(|n| *n == name);
+        let full = (names.len() == MOST_GROUPS).then(|| names.len() - 1);
+        let at = known.or(full).unwrap_or_else(|| {
             names.push(name);
             grids.push(DensityGrid {
                 nx,
@@ -131,7 +150,7 @@ pub(super) fn grids_of(
             samples.push(Vec::new());
             grids.len() - 1
         });
-        grids[at].cells[j * nx + i] = value;
+        grids[at].cells[j * nx + i] += value;
         grids[at].held[j * nx + i] = true;
         samples[at].push((i, j, value));
     }
@@ -238,7 +257,10 @@ impl PixelGridRenderer {
     fn paint(batch: &RecordBatch, channel_map: &ChannelMap) -> Paint {
         let options = channel_map.specialist();
         let density = options.grid().is_some();
-        match channel_map.get(Channel::Fill) {
+        match channel_map.get(Channel::Fill).filter(|column| {
+            // A count of the cell's rows is its density.
+            !(density && *column == DENSITY_COUNT_COL)
+        }) {
             _ if channel_map.colour(Channel::Fill).is_some() => Paint::Solid,
             Some(DENSITY_WORD) => Paint::Ramp,
             Some(column) if density && batch.schema().index_of(column).is_err() => Paint::Ramp,
@@ -248,9 +270,10 @@ impl PixelGridRenderer {
     }
 
     fn group(channel_map: &ChannelMap) -> Option<&str> {
-        channel_map
-            .get(Channel::Fill)
-            .filter(|column| *column != DENSITY_WORD)
+        channel_map.get(Channel::Fill).filter(|column| {
+            *column != DENSITY_WORD
+                && !(channel_map.specialist().grid().is_some() && *column == DENSITY_COUNT_COL)
+        })
     }
 
     fn grids(batch: &RecordBatch, channel_map: &ChannelMap, frame: (f64, f64)) -> Vec<DensityGrid> {
@@ -314,7 +337,8 @@ pub(super) fn placed(batch: &RecordBatch, scales: &ScaleSet) -> Option<Placed> {
 }
 
 /// The colour `channel` gives the group whose first row is `row`: the one the
-/// file writes, or the one its column's value has. `None` without either.
+/// file writes, or the one its column's value has: a category's own, or a
+/// number's place along the ramp [`fit_group_ramp`] makes. `None` without any.
 pub(super) fn group_colour(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
@@ -323,9 +347,60 @@ pub(super) fn group_colour(
     row: usize,
 ) -> Option<Color> {
     channel_map.colour_in(channel, scales.ink()).or_else(|| {
-        let column = batch.column_by_name(channel_map.get(channel)?)?;
-        CategoryColumn::of(scales.get(channel)?, column.as_ref())?.colour(row)
+        let name = channel_map
+            .get(channel)
+            .filter(|n| *n != DENSITY_COUNT_COL)?;
+        let (column, scale) = (batch.column_by_name(name)?, scales.get(channel)?);
+        let category = CategoryColumn::of(scale, column.as_ref());
+        match category {
+            Some(categories) => categories.colour(row),
+            // A `denseLine` or a `rasterTile` colours no group by a number.
+            None => channel_map
+                .specialist()
+                .grid()
+                .and_then(|_| number_colour(column.as_ref(), scale, row)),
+        }
     })
+}
+
+/// Where the number in `row` of `column` stands along the ramp `scale`.
+pub(super) fn number_colour(column: &dyn Array, scale: &Scale, row: usize) -> Option<Color> {
+    if matches!(scale, Scale::Colour { .. }) {
+        return None;
+    }
+    let value = array_as_f64(column.slice(row, 1).as_ref())?;
+    Some(Color::new(scale.map_continuous((*value.first()?)?)))
+}
+
+/// Give each of `channels` that splits the mark by a number a ramp over that
+/// column's values, so each group has a colour of its own.
+pub(super) fn fit_group_ramp(
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    channels: &[Channel],
+    scheme: SequentialScheme,
+) {
+    for &channel in channels {
+        let Some(name) = channel_map.get(channel).filter(|name| {
+            channel_map.colour(channel).is_none()
+                && ![DENSITY_WORD, DENSITY_COUNT_COL].contains(name)
+        }) else {
+            continue;
+        };
+        let Some(values) = column_as_f64(batch, name) else {
+            continue;
+        };
+        let ends = values.into_iter().flatten().filter(|v| v.is_finite()).fold(
+            None,
+            |ends: Option<(f64, f64)>, v| {
+                Some(ends.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+            },
+        );
+        if let Some((lo, hi)) = ends {
+            merge_ramp(scales, channel, lo, hi, scheme);
+        }
+    }
 }
 
 /// The two ends of an axis of the grid, in the column's own type.
@@ -513,6 +588,10 @@ impl MarkRenderer for PixelGridRenderer {
             return;
         }
         if !matches!(Self::paint(batch, channel_map), Paint::Ramp) {
+            if channel_map.specialist().grid().is_some() {
+                let fill = [Channel::Fill];
+                fit_group_ramp(scales, batch, channel_map, &fill, self.colouring.scheme);
+            }
             return;
         }
         let frame = ((x_range.1 - x_range.0).abs(), (y_range.1 - y_range.0).abs());
@@ -651,5 +730,40 @@ mod tests {
         let cut = kernel(2.0, 4).expect("a kernel");
         assert_eq!(cut, plain[..4], "the rest of it is still counted");
         assert!(kernel(0.0, 200).is_none() && kernel(f64::NAN, 200).is_none());
+    }
+
+    /// A grid of one row of two cells, with `groups` as each row's group: the
+    /// first row in the first cell, and one more row in the second for the rest.
+    fn split_by(groups: ArrayRef) -> RecordBatch {
+        let rows = groups.len();
+        let same = |value: f64| Arc::new(Float64Array::from(vec![value; rows])) as ArrayRef;
+        let across = (0..rows).map(|row| f64::from(u8::from(row > 0)));
+        let columns = vec![
+            (SIZE[0], same(2.0)),
+            (SIZE[1], same(1.0)),
+            (
+                CELL[0],
+                Arc::new(Float64Array::from_iter_values(across)) as _,
+            ),
+            (CELL[1], same(0.0)),
+            (DENSITY_COUNT_COL, same(1.0)),
+            ("g", groups),
+        ];
+        RecordBatch::try_from_iter(columns).expect("the cells")
+    }
+
+    /// Times split a mark as names do, and a column of measurements stops at
+    /// [`MOST_GROUPS`] grids without losing a row.
+    #[test]
+    fn each_value_has_its_own_grid_up_to_a_limit() {
+        let held = |batch: &RecordBatch| {
+            let grids = grids_of(batch, &["g"], None, 0.0, (100.0, 100.0));
+            let rows: f64 = grids.iter().flat_map(|g| &g.cells).sum();
+            (grids.len(), rows)
+        };
+        let times = arrow::array::TimestampMicrosecondArray::from(vec![0, 1_000_000, 0]);
+        assert_eq!(held(&split_by(Arc::new(times))), (2, 3.0));
+        let many = Float64Array::from_iter_values((0..250).map(f64::from));
+        assert_eq!(held(&split_by(Arc::new(many))), (MOST_GROUPS, 250.0));
     }
 }

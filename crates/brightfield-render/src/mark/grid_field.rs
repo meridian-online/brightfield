@@ -22,7 +22,7 @@ use super::outline::outline_stroke;
 use super::pixel_grid::{greatest, grids_of, group_colour, placed, DensityGrid, Placed};
 use super::raster::merge_measured_ramp;
 use super::specialist::frame;
-use super::{constant_ink, DOT_RADIUS};
+use super::{constant_ink, DENSITY_COUNT_COL, DOT_RADIUS};
 
 /// A field of densities over the plot.
 pub(super) struct Field<'a> {
@@ -184,7 +184,7 @@ pub(super) fn pixel_grids(
     for channel in [Channel::Fill, Channel::Stroke] {
         let named = channel_map.get(channel).filter(|column| {
             channel_map.colour(channel).is_none()
-                && *column != DENSITY_WORD
+                && ![DENSITY_WORD, DENSITY_COUNT_COL].contains(column)
                 && !groups.contains(column)
         });
         groups.extend(named);

@@ -9,12 +9,12 @@ use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
 use crate::paint::Paint;
-use crate::scale::{merge_cell_extent, Scale, ScaleSet};
+use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
 use super::density_curve::{curves, fit_height, in_pixels};
 use super::grid_field::{draw_points, frame_size, pixel_fields, pixel_grids, Field};
 use super::outline::outline_stroke;
-use super::pixel_grid::{fit_axes, is_grid};
+use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
 use super::raster::bin_step;
 use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL, DOT_RADIUS};
 
@@ -57,8 +57,11 @@ pub enum DensityAxis {
 /// A file that writes `bandwidth`, `normalize`, `stack`, `offset` or `type`, or
 /// that splits the mark by a column, is drawn Mosaic's curve instead: see
 /// `density_curve`.
+#[derive(Debug, Clone, Copy)]
 pub struct Density1DRenderer {
     pub axis: DensityAxis,
+    /// The colours of curves split by a number.
+    pub scheme: SequentialScheme,
 }
 
 /// Read a 1D density mark's occupied `(centre, count)` pairs from `batch`,
@@ -90,6 +93,10 @@ fn density_1d_weighted_pairs(batch: &RecordBatch, bin_col: &str) -> Option<Vec<(
 const DENSITY_TAIL_SIGMAS: f64 = 3.0;
 
 impl MarkRenderer for Density1DRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -100,6 +107,7 @@ impl MarkRenderer for Density1DRenderer {
     ) {
         if in_pixels(self.axis, batch, channel_map) {
             if let Some(made) = curves(self.axis, batch, channel_map, scales) {
+                let scales = made.scales.as_ref().unwrap_or(scales);
                 made.renderer
                     .render(scene, &made.rows, &made.channels, scales, None);
             }
@@ -217,6 +225,8 @@ impl MarkRenderer for Density1DRenderer {
             DensityAxis::Y => (Channel::Y, y_range, Channel::X, x_range),
         };
         if in_pixels(self.axis, batch, channel_map) {
+            let channels = self.ramp_channels();
+            fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
             fit_height(self.axis, scales, batch, channel_map, density_range);
             return;
         }
@@ -486,9 +496,17 @@ pub(crate) fn build_kde_grid_with_steps(
 /// A file that sizes its cells in pixels is drawn from the grid Mosaic counts,
 /// with a set of points for each group its `fill` or `stroke` names. `type:`
 /// says what each point is: a circle, a hexagon or the whole cell.
-pub struct Density2DRenderer;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Density2DRenderer {
+    /// The colours of groups split by a number.
+    pub scheme: SequentialScheme,
+}
 
 impl MarkRenderer for Density2DRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -583,6 +601,8 @@ impl MarkRenderer for Density2DRenderer {
         if is_grid(batch) {
             fit_axes(scales, batch, channel_map, x_range, y_range);
         }
+        let channels = self.ramp_channels();
+        fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
     }
 }
 
@@ -599,7 +619,7 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::ink::ChartInk;
     use crate::kde::kde_2d;
-    use crate::scale::{infer_scales, Scale};
+    use crate::scale::{infer_scales, Scale, SequentialScheme};
 
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
     use super::{
@@ -636,6 +656,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::X,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -679,6 +700,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::X,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -716,6 +738,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::Y,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -768,7 +791,7 @@ mod tests {
         let scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
         let mut scene = Scene::new();
-        let renderer = Density2DRenderer;
+        let renderer = Density2DRenderer::default();
         renderer.render(&mut scene, &batch, &cm, &scales, None);
         // The spec requires one circle per non-empty cell. With a 3×3 grid
         // of all-positive counts, the renderer must produce at least 9 fills.

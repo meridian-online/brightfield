@@ -23,7 +23,7 @@ A file that writes any of `bandwidth`, `pixelSize`, `pad`, `width`, `height` or 
 ## Colours
 
 - **One colour** on a raster's or a heatmap's `fill` is as solid as its cell is full. On a hexbin each hexagon has it. On a contour it is the colour of the lines.
-- **A column** gives each of its values a grid of its own, in the colour the plot's scale gives it. One picture is drawn over another.
+- **A column** gives each of its values a grid of its own, in the colour the plot's scale gives it. One picture is drawn over another. A number takes its colour along the plot's ramp. Past a hundred values the later ones share the last one's grid, so a column of measurements loses no row. `colorDomain` and `colorRange` name the colours of a split as they do for a line.
 - **A summary**, such as `{ sum: v }`, colours each cell of a raster, a heatmap or a hexbin by its own rows. A name, such as the one `{ mode: kind }` picks, gives a raster's cell that category's colour. Names cannot be smoothed or worked out between two others, so `bandwidth` and `interpolate` do nothing to them.
 - **`fill: density` on a contour** draws bands, each over the one below it and coloured along the ramp from nothing to the highest level. `stroke: density` colours the lines the same way. A band is closed along the plot's edge, and a line is not.
 - **A contour's levels** on the pixel grid are even steps from nothing to the greatest density, one fewer than `thresholds`, as in Mosaic.

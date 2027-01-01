@@ -13,7 +13,7 @@ use super::grid_field::{
     by_density, draw_levels, fit_level_ramp, frame_size, levels_of, pixel_fields, pixel_grids,
     Field,
 };
-use super::pixel_grid::{fit_axes, is_grid};
+use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
 use super::{HighlightState, MarkRenderer, LINE_STROKE_WIDTH};
 
 /// Default iso-level count when the mark declares no `thresholds` (Mosaic's
@@ -68,6 +68,10 @@ impl ContourRenderer {
 }
 
 impl MarkRenderer for ContourRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -123,6 +127,8 @@ impl MarkRenderer for ContourRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        let channels = self.ramp_channels();
+        fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
         let on_grid = is_grid(batch);
         if on_grid {
             fit_axes(scales, batch, channel_map, x_range, y_range);

@@ -76,7 +76,18 @@ pub(super) fn merge_measured_ramp(
     hi: f64,
     scheme: SequentialScheme,
 ) {
-    let merged = match scales.get(Channel::Fill) {
+    merge_ramp(scales, Channel::Fill, lo, hi, scheme);
+}
+
+/// [`merge_measured_ramp`] into either colour channel.
+pub(super) fn merge_ramp(
+    scales: &mut ScaleSet,
+    channel: Channel,
+    lo: f64,
+    hi: f64,
+    scheme: SequentialScheme,
+) {
+    let merged = match scales.get(channel) {
         Some(Scale::Sequential {
             domain_min,
             domain_max,
@@ -93,7 +104,7 @@ pub(super) fn merge_measured_ramp(
             stops: scheme.stops(),
         },
     };
-    scales.insert(Channel::Fill, merged);
+    scales.insert(channel, merged);
 }
 
 /// The column a raster's cells are coloured by when that is not their count.

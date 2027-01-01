@@ -949,3 +949,20 @@ fn a_raster_sized_in_pixels_paints_a_cell_in_its_names_colour() {
     assert_ne!(named, draw("{ mode: d }"));
     assert_ne!(named, draw("steelblue"));
 }
+
+/// Counting a cell's rows on `fill` is the density a grid is drawn by already,
+/// and a number there splits it into groups told apart by their colours.
+#[test]
+fn a_count_on_fill_is_the_density_and_a_number_splits_it() {
+    for mark in ["raster", "heatmap"] {
+        let draw = |fill: Option<&'static str>| {
+            let mut options = pairs("x: a, y: b, pixelSize: 40, bandwidth: 0");
+            options.extend(fill.map(|fill| ("fill", fill)));
+            drawn(&chart(mark, &options), false).expect("it draws")
+        };
+        assert_eq!(draw(Some("{ count: }")), draw(None), "{mark}");
+        let split = draw(Some("n"));
+        assert_ne!(split, draw(None), "{mark}");
+        assert_ne!(split, draw(Some("a")), "{mark}");
+    }
+}

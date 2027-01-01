@@ -20,7 +20,8 @@ use super::area::{stacked_spans_extent, AreaAxis, AreaRenderer};
 use super::density::DensityAxis;
 use super::dot::{DotAxis, DotRenderer};
 use super::line::{LineAxis, LineRenderer};
-use super::{column_as_f64, column_as_labels, MarkRenderer, DENSITY_COUNT_COL};
+use super::pixel_grid::{group_labels, number_colour, MOST_GROUPS};
+use super::{array_as_f64, column_as_f64, MarkRenderer, DENSITY_COUNT_COL};
 
 /// The column a curve's height is returned in.
 const HEIGHT: &str = "__bf_density";
@@ -46,6 +47,12 @@ pub(super) struct Curves {
     pub(super) rows: RecordBatch,
     pub(super) channels: ChannelMap,
     pub(super) renderer: Box<dyn MarkRenderer>,
+    /// The scales with the colours of curves split by a number, which are drawn
+    /// by name. `None` where the plot's own scales hold their colours.
+    pub(super) scales: Option<ScaleSet>,
+    /// Whether the curves stand on one another: an area does, and lines and dots
+    /// are each drawn at their own height.
+    stacks: bool,
 }
 
 /// The columns of `batch` that split it into curves: what the `fill` and the
@@ -55,7 +62,7 @@ fn groups<'a>(batch: &RecordBatch, channel_map: &'a ChannelMap, along: &str) -> 
     for channel in [Channel::Fill, Channel::Stroke] {
         let named = channel_map.get(channel).filter(|column| {
             channel_map.colour(channel).is_none()
-                && ![along, DENSITY_WORD].contains(column)
+                && ![along, DENSITY_WORD, DENSITY_COUNT_COL].contains(column)
                 && !groups.contains(column)
                 && batch.schema().index_of(column).is_ok()
         });
@@ -154,7 +161,7 @@ pub(super) fn curves(
     let split = groups(batch, channel_map, column);
     let labels: Vec<_> = split
         .iter()
-        .filter_map(|name| column_as_labels(batch, name))
+        .filter_map(|name| group_labels(batch, name))
         .collect();
     // Each curve's first row, its name and its points.
     type Curve<'a> = (usize, Vec<Option<&'a str>>, Vec<(f64, f64)>);
@@ -168,13 +175,12 @@ pub(super) fn curves(
             continue;
         }
         let name: Vec<_> = labels.iter().map(|l| l[row].as_deref()).collect();
-        let at = found
-            .iter()
-            .position(|(_, known, _)| *known == name)
-            .unwrap_or_else(|| {
-                found.push((row, name, Vec::new()));
-                found.len() - 1
-            });
+        let known = found.iter().position(|(_, known, _)| *known == name);
+        let full = (found.len() == MOST_GROUPS).then(|| found.len() - 1);
+        let at = known.or(full).unwrap_or_else(|| {
+            found.push((row, name, Vec::new()));
+            found.len() - 1
+        });
         found[at].2.push((place, count));
     }
     if found.is_empty() {
@@ -216,8 +222,37 @@ pub(super) fn curves(
         (SERIES.to_string(), Arc::new(StringArray::from(series))),
     ];
     let from = UInt64Array::from(from);
-    for name in &split {
-        let held = arrow::compute::take(batch.column_by_name(name)?, &from, None).ok()?;
+    let mut named = None;
+    for (name, labels) in split.iter().zip(&labels) {
+        let mut held = arrow::compute::take(batch.column_by_name(name)?, &from, None).ok()?;
+        if array_as_f64(held.as_ref()).is_some() {
+            // The marks a curve is drawn with colour a series by its name.
+            let text = from.iter().map(|row| labels[row? as usize].as_deref());
+            held = Arc::new(text.collect::<StringArray>());
+            let scales = named.get_or_insert_with(|| scales.clone());
+            for channel in [Channel::Fill, Channel::Stroke] {
+                if channel_map.get(channel) != Some(*name) {
+                    continue;
+                }
+                let Some(ramp) = scales.get(channel).cloned() else {
+                    continue;
+                };
+                let (categories, palette) = found
+                    .iter()
+                    .filter_map(|(row, ..)| {
+                        let colour = number_colour(batch.column_by_name(name)?, &ramp, *row)?;
+                        Some((labels[*row].clone()?, colour.components))
+                    })
+                    .unzip();
+                scales.insert(
+                    channel,
+                    Scale::Colour {
+                        categories,
+                        palette,
+                    },
+                );
+            }
+        }
         columns.push(((*name).to_string(), held));
     }
     let schema = Schema::new(
@@ -276,10 +311,15 @@ pub(super) fn curves(
         })
     };
     drawn.set_style(style);
+    let area = !(kind.starts_with("line")
+        || kind.starts_with("dot")
+        || matches!(kind, "circle" | "hexagon"));
     Some(Curves {
         rows,
         channels: drawn,
         renderer,
+        scales: named,
+        stacks: area && options.is_on("stack"),
     })
 }
 
@@ -306,7 +346,7 @@ pub(super) fn fit_height(
     let Some(made) = curves(axis, batch, channel_map, scales) else {
         return;
     };
-    let ends = if made.channels.has(rises) && made.channels.specialist().is_on("stack") {
+    let ends = if made.stacks {
         stacked_spans_extent(area_axis(axis), &made.rows, &made.channels)
     } else {
         column_as_f64(&made.rows, HEIGHT).map(|heights| {
@@ -406,5 +446,56 @@ mod tests {
         let held = |rows: &[f64]| rows.iter().sum::<f64>() * 100.0 / 1023.0;
         assert!((held(&split[..1024]) - 30.0).abs() < 0.3);
         assert!((held(&split[1024..]) - 10.0).abs() < 0.3);
+    }
+
+    /// A stack's axis reaches the stack an area draws. Lines and dots are drawn
+    /// at their own heights, so theirs reaches the highest of them.
+    #[test]
+    fn only_areas_reach_the_height_of_a_stack() {
+        let top = |options: &str| {
+            let (batch, map) = (cells(), channels_of(options));
+            let layout = ChartLayout::new(560.0, 250.0);
+            let mut scales = infer_scales(&batch, &map, layout.x_range(), layout.y_range());
+            fit_height(DensityAxis::X, &mut scales, &batch, &map, layout.y_range());
+            scales
+                .get(Channel::Y)
+                .and_then(Scale::domain_max)
+                .expect("a height")
+        };
+        let base = "fill: c, bandwidth: 200";
+        let apart = top(base);
+        assert!(top(&format!("{base}, stack: true")) > 1.2 * apart);
+        for kind in ["lineY", "dotY"] {
+            let drawn = top(&format!("{base}, stack: true, type: {kind}"));
+            assert!((drawn - apart).abs() < 1e-9, "{kind}: {drawn}, not {apart}");
+        }
+    }
+
+    /// Curves split by a number take their colours from the ramp over it.
+    #[test]
+    fn a_number_gives_each_curve_a_colour_along_the_ramp() {
+        let cells = cells();
+        let mut columns = cells.columns().to_vec();
+        columns[1] = Arc::new(Float64Array::from(vec![1.0, 1.0, 5.0, 5.0]));
+        let names = ["v", "c", DENSITY_COUNT_COL];
+        let batch = RecordBatch::try_from_iter(names.into_iter().zip(columns)).expect("the cells");
+        let map = channels_of("fill: c, bandwidth: 10");
+        let layout = ChartLayout::new(560.0, 250.0);
+        let mut scales = infer_scales(&batch, &map, layout.x_range(), layout.y_range());
+        super::super::pixel_grid::fit_group_ramp(
+            &mut scales,
+            &batch,
+            &map,
+            &[Channel::Fill],
+            crate::scale::SequentialScheme::default(),
+        );
+        let ramp = scales.get(Channel::Fill).expect("a ramp").clone();
+        let made = curves(DensityAxis::X, &batch, &map, &scales).expect("two curves");
+        let named = made.scales.expect("colours by name");
+        let fill = named.get(Channel::Fill).expect("a fill");
+        for (name, value) in [("1", 1.0), ("5", 5.0)] {
+            assert_eq!(fill.map_colour(name), Some(ramp.map_continuous(value)));
+        }
+        assert_ne!(fill.map_colour("1"), fill.map_colour("5"));
     }
 }
