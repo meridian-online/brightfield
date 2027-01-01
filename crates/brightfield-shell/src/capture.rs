@@ -1016,10 +1016,45 @@ pub struct BenchFrameSample {
 pub fn bench_frames_with_clock(
     config: BenchFrameConfig,
     prepare: impl FnOnce(&mut MeridianApp),
+    time_for_frame: impl FnMut(usize) -> Option<f64>,
+    before_draw: impl FnMut(&mut MeridianApp, usize),
+    events_for_frame: impl FnMut(&mut MeridianApp, usize) -> Vec<egui::Event>,
+    observe_frame: impl FnMut(&MeridianApp, usize, &BenchFrameSample),
+) -> Result<Vec<BenchFrameSample>, String> {
+    bench_frames_with_clock_held(
+        config,
+        prepare,
+        time_for_frame,
+        before_draw,
+        events_for_frame,
+        observe_frame,
+        |_, _| false,
+    )
+}
+
+/// The longest [`bench_frames_with_clock_held`] holds one frame.
+const HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`bench_frames_with_clock`], holding the clock at a frame while workers
+/// finish.
+///
+/// A scripted clock runs through seconds in a few milliseconds, so a worker's
+/// answer can land on any later frame. After each frame `hold(&app, i)` is
+/// asked whether to stay at frame `i`: while it says yes the window is drawn
+/// again at the same clock time, with no input, 2 ms apart. Those extra frames
+/// are neither observed nor returned.
+///
+/// # Errors
+/// Returns a message if no GPU adapter/device is available, GPU polling fails,
+/// or one frame is held for longer than a minute.
+pub fn bench_frames_with_clock_held(
+    config: BenchFrameConfig,
+    prepare: impl FnOnce(&mut MeridianApp),
     mut time_for_frame: impl FnMut(usize) -> Option<f64>,
     mut before_draw: impl FnMut(&mut MeridianApp, usize),
     mut events_for_frame: impl FnMut(&mut MeridianApp, usize) -> Vec<egui::Event>,
     mut observe_frame: impl FnMut(&MeridianApp, usize, &BenchFrameSample),
+    mut hold: impl FnMut(&MeridianApp, usize) -> bool,
 ) -> Result<Vec<BenchFrameSample>, String> {
     let BenchFrameConfig {
         boot,
@@ -1037,6 +1072,17 @@ pub fn bench_frames_with_clock(
         let sample = host.render_frame_sampled(|app| before_draw(app, i), events, time_s)?;
         observe_frame(&host.app, i, &sample);
         samples.push(sample);
+        let held_since = std::time::Instant::now();
+        while hold(&host.app, i) {
+            if held_since.elapsed() > HOLD_LIMIT {
+                return Err(format!(
+                    "frame {i} was still held after {} s",
+                    HOLD_LIMIT.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            host.render_frame_sampled(|_| {}, Vec::new(), time_s)?;
+        }
     }
     Ok(samples)
 }
