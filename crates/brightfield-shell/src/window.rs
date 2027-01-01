@@ -3056,6 +3056,10 @@ impl MeridianApp {
         }
         self.last_motion_settings = Some(motion);
         meridian_egui::set_motion_settings(&ctx, motion);
+        // After the theme above, whose styles carry the design system's usual time.
+        if crate::apply_animation_time(&ctx, motion.reduced_motion) {
+            ui.set_style(ctx.global_style());
+        }
     }
 
     /// Whether this window's title carries [`UNSAVED_MARK`]: the chart document

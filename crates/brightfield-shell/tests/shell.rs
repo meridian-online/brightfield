@@ -13,6 +13,7 @@
 //! names is not compiled; `cargo xtask ci --step shell-test-suites` fails on
 //! one. `docs/shell-tests.md` says why the tests are three suites.
 
+mod reduced_motion_waits;
 mod support;
 
 mod activity_switcher;
