@@ -25,7 +25,63 @@ pub const GRID_OPTION_KEYS: &[&str] = &[
 
 /// The options of `densityX` and `densityY` that ask for Mosaic's own curve: one
 /// smoothed in pixels and measured in rows, where the mark's own fills the plot.
-pub const CURVE_OPTION_KEYS: &[&str] = &["bandwidth", "normalize", "offset", "stack", "type"];
+/// Those from `curve` on are read by the area, the line or the dots it is drawn as.
+pub const CURVE_OPTION_KEYS: &[&str] = &[
+    "bandwidth",
+    "normalize",
+    "offset",
+    "stack",
+    "type",
+    "z",
+    "curve",
+    "tension",
+    "order",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+    "r",
+    "rotate",
+    "symbol",
+];
+
+/// The options written on a `densityX` or a `densityY` that the shape its `type`
+/// names passes over, each with why.
+#[must_use]
+pub fn idle_curve_options(mark: &Mark) -> Vec<(&'static str, &'static str)> {
+    if !is_curve(mark.kind) {
+        return Vec::new();
+    }
+    let drawn_as = match mark.options.get("type") {
+        Some(ValueOrParamRef::Value(SpecValue::String(shape))) => shape.as_str(),
+        _ => "area",
+    };
+    let (line, area) = (drawn_as.starts_with("line"), drawn_as.starts_with("area"));
+    let stacked = area
+        && matches!(
+            mark.options.get("stack"),
+            Some(ValueOrParamRef::Value(SpecValue::Bool(true)) | ValueOrParamRef::Param(_))
+        );
+    let idle = |key: &str| match key {
+        "curve" | "tension" if !(line || area) => Some("on a density drawn as dots"),
+        "marker" | "markerStart" | "markerMid" | "markerEnd" if !line => {
+            Some("on a density not drawn as a line")
+        }
+        "r" | "rotate" | "symbol" if line || area => Some("on a density not drawn as dots"),
+        "order" if !stacked => Some("on a density that does not stack"),
+        _ => None,
+    };
+    CURVE_OPTION_KEYS
+        .iter()
+        .filter(|key| {
+            !matches!(
+                mark.options.get(**key),
+                None | Some(ValueOrParamRef::Value(SpecValue::Null))
+            )
+        })
+        .filter_map(|&key| Some((key, idle(key)?)))
+        .collect()
+}
 
 /// How many places a curve smoothed in pixels is worked out at, and how many cells
 /// its rows are counted into: the number its file writes, or as many as Mosaic's.
@@ -91,15 +147,14 @@ fn is_curve(kind: MarkKind) -> bool {
 }
 
 /// The columns that split a density mark into groups, each with a grid or a
-/// curve of its own: what its `fill` and its `stroke` name.
+/// curve of its own: what its `fill` and its `stroke` name, and a curve's `z`.
 #[must_use]
 pub fn density_groups(mark: &Mark) -> Vec<&str> {
     let channels: &[&str] = match mark.kind {
         // A picture has no edge to colour.
         MarkKind::Raster | MarkKind::Heatmap => &["fill"],
-        MarkKind::Contour | MarkKind::Density | MarkKind::DensityX | MarkKind::DensityY => {
-            &["fill", "stroke"]
-        }
+        MarkKind::Contour | MarkKind::Density => &["fill", "stroke"],
+        MarkKind::DensityX | MarkKind::DensityY => &["fill", "stroke", "z"],
         _ => &[],
     };
     let mut groups = Vec::new();
@@ -135,9 +190,10 @@ pub fn density_in_pixels(mark: &Mark) -> bool {
             _ => false,
         };
     // A column worked out from each row splits the mark as one of the table does.
-    let worked_out = ["fill", "stroke"].iter().any(|key| {
+    let worked_out = ["fill", "stroke", "z"].iter().any(|key| {
         matches!(mark.options.get(*key),
             Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates())
+            && (*key != "z" || is_curve(mark.kind))
             && !(*key == "stroke" && matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap))
     });
     summed
@@ -162,6 +218,22 @@ mod tests {
             Some(Component::Mark(mark)) => mark,
             other => panic!("a mark, not {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_density_names_the_options_the_shape_it_is_drawn_as_passes_over() {
+        let idle = |options: &str| -> Vec<&str> {
+            idle_curve_options(&mark(&format!("mark: densityY, {options}")))
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        assert_eq!(idle("marker: dot, r: 3"), ["marker", "r"]);
+        assert_eq!(idle("type: lineY, marker: dot, symbol: star"), ["symbol"]);
+        assert_eq!(idle("type: dot, curve: step, r: 3"), ["curve"]);
+        assert_eq!(idle("order: value"), ["order"]);
+        assert!(idle("stack: true, order: value, curve: step").is_empty());
+        assert!(idle_curve_options(&mark("mark: dot, marker: dot")).is_empty());
     }
 
     #[test]

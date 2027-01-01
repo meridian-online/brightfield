@@ -819,11 +819,21 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                     } else {
                         ("bandwidth", "40")
                     });
-                    if matches!(key, "stack" | "offset" | "normalize") {
+                    if matches!(key, "stack" | "offset" | "normalize" | "order") {
                         with.push(("fill", "c"));
                     }
-                    if key == "offset" {
+                    if matches!(key, "offset" | "order") {
                         with.push(("stack", "true"));
+                    }
+                    // Each is read by the shape the curve is drawn as.
+                    if key.starts_with("marker") {
+                        with.push(("type", if mark == "densityX" { "lineX" } else { "lineY" }));
+                    }
+                    if matches!(key, "r" | "rotate" | "symbol") {
+                        with.push(("type", if mark == "densityX" { "dotX" } else { "dotY" }));
+                    }
+                    if key == "rotate" {
+                        with.push(("symbol", "triangle"));
                     }
                 }
                 // Lines have no area to fill.

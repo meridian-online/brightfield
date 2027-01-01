@@ -58,8 +58,8 @@ pub(super) struct Curves {
     stacks: bool,
 }
 
-/// The columns of `batch` that split it into curves: what the `fill` and the
-/// `stroke` name.
+/// The columns of `batch` that split it into curves: what the `fill`, the `stroke`
+/// and the `z` name.
 fn groups<'a>(batch: &RecordBatch, channel_map: &'a ChannelMap, along: &str) -> Vec<&'a str> {
     let mut groups = Vec::new();
     for channel in [Channel::Fill, Channel::Stroke] {
@@ -70,6 +70,12 @@ fn groups<'a>(batch: &RecordBatch, channel_map: &'a ChannelMap, along: &str) -> 
                 && batch.schema().index_of(column).is_ok()
         });
         groups.extend(named);
+    }
+    if let Series::Column(name) = &channel_map.style().series {
+        let known = groups.contains(&name.as_str()) || name == along;
+        if !known && batch.schema().index_of(name).is_ok() {
+            groups.push(name);
+        }
     }
     groups
 }

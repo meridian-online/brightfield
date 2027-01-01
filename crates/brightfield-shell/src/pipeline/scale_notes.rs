@@ -9,12 +9,12 @@ use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
 use brightfield_spec::ast::{Component, Mark, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    idle_mark_margins, is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs,
-    read_axes_settings, read_facet_settings, read_scale_settings, refused_setting_warning,
-    resolve_mark_clip, resolve_mark_facets, resolve_plot_clip_in, resolve_projection,
-    resolve_projection_domain, resolve_projection_parallels, scale_setting_needs, takes_parallels,
-    AxisSide, LabelArrow, MarkFacets, MarkStyle, PlotClip, ScaleReading, ScaleType,
-    PROJECTION_INSET_KEYS, PROJECTION_SHAPE_KEYS,
+    idle_curve_options, idle_mark_margins, is_facet_setting, literal_attribute, plot_is_split,
+    plot_setting_needs, read_axes_settings, read_facet_settings, read_scale_settings,
+    refused_setting_warning, resolve_mark_clip, resolve_mark_facets, resolve_plot_clip_in,
+    resolve_projection, resolve_projection_domain, resolve_projection_parallels,
+    scale_setting_needs, takes_parallels, AxisSide, LabelArrow, MarkFacets, MarkStyle, PlotClip,
+    ScaleReading, ScaleType, PROJECTION_INSET_KEYS, PROJECTION_SHAPE_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
@@ -247,6 +247,14 @@ pub(super) fn inert_frame_settings(
     }
     for (key, because) in idle_mark_margins(node, &spec.params) {
         out.push(unused(key, because.to_string()));
+    }
+    for item in &node.items {
+        let Component::Mark(mark) = item else {
+            continue;
+        };
+        for (key, because) in idle_curve_options(mark) {
+            out.push(unused(key, because.to_string()));
+        }
     }
     let asks = |key: &str| {
         literal_attribute(node, &spec.params, key).is_some_and(|value| {

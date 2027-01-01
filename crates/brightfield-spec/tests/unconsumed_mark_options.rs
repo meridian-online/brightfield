@@ -154,7 +154,7 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 /// which is why omitting a key that IS read produces a *false* one.
 ///
 /// One mark, two options, both real knobs on a density mark. `bins` is
-/// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `curve` is not named
+/// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `lineHeight` is not named
 /// and warns. Nothing else about them differs — so a reader who reaches for
 /// "when in doubt, leave it off and let it warn" is choosing to tell an author
 /// their working instruction has no effect. Verify instead: `rg` the key
@@ -164,15 +164,15 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     let found = unconsumed(
         "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bins: 20\n    \
-         curve: monotone-x\n",
+         lineHeight: 2\n",
     );
     assert!(
         !found.contains("densityY:bins"),
         "`bins` is a listed reader and must stay silent: {found:?}"
     );
     assert!(
-        found.contains("densityY:curve"),
-        "`curve` has no reader and must warn — the diagnostic follows list \
+        found.contains("densityY:lineHeight"),
+        "`lineHeight` has no reader and must warn — the diagnostic follows list \
          membership and nothing else: {found:?}"
     );
 }

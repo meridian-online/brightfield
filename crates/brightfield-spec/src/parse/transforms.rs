@@ -811,6 +811,19 @@ pub(super) fn consumed_option_shape_is_readable(
     if maybe_lift(val).is_some() {
         return true;
     }
+    // The dots of a curve are not rows, so what sizes, turns or shapes them is one
+    // value for them all.
+    if matches!(mark_name, "densityX" | "densityY") {
+        match key {
+            "r" | "rotate" => return val.as_f64().is_some_and(f64::is_finite),
+            "symbol" => {
+                return val
+                    .as_str()
+                    .is_some_and(|name| crate::layout::Symbol::from_wire(name).is_some())
+            }
+            _ => {}
+        }
+    }
     if crate::layout::MARK_FRAME_KEYS.contains(&key) {
         return match val {
             serde_yaml::Value::Null => true,

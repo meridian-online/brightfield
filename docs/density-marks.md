@@ -30,7 +30,7 @@ A file that writes any of `bandwidth`, `pixelSize`, `pad`, `width`, `height` or 
 
 ## Curves
 
-`densityY` takes its values from `x` and rises along y. `densityX` takes them from `y` and rises along x. With no options the curve fills the plot, whatever it holds. Writing `bandwidth`, `normalize`, `stack`, `offset` or `type`, or splitting it by a column, draws Mosaic's curve (`mark/density_curve.rs`):
+`densityY` takes its values from `x` and rises along y. `densityX` takes them from `y` and rises along x. With no options the curve fills the plot, whatever it holds. Writing `bandwidth`, `normalize`, `stack`, `offset`, `type` or one of the shape options below, or splitting it by a column, draws Mosaic's curve (`mark/density_curve.rs`):
 
 - **The rows are counted into 1,024 cells** (or the `bins` written), even on the axis as it is drawn, and smoothed by `bandwidth` pixels, 20 by default.
 - **The height** is rows for each unit of the axis, a share of the curve's own rows with `normalize: sum` or `true`, or a share of its own peak with `normalize: max`.
@@ -38,6 +38,8 @@ A file that writes any of `bandwidth`, `pixelSize`, `pad`, `width`, `height` or 
 - **On a log axis** each place is drawn where its rows are. Mosaic spaces the smoothed places evenly in the data, which moves the peak of a curve on a log axis.
 
 ## Shapes
+
+The curve is split by what its `fill`, its `stroke` and its `z` name, and a `z` adds no colour. It takes the options of the shape its `type` names: `curve` and `tension` on an area or a line, `marker` and its three places on a line, `symbol`, `r` and `rotate` on dots, each one value for them all, and `order` on areas that stack. One the shape passes over is named in a note (`idle_curve_options`).
 
 `type` is `dot`, `circle`, `hexagon` or `cell` on a `density`, `dot`, `circle` or `hexagon` on a `hexbin`, and an area, a line or dots on a `densityX` or `densityY`. Mosaic also takes `text` there. No label is drawn for it here, and the file's author is told the option was not used.
 

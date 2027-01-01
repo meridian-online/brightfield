@@ -65,8 +65,8 @@ pub use colour::{
     DEFAULT_QUANTILE_STEPS, DRAWN_COLOUR_SCALES, DRAWN_COLOUR_SCHEMES, MAX_COLOUR_STEPS,
 };
 pub use density::{
-    curve_bins, density_groups, density_in_pixels, grid_defaults, GridDefaults, CURVE_OPTION_KEYS,
-    DENSITY_WORD, GRID_OPTION_KEYS,
+    curve_bins, density_groups, density_in_pixels, grid_defaults, idle_curve_options, GridDefaults,
+    CURVE_OPTION_KEYS, DENSITY_WORD, GRID_OPTION_KEYS,
 };
 pub(crate) use facet::named_mark_facets;
 pub use facet::{

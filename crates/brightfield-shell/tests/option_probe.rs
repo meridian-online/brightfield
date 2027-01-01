@@ -435,6 +435,11 @@ fn an_option_that_cannot_act_is_named() {
     named(&(dot("marginTop: 90") + "marginTop: 50\n"), "marginTop");
     assert!(notes(&dot("marginTop: 90, clip: false")).is_empty());
 
+    let density = |extra: &str| chart("densityY", "x: a", extra);
+    named(&density("marker: dot"), "marker");
+    named(&density("type: lineY, r: 4"), "r");
+    assert!(notes(&density("type: lineY, marker: dot, curve: step")).is_empty());
+
     let acts = chart(
         "dot",
         "x: a, y: b, r: lo",
