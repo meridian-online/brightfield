@@ -451,6 +451,13 @@ mod tests {
     /// test when the shell does not pass. It needs `jq`, as the workflow does.
     fn run_the_copy(tag: &str, pushed: &str, fails: u32, answer: &str) -> Option<String> {
         use std::os::unix::fs::PermissionsExt;
+        // Without this the shell would take a missing `jq` for a bad answer,
+        // warn and pass.
+        let jq = std::process::Command::new("jq").arg("--version").output();
+        assert!(
+            jq.is_ok_and(|out| out.status.success()),
+            "`jq` is not on PATH; install it with `brew install jq`"
+        );
         let workflow =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/newest-nightly.yml");
         let workflow = fs::read_to_string(workflow).unwrap();
