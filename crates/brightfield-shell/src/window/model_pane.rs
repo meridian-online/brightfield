@@ -1969,22 +1969,26 @@ impl MeridianApp {
     }
 
     /// Say that `table` keeps what `kept` names over rows from before the last run, and how to
-    /// see the new ones: from the Model where the Protocol has one (`from_the_model`), and by
-    /// Reload data otherwise.
+    /// see the new ones: from the Model where the Protocol has one, by Reload data over a single
+    /// file, and by another run for a table neither of them reads.
     pub(super) fn say_rows_before_run(
         &mut self,
         table: &str,
-        from_the_model: bool,
         kept: super::node_move::KeptOverOldRows,
     ) {
         use super::node_move::KeptOverOldRows;
         let (holds, first) = match kept {
-            KeptOverOldRows::Edits => ("unsaved edits", "Save or undo the edits"),
-            KeptOverOldRows::Selection => {
-                ("a selection made on a chart", "Clear or keep the selection")
-            }
+            KeptOverOldRows::Edits => ("It holds unsaved edits", "Save or undo the edits"),
+            KeptOverOldRows::Selection => (
+                "It holds a selection made on a chart",
+                "Clear or keep the selection",
+            ),
+            KeptOverOldRows::Marks => ("It shows its marked rows alone", "Show every row"),
         };
-        let how = if from_the_model {
+        let source = self.protocol.doc.model.source();
+        let how = if self.moved.is_some() || source.is_some_and(|source| source.through_arc) {
+            "run the Protocol again"
+        } else if self.model.is_some() {
             "open the table again from the Model"
         } else {
             "choose Reload data"
@@ -1996,8 +2000,8 @@ impl MeridianApp {
                 format!("{table} shows rows from before the last run"),
             )
             .body(format!(
-                "It holds {holds}, so its rows were not read again. {first}, then {how} to \
-                 see the new rows."
+                "{holds}, so its rows were not read again. {first}, then {how} to see the new \
+                 rows."
             )),
         );
     }
@@ -2059,10 +2063,11 @@ impl MeridianApp {
         }) else {
             return;
         };
-        if held && self.has_evictable_chart_or_editor_work() {
-            self.say_rows_before_run(&table, true, super::node_move::KeptOverOldRows::Edits);
+        if let Some(kept) = held.then(|| self.kept_over_old_rows()).flatten() {
+            self.say_rows_before_run(&table, kept);
             return;
         }
+        let view = held.then(|| self.view_to_carry(self.protocol.doc.model.columns()));
         let asked = self.step_loss.take_ask();
         if !self.back_to_model() {
             self.protocol.doc.model.select_step(step.clone());
@@ -2082,6 +2087,9 @@ impl MeridianApp {
                 self.notifications.raise(why);
             }
             return;
+        }
+        if let Some(view) = view {
+            self.put_view_back(view);
         }
         if matches!(wanted, CanvasHolds::View { .. }) {
             if let Some(node) = self.protocol.doc.model.table().cloned() {

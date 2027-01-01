@@ -104,6 +104,8 @@ pub enum Earlier {
     Run(Option<chrono::DateTime<chrono::FixedOffset>>),
     /// Earlier runs are recorded and none of them finished well.
     OnlyFailed,
+    /// The run before is recorded, and its record cannot be read.
+    Unread,
     /// No earlier run is recorded.
     None,
 }
@@ -124,31 +126,42 @@ pub struct RunChanges {
 impl RunChanges {
     /// What the run recorded at `record`, of the Protocol in `dir`, changed since the run before:
     /// the newest earlier run of that Protocol that finished well and that Brightfield did not
-    /// start itself as a preview. `None` where the record cannot be read, the run failed, or it
+    /// start itself as a preview. A run recorded after it, by another window, is not one. `None` where the record cannot be read, the run failed, or it
     /// counted no table.
     #[must_use]
     pub fn read(dir: &Path, record: &Path) -> Option<Self> {
         let latest = brightfield_protocol::load_contract(record).ok()?;
         let earlier = crate::run::whole_run_paths_newest_first(dir)
             .into_iter()
-            .filter(|path| path.file_name() != record.file_name())
-            .filter_map(|path| brightfield_protocol::load_contract(&path).ok());
+            .skip_while(|path| path.file_name() != record.file_name())
+            .skip(1)
+            .map(|path| {
+                brightfield_protocol::load_contract(&path)
+                    .inspect_err(|e| eprintln!("{} could not be read: {e}", path.display()))
+                    .ok()
+            });
         Self::between(dir, &latest, earlier)
     }
 
-    /// [`Self::read`] over records already read, `earlier` newest first.
+    /// [`Self::read`] over records already read, `earlier` newest first, with `None` for one that
+    /// could not be.
     #[must_use]
     pub fn between(
         dir: &Path,
         latest: &ContractView,
-        earlier: impl IntoIterator<Item = ContractView>,
+        earlier: impl IntoIterator<Item = Option<ContractView>>,
     ) -> Option<Self> {
         if latest.run.outcome != Outcome::Success {
             return None;
         }
         let mut before = None;
         let mut failed = false;
+        let mut unread = false;
         for view in earlier {
+            let Some(view) = view else {
+                unread = true;
+                break;
+            };
             if view.run.protocol != latest.run.protocol || view.run.run_id == latest.run.run_id {
                 continue;
             }
@@ -197,6 +210,7 @@ impl RunChanges {
                     .or(view.run.started_at.as_deref())
                     .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()),
             ),
+            None if unread => Earlier::Unread,
             None if failed => Earlier::OnlyFailed,
             None => Earlier::None,
         };
@@ -222,6 +236,7 @@ impl RunChanges {
         match self.earlier {
             Earlier::None => return "First run".to_string(),
             Earlier::OnlyFailed => return "First run to finish".to_string(),
+            Earlier::Unread => return "The run finished".to_string(),
             Earlier::Run(_) => {}
         }
         let mut lead: Option<(&TableChange, u64)> = None;
@@ -259,6 +274,9 @@ impl RunChanges {
         };
         let since = match self.earlier {
             Earlier::Run(at) => since_words(at, now),
+            Earlier::Unread => {
+                "The run before could not be read, so there is nothing to compare.".to_string()
+            }
             Earlier::OnlyFailed | Earlier::None => made,
         };
         match checks_words(self.checks) {
@@ -654,7 +672,8 @@ mod tests {
     }
 
     fn between(latest: &ContractView, earlier: Vec<ContractView>) -> RunChanges {
-        RunChanges::between(Path::new("/p"), latest, earlier).expect("changes")
+        RunChanges::between(Path::new("/p"), latest, earlier.into_iter().map(Some))
+            .expect("changes")
     }
 
     fn now() -> chrono::DateTime<chrono::FixedOffset> {
@@ -784,6 +803,20 @@ mod tests {
             RunChanges::between(Path::new("/p"), &left_out, Vec::new()),
             None
         );
+    }
+
+    /// A record that cannot be read is not passed over for an older one, nor taken for no run.
+    #[test]
+    fn a_run_before_that_cannot_be_read_is_said() {
+        let latest = record("3", "2026-12-30T11:59:00Z", OK, &[("a", 10, OK)]);
+        let oldest = record("1", "2026-12-28T11:59:00Z", OK, &[("a", 4, OK)]);
+        let changes =
+            RunChanges::between(Path::new("/p"), &latest, [None, Some(oldest)]).expect("changes");
+        assert_eq!(changes.earlier, Earlier::Unread);
+        assert_eq!(changes.title(), "The run finished");
+        assert!(changes
+            .note(&now())
+            .starts_with("The run before could not be read"));
     }
 
     #[test]

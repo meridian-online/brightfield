@@ -1224,11 +1224,11 @@ impl MeridianApp {
                         // run's database rows and drops its temporary snapshot
                         // handle. An edited chart keeps its edits on screen and
                         // keeps its `kept_step_dirs` handle alive, and so does
-                        // one with rows selected on it or kept as the run landed.
+                        // one whose page was kept as the run landed.
                         if !pruned_steps.is_empty()
                             && !earlier_rows_stand
                             && !self.has_unsaved_work()
-                            && self.charts.doc.chart_brush_sql().is_none()
+                            && self.kept_over_old_rows().is_none()
                             && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
                                 d.rows.iter().any(|(name, _)| {
                                     pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))

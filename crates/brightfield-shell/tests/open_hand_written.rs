@@ -1766,10 +1766,10 @@ fn a_run_leaves_the_held_document_alone_while_it_has_unsaved_work() {
     assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
     wait_for_the_run(&mut win);
 
+    let banners = win.all_banners();
     assert!(
-        win.app.notifications().is_empty(),
-        "unsaved work must skip the re-read without raising a banner: {:?}",
-        win.all_banners()
+        banners.len() == 1 && banners[0].contains("orders shows rows from before the last run"),
+        "unsaved work skips the re-read, and one banner says so: {banners:?}"
     );
     assert!(win.app.chart_doc().has_unsaved_work());
     assert_eq!(grid_rows(&win), Some(4));

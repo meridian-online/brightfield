@@ -3018,6 +3018,29 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
     let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
     assert_eq!(drawn.rows, rows * 3, "{:?}", said(&win));
 
+    // A filter from the Columns tab goes over the new rows.
+    let one = Some("1".to_string());
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .toggle_explorer_value("id", one.clone()));
+    win.frame(Vec::new());
+    let filter = win.app.chart_doc().explorer_filter().clone();
+    open_step(&mut win);
+    win.app.set_step_sql_text(&ctx, "sales_named", &doubled(5));
+    run_and_land(&mut win);
+    grid_key(&mut win);
+    assert_eq!(
+        win.app.chart_doc().explorer_filter(),
+        &filter,
+        "{:?}",
+        said(&win)
+    );
+    assert!(win.app.chart_doc_mut().toggle_explorer_value("id", one));
+    win.frame(Vec::new());
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
+    assert_eq!(drawn.rows, rows * 5, "{:?}", said(&win));
+
     // Run saves the edits it finds, so these are made once it has landed.
     open_step(&mut win);
     win.app.set_step_sql_text(&ctx, "sales_named", &doubled(4));
@@ -3030,7 +3053,7 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
         });
     win.frame(Vec::new());
     assert!(win.app.chart_doc().has_unsaved_work(), "nothing is unsaved");
-    assert_eq!(open_rows(&mut win), rows * 3);
+    assert_eq!(open_rows(&mut win), rows * 5);
     assert!(win.app.chart_doc().has_unsaved_work(), "the edits went");
     assert_eq!(
         said(&win),

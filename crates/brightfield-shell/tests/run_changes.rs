@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::support::scenes::{runner, Window};
+use brightfield_shell::run_changes::{Earlier, RunChanges};
 use brightfield_shell::window::{Boot, Filled};
 use brightfield_workbench::arrangement::LEDGER_RAIL;
 
@@ -84,6 +85,13 @@ fn a_finished_run_heads_the_canvas_with_the_rows_it_added() {
 
     write_csv(dir.path(), 65);
     run(&mut win);
+    // The window's clock stands at the run before, so midnight does not come between them.
+    let earlier = win.app.run_changes().expect("the run's changes").earlier;
+    let Earlier::Run(Some(at)) = earlier else {
+        panic!("no run before: {earlier:?}");
+    };
+    win.app.set_run_clock(at);
+    win.settle();
     let words = sheet(&win);
     assert!(
         words.iter().any(|w| w.starts_with("25 more rows in ")),
@@ -519,9 +527,10 @@ fn write_csv_without_mag(dir: &Path, rows: usize) {
     std::fs::write(&path, text.replacen("mag", "size", 1)).expect("the CSV writes");
 }
 
-/// Where the chart cannot be read again the earlier rows stay, and so do their figures.
+/// Where the chart cannot be drawn again the table's own page is shown over the new rows, and a
+/// banner says so.
 #[test]
-fn a_chart_that_cannot_be_read_again_keeps_the_figures_of_the_rows_it_draws() {
+fn a_chart_that_cannot_be_drawn_again_gives_way_to_the_tables_own_page() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut win = window_with_its_chart_shown(dir.path());
     let chart = win.app.chart_doc().spec_path.clone().expect("its file");
@@ -534,8 +543,9 @@ fn a_chart_that_cannot_be_read_again_keeps_the_figures_of_the_rows_it_draws() {
     write_csv(dir.path(), 65);
     run(&mut win);
     let said = win.said();
-    assert!(said.contains("Could not read the rows of quakes"), "{said}");
-    assert_eq!(id_figures(&win), [40, 40], "{said}");
+    assert!(said.contains("Could not draw mags again"), "{said}");
+    assert_eq!(id_figures(&win), [65, 65], "{said}");
+    assert_eq!(grid_rows(&win), 65, "{said}");
 }
 
 /// Where the chart's file has gone, the table's own page is shown over the new rows.
@@ -550,6 +560,102 @@ fn a_chart_whose_file_has_gone_gives_way_to_the_tables_own_page() {
     let said = win.said();
     assert!(!said.contains("Could not read"), "{said}");
     assert_eq!(id_figures(&win), [65, 65], "{said}");
+}
+
+/// A chart written to draw nothing until something is selected holds no selection of the reader's.
+#[test]
+fn a_chart_waiting_for_a_selection_goes_over_the_rows_the_run_made() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::write(
+        &chart,
+        "params:\n  picked: { select: intersect, empty: true }\nplot:\n  - mark: dot\n    \
+         data: { from: quakes, filterBy: $picked }\n    x: id\n    y: mag\n",
+    )
+    .expect("the chart");
+    write_csv(dir.path(), 50);
+    run(&mut win);
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    assert_eq!(live.rows_selection_sql(&[]).as_deref(), Some("FALSE"));
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(!said.contains("from before the last run"), "{said}");
+    assert_eq!(id_figures(&win), [65, 65], "{said}");
+}
+
+/// The marked rows shown alone, and a condition being typed, keep the page they are on.
+#[test]
+fn marked_rows_and_a_condition_being_typed_keep_the_earlier_rows() {
+    use brightfield_shell::grid_foot::FootField;
+    use brightfield_shell::row_marks::Showing;
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert!(
+        crate::support::scenes::click_a_grid_cell(&mut win),
+        "no cell took a click"
+    );
+    win.press("2");
+    win.settle();
+    let shown = win.app.chart_doc_mut().show_marked_rows(Some(Showing::Any));
+    shown.expect("the marked rows are told apart");
+    win.settle();
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("shows its marked rows alone"), "{said}");
+    assert_eq!(
+        win.app.chart_doc().row_marks().showing(),
+        Some(Showing::Any)
+    );
+
+    let every = win.app.chart_doc_mut().show_marked_rows(None);
+    every.expect("every row");
+    run(&mut win);
+    assert_eq!(grid_rows(&win), 65, "{}", win.said());
+    let ctx = win.ctx.clone();
+    write_csv(dir.path(), 70);
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    win.app
+        .chart_doc_mut()
+        .foot_offer(FootField::Where, "id < 5".to_owned());
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+    let typed = win.app.chart_doc().foot_asking();
+    assert_eq!(typed, Some((FootField::Where, "id < 5")), "{}", win.said());
+}
+
+/// A run is compared with one before it: not with one another window ran after it, and one whose
+/// record cannot be read is said.
+#[test]
+fn a_run_is_compared_with_the_one_before_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let folder = win.app.held_protocol_dir().expect("its folder");
+    let records = brightfield_shell::run::whole_run_paths_newest_first(&folder);
+    let [second, first] = &records[..] else {
+        panic!("two runs are recorded: {records:?}");
+    };
+    let of_first = RunChanges::read(&folder, first).expect("the first run's changes");
+    assert_eq!(of_first.earlier, Earlier::None, "compared with a later run");
+    // Records are ordered by when they were written, which cutting one short does not change.
+    let written = std::fs::metadata(first).and_then(|m| m.modified());
+    std::fs::write(first, "{").expect("the record is cut short");
+    let cut = std::fs::File::options().write(true).open(first);
+    cut.and_then(|f| f.set_modified(written?))
+        .expect("its time is put back");
+    let of_second = RunChanges::read(&folder, second).expect("the second run's changes");
+    assert_eq!(of_second.earlier, Earlier::Unread);
 }
 
 /// A filter on a column the new rows do not have is let go, and the window says so.
