@@ -380,7 +380,13 @@ fn a_chart_of_a_models_table_has_its_rows_beneath_it() {
     );
     let rail = win.app.column_explorer_drawn().expect("the rail drew");
     assert!(!rail.cards.is_empty(), "no column's card stands open");
-    assert!(win.app.split_partner().is_none());
+    let split = win
+        .app
+        .availability_of(brightfield_keys::activity::SPLIT_CANVAS);
+    assert!(
+        matches!(split, Some(brightfield_keys::Availability::Missing(_))),
+        "Split is offered over the model's table: {split:?}"
+    );
 }
 
 /// Over the model itself there is no table to chart: Chart is greyed, and its
