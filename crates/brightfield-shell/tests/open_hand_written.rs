@@ -1775,6 +1775,42 @@ fn a_run_leaves_the_held_document_alone_while_it_has_unsaved_work() {
     assert_eq!(grid_rows(&win), Some(4));
 }
 
+/// A run that fails says nothing of new rows over a table with unsaved work.
+#[test]
+fn a_failed_run_says_nothing_of_new_rows_over_unsaved_work() {
+    let (_held, _root) = isolate("failed_run_over_unsaved_work");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    win.app.chart_doc_mut().mark_draft_edited();
+    std::fs::write(
+        dir.path().join("models/create_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM no_such_table;\n",
+    )
+    .expect("create_orders.sql writes");
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    let banners = win.all_banners();
+    let word = win.app.protocol_model().last_run_word();
+    assert_eq!(word, "failed", "the run did not fail");
+    assert!(
+        !banners
+            .iter()
+            .any(|b| b.contains("from before the last run")),
+        "{banners:?}"
+    );
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert_eq!(grid_rows(&win), Some(4));
+}
+
 /// In the managed edition a Protocol with a `command:` step opens restricted
 /// however it is trusted, and its band offers no trust: the grid and the
 /// operations send the analyst to the full edition, not to a Trust that is

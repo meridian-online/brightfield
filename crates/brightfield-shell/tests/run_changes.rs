@@ -562,6 +562,36 @@ fn a_chart_whose_file_has_gone_gives_way_to_the_tables_own_page() {
     assert_eq!(id_figures(&win), [65, 65], "{said}");
 }
 
+/// A chart edited to read another table is not drawn over the one it was shown on.
+#[test]
+fn a_chart_that_now_reads_another_table_gives_way_to_the_tables_own_page() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    let other = dir.path().join("other.csv");
+    std::fs::write(&other, "a,b\n1,2\n3,5\n").expect("the other table");
+    std::fs::write(
+        &chart,
+        format!(
+            "data:\n  other: {{ file: '{}' }}\nplot:\n  - mark: dot\n    data: {{ from: other }}\n    \
+             x: a\n    y: b\n",
+            other.display()
+        ),
+    )
+    .expect("the chart");
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    let shown = win.app.chart_doc().spec_path.clone();
+    assert!(
+        !shown
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/mags.yaml")),
+        "{shown:?}: {said}"
+    );
+    assert_eq!(id_figures(&win), [65, 65], "{said}");
+}
+
 /// A chart written to draw nothing until something is selected holds no selection of the reader's.
 #[test]
 fn a_chart_waiting_for_a_selection_goes_over_the_rows_the_run_made() {

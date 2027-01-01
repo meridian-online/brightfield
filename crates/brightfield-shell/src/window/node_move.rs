@@ -69,7 +69,7 @@ pub(super) struct Moved {
     /// session cache rather than a sampled preview.
     session_key: Option<crate::column_profiles::ProfileKey>,
     /// Whether a run of this Protocol landed since these rows were read without reading them
-    /// again (for instance because unsaved edits, a draft or a saved chart held the document).
+    /// again, because of what [`MeridianApp::kept_over_old_rows`] names.
     pub(super) before_run: bool,
 }
 
@@ -605,7 +605,8 @@ impl MeridianApp {
 
     /// Put `view` over the held table's page, read again after a run: the saved chart where it
     /// still reads the table, then the filter, less the part on a column the run changed or
-    /// removed. A chart that cannot be drawn leaves the table's own page, and a banner says so.
+    /// removed. A chart that reads another table now leaves the table's own page, and so does one
+    /// that cannot be drawn, with a banner.
     pub(super) fn put_view_back(&mut self, view: CarriedView) {
         let banner = NotificationId::new(CHART_NOT_DRAWN);
         self.notifications.dismiss(banner);
@@ -628,15 +629,18 @@ impl MeridianApp {
                             crate::app::banner_error(&e)
                         )),
                     );
-                    let shown = CanvasHolds::Dashboard {
-                        node: chart,
-                        table: table.clone(),
-                    };
-                    if self.canvas_holds == shown {
-                        self.canvas_holds = self.default_table_canvas(table);
-                        self.settled_canvas = self.canvas_holds.clone();
-                    }
                 }
+            }
+        }
+        // The canvas lets go of a chart that is not drawn over the table any more, or the next
+        // frame would open it again.
+        let model = &self.protocol.doc.model;
+        if let (true, CanvasHolds::Dashboard { node, table }) =
+            (view.chart.is_some(), &self.canvas_holds)
+        {
+            if model.table() == Some(table) && model.held_chart() != Some(node) {
+                self.canvas_holds = self.default_table_canvas(table.clone());
+                self.settled_canvas = self.canvas_holds.clone();
             }
         }
         let mut filter = view.filter;
@@ -1662,9 +1666,9 @@ impl MeridianApp {
     /// **Hold the moved-to node again** after the Protocol was laid out afresh
     /// from its folder, which builds it holding the table the file opened as.
     /// With `reread`, after a run landed, its rows are copied again from that
-    /// run, so the grid shows what the run made, while the chart document is
-    /// the node's own grid copy; a saved chart or a draft over the node is
-    /// kept as it is. A node the new layout no
+    /// run, so the grid shows what the run made, and a saved chart over the
+    /// node is drawn again over them; only what [`Self::kept_over_old_rows`]
+    /// names keeps the earlier rows. A node the new layout no
     /// longer has, or whose rows can no longer be read, sends the window back
     /// to that table.
     pub(super) fn hold_moved_node(&mut self, reread: bool) {

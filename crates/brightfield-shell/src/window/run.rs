@@ -1427,11 +1427,15 @@ impl MeridianApp {
                 if finished.succeeded {
                     earlier_rows_stand = self.read_own_rows_again(&dir);
                 }
-                self.hold_moved_node(true);
+                // A run that failed has no new rows to tell of over a page that is kept.
+                let reread = finished.succeeded || self.kept_over_old_rows().is_none();
+                self.hold_moved_node(reread);
                 if let Some(node) = hold_for_unsaved {
                     self.put_the_canvas_back(&node);
                 }
-                self.read_run_table_again();
+                if reread {
+                    self.read_run_table_again();
+                }
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Now);
