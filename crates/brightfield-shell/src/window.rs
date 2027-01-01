@@ -847,6 +847,9 @@ pub struct MeridianApp {
     /// closed, the Protocol runs again or another document opens
     /// ([`MeridianApp::run_changes`]).
     run_changes: Option<crate::run_changes::RunChanges>,
+    /// Whether the rows of the table the file opened as were read before the last run that landed
+    /// on its Protocol. A table opened from the Model keeps the same with the Model.
+    opened_before_run: bool,
     /// The resolved folder of that run, and how many previews of it had started when the run
     /// landed ([`crate::preview_writes::started_in`]).
     run_changes_as_of: (PathBuf, u64),
@@ -1970,6 +1973,7 @@ impl MeridianApp {
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
             run_changes: None,
+            opened_before_run: false,
             run_changes_as_of: (PathBuf::new(), 0),
             run_changes_drawn: None,
             run_changes_left_out: false,
@@ -2703,6 +2707,7 @@ impl MeridianApp {
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
         self.dismiss_last_run_banners();
+        self.opened_before_run = false;
         self.trust_folder_menu_open = false;
         self.trust_folder_menu_anchor = None;
         self.pending_foot_ask = None;

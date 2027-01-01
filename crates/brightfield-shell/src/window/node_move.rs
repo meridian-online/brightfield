@@ -231,8 +231,20 @@ struct ReopenedPage {
     unread: Option<(std::path::PathBuf, String)>,
     chart: std::path::PathBuf,
     figures: crate::protocol::HeldFigures,
-    /// What [`MeridianApp::refresh_the_grid_copy`] answered.
-    current: Result<bool, (String, String)>,
+    rows: OpenedRows,
+}
+
+/// What reading the opened table's page again found of its rows
+/// ([`MeridianApp::copy_the_opened_rows_again`]).
+enum OpenedRows {
+    /// They are the last run's.
+    Read,
+    /// They may be from before it, as a join's are.
+    Unknown,
+    /// They are from before it, and a run is writing the database of this table.
+    Running(String),
+    /// They are from before it, and this table's could not be read, for this reason.
+    Unread(String, String),
 }
 
 impl MeridianApp {
@@ -460,6 +472,7 @@ impl MeridianApp {
                 self.canvas_holds = canvas;
                 self.settled_canvas = self.canvas_holds.clone();
                 self.dismiss_last_run_banners();
+                self.opened_before_run = false;
                 self.put_view_back(view);
             }
             Ok(false) => {
@@ -543,6 +556,11 @@ impl MeridianApp {
             (table, copied)
         };
         let read = copied.and_then(|_| {
+            // The rows are copied, so opening the page does not copy them a second time.
+            self.opened_before_run = false;
+            if let Some(model) = self.model.as_mut() {
+                model.grid_before_run = false;
+            }
             if self.moved.is_some() {
                 return Ok(());
             }
@@ -555,9 +573,6 @@ impl MeridianApp {
         match read {
             Ok(()) => {
                 self.notifications.dismiss(banner);
-                if let Some(model) = self.model.as_mut() {
-                    model.grid_before_run = false;
-                }
                 false
             }
             Err(e) => {
@@ -1419,7 +1434,7 @@ impl MeridianApp {
                     self.attach_recorded_step_parquets(&dir);
                 }
                 self.finish_page_again_banners(page.unread, page.chart);
-                let current = page.current;
+                let rows = page.rows;
                 let model = &mut self.protocol.doc.model;
                 model.hold_node(
                     moved.opened_as,
@@ -1432,7 +1447,7 @@ impl MeridianApp {
                 let page = model.default_held_chart();
                 model.set_held_chart(page);
                 self.dismiss_last_run_banners();
-                self.settle_rows_read(current);
+                self.settle_rows_read(rows);
                 self.wire_chart_columns();
                 Ok(())
             }
@@ -1500,10 +1515,10 @@ impl MeridianApp {
         Ok(opened)
     }
 
-    /// Read the page of the table the file opened as, its grid copy written again first where the
-    /// database has changed since: a run that landed over a page kept as it was did not write it.
+    /// Read the page of the table the file opened as, its rows copied again first where a run
+    /// landed over them and they were kept ([`Self::copy_the_opened_rows_again`]).
     fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
-        let current = self.refresh_the_grid_copy();
+        let rows = self.copy_the_opened_rows_again();
         let mut opened = self.open_the_held_file()?;
         let figures = figures_of(&opened.protocol);
         let chart = opened.protocol.chart_file();
@@ -1519,55 +1534,96 @@ impl MeridianApp {
             unread,
             chart,
             figures,
-            current,
+            rows,
         })
     }
 
-    /// Write the grid copy the held file is again where the database has changed since. Answers
-    /// whether the held file is then the last run's rows, which is not known of a join's, or the
-    /// table and why its copy could not be written.
-    fn refresh_the_grid_copy(&self) -> Result<bool, (String, String)> {
-        use crate::own_files::{database_changed, grid_copy, grid_copy_is_current, grid_copy_path};
+    /// Whether the opened table's page holds rows from before the last run that landed: of a
+    /// table opened from the Model, or of the file the window opened.
+    fn opened_rows_before_run(&self) -> bool {
+        (self.model.as_ref()).map_or(self.opened_before_run, |model| model.grid_before_run)
+    }
+
+    /// Copy the opened table's rows again for its page, where a run landed since they were read
+    /// ([`Self::opened_rows_before_run`]), by the kind of table it is. The database is left alone
+    /// at other times, and while a run or preview of this window is writing it, since a read then
+    /// can hold the lock the next step needs.
+    fn copy_the_opened_rows_again(&self) -> OpenedRows {
+        use crate::node_rows::NodeRows;
+        use crate::own_files::{grid_copy, grid_copy_path};
         use brightfield_render::model_scene::Selection;
-        let model = self.model.as_ref();
-        let own = model.map_or(self.own_protocol.as_ref(), |m| Some(&m.doc.protocol));
-        let Some(own) = own else {
-            return Ok(true);
+        let Some(source) = self.protocol.doc.model.source() else {
+            return OpenedRows::Read;
         };
-        let table = match &own.sources.tables[..] {
-            _ if model.is_some() => self.model_grid_table(),
-            [only] => Some(only.name.as_str()),
-            _ => None,
-        };
-        let source = self.protocol.doc.model.source();
-        let Some(table) =
-            table.filter(|table| source.is_some_and(|s| s.data == grid_copy_path(own, table)))
-        else {
-            return Ok(model.is_none());
-        };
-        if grid_copy_is_current(own, table, database_changed(own)) {
-            return Ok(true);
+        if !self.opened_rows_before_run() {
+            return OpenedRows::Read;
         }
-        let copied = match model {
-            Some(model) => (model.doc).grid_snapshot(&Selection::Dataset(table.to_string())),
-            None => grid_copy(own, table),
-        };
-        copied.map(|_| true).map_err(|e| (table.to_string(), e))
+        let copy: Box<dyn Fn() -> Result<(), String> + '_> =
+            if let Some(model) = self.model.as_ref() {
+                // A join's rows have no table of their own to read again here.
+                let Some(table) = (model.grid_table.as_deref())
+                    .filter(|table| source.data == grid_copy_path(&model.doc.protocol, table))
+                else {
+                    return OpenedRows::Unknown;
+                };
+                let table = Selection::Dataset(table.to_string());
+                Box::new(move || model.doc.grid_snapshot(&table).map(drop))
+            } else if source.through_arc {
+                Box::new(|| {
+                    let into = source.data.parent().ok_or("its copy has no folder")?;
+                    let table = std::slice::from_ref(&source.name);
+                    match crate::node_rows::rows_from_run(&source.dir, table, into, false)? {
+                        NodeRows::Ready { .. } => Ok(()),
+                        NodeRows::NotReached { reasons, .. } => Err((reasons.into_values().next())
+                            .unwrap_or_else(|| "The last run did not make it.".to_string())),
+                    }
+                })
+            } else {
+                let own = self.own_protocol.as_ref();
+                let Some(own) = own.filter(|own| source.data == grid_copy_path(own, &source.name))
+                else {
+                    // The page reads the file itself.
+                    return OpenedRows::Read;
+                };
+                Box::new(|| grid_copy(own, &source.name).map(drop))
+            };
+        let table = source.name.clone();
+        if self.runs_folder(&source.dir) || self.node_preview.runs_in(&source.dir) {
+            return OpenedRows::Running(table);
+        }
+        match copy() {
+            Ok(()) => OpenedRows::Read,
+            Err(e) => OpenedRows::Unread(table, e),
+        }
     }
 
     /// Settle what the last run's landing said of the opened table's rows, its page now read
-    /// again over `current` ([`Self::refresh_the_grid_copy`]).
-    fn settle_rows_read(&mut self, current: Result<bool, (String, String)>) {
-        match current {
-            Ok(true) => {
-                let banner = super::model_pane::GRID_BEFORE_RUN;
-                self.notifications.dismiss(NotificationId::new(banner));
+    /// again over `rows`.
+    fn settle_rows_read(&mut self, rows: OpenedRows) {
+        let banner = NotificationId::new(super::model_pane::GRID_BEFORE_RUN);
+        match rows {
+            OpenedRows::Read => {
+                self.notifications.dismiss(banner);
+                self.opened_before_run = false;
                 if let Some(model) = self.model.as_mut() {
                     model.grid_before_run = false;
                 }
             }
-            Ok(false) => {}
-            Err((table, e)) => self.say_rows_not_read(&table, &e),
+            OpenedRows::Unknown => {}
+            OpenedRows::Running(table) => {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        format!("{table} shows rows from before the last run"),
+                    )
+                    .body(
+                        "Its rows cannot be read while the Protocol runs. Open the table again \
+                         once the run has finished to see the new rows.",
+                    ),
+                );
+            }
+            OpenedRows::Unread(table, e) => self.say_rows_not_read(&table, &e),
         }
     }
 
@@ -1641,7 +1697,7 @@ impl MeridianApp {
             self.attach_recorded_step_parquets(&dir);
         }
         self.finish_page_again_banners(page.unread, page.chart);
-        self.settle_rows_read(page.current);
+        self.settle_rows_read(page.rows);
         Ok(())
     }
 

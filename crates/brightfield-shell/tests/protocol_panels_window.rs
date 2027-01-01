@@ -1051,6 +1051,28 @@ fn a_reload_waits_for_the_way_back_from_an_open_tile() {
     assert_eq!(bar_categories(win.panels()).len(), 3);
 }
 
+/// A run this window made says that an open panel still shows the rows from before it, until the
+/// way back to the gallery.
+#[test]
+fn a_run_under_an_open_panel_says_its_rows_are_from_before_it() {
+    let ran = copied_fixture_in(CO2, CO2);
+    run_protocol(&ran.dir);
+    let mut win = Window::over(open(&ran.dir));
+    let at = win.tile_index(CHANGE);
+    assert!(win.app.open_panel_with_grid(at));
+    win.settle();
+    assert!(win.app.run_protocol(&win.ctx), "the run started");
+    frames_until(&mut win, "the run never landed", &|w| {
+        !w.app.run_outstanding()
+    });
+    let title = "co2_per_capita_change_pct shows rows from before the last run";
+    let said = |win: &Window| win.app.notifications().iter().any(|n| n.title == title);
+    assert!(said(&win), "nothing says the panel is old");
+    assert!(win.app.back_to_panel_tiles());
+    win.settle();
+    assert!(!said(&win), "the banner stayed in the gallery");
+}
+
 /// A tile's header names its panel without `.yaml`; its tooltip says where the
 /// file is and what it is.
 #[test]

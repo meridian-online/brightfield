@@ -1350,6 +1350,12 @@ impl MeridianApp {
                     let wake = ctx.clone();
                     tiles.begin_reload_for(mode, false, move || wake.request_repaint());
                 }
+                // An open panel keeps its rows until the way back, which reloads them all.
+                let open = (tiles.selected()).and_then(|at| tiles.panels()?.tiles.get(at));
+                let open = open.map(|tile| crate::panel_tiles::panel_name(&tile.file));
+                if let Some(panel) = open.filter(|_| finished.succeeded) {
+                    self.say_panel_before_run(&panel);
+                }
                 // A run landed, so the run records the rails read have moved.
                 self.refresh_agent_protocol();
                 self.settle_console_log(pending.step_lines, &finished);
@@ -1429,6 +1435,7 @@ impl MeridianApp {
                     })
                     .flatten();
                 if finished.succeeded {
+                    self.opened_before_run = true;
                     earlier_rows_stand = self.read_own_rows_again(&dir);
                 }
                 self.hold_moved_node(reread);

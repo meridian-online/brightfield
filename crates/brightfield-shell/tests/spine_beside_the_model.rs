@@ -3189,6 +3189,9 @@ fn a_kept_table_of_several_shows_the_runs_rows_on_the_way_back() {
     assert_eq!(win.app.model_grid_table(), Some("sales"));
     assert_eq!(said(&win), Vec::<String>::new());
 
+    write_sales(22);
+    run_and_land(&mut win);
+    assert_eq!(drawn_rows(&win), 21, "{:?}", said(&win));
     go(&mut win, &named);
     let database = arc::spec::protocol_db_path(&dir).expect("the database's path");
     let conn = duckdb::Connection::open(database).expect("the database");

@@ -473,12 +473,22 @@ fn rows_selected_on_a_chart_keep_the_earlier_rows_and_a_banner_says_so() {
     assert!(said.contains("a selection made on a chart"), "{said}");
 }
 
-/// Rows kept over a selection as a run landed are the run's once the window has been to another
-/// table and back, since the selection has gone with the page.
-#[test]
-fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let mut win = window_that_opened(&write_csv(dir.path(), 40));
+/// Click the spine's row for `table`.
+fn open_row(win: &mut Window, table: &str) {
+    let rows = win.app.spine_rows();
+    let row = rows.iter().find(|r| r.label == table).map(|r| r.rect);
+    let at = row.unwrap_or_else(|| {
+        let labels: Vec<_> = rows.iter().map(|r| &r.label).collect();
+        panic!("no row for {table}: {labels:?}")
+    });
+    win.click(at.center());
+    win.settle();
+}
+
+/// A window that opened a CSV of 40 rows with a second table, `ids`, made from it, where a run over
+/// 65 rows landed while five were selected, so the 40 are kept.
+fn window_kept_over_earlier_rows(dir: &Path) -> Window {
+    let mut win = window_that_opened(&write_csv(dir, 40));
     run(&mut win);
     let request = brightfield_shell::operation::StepRequest {
         long_name: "hide-column".to_string(),
@@ -493,31 +503,64 @@ fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
     win.settle();
     run(&mut win);
     win.expand_spine();
-    let open = |win: &mut Window, table: &str| {
-        let rows = win.app.spine_rows();
-        let row = rows.iter().find(|r| r.label == table).map(|r| r.rect);
-        let at = row.unwrap_or_else(|| {
-            let labels: Vec<_> = rows.iter().map(|r| &r.label).collect();
-            panic!("no row for {table}: {labels:?}")
-        });
-        win.click(at.center());
-        win.settle();
-    };
-    open(&mut win, "quakes");
+    open_row(&mut win, "quakes");
     select_five_rows(&mut win);
-    write_csv(dir.path(), 65);
+    write_csv(dir, 65);
     run(&mut win);
+    win
+}
+
+/// Rows kept over a selection as a run landed are the run's once the window has been to another
+/// table and back, since the selection has gone with the page.
+#[test]
+fn coming_back_to_a_table_kept_over_its_earlier_rows_shows_the_runs() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_kept_over_earlier_rows(dir.path());
     assert_eq!(grid_rows(&win), 5, "{}", win.said());
 
-    open(&mut win, "ids");
+    open_row(&mut win, "ids");
     let table = win.app.protocol_model().table().cloned();
     assert!(
         table.as_ref().is_some_and(|t| t.ends_with("ids")),
         "{table:?}"
     );
-    open(&mut win, "quakes");
+    open_row(&mut win, "quakes");
     assert_eq!(grid_rows(&win), 65, "{}", win.said());
     assert_eq!(id_figures(&win), [65, 65], "{}", win.said());
+}
+
+/// Going back to such a table while a run is under way leaves the database to the run, and its rows
+/// are read when it lands.
+#[test]
+fn coming_back_to_a_kept_table_during_a_run_waits_for_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_kept_over_earlier_rows(dir.path());
+    open_row(&mut win, "ids");
+    write_csv(dir.path(), 70);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{}", win.said());
+    open_row(&mut win, "quakes");
+    assert!(win.app.run_outstanding(), "the run landed before the move");
+    let said = win.said();
+    assert!(
+        said.contains("cannot be read while the Protocol runs"),
+        "{said}"
+    );
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.settle();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+    let said = win.said();
+    assert_eq!(
+        win.app.protocol_model().last_run_word(),
+        "success",
+        "{said}"
+    );
+    assert!(!said.contains("from before the last run"), "{said}");
+    assert_eq!(grid_rows(&win), 70, "{said}");
 }
 
 /// The banner over rows kept as a run landed goes once the table's dashboard is opened again from

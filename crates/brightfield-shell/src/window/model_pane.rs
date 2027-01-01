@@ -2008,6 +2008,18 @@ impl MeridianApp {
         );
     }
 
+    /// Say that the open `panel` still draws the rows from before the last run.
+    pub(super) fn say_panel_before_run(&mut self, panel: &str) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRID_BEFORE_RUN),
+                Severity::Warning,
+                format!("{panel} shows rows from before the last run"),
+            )
+            .body("Go back to the gallery and open it again to see the new rows."),
+        );
+    }
+
     /// **Settle what a step was left for**, once a frame and before the canvas is followed, so it
     /// holds for each way out of a step: its row, its place, its close, and its header's Grid and
     /// Chart.
