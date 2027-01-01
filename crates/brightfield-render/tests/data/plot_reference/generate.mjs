@@ -424,6 +424,30 @@ files.ramps = Object.fromEntries([
   {rScale: 'sqrt', rExponent: 3}
 ].map((written) => [JSON.stringify(written), ramped(written)]));
 
+// Where a map puts five places, by the room the plot keeps round the globe.
+const PLACES = [[0, 0], [-120, 50], [150, -35], [20, 65], [-60, -20]];
+const MAP = {
+  document, width: 300, height: 200, marginLeft: 40, marginRight: 20, marginTop: 20, marginBottom: 30
+};
+files.map_insets = Object.fromEntries(
+  ['equirectangular', 'mercator', 'equal-earth'].flatMap((type) => [
+    {projectionInset: 0}, {projectionInset: 12}, {projectionInset: 5, projectionInsetLeft: 60},
+    {inset: 30, projectionInset: 5}, {inset: 0, projectionInsetRight: 90},
+    {inset: 0, projectionInsetTop: 70}, {inset: 0, projectionInsetBottom: 70}
+  ].map((written) => {
+    const projection = {type};
+    for (const [key, value] of Object.entries(written)) {
+      if (key.startsWith('projection')) projection[key[10].toLowerCase() + key.slice(11)] = value;
+    }
+    const svg = Plot.plot({
+      ...MAP, ...(written.inset === undefined ? {} : {inset: written.inset}), projection,
+      marks: [Plot.dot(PLACES, {r: 1})]
+    });
+    const places = [...svg.querySelectorAll('circle')].map((c) => [+c.getAttribute('cx'), +c.getAttribute('cy')]);
+    return [`${type} ${JSON.stringify(written)}`, {type, written, places}];
+  }))
+);
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

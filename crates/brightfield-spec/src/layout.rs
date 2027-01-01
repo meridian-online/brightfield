@@ -74,9 +74,9 @@ pub use filter::{
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,
     resolve_colour_label, resolve_opacity_label, resolve_plot_insets, resolve_plot_margins,
-    resolve_plot_margins_in, resolve_plot_title, AxisTitle, AxisTitles, FrameAnchor, SideInsets,
-    SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT,
-    DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
+    resolve_plot_margins_in, resolve_plot_title, resolve_projection_insets, AxisTitle, AxisTitles,
+    FrameAnchor, SideInsets, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT,
+    DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, PROJECTION_INSET_KEYS, TITLE_BAND,
 };
 pub use mark_style::{
     mark_kind_row_selects, mark_row_select, paint_option_reads, read_sort_spec, read_stack_offset,

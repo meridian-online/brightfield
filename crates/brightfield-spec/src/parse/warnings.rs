@@ -902,6 +902,9 @@ fn scale_setting_words(attribute: &str) -> String {
         "aspectRatio" => return "The chart's aspect ratio".to_string(),
         "clip" => return "The chart's clip setting".to_string(),
         "margins" => return "The chart's margins".to_string(),
+        key if crate::layout::PROJECTION_INSET_KEYS.contains(&key) => {
+            return "The map's inset".to_string();
+        }
         "facetGrid" | "facetLabel" | "fxGrid" | "fyGrid" | "fxLabel" | "fyLabel" | "fxTicks"
         | "fyTicks" | "fxTickFormat" | "fyTickFormat" | "fxReverse" | "fyReverse" => {
             let part = match attribute

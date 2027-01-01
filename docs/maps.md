@@ -40,6 +40,12 @@ Brightfield bundles Natural Earth's 1:110m `admin_0_countries` dataset as two Pa
 - **What counts as a coordinate pair:** `dashboard::coordinate_pair` reads FineType's `geography.coordinate.longitude` and `geography.coordinate.latitude` labels first, then the column names `longitude`/`lon`/`lng` beside `latitude`/`lat` (case-insensitive). It does not read the columns' ranges: whether two columns are coordinates is FineType's to say, and ordinary measures often fit degrees, such as a rating from 0 to 1 beside a duration of 60 to 180 minutes. Two unlabelled columns under other names draw no map.
 - **Inferred identity hover tooltips:** `dashboard::point_map_tooltip_columns` selects up to 3 top identity columns (preferring semantic name/label, city, country, and region/state fields before high-cardinality plain text, skipping coordinates, lineage metadata, constants, numeric/temporal/technical/code columns, and reserved Mosaic lift keys) and writes them onto the subset `dot` mark using standard Mosaic `channels: { col: col }` syntax. `HoverLayer::tooltip_channels` reads `channels:` on `dot` marks and includes those fields ahead of longitude and latitude in the hover readout without duplicating any encoded channel; if a hand-written `channels:` entry names a missing column or expression, the probe falls back to the encoded channels so coordinates still display.
 
+## Room round a map
+
+On a plot with a drawn `projectionType`, `projectionInset` keeps that many pixels between the map and the plot's margins, and `projectionInsetTop`, `projectionInsetRight`, `projectionInsetBottom` and `projectionInsetLeft` set one side. A side is its own key, then `projectionInset`, then the plot's own insets (`resolve_projection_insets`), and the map is fitted into what is left. A `$param` is read through the value it holds when the chart opens. On a chart with no projection the keys are named in the banner as not used. `map_insets.rs` in the shell's tests holds three projections to Observable Plot's own positions.
+
+`projectionRotate`, `projectionParallels`, `projectionDomain`, `projectionClip` and `projectionPrecision` are not read: a rotated or cut globe needs its shapes cut and resampled along the edge, and Brightfield draws a ring whole or leaves it out.
+
 ## The choropleth
 
 ### Detecting a country column

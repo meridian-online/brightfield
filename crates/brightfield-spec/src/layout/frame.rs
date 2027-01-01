@@ -8,8 +8,8 @@ use crate::error::{FrameFault, FrameSide};
 use crate::vocab::MarkKind;
 
 use super::{
-    literal_attribute, margins_beside, plot_height, plot_width, read_axes_settings, title_bands,
-    AxisSide,
+    literal_attribute, margins_beside, plot_height, plot_width, read_axes_settings,
+    resolve_projection, title_bands, AxisSide,
 };
 
 /// The plot frame anchor a `text` mark uses to position itself when `x` or `y`
@@ -107,6 +107,44 @@ pub fn resolve_plot_insets(plot: &PlotNode) -> SideInsets {
         right: num("xInsetRight").or(x_axis).or(global),
         top: num("yInsetTop").or(y_axis).or(global),
         bottom: num("yInsetBottom").or(y_axis).or(global),
+    }
+}
+
+/// The plot settings that keep room round the map a projection draws.
+pub const PROJECTION_INSET_KEYS: [&str; 5] = [
+    "projectionInset",
+    "projectionInsetBottom",
+    "projectionInsetLeft",
+    "projectionInsetRight",
+    "projectionInsetTop",
+];
+
+/// `insets` with the sides a plot's projection asks for in their place: a side
+/// is `projectionInsetLeft ?? projectionInset`, then what `insets` holds, as in
+/// Observable Plot. A `$param` is read through the value it holds. A plot with
+/// no drawn projection gets `insets` back, held by
+/// `a_projection_keeps_its_own_room_over_the_plots`.
+#[must_use]
+pub fn resolve_projection_insets(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+    insets: SideInsets,
+) -> SideInsets {
+    if resolve_projection(plot).is_none() {
+        return insets;
+    }
+    let num = |key: &str| match literal_attribute(plot, params, key) {
+        Some(SpecValue::Integer(n)) => Some(*n as f64),
+        Some(SpecValue::Float(f)) => Some(*f),
+        _ => None,
+    };
+    let whole = num("projectionInset");
+    let side = |key: &str, under: Option<f64>| num(key).or(whole).or(under);
+    SideInsets {
+        left: side("projectionInsetLeft", insets.left),
+        right: side("projectionInsetRight", insets.right),
+        top: side("projectionInsetTop", insets.top),
+        bottom: side("projectionInsetBottom", insets.bottom),
     }
 }
 
@@ -507,7 +545,7 @@ pub fn resolve_opacity_label(plot: &PlotNode) -> AxisTitle {
 mod tests {
     use super::super::tests::plot_with;
     use super::*;
-    use crate::ast::SpecValue;
+    use crate::ast::{ParamRef, SpecValue};
 
     // --- plot inset attribute resolution (most-specific-wins) ---
 
@@ -586,6 +624,31 @@ mod tests {
         ]);
         // xInsetLeft is non-numeric → falls through to xInset(6).
         assert_eq!(resolve_plot_insets(&p).left, Some(6.0));
+    }
+
+    #[test]
+    fn a_projection_keeps_its_own_room_over_the_plots() {
+        let mut params = IndexMap::new();
+        params.insert("room".into(), ParamNode::Value(SpecValue::Integer(9)));
+        let mut written = vec![
+            ("inset", SpecValue::Integer(3)),
+            ("yInsetTop", SpecValue::Integer(4)),
+            (
+                "projectionInsetLeft",
+                SpecValue::Param(ParamRef("room".into())),
+            ),
+            ("projectionInsetTop", SpecValue::Null),
+        ];
+        let read = |written: &[(&str, SpecValue)]| {
+            let plot = plot_with(written);
+            let got = resolve_projection_insets(&plot, &params, resolve_plot_insets(&plot));
+            [got.left, got.right, got.top, got.bottom].map(Option::unwrap)
+        };
+        assert_eq!(read(&written), [3.0, 3.0, 4.0, 3.0]);
+        written.push(("projectionType", SpecValue::String("mercator".into())));
+        assert_eq!(read(&written), [9.0, 3.0, 4.0, 3.0]);
+        written.push(("projectionInset", SpecValue::Float(0.0)));
+        assert_eq!(read(&written), [9.0, 0.0, 0.0, 0.0]);
     }
 
     // --- plot margin attribute resolution (most-specific-wins) ---

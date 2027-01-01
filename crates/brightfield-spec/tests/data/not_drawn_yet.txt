@@ -674,11 +674,6 @@ plot: lengthRange
 plot: lengthZero
 plot: projectionClip
 plot: projectionDomain
-plot: projectionInset
-plot: projectionInsetBottom
-plot: projectionInsetLeft
-plot: projectionInsetRight
-plot: projectionInsetTop
 plot: projectionParallels
 plot: projectionPrecision
 plot: projectionRotate

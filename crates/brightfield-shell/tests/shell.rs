@@ -167,6 +167,7 @@ mod legend_under_title;
 mod line_over_time_kind;
 mod line_stroke_legend;
 mod load_diagnostics;
+mod map_insets;
 mod mark_menu;
 mod mark_options;
 mod menu_commands;

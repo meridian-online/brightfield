@@ -5,7 +5,7 @@
 //! `tickSize`. [`read_axis_settings`] reads a plot's by the prefix and
 //! [`read_axis_mark_settings`] reads a mark's, through one reader, so the two
 //! cannot come to mean different things. The settings of the whole frame that
-//! stand beside them (`aspectRatio`, `clip`, `margins`) are judged here too.
+//! stand beside them (`aspectRatio`, `clip`, `margins`, `projectionInset`) are judged here too.
 
 use indexmap::IndexMap;
 
@@ -18,7 +18,7 @@ use super::{
     read_tick_format, scale_setting_needs, tick_count_target, AxisFormat, AxisTitle, FrameEdge,
     GridLines, LabelAnchor, LabelArrow, TickCounts, TickFormatReading, TickFormats,
     DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
-    MAX_TICK_COUNT, TITLE_BAND,
+    MAX_TICK_COUNT, PROJECTION_INSET_KEYS, TITLE_BAND,
 };
 
 /// Which side of the frame an axis stands on.
@@ -402,6 +402,13 @@ pub fn plot_setting_needs(key: &str, value: &SpecValue) -> Option<&'static str> 
         "clip" => (
             matches!(value, SpecValue::Null) || plot_clip(value).is_some(),
             "`frame`, `sphere`, true or false",
+        ),
+        key if PROJECTION_INSET_KEYS.contains(&key) => (
+            matches!(
+                value,
+                SpecValue::Null | SpecValue::Integer(_) | SpecValue::Float(_)
+            ),
+            "a number",
         ),
         "margins" => (
             margin_sides(value).is_some(),

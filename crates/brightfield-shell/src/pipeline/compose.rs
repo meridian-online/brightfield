@@ -50,9 +50,9 @@ use brightfield_spec::layout::{
     placed_plots_with, read_axes_settings, read_domains_in, read_facet_settings,
     resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scheme_name, resolve_fixed_domains, resolve_plot_insets,
-    resolve_plot_stack_offset, AxesSettings, AxisEnds, AxisFormat, AxisReverse, AxisSide,
-    AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect, StackOffset, TickCounts,
-    TickFormats, PLOT_TITLE_BAND,
+    resolve_plot_stack_offset, resolve_projection_insets, AxesSettings, AxisEnds, AxisFormat,
+    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect,
+    StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::{ParseWarning, Spec};
@@ -1051,7 +1051,9 @@ pub(super) fn compose_from_results(
             let explicit_insets = plot_nodes
                 .iter()
                 .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_plot_insets(node))
+                .map(|(_, node)| {
+                    resolve_projection_insets(node, &spec.params, resolve_plot_insets(node))
+                })
                 .unwrap_or_default();
             let inset_entries: Vec<_> = chart_data
                 .iter()

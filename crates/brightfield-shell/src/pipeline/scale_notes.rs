@@ -11,8 +11,8 @@ use brightfield_spec::ast::{Component, Mark, MarkData, PlotNode, SpecValue, Valu
 use brightfield_spec::layout::{
     is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs, read_axes_settings,
     read_facet_settings, read_scale_settings, refused_setting_warning, resolve_mark_facets,
-    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, MarkFacets, MarkStyle,
-    PlotClip, ScaleReading, ScaleType,
+    resolve_plot_clip_in, resolve_projection, scale_setting_needs, AxisSide, LabelArrow,
+    MarkFacets, MarkStyle, PlotClip, ScaleReading, ScaleType, PROJECTION_INSET_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
@@ -132,7 +132,8 @@ pub(super) fn inert_scale_settings(
 /// the settings of an axis on a map, which has no axis, those that place an axis
 /// an `axisX` or `axisY` mark draws in its stead, a tick spacing on an axis
 /// that does not follow a count of ticks, an `aspectRatio` beside a written
-/// height or over scales it cannot compare, and `clip: sphere` with no globe.
+/// height or over scales it cannot compare, `clip: sphere` with no globe, and a
+/// map's inset on a chart with no projection.
 pub(super) fn inert_frame_settings(
     plot: Option<&str>,
     node: &PlotNode,
@@ -233,6 +234,16 @@ pub(super) fn inert_frame_settings(
     {
         let because = "as `sphere` on a chart that draws no globe".to_string();
         out.push(unused("clip", because));
+    }
+    if resolve_projection(node).is_none() {
+        for key in PROJECTION_INSET_KEYS {
+            if literal_attribute(node, &spec.params, key).is_some_and(|value| {
+                !matches!(value, SpecValue::Null) && plot_setting_needs(key, value).is_none()
+            }) {
+                let because = "on a chart with no map projection".to_string();
+                out.push(unused(key, because));
+            }
+        }
     }
     out
 }
