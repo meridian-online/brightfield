@@ -83,9 +83,10 @@ fn condition_in<'a>(around: (usize, usize), saved: &str, current: &'a str) -> Op
 }
 
 /// `current` as the change to arc's sort of `step` it is, where it differs from
-/// the model in the file `disk` holds in nothing but the order.
-pub(super) fn edited_sort(step: &str, disk: &str, current: &str) -> Option<StepRequest> {
-    let order = condition_in(around_condition(step, disk)?.1, disk, current)?;
+/// `saved`, the model as the buffer last loaded or saved it, in nothing but
+/// the order.
+pub(super) fn edited_sort(step: &str, saved: &str, current: &str) -> Option<StepRequest> {
+    let order = condition_in(around_condition(step, saved)?.1, saved, current)?;
     let (operation, read) = clause_of(step, current)?;
     if operation != KnownOperation::SortRows {
         return None;

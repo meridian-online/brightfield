@@ -952,7 +952,7 @@ fn sink_target_ui(
 /// `stale_state` is the stale run-state verdict from
 /// [`super::ProtocolModel::node_stale_state`] when an edit since the run has
 /// made the producing step stale, which overrides the Status field's claim
-/// that a skipped step is up to date and updates the `DATA` field from fresh
+/// that a skipped step is up to date and updates the `Data` field from fresh
 /// to stale.
 fn inspector_body(
     ui: &mut egui::Ui,

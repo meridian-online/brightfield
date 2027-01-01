@@ -911,9 +911,11 @@ pub(crate) fn paint_completion_row(
     );
 }
 
-/// Paint the scoped SQL completions popup on the foreground layer without
-/// creating a hand-rolled `egui::Area` or stealing keyboard focus from the
-/// editor `TextEdit`.
+/// Draw the scoped SQL completions popup under the caret's line, or over it
+/// where there is no room under, without taking keyboard focus from the editor
+/// `TextEdit`. It is placed against the window rather than the editor, which is
+/// only as tall as a short step's lines, and takes the clicks on it from what
+/// it hangs over.
 #[allow(clippy::too_many_arguments)]
 fn draw_completions_popup(
     ui: &mut egui::Ui,
@@ -941,40 +943,14 @@ fn draw_completions_popup(
     let max_x = (editor_rect.right() - popup_w).max(editor_rect.left());
     let x = anchor.left().clamp(editor_rect.left(), max_x);
     let below_y = anchor.bottom() + spacing::SPACE_1;
-    let y = if below_y + popup_h <= editor_rect.bottom() {
+    let window = ui.ctx().content_rect();
+    let y = if below_y + popup_h <= window.bottom() {
         below_y
     } else {
-        (anchor.top() - popup_h - spacing::SPACE_1).max(editor_rect.top())
+        (anchor.top() - popup_h - spacing::SPACE_1).max(window.top())
     };
     let popup_rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(popup_w, popup_h));
     state.last_popup_rect = Some(popup_rect);
-
-    let layer_id = egui::LayerId::new(
-        egui::Order::Foreground,
-        ui.id().with("step-sql-completions"),
-    );
-    let painter = ui.ctx().layer_painter(layer_id);
-    if let Some(shadow) = Elevation::Overlay.shadow(dark) {
-        painter.add(
-            egui::epaint::Shadow {
-                offset: [shadow.x.round() as i8, shadow.y.round() as i8],
-                blur: shadow.blur.round() as u8,
-                spread: 0,
-                color: chrome::colour(shadow.colour),
-            }
-            .as_shape(popup_rect, radius::PANEL),
-        );
-    }
-    painter.rect_filled(popup_rect, radius::PANEL, to_color32(sem.surfaces.overlay));
-    painter.rect_stroke(
-        popup_rect,
-        radius::PANEL,
-        egui::Stroke::new(
-            meridian_design::elevation::SURFACE_RING,
-            to_color32(meridian_design::elevation::overlay(dark).ring),
-        ),
-        egui::StrokeKind::Inside,
-    );
 
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let clicked_pos = ui.input(|i| {
@@ -985,37 +961,73 @@ fn draw_completions_popup(
     });
     let mut accepted_idx = None;
 
-    for idx in 0..visible {
-        let item = &state.completions[idx];
-        let row_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                popup_rect.left() + pad,
-                popup_rect.top() + pad + idx as f32 * row_h,
+    egui::Popup::new(
+        edit_id.with("step-sql-completions"),
+        ui.ctx().clone(),
+        popup_rect.min,
+        ui.layer_id(),
+    )
+    .align_alternatives(&[])
+    .gap(0.0)
+    .frame(egui::Frame::NONE)
+    .width(popup_rect.width())
+    .show(|ui| {
+        ui.allocate_rect(popup_rect, egui::Sense::hover());
+        if let Some(shadow) = Elevation::Overlay.shadow(dark) {
+            ui.painter().add(
+                egui::epaint::Shadow {
+                    offset: [shadow.x.round() as i8, shadow.y.round() as i8],
+                    blur: shadow.blur.round() as u8,
+                    spread: 0,
+                    color: chrome::colour(shadow.colour),
+                }
+                .as_shape(popup_rect, radius::PANEL),
+            );
+        }
+        ui.painter()
+            .rect_filled(popup_rect, radius::PANEL, to_color32(sem.surfaces.overlay));
+        ui.painter().rect_stroke(
+            popup_rect,
+            radius::PANEL,
+            egui::Stroke::new(
+                meridian_design::elevation::SURFACE_RING,
+                to_color32(meridian_design::elevation::overlay(dark).ring),
             ),
-            egui::vec2(popup_rect.width() - pad * 2.0, row_h),
+            egui::StrokeKind::Inside,
         );
-        state.completion_item_rects.push(row_rect);
-        let row_resp = ui.interact(
-            row_rect,
-            edit_id.with(("step-sql-cmp-row", idx)),
-            egui::Sense::CLICK,
-        );
-        if row_resp.hovered() || pointer.is_some_and(|p| row_rect.contains(p)) {
-            state.completion_selected = idx;
+
+        for idx in 0..visible {
+            let item = &state.completions[idx];
+            let row_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    popup_rect.left() + pad,
+                    popup_rect.top() + pad + idx as f32 * row_h,
+                ),
+                egui::vec2(popup_rect.width() - pad * 2.0, row_h),
+            );
+            state.completion_item_rects.push(row_rect);
+            let row_resp = ui.interact(
+                row_rect,
+                edit_id.with(("step-sql-cmp-row", idx)),
+                egui::Sense::CLICK,
+            );
+            if row_resp.hovered() || pointer.is_some_and(|p| row_rect.contains(p)) {
+                state.completion_selected = idx;
+            }
+            paint_completion_row(
+                ui.painter(),
+                row_rect,
+                item,
+                idx == state.completion_selected,
+                column_marks,
+                qualifier_table,
+                mode,
+            );
+            if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {
+                accepted_idx = Some(idx);
+            }
         }
-        paint_completion_row(
-            &painter,
-            row_rect,
-            item,
-            idx == state.completion_selected,
-            column_marks,
-            qualifier_table,
-            mode,
-        );
-        if row_resp.clicked() || clicked_pos.is_some_and(|p| row_rect.contains(p)) {
-            accepted_idx = Some(idx);
-        }
-    }
+    });
 
     if let Some(idx) = accepted_idx {
         return accept_completion(state, text, idx);
@@ -1455,6 +1467,97 @@ mod tests {
         state.active_prefix_span = 7..8;
         assert_eq!(accept_completion(&mut state, &mut sql, 0), None);
         assert_eq!(sql, "SELECT price + 1 FROM prices");
+    }
+
+    /// A short step's SQL stands on a sheet as tall as its lines, so the popup
+    /// hangs over what is under the sheet, off the line being typed, and a
+    /// click on one of its rows there is the popup's alone.
+    #[test]
+    fn a_short_steps_popup_leaves_the_typed_line_clear_and_keeps_its_clicks() {
+        let ctx = egui::Context::default();
+        crate::apply_theme_without_unaligned_marker(&ctx, Mode::Light);
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let mut schema = test_schema();
+        for n in 0..MAX_VISIBLE_COMPLETIONS {
+            schema.tables[0]
+                .1
+                .push((format!("price_{n}"), "BIGINT".to_owned()));
+        }
+        let mut sql = "SELECT p\nFROM prices".to_owned();
+        let tokens = lex_sql(&sql);
+        let analysis = analyse_cursor(&conn, &sql, 8);
+        let mut state = StepEditorState {
+            completion_open: true,
+            completions: completions_for_state(&analysis, &sql, &schema),
+            cursor_byte: 8,
+            cursor_char: 8,
+            pending_cursor_byte: Some(8),
+            force_focus: true,
+            active_prefix_span: analysis.prefix_span.clone(),
+            popup_text: sql.clone(),
+            last_text: sql.clone(),
+            ..Default::default()
+        };
+        assert!(state.completions.len() >= MAX_VISIBLE_COMPLETIONS);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+        let sheet = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(600.0, 90.0));
+        let under = egui::Rect::from_min_max(sheet.left_bottom(), egui::pos2(600.0, 640.0));
+        let (mut accepted, mut under_clicked) = (None, false);
+        let mut frame = |state: &mut StepEditorState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                let mut top = ui.new_child(egui::UiBuilder::new().max_rect(sheet));
+                let out = draw_step_sql_editor(
+                    &mut top,
+                    state,
+                    StepEditorInput {
+                        id_salt: "short-step-test",
+                        text: &mut sql,
+                        access: Access::Editable,
+                        foot_trailing: 0.0,
+                        mode: Mode::Light,
+                        tokens: &tokens,
+                        active_select_span: None,
+                        active_expr_span: None,
+                        schema: Some(&schema),
+                        analysis: Some(&analysis),
+                        completions_available: true,
+                        column_marks: None,
+                    },
+                );
+                if out.completion_accepted.is_some() {
+                    accepted = out.completion_accepted;
+                }
+                let grid = ui.interact(under, ui.id().with("under"), egui::Sense::click());
+                under_clicked |= grid.clicked() || grid.is_pointer_button_down_on();
+            });
+        };
+        for _ in 0..3 {
+            frame(&mut state, Vec::new());
+        }
+        let popup = state.last_popup_rect.expect("the popup is open");
+        let caret = state.last_cursor_rect.expect("the caret is drawn");
+        assert!(!popup.intersects(caret), "{popup:?} covers {caret:?}");
+        assert!(screen.contains_rect(popup), "{popup:?}");
+        let last = MAX_VISIBLE_COMPLETIONS - 1;
+        let at = state.completion_item_rects[last].center();
+        assert!(under.contains(at), "the last row hangs over what is below");
+        let picked = state.completions[last].label.clone();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut state, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut state, vec![button(true)]);
+        frame(&mut state, vec![button(false)]);
+        assert_eq!(accepted.as_deref(), Some(picked.as_str()));
+        assert!(!under_clicked, "the click reached what is under the popup");
     }
 
     #[test]
