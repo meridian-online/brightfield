@@ -200,8 +200,18 @@ impl Why<'_> {
         {
             return Some("with the marks this chart draws");
         }
-        // A choropleth keeps its own colours, whatever the plot lists.
-        let keeps = fill.is_some() && written.categorical_only;
+        // A choropleth keeps its own colours, whatever the plot lists, and a line
+        // over it coloured by a number takes the list.
+        let lined = matches!(
+            scales.get(Channel::Stroke),
+            Some(
+                Scale::Sequential { .. }
+                    | Scale::LogSequential { .. }
+                    | Scale::Diverging { .. }
+                    | Scale::Ramp(_)
+            )
+        );
+        let keeps = fill.is_some() && written.categorical_only && !lined;
         let coloured = !keeps && written.range.as_ref().is_some_and(|r| r.len() >= 2);
         let no_colours = if keeps && self.ranged() {
             "with the marks this chart draws"

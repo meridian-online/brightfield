@@ -438,6 +438,22 @@ fn a_choropleth_keeps_its_colours_beside_a_written_range() {
         }
         assert_eq!(said(&plain), said(&map(items, "colorClamp: true\n")));
     }
+    // A line coloured by a number over the map takes the list, so the settings act.
+    let line = "- { mark: line, data: { from: t }, x: x, y: y, stroke: v }\n";
+    let strokes = |settings: &str| {
+        let set = map(line, settings);
+        let stroke = set.plots[0].scales.get(Channel::Stroke).cloned();
+        let named = said(&set)
+            .iter()
+            .any(|note| note.contains("`colorInterpolate`") || note.contains("`colorClamp`"));
+        (format!("{:?}", stroke.expect("a stroke scale")), named)
+    };
+    let plain = strokes("");
+    for settings in ["colorInterpolate: lab\n", "colorClamp: false\n"] {
+        let (stroke, named) = strokes(settings);
+        assert_ne!(plain.0, stroke, "{settings}");
+        assert!(!named, "{settings} acts on the line");
+    }
     // A list that names no colours is no list.
     let lines = said(&chart(
         COLOURED,
