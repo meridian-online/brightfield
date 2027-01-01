@@ -483,41 +483,59 @@ fn preview_worker_loop(
                 last_schema = None;
                 has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
             }
-            WorkerCommand::Run(req) => {
-                loop {
-                    let reply = handle_worker_request(
-                        &req,
-                        parse_conn.as_ref(),
-                        &mut warm,
-                        &mut warm_key,
-                        &mut last_schema,
-                        &has_warm,
-                    );
-                    let busy = matches!(reply.outcome, WorkerOutcome::RunInProgress);
-                    let _ = tx.send(reply);
+            WorkerCommand::Run(req) => loop {
+                let reply = handle_worker_request(
+                    &req,
+                    parse_conn.as_ref(),
+                    &mut warm,
+                    &mut warm_key,
+                    &mut last_schema,
+                    &has_warm,
+                );
+                let busy = matches!(reply.outcome, WorkerOutcome::RunInProgress);
+                let interrupted = WorkerReply {
+                    seq: reply.seq,
+                    step: reply.step.clone(),
+                    sql: reply.sql.clone(),
+                    cursor_byte: reply.cursor_byte,
+                    analysis: reply.analysis.clone(),
+                    schema: None,
+                    outcome: WorkerOutcome::Superseded,
+                };
+                let _ = tx.send(reply);
+                wake.request_repaint();
+                let Some(db) = req.db_path.as_deref().filter(|_| busy) else {
+                    break;
+                };
+                if !database_frees(db, &req.stop) {
+                    // The window drops this for a preview it has replaced, and
+                    // asks again for one a write stopped.
+                    let _ = tx.send(interrupted);
                     wake.request_repaint();
-                    // A run that lands asks for the preview again, and another
-                    // reader of the database does not.
-                    let db = req.db_path.as_deref().filter(|_| busy);
-                    if !db.is_some_and(|db| readers_done(db, &req.stop)) {
-                        break;
-                    }
+                    break;
                 }
-            }
+            },
         }
     }
 }
 
-/// Wait for the window's other readers of the database at `db`, and say
-/// whether it is free (`a_preview_waits_for_another_reader_and_not_for_a_run`):
-/// it is not once a run starts or `stop` is signalled.
-fn readers_done(db: &Path, stop: &PreviewStop) -> bool {
+/// Wait until no run or other write holds the database at `db` and none of
+/// the window's readers does, and say whether that came before `stop` was
+/// signalled. It waits out a run too: a rename, or dropping a table left out
+/// of a model, holds the run's gate and asks for no preview when it ends
+/// (`a_preview_refused_by_a_write_that_is_no_run_comes_once_the_write_ends`
+/// in `tests/step_pane.rs`).
+fn database_frees(db: &Path, stop: &PreviewStop) -> bool {
     let gate = ProtocolDbGate::for_db(db);
-    while !gate.is_run_active() && !stop.is_stopped() {
-        if crate::own_files::try_database_lock(db).is_some() {
+    while !stop.is_stopped() {
+        if gate.is_run_active() {
+            // A run can take minutes, so it is looked at less often.
+            std::thread::sleep(Duration::from_millis(50));
+        } else if crate::own_files::try_database_lock(db).is_some() {
             return true;
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
     false
 }
@@ -2070,7 +2088,26 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::NeedsTrust;
                     self.step_pane.error_line = None;
                 }
-                WorkerOutcome::Superseded => {}
+                // The newest preview was not replaced by the window, so a write
+                // to the database stopped it while it was opening
+                // (`a_preview_stopped_by_a_write_is_asked_for_again` in
+                // `tests/step_pane.rs`).
+                WorkerOutcome::Superseded => {
+                    let shown = matches!(
+                        &self.canvas_holds,
+                        CanvasHolds::Step { step } if *step == reply.step
+                    );
+                    if !shown {
+                        self.step_pane.last_step_drawn = None;
+                    } else if self.step_pane.debounce.is_none() {
+                        self.schedule_preview_ask(
+                            ctx,
+                            &reply.step,
+                            Duration::ZERO,
+                            Some(reply.cursor_byte),
+                        );
+                    }
+                }
             }
             ctx.request_repaint();
         }
@@ -3873,21 +3910,31 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_waits_for_another_reader_and_not_for_a_run() {
+    fn a_preview_waits_for_another_reader_and_for_a_run() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join("local.duckdb");
         let gate = ProtocolDbGate::for_db(&db);
-        let reader = crate::own_files::database_lock(&db);
+        let stop = PreviewStop::default();
         std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| readers_done(&db, &PreviewStop::default()));
+            let reader = crate::own_files::database_lock(&db);
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
             std::thread::sleep(Duration::from_millis(50));
             assert!(!waiting.is_finished(), "it waits for the reader");
             drop(reader);
             assert!(waiting.join().expect("the wait ends"));
+
+            let run = gate.begin_run_guard();
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!waiting.is_finished(), "it waits for the run");
+            drop(run);
+            assert!(waiting.join().expect("the wait ends"));
+
+            let _run = gate.begin_run_guard();
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
+            stop.stop();
+            assert!(!waiting.join().expect("a stop ends the wait"));
         });
-        let _reader = crate::own_files::database_lock(&db);
-        let _run = gate.begin_run_guard();
-        assert!(!readers_done(&db, &PreviewStop::default()));
     }
 
     #[test]

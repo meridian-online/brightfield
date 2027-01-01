@@ -1460,6 +1460,142 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     );
 }
 
+/// A Protocol whose `doubled` step reads `items`, made already, open on
+/// `doubled` with its preview ready. Answers the window and the database.
+fn open_on_doubled(dir: &Path) -> (TestWin, PathBuf) {
+    write_file(
+        dir,
+        "arcform.yaml",
+        "name: writer_wait\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_doubled\n",
+    );
+    write_file(
+        dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT 10 AS val;\n",
+    );
+    write_file(
+        dir,
+        "models/doubled.sql",
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT val * 2 AS val2 FROM items;\n",
+    );
+    let db = dir.join("local.duckdb");
+    seed_duckdb(&db, "CREATE TABLE items AS SELECT 10 AS val;");
+    let mut win = TestWin::new();
+    win.open_trusted(dir);
+    win.click_step_row("doubled");
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(ready, "{:?}", win.app.step_pane_snapshot());
+    (win, db)
+}
+
+/// Edit `doubled` so its preview opens the database again: it reads a file.
+fn ask_for_a_fresh_open(win: &mut TestWin, dir: &Path) {
+    write_file(dir, "more.csv", "val\n1\n2\n");
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "doubled",
+        "CREATE OR REPLACE TABLE items_doubled AS \
+         SELECT i.val FROM items i, read_csv('./more.csv') m;\n",
+    );
+    win.app.step_pane_trigger_preview_now(&win.ctx, "doubled");
+}
+
+/// Renaming a Protocol and dropping a table left out of its model hold the
+/// run's gate while they write, and no run lands to ask for the preview again.
+#[test]
+fn a_preview_refused_by_a_write_that_is_no_run_comes_once_the_write_ends() {
+    let (_g, dir) = isolate("write_that_is_no_run");
+    let (mut win, db) = open_on_doubled(&dir);
+
+    let writing = ProtocolDbGate::for_db(&db).begin_run_guard();
+    ask_for_a_fresh_open(&mut win, &dir);
+    let refused = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::RunInProgress
+        )
+    });
+    assert!(refused, "{:?}", win.app.step_pane_snapshot());
+    drop(writing);
+
+    let came = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(came, "{:?}", win.app.step_pane_snapshot());
+}
+
+/// A write that starts while the preview is opening the database stops that
+/// preview, whether the write is still going when the preview notices or over.
+#[test]
+fn a_preview_stopped_by_a_write_is_asked_for_again() {
+    for over_when_noticed in [false, true] {
+        let (_g, dir) = isolate("stopped_by_a_write");
+        let (mut win, db) = open_on_doubled(&dir);
+        let gate = ProtocolDbGate::for_db(&db);
+
+        // The preview waits at the attach, past its first look at the gate.
+        let attaching = gate.lock_attach();
+        ask_for_a_fresh_open(&mut win, &dir);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            matches!(
+                win.app.step_pane_snapshot().status,
+                StepPreviewStatus::Pending
+            ),
+            "{:?}",
+            win.app.step_pane_snapshot()
+        );
+        // The write signals the preview to stop, then waits at the attach too.
+        let writer = std::thread::spawn({
+            let gate = std::sync::Arc::clone(&gate);
+            move || gate.begin_run()
+        });
+        while !gate.is_run_active() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        if over_when_noticed {
+            gate.end_run();
+        }
+        drop(attaching);
+        writer.join().expect("the write has the database");
+        if !over_when_noticed {
+            let refused = win.wait_until(PREVIEW_WAIT, |w| {
+                matches!(
+                    w.app.step_pane_snapshot().status,
+                    StepPreviewStatus::RunInProgress
+                )
+            });
+            assert!(refused, "{:?}", win.app.step_pane_snapshot());
+            gate.end_run();
+        }
+
+        let came = win.wait_until(PREVIEW_WAIT, |w| {
+            matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+        });
+        assert!(
+            came,
+            "over when noticed: {over_when_noticed}, {:?}",
+            win.app.step_pane_snapshot()
+        );
+    }
+}
+
 #[test]
 fn parameterised_step_substitutes_manifest_param_default() {
     let (_g, dir) = isolate("param_default");
