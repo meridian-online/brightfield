@@ -158,15 +158,7 @@ fn store_pre_run_check_asks_grant_for_ungranted_outside_local_sink() {
     win.click_text(picker::CONTINUE);
     win.settle();
     assert!(win.making().is_some(), "{:?}", win.said());
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    win.settle();
+    win.save_open_step();
     assert!(
         win.manifest_steps()
             .iter()

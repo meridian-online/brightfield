@@ -31,18 +31,6 @@ fn start_from_palette(win: &mut OpWindow, query: &str) {
     panic!("destination modal never opened for {query}");
 }
 
-fn cmd_s(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    win.settle();
-}
-
 fn show_inspector(win: &mut OpWindow) {
     if !win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
@@ -187,7 +175,7 @@ fn write_file_previews_switches_format_saves_runs_and_edits_in_place() {
     reopened.settle_reads();
     reopened.click_text("TSV");
     reopened.settle_reads();
-    cmd_s(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.making().is_none(), "{:?}", reopened.said());
     assert_eq!(
         reopened

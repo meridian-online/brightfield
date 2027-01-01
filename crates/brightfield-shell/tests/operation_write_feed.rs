@@ -3,7 +3,7 @@
 //! writing `exports/`, keep, save, reopen, run, inspect the written RSS file
 //! and post-Run Inspector summary, then edit in place to Atom mode and re-run.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brightfield_shell::operation_ui::write_feed::{AUTHOR_FIELD, LINK_FIELD};
 use brightfield_shell::protocol::{SinkOutputTarget, EDIT_STEP, REVEAL_IN_FINDER};
@@ -80,21 +80,6 @@ fn show_inspector(win: &mut OpWindow) {
         win.click_text("Details");
         win.settle();
     }
-}
-
-fn cmd_s_close_form(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    let started = Instant::now();
-    while win.making().is_some() {
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "Cmd+S never closed form: {:?}",
-            win.said()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        win.settle();
-    }
-    win.settle();
 }
 
 #[test]
@@ -212,7 +197,7 @@ fn write_feed_palette_rss_preview_run_summary_and_edit_to_atom() {
         making.draft.set("item_link", "url".to_string());
     }
     reopened.settle_reads();
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened
         .model_of("posts_feed")
         .contains("http://www.w3.org/2005/Atom"));

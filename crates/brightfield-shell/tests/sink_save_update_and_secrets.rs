@@ -75,19 +75,6 @@ fn start_local(win: &mut OpWindow) {
     assert!(win.making().is_some(), "{:?}", win.said());
 }
 
-/// Cmd+S, and wait for what it started.
-fn cmd_s(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    win.settle();
-}
-
 fn manifest(win: &OpWindow) -> arc::spec::Manifest {
     arc::spec::Manifest::load(win.dir()).expect("the Protocol file reads")
 }
@@ -145,7 +132,7 @@ fn edit(win: &mut OpWindow, step: &str) {
 fn remote_sink_save_synthesises_and_reuses_manifest_secret_and_protocol_bindings() {
     let (mut win, id) = window();
     keep_remote(&mut win, "s3://bucket/exports/", "orders.csv", &id);
-    cmd_s(&mut win);
+    win.save_open_step();
     assert!(
         !win.banners().contains(NOT_DECLARED_TITLE),
         "{}",
@@ -190,7 +177,7 @@ fn remote_sink_save_synthesises_and_reuses_manifest_secret_and_protocol_bindings
     let table = win.table();
     win.show_grid_of(&table);
     keep_remote(&mut win, "s3://bucket/exports/", "again.csv", &id);
-    cmd_s(&mut win);
+    win.save_open_step();
     let steps = writers(&win);
     assert_eq!(steps.len(), 2, "{:?}", win.said());
     assert_eq!(step_secrets(&win, &steps[1]), named);
@@ -204,7 +191,7 @@ fn remote_sink_save_synthesises_and_reuses_manifest_secret_and_protocol_bindings
 fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched_to_local() {
     let (mut win, id) = window();
     start_local(&mut win);
-    cmd_s(&mut win);
+    win.save_open_step();
     let steps = win.manifest_steps();
     let step = writers(&win).pop().expect("the step is saved");
     let local = "exports/with_nulls.csv";
@@ -234,7 +221,7 @@ fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched
         .expect("open")
         .draft
         .set("path", "exports/renamed.csv".to_string());
-    cmd_s(&mut win);
+    win.save_open_step();
     assert!(win.making().is_none(), "{:?}", win.said());
     assert_eq!(win.manifest_steps(), steps);
     assert!(win.model_of(&step).contains("exports/renamed.csv"));
@@ -255,7 +242,7 @@ fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched
     win.settle();
     win.click_text(picker::CONTINUE);
     win.settle();
-    cmd_s(&mut win);
+    win.save_open_step();
     assert!(win.making().is_none(), "{:?}", win.said());
     assert_eq!(win.manifest_steps(), steps);
     assert!(win
@@ -273,7 +260,7 @@ fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched
         making.credential_for("s3://bucket/exports/orders.csv"),
         Some(id.as_str())
     );
-    cmd_s(&mut win);
+    win.save_open_step();
     assert_eq!(step_secrets(&win, &step), named);
 
     // Brought back to this computer, the step names no entry, and the Protocol
@@ -285,7 +272,7 @@ fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched
         .expect("open")
         .draft
         .set("path", local.to_string());
-    cmd_s(&mut win);
+    win.save_open_step();
     assert!(win.making().is_none(), "{:?}", win.said());
     assert!(step_secrets(&win, &step).is_empty());
     assert!(win.model_of(&step).contains(local));
@@ -297,7 +284,7 @@ fn saved_sink_edit_updates_in_place_marks_stale_and_clears_secrets_when_switched
 fn hand_edited_saved_sink_opens_read_only_in_operation_panel() {
     let (mut win, _) = window();
     start_local(&mut win);
-    cmd_s(&mut win);
+    win.save_open_step();
     let step = writers(&win).pop().expect("the step is saved");
 
     // Changed outside the form, the model is no longer the one arc wrote.
@@ -356,7 +343,7 @@ fn a_step_saved_without_credentials_keeps_its_warning_when_another_step_is_saved
     win.settle();
 
     keep_remote(&mut win, "r2://bucket/exports/", "orders.csv", &lacking);
-    cmd_s(&mut win);
+    win.save_open_step();
     let first = writers(&win).pop().expect("the step is saved all the same");
     assert!(step_secrets(&win, &first).is_empty());
     assert!(manifest(&win).secrets.is_empty());
@@ -368,7 +355,7 @@ fn a_step_saved_without_credentials_keeps_its_warning_when_another_step_is_saved
     let table = win.table();
     win.show_grid_of(&table);
     keep_remote(&mut win, "s3://bucket/exports/", "again.csv", &good);
-    cmd_s(&mut win);
+    win.save_open_step();
     assert_eq!(writers(&win).len(), 2, "{:?}", win.said());
     assert_eq!(manifest(&win).secrets.len(), 1);
     let banners = win.banners();
@@ -380,7 +367,7 @@ fn a_step_saved_without_credentials_keeps_its_warning_when_another_step_is_saved
 fn a_refused_edit_leaves_no_entry_or_binding_behind() {
     let (mut win, id) = window();
     start_local(&mut win);
-    cmd_s(&mut win);
+    win.save_open_step();
     let step = writers(&win).pop().expect("the step is saved");
 
     // The form is opened on the step and sent to a store with a saved set.
