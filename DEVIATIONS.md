@@ -752,3 +752,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** An author who writes an area means all of it to show.
 
 
+## DEV-0038 — the whole globe on a `conic-conformal` map that writes `projectionParallels`
+
+**Mosaic behaviour.** Mosaic hands the parallels to Observable Plot, which fits the map to the outline of the whole globe. The South pole stands thousands of times further from the cone than the land does, so every place is drawn on one point.
+
+
+**Brightfield behaviour.** The map keeps the frame it has with no parallels written, so the places stay apart. A `projectionDomain` is fitted as it is on any other map.
+
+
+**Rationale.** A map drawn on one point shows nothing.
+
+

@@ -83,6 +83,27 @@ fn a_map_is_fitted_and_cut_as_plot_fits_and_cuts_it() {
     assert!(off.is_empty(), "{}\n{}", off.len(), off.join("\n"));
 }
 
+/// Plot shrinks a conformal globe cut at written parallels to a point, since the
+/// South pole stands so far from its cone. Here the places stay as far apart as
+/// on the map with no parallels written.
+#[test]
+fn a_conformal_globe_at_written_parallels_is_not_shrunk_to_a_point() {
+    let spread = |settings: &str| {
+        let drawn = map(
+            SPHERE,
+            &format!("projectionType: conic-conformal\n{settings}"),
+        );
+        assert!(notes(&drawn).is_empty(), "{settings}: {:?}", notes(&drawn));
+        let places = places(&drawn);
+        (places[1].0 - places[2].0).hypot(places[1].1 - places[2].1)
+    };
+    let plain = spread("");
+    for pair in ["[20, 50]", "[-35, -10]", "[-30, 30]"] {
+        let cut = spread(&format!("projectionParallels: {pair}\n"));
+        assert!(cut > plain / 2.0, "{pair}: {cut} beside {plain}");
+    }
+}
+
 /// The dots move with each setting, on a map that draws no globe as well, and a
 /// param stands for the area or a parallel.
 #[test]

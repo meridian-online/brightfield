@@ -223,8 +223,17 @@ impl Map<'_> {
         let inside = Inside::new(&rings);
         let edge = self.edge_places();
         if cut {
-            for place in edge.into_iter().filter(|place| inside.holds(*place)) {
-                if let Some(at) = self.place(place) {
+            // A round map's edge is its outline, place for place. The projection
+            // itself gives no place to one that near the far side of the globe.
+            let drawn: Vec<Option<(f64, f64)>> = match self.edge {
+                Edge::Angle(_) => sphere_outline(self.projection)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+                _ => edge.iter().map(|place| self.place(*place)).collect(),
+            };
+            for (place, at) in edge.into_iter().zip(drawn) {
+                if let Some(at) = at.filter(|_| inside.holds(place)) {
                     extent.take_in(at);
                 }
             }
@@ -242,14 +251,13 @@ impl Map<'_> {
         }
     }
 
-    /// Places every degree along the map's edge and just inside it.
+    /// Places every degree along the map's edge and just inside it. A round map's
+    /// run as its outline does, anticlockwise from the right.
     fn edge_places(&self) -> Vec<Position> {
         let near = 180.0 - INSIDE;
         match self.edge {
             Edge::Angle(angle) => {
-                // Further in, as `Projection::project` gives no place to one
-                // within a hair of the horizon.
-                let (sin, cos) = (angle - 100.0 * INSIDE).to_radians().sin_cos();
+                let (sin, cos) = (angle - INSIDE).to_radians().sin_cos();
                 (0..360)
                     .map(|degree| {
                         let (up, along) = f64::from(degree).to_radians().sin_cos();

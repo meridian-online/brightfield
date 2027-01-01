@@ -472,6 +472,8 @@ const AREAS = {
   triangle: {type: 'Polygon', coordinates: [[[-20, 0], [0, 40], [20, 0], [-20, 0]]]},
   across: {type: 'Polygon', coordinates: [[[170, -10], [170, 30], [-170, 30], [-170, -10], [170, -10]]]},
   rest: {type: 'Polygon', coordinates: [[[-20, 0], [20, 0], [0, 40], [-20, 0]]]},
+  // One side passes through the place opposite the centre of a round map.
+  opposite: {type: 'Polygon', coordinates: [[[90, -45], [90, 45], [180, 45], [180, -45], [90, -45]]]},
   sphere: {type: 'Sphere'}
 };
 const mapCase = (type, projectionParallels, area) => {
@@ -489,6 +491,9 @@ const mapCase = (type, projectionParallels, area) => {
   return [`${type} ${projectionParallels ?? 'own'} ${area ?? 'globe'}`, {type, written, places}];
 };
 files.map_shapes = Object.fromEntries([
+  // No conformal case shows the globe: Plot fits the cone down to the South pole,
+  // which stands so far off that every place lands on one point. Brightfield
+  // keeps the frame of a conformal map with no parallels.
   ...['albers', 'conic-equal-area', 'conic-equidistant', 'conic-conformal'].flatMap((type) =>
     // Plot draws nothing from a conformal cone as flat as the last pair makes it.
     [[20, 50], [10, 40], [-35, -10], [45, 45], ...(type === 'conic-conformal' ? [] : [[-30, 30]])].flatMap((pair) => [
@@ -498,7 +503,8 @@ files.map_shapes = Object.fromEntries([
   ...['equirectangular', 'mercator', 'transverse-mercator', 'equal-earth', 'orthographic', 'stereographic', 'gnomonic',
     'azimuthal-equal-area', 'azimuthal-equidistant', 'conic-equal-area', 'albers'
   ].flatMap((type) => ['places', 'line', 'triangle', 'rest', 'sphere'].map((area) => mapCase(type, null, area))),
-  ...['equirectangular', 'mercator', 'equal-earth'].map((type) => mapCase(type, null, 'across'))
+  ...['equirectangular', 'mercator', 'equal-earth'].map((type) => mapCase(type, null, 'across')),
+  ...['equirectangular', 'azimuthal-equal-area', 'azimuthal-equidistant'].map((type) => mapCase(type, null, 'opposite'))
 ]);
 
 for (const [name, cases] of Object.entries(files)) {

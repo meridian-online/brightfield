@@ -679,3 +679,13 @@ deviations:
       An author who writes an area means all of it to show.
     affected_specs: []
     conformance_layers_suppressed: []
+  - id: DEV-0038
+    surface: "the whole globe on a `conic-conformal` map that writes `projectionParallels`"
+    mosaic_behaviour: |
+      Mosaic hands the parallels to Observable Plot, which fits the map to the outline of the whole globe. The South pole stands thousands of times further from the cone than the land does, so every place is drawn on one point.
+    brightfield_behaviour: |
+      The map keeps the frame it has with no parallels written, so the places stay apart. A `projectionDomain` is fitted as it is on any other map.
+    rationale: |
+      A map drawn on one point shows nothing.
+    affected_specs: []
+    conformance_layers_suppressed: []

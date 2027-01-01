@@ -8,6 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet};
 
+use super::conic::ConicKind;
 use super::geo::{aspect_fit_domains, clip_polyline};
 use super::projection::MERCATOR_CLIP_LAT;
 use super::specialist::{frame, Defaults, Ink};
@@ -39,9 +40,22 @@ pub(super) enum Edge {
 /// `projection`'s globe, or `None` for the two that draw their numbers as they
 /// stand.
 fn globe(projection: Projection) -> Option<Globe> {
+    use std::f64::consts::TAU;
     if let Projection::Conic(conic) = projection {
-        // Plot fits the outline of a conic whose parallels are written.
         let edge = Edge::Latitudes(conic.last_latitude());
+        // The South pole stands so far from a conformal cone that the whole
+        // outline leaves every place on one point, so the map keeps the frame it
+        // has with no parallels written.
+        if conic.kind == ConicKind::Conformal {
+            let (u, v) = projection.project(conic.centre_lon(), 0.0)?;
+            let half = TAU / 2.0;
+            return Some(Globe {
+                centre_lon: conic.centre_lon(),
+                frame: (u - half, u + half, v - half, v + half),
+                edge,
+            });
+        }
+        // Plot fits the outline of a conic whose parallels are written.
         let outline = latitudes_outline(projection, conic.centre_lon(), conic.last_latitude());
         let (mut u, mut v) = (
             (f64::INFINITY, f64::NEG_INFINITY),
@@ -57,7 +71,6 @@ fn globe(projection: Projection) -> Option<Globe> {
             edge,
         });
     }
-    use std::f64::consts::TAU;
     use Projection as P;
     // The width and height Plot fits into the plot, then the latitude at its
     // middle: its `scaleProjection` and `conicProjection`, and d3-geo's centres.
