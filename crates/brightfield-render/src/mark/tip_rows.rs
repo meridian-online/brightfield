@@ -47,7 +47,8 @@ pub struct TipRows {
 }
 
 impl TipRows {
-    /// What a mark of `kind` drew from `batch`. `None` where nothing was drawn.
+    /// What a mark of `kind` drew from `batch`. `None` for a mark that
+    /// drew no row.
     #[must_use]
     pub fn of(
         kind: MarkKind,

@@ -141,12 +141,12 @@ fn read_tip(mark: &Mark, tip: &SpecValue) -> Option<MarkTip> {
         SpecValue::String(word) => Some(plain(along(word)?)),
         SpecValue::Object(map) => {
             let mut read = plain(match map.get("pointer") {
-                Some(SpecValue::String(word)) => along(word)?,
+                Some(SpecValue::String(word)) => along(word).unwrap_or_else(|| own_axis(mark)),
                 _ => own_axis(mark),
             });
             match map.get("maxRadius") {
-                Some(SpecValue::Integer(n)) => read.max_radius = *n as f64,
-                Some(SpecValue::Float(n)) => read.max_radius = *n,
+                Some(SpecValue::Integer(n)) if *n >= 0 => read.max_radius = *n as f64,
+                Some(SpecValue::Float(n)) if *n >= 0.0 => read.max_radius = *n,
                 _ => {}
             }
             if let Some(SpecValue::Object(format)) = map.get("format") {
@@ -313,6 +313,16 @@ mod tests {
         assert_eq!(along("dot", "tip: false"), None);
         assert!(read("dot", "tip: false").0.silent);
         assert!(!read("dot", "tip: true").0.silent);
+    }
+
+    /// A part that makes no sense is named, and the tip goes on without it.
+    #[test]
+    fn a_tip_goes_on_without_a_radius_or_a_pointer_it_cannot_use() {
+        let (read, said) = read("barY", "tip: { maxRadius: -4, pointer: sideways }");
+        let tip = read.tip.expect("a tip");
+        assert!((tip.max_radius - TIP_RADIUS).abs() < f64::EPSILON);
+        assert_eq!(tip.along, Along::X, "the mark's own axis");
+        assert_eq!(said, ["tip.maxRadius", "tip.pointer"]);
     }
 
     #[test]

@@ -39,6 +39,7 @@ use crate::lower::{
     opt_sort, quoted_name, sql_stack_config, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
     POSITIONAL_CHANNEL_KEYS,
 };
+use crate::readout_keys::split_by_readout;
 
 /// The name a rewritten mark reads its source under while it is lowered. Each
 /// place it turns up in the plan is then given the computed relation.
@@ -151,12 +152,20 @@ fn row_by_row(
         );
     }
     if columns.is_empty() {
-        return lowerer.lower(mark, ctx);
+        return Ok(split_by_readout(
+            lowerer.lower(mark, ctx)?,
+            mark,
+            ctx.params,
+        ));
     }
     let (Some(MarkData::From { source: table, .. }), Some(MarkData::From { source, extras, .. })) =
         (&mark.data, &mut rewritten.data)
     else {
-        return lowerer.lower(mark, ctx);
+        return Ok(split_by_readout(
+            lowerer.lower(mark, ctx)?,
+            mark,
+            ctx.params,
+        ));
     };
     let mut rows = QueryPlan::Source {
         table: std::mem::replace(source, COMPUTED_SOURCE.to_string()),
@@ -245,7 +254,7 @@ fn row_by_row(
         dates: &dates,
         zoned: &zoned,
     };
-    let mut plan = lowerer.lower(&rewritten, &ctx)?;
+    let mut plan = split_by_readout(lowerer.lower(&rewritten, &ctx)?, &rewritten, ctx.params);
     if let QueryPlan::PixelGrid { grid, .. } = &mut plan {
         for (key, channel) in computed {
             match *key {

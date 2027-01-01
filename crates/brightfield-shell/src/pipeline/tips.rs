@@ -25,6 +25,7 @@ use crate::pick::value_at;
 /// A mark that says what it reads out.
 #[derive(Clone, Debug)]
 pub struct TipLayer {
+    kind: MarkKind,
     rows: TipRows,
     /// The nearest-row tip, or `None` for a title over the shape itself.
     tip: Option<MarkTip>,
@@ -64,8 +65,9 @@ pub(super) struct TipPlot<'a> {
     pub scales: &'a ScaleSet,
     pub tick_counts: TickCounts,
     pub tick_formats: &'a TickFormats,
-    /// Whether the plot has a readout without being asked for one.
-    pub reads_out: bool,
+    /// The mark the plot's own readout is of, where it shows that mark's extra
+    /// channels.
+    pub told: Option<usize>,
 }
 
 impl TipPlot<'_> {
@@ -96,10 +98,11 @@ const LISTED: [Channel; 12] = [
 ];
 
 impl TipLayer {
-    /// What `mark`, drawn from `batch` on `map`, reads out. `None` for a mark that
-    /// asks for nothing, and for a map that asks only for the tip its shapes have
+    /// What `mark`, drawn from `batch` on `map`, reads out. `None` for a mark with
+    /// no readout option, and for a map that asks only for the tip its shapes have
     /// ([`ShapeLayer::tip`]).
     pub(super) fn of(
+        index: usize,
         mark: &Mark,
         batch: &arrow::record_batch::RecordBatch,
         map: &ChannelMap,
@@ -109,8 +112,7 @@ impl TipLayer {
         // Extra channels on a mark with no tip and no readout of its own are
         // shown as a tip shows them, and not passed over.
         let asked = readout.speaks() || readout.silent;
-        let told = mark.kind == MarkKind::Dot && plot.reads_out;
-        if !(asked || told || readout.channels.is_empty()) {
+        if !(asked || plot.told == Some(index) || readout.channels.is_empty()) {
             readout.tip = Some(MarkTip {
                 along: brightfield_spec::analysis::Along::Both,
                 max_radius: TIP_RADIUS,
@@ -170,6 +172,7 @@ impl TipLayer {
             kind: HoverKind::Rows,
         };
         Some(Self {
+            kind: mark.kind,
             rows,
             tip: readout.tip,
             title,
@@ -179,14 +182,28 @@ impl TipLayer {
     }
 
     /// Whether the pointer at `p`, in the plot's pixels, is over something the
-    /// mark drew.
+    /// mark drew. A frame is round the whole plot, and is not something in it
+    /// (`a_titled_frame_is_not_something_in_the_plot`).
     pub(crate) fn is_over(&self, p: kurbo::Point) -> bool {
-        self.rows.at(p).is_some()
+        self.kind != MarkKind::Frame && self.rows.at(p).is_some()
     }
 
     fn text(&self, column: &str, row: usize) -> Option<String> {
         value_at(&self.rows.rows, column, row)?.map(|value| written(&value))
     }
+}
+
+/// Whether `mark`, drawn from `batch`, has no part in the readout a plot has
+/// without being asked: it turns its own off, or says what it reads out itself.
+pub(super) fn answers_for_itself(
+    mark: &Mark,
+    batch: &arrow::record_batch::RecordBatch,
+    params: &IndexMap<String, ParamNode>,
+) -> bool {
+    let readout = MarkReadout::of(mark, params);
+    let titled =
+        |title: &String| mark.kind == MarkKind::Frame || batch.column_by_name(title).is_some();
+    readout.silent || readout.tip.is_some() || readout.title.as_ref().is_some_and(titled)
 }
 
 /// The lines a tip lists: the channels its `format` names, then the extra
@@ -456,4 +473,33 @@ pub(super) fn idle_readouts(
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// A click on the empty part of a plot is on the space, though a frame with a
+    /// title reads out there.
+    #[test]
+    fn a_titled_frame_is_not_something_in_the_plot() {
+        let over = |mark: &str| {
+            let text = format!(
+                "data:\n  t:\n    - {{ a: 1, b: 2, c: 3, d: 4 }}\nplot:\n  \
+                 - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n  \
+                 - {{ mark: {mark} }}\nwidth: 400\nheight: 300\n"
+            );
+            let composed = crate::pipeline::compose_spec_str(&text, None).expect("it composes");
+            let plot = &composed.plots[0];
+            let area = plot.data_area();
+            let middle = kurbo::Point::new(
+                area.x - plot.rect.x + area.width / 2.0,
+                area.y - plot.rect.y + area.height / 2.0,
+            );
+            assert_eq!(plot.tips.len(), 1, "{mark}");
+            plot.tips[0].is_over(middle)
+        };
+        assert!(!over("frame, title: hello"));
+        assert!(over(
+            "rect, data: { from: t }, x1: a, x2: c, y1: b, y2: d, title: a"
+        ));
+    }
 }

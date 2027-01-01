@@ -51,8 +51,8 @@ use brightfield_spec::layout::{
     resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scheme_name, resolve_fixed_domains, resolve_plot_insets,
     resolve_plot_stack_offset, resolve_projection_insets, AxesSettings, AxisEnds, AxisFormat,
-    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, MarkReadout,
-    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
+    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect,
+    StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::{ParseWarning, Spec};
@@ -66,7 +66,7 @@ use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
 use super::ramp_notes::inert_ramp_settings;
 use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
-use super::tips::{idle_readouts, TipLayer, TipPlot};
+use super::tips::{answers_for_itself, idle_readouts, TipLayer, TipPlot};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -1749,11 +1749,15 @@ pub(super) fn compose_from_results(
                     })
                 })
                 .collect();
-            // A mark that writes `tip: false` has no readout.
+            // The plot's own readout is of a mark that says nothing of one.
             let speaking: Vec<usize> = hover_marks
                 .iter()
                 .copied()
-                .filter(|&mi| !MarkReadout::of(marks[mi], &spec.params).silent)
+                .filter(|&mi| {
+                    !batches[mi]
+                        .as_ref()
+                        .is_some_and(|rows| answers_for_itself(marks[mi], rows, &spec.params))
+                })
                 .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
@@ -1776,7 +1780,10 @@ pub(super) fn compose_from_results(
                 scales: &scales,
                 tick_counts,
                 tick_formats: &tick_formats,
-                reads_out: hover.is_some(),
+                told: hover
+                    .as_ref()
+                    .filter(|hover| !hover.tooltip_channels.is_empty())
+                    .map(|hover| hover.mark),
             };
             let asked: Vec<(&Mark, &RecordBatch)> = hover_marks
                 .iter()
@@ -1796,6 +1803,7 @@ pub(super) fn compose_from_results(
                 .filter(|_| !scales.is_split())
                 .filter_map(|&mi| {
                     TipLayer::of(
+                        mi,
                         marks[mi],
                         batches[mi].as_ref()?,
                         &channel_maps[mi],
