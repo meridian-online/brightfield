@@ -62,7 +62,7 @@ use brightfield_protocol::contract::SkipReason;
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
-use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::path::GraphPath;
@@ -91,10 +91,13 @@ pub(crate) use filter_bar::{
     spine_filter_search_id,
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
+pub(crate) use inspector_pane::order_words;
 pub use inspector_pane::{
-    condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
-    ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI,
-    EDIT_STEP, MEASURES_LABEL, NOT_RUN_GLOSS, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    comparison_words, condition_field_id, condition_value_id, ClauseColumn, ConditionEdit,
+    FilterCondition, PlainClause, SinkOutputSummary, SinkOutputTarget, ASKING_STEP_VALUES,
+    CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, KEEPS_LABEL,
+    MEASURES_LABEL, NOT_RUN_GLOSS, ORDER_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    SORTS_LABEL,
 };
 #[cfg(test)]
 pub(crate) use load::load_manifest;
@@ -117,8 +120,9 @@ pub(crate) use outline_pane::{
     apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
 };
 pub use outline_pane::{
-    places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
-    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, NO_TABLES, PLACES_MAX_SHARE,
+    places_ui, spine_state_mark, spine_thin_ui, ListFilter, PlaceAsk, PlaceDrawn, PlaceTab,
+    SpineListDrawn, SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, FILTER_STEPS, GRAPH_CHIP_HINT,
+    LIST_MENU, NO_TABLES, PLACES_MAX_SHARE,
 };
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub use queries::{
@@ -641,14 +645,29 @@ impl ProtocolModel {
     #[must_use]
     pub fn has_selection(&self, canvas_node: Option<&AssetId>) -> bool {
         match self.pick.as_ref() {
-            Some(Pick::Asset(id)) => {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }
+            Some(Pick::Asset(id)) => self.graph_holding(id).is_some(),
             Some(Pick::Step(step)) => self.knows_step(step),
-            None => canvas_node.is_some_and(|id| {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }),
+            None => canvas_node.is_some_and(|id| self.graph_holding(id).is_some()),
         }
+    }
+
+    /// The graph `id` is a node of: the one drawn, the full one, or the one
+    /// with expanded CTEs, whose nodes a plain list shows inside a stage the
+    /// graph has folded.
+    fn graph_holding(&self, id: &AssetId) -> Option<&AssetGraph> {
+        [
+            Some(&self.folded.graph),
+            Some(&self.graph_full),
+            self.folded.cte_working_graph(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|graph| graph.nodes.contains_key(id))
+    }
+
+    /// The node `id` names, in the graph [`Self::graph_holding`] finds it in.
+    fn node_held(&self, id: &AssetId) -> Option<&AssetNode> {
+        self.graph_holding(id)?.nodes.get(id)
     }
 
     /// Whether `step` is known to this Protocol's full graph or typed unsaved
@@ -890,6 +909,8 @@ pub struct ProtocolDoc {
     /// and a test that asked [`ProtocolModel::spine`] again would be comparing
     /// the derivation with itself.
     pub spine_drawn: Vec<SpineRowDrawn>,
+    /// Where a plain list's menu button was drawn on the last frame.
+    pub list_menu: Option<egui::Rect>,
     /// Where the Spine header's `Compact` chip was drawn on the last frame.
     pub compact_chip: Option<egui::Rect>,
     /// Where the Spine header's `Expand all` chip was drawn on the last frame.
@@ -1805,6 +1826,7 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
@@ -1883,6 +1905,7 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
@@ -2517,6 +2540,7 @@ impl ProtocolDoc {
         let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
+        self.list_menu = None;
         self.compact_chip = None;
         self.expand_all_chip = None;
         self.new_chart_chip = None;

@@ -157,7 +157,7 @@ fn write_delimited_partition_by_writes_local_folder() {
     );
 
     win.show_grid_of("orders_delimited");
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }

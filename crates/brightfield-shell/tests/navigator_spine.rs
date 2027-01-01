@@ -168,6 +168,27 @@ impl Live {
         self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
     }
 
+    /// Rest the pointer at `at` past the tooltip's delay, handing back the texts
+    /// of the frame it left.
+    fn hover_texts(&mut self, at: egui::Pos2) -> Vec<String> {
+        let t0 = self.ctx.input(|i| i.time);
+        let mut shapes = Vec::new();
+        for dt in [0.05_f64, 0.5, 1.2, 2.0] {
+            let raw = egui::RawInput {
+                screen_rect: Some(self.screen),
+                time: Some(t0 + dt),
+                events: if shapes.is_empty() {
+                    vec![egui::Event::PointerMoved(at)]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            shapes = self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes;
+        }
+        texts(&shapes).into_iter().map(|(t, _, _)| t).collect()
+    }
+
     /// The rows the rail drew, cloned off the last frame.
     fn rows(&self) -> Vec<SpineRowDrawn> {
         self.app.spine_rows().to_vec()
@@ -475,8 +496,7 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
     // Nothing has run, so no row has measured output to show at its trailing
     // end: the list says what a row produced, and its state is its mark.
     let want: Vec<(SpineRole, &str, &str, u8, Option<StepMark>)> = vec![
-        (SpineRole::Caption, "SPINE   \u{b7}   1 step", "", 0, None),
-        (SpineRole::StageHeader, "Acquire", "", 0, Some(StepMark::Ok)),
+        (SpineRole::Caption, "1 step", "", 0, None),
         (
             SpineRole::Asset,
             "./california_housing_sample.csv",
@@ -485,24 +505,10 @@ fn the_spine_lists_the_file_the_step_that_read_it_and_the_table_it_made() {
             Some(StepMark::Ok),
         ),
         (
-            SpineRole::StageHeader,
-            "Shape",
-            "",
-            0,
-            Some(StepMark::NotRun),
-        ),
-        (
             SpineRole::Asset,
             "california_housing_sample",
             "",
             1,
-            Some(StepMark::NotRun),
-        ),
-        (
-            SpineRole::StageHeader,
-            "Publish",
-            "",
-            0,
             Some(StepMark::NotRun),
         ),
         (
@@ -678,7 +684,7 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
     let mut win = Live::open(boot);
     win.settle();
     let merged = spine_row(&win, "california_housing_sample");
-    assert_eq!(merged.output.as_deref(), Some("19,028 rows"));
+    assert_eq!(merged.output.as_deref(), Some("19,028"));
     assert_eq!(merged.step.as_deref(), Some("load"));
 
     let rows = win.app.protocol_model().spine();
@@ -693,18 +699,13 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
     );
     assert_eq!(rows[table].step.as_deref(), Some("load"));
     assert!(
-        rows[file].lanes.to_below.is_empty(),
-        "vertical lanes close cleanly above the Shape StageHeader rather than dangling across it"
-    );
-    assert!(
-        rows[table].lanes.from_above.is_empty(),
-        "vertical lanes do not open an orphan stub below the Shape StageHeader"
+        !rows[file].lanes.to_below.is_empty() && !rows[table].lanes.from_above.is_empty(),
+        "a short Protocol's list joins the file to the table across their stages"
     );
     assert!(
         rows.iter()
-            .filter(|r| matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader))
-            .all(|r| r.lanes.node.is_none() && r.lanes.through.is_empty()),
-        "stage and group headers do not claim gutter nodes or carry vertical lanes through them"
+            .all(|r| !matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader)),
+        "a short Protocol's list has no headings"
     );
     assert!(
         rows.iter()
@@ -808,7 +809,7 @@ fn merged_step_table_row_shows_row_count_and_step_mark() {
     );
 
     let table = win.row("california_housing_sample");
-    assert_eq!(table.kind, "19,028 rows");
+    assert_eq!(table.kind, "19,028");
     assert_eq!(table.mark, Some(StepMark::Failed));
 
     // Hovering the merged row renders its step duration tooltip once the pointer
@@ -853,7 +854,7 @@ fn merged_step_table_row_shows_row_count_and_step_mark() {
     assert!(
         painted
             .iter()
-            .any(|(t, rect, _)| t == "19,028 rows" && table.rect.contains_rect(*rect)),
+            .any(|(t, rect, _)| t == "19,028" && table.rect.contains_rect(*rect)),
         "the {:?} row painted no row count",
         table.label
     );
@@ -1313,10 +1314,12 @@ fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
     let shapes = win.shapes();
     let step = texts(&shapes)
         .into_iter()
-        .find(|(text, _, _)| text == "STEP")
+        .find(|(text, _, _)| text == "Step")
         .map(|(_, rect, _)| rect)
         .expect("the inspector draws a Step section");
     win.run(vec![click_at(step.center()), Vec::new(), Vec::new()]);
+    // Long enough for the section that was open to finish folding shut.
+    win.run(vec![Vec::new(); 60]);
 
     let shapes = win.shapes();
     let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _, _)| t).collect();
@@ -1326,12 +1329,24 @@ fn switching_to_operator_on_a_fresh_open_describes_the_canvas_held_table() {
          though the canvas holds the table's dashboard: {drawn:?}"
     );
     assert!(
-        drawn.iter().any(|t| t == "ADDRESS"),
+        drawn.iter().any(|t| t == "Address"),
         "the Operator pane drew no Address field for the table the canvas \
          holds: {drawn:?}"
     );
+    let address = texts(&shapes)
+        .into_iter()
+        .find(|(t, _, _)| t == "Address")
+        .expect("found above")
+        .1;
+    let hovered = win.hover_texts(address.center());
     assert!(
-        !drawn.iter().any(|t| t.contains("press y")),
+        hovered
+            .iter()
+            .any(|t| t.contains("Unique address for this item")),
+        "hovering the Address field explains nothing: {hovered:?}"
+    );
+    assert!(
+        !hovered.iter().any(|t| t.contains("Press y")),
         "the Address field names a keystroke on a window whose grammar is \
          not fed — a data-file window never feeds `y` to the model, so \
          pressing it here does nothing the copy just promised: {drawn:?}"
@@ -1402,9 +1417,14 @@ fn a_selected_node_on_a_manifest_window_draws_the_yank_hint() {
     );
 
     let shapes = win.shapes();
-    let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _, _)| t).collect();
+    let address = texts(&shapes)
+        .into_iter()
+        .find(|(t, _, _)| t == "Address")
+        .expect("the Step section names the item's address")
+        .1;
+    let drawn = win.hover_texts(address.center());
     assert!(
-        drawn.iter().any(|t| t.contains("press y to copy it")),
+        drawn.iter().any(|t| t.contains("Press y to copy it")),
         "a selected node on a window whose grammar IS fed dropped the \
          keystroke hint it should carry: {drawn:?}"
     );
@@ -1694,7 +1714,7 @@ fn the_spines_measurements_hold_at_both_windows() {
         win.show_dashboard();
         let rows = win.rows();
         assert!(
-            rows.len() >= 5,
+            rows.len() >= 4,
             "at {size:?} the rail drew {} rows",
             rows.len()
         );
@@ -1984,9 +2004,10 @@ fn the_spines_head_carries_an_unfilled_graph_chip_over_a_dashboard() {
         control::HEIGHT_XS
     );
     assert!(
-        (head.rect.right() - chip.rect.right() - spacing::SPACE_4).abs() < 0.01,
-        "the chip sits {} from the head row's trailing edge, not SPACE_4",
-        head.rect.right() - chip.rect.right()
+        win.app
+            .list_menu()
+            .is_some_and(|menu| (menu.left() - chip.rect.right()).abs() < 0.01),
+        "the graph's control does not stand against the list's menu"
     );
     assert!(
         (chip.rect.center().y - head.rect.center().y).abs() < 0.01,
@@ -1994,15 +2015,15 @@ fn the_spines_head_carries_an_unfilled_graph_chip_over_a_dashboard() {
         chip.rect.center().y - head.rect.center().y
     );
 
-    // The word, off the frame — a box with no `graph` in it is a box.
+    // The word, off the frame — a box with no `Graph` in it is a box.
     let shapes = win.shapes();
     let painted = texts(&shapes);
     let word = painted
         .iter()
-        .find(|(text, rect, _)| text == "graph" && chip.rect.expand(0.5).contains_rect(*rect));
+        .find(|(text, rect, _)| text == "Graph" && chip.rect.expand(0.5).contains_rect(*rect));
     assert!(
         word.is_some(),
-        "no galley reading \"graph\" landed inside the chip's box {:?}; the \
+        "no galley reading \"Graph\" landed inside the chip's box {:?}; the \
          frame painted {:?}",
         chip.rect,
         painted
@@ -2047,7 +2068,7 @@ fn the_head_captions_clip_keeps_it_off_the_chip_at_the_rails_floor() {
         panic!("the navigator rail is declared a rail");
     };
 
-    let mut win = Live::open(housing_boot());
+    let mut win = crosswalk();
     win.settle();
     win.expand_spine();
     // Well past the floor, so what stops the drag is the floor rather than
@@ -3084,20 +3105,17 @@ fn each_table_carries_a_grid_row_and_its_click_lands_on_that_nodes_grid() {
     assert_eq!(
         shape,
         vec![
-            row(SpineRole::StageHeader, "Acquire", "stage", 0),
             row(
                 SpineRole::Asset,
                 "./california_housing_sample.csv",
                 "file",
                 1
             ),
-            row(SpineRole::StageHeader, "Shape", "stage", 0),
             row(SpineRole::Asset, "california_housing_sample", "table", 1),
             row(SpineRole::Asset, "rooms_by_age", "table", 1),
-            row(SpineRole::StageHeader, "Publish", "stage", 0),
             row(SpineRole::Asset, "dashboard", "dashboard", 1),
         ],
-        "uniform left stage headers with merged 1:1 table rows"
+        "merged 1:1 table rows, with no headings on a short Protocol"
     );
 
     let second = "asset.california_housing_sample.rooms_by_age".to_string();
@@ -3254,13 +3272,12 @@ fn spine_proper(win: &Live) -> Vec<SpineRowDrawn> {
         .collect()
 }
 
-/// **Uniform left stage headers replace model-first ordering**: on a star of
-/// five CSV sources with a model joining three of them, clean tables sit in
-/// the `Acquire` stage band with their ingest plumbing folded into drawers,
-/// the `model` step sits inside the `Model` stage band counting its joins, and
-/// zero `NO JOIN` headings appear.
+/// On a star of five CSV sources with a model joining three of them, each
+/// table is listed above the `model` step with its ingest plumbing folded into
+/// a drawer, and the `model` step counts its joins. The Protocol is short, so
+/// no stage heading stands between them.
 #[test]
-fn source_tables_sit_in_acquire_above_the_model_band() {
+fn source_tables_are_listed_above_the_model_with_no_headings() {
     let mut win = Live::open(star_boot(Some(&STAR_JOINS)));
     win.settle();
     let spine = spine_proper(&win);
@@ -3269,19 +3286,14 @@ fn source_tables_sit_in_acquire_above_the_model_band() {
         spine.iter().all(|row| !row.label.starts_with("NO JOIN")),
         "retired NO JOIN heading must not appear"
     );
-    let acquire = spine
-        .iter()
-        .position(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
-        .expect("Acquire stage header");
-    let model_hdr = spine
-        .iter()
-        .position(|r| r.role == SpineRole::StageHeader && r.label == "Model")
-        .expect("Model stage header");
+    assert!(
+        spine.iter().all(|r| r.role != SpineRole::StageHeader),
+        "a short Protocol's list has no stage headings"
+    );
     let model_idx = spine
         .iter()
         .position(|r| r.role == SpineRole::Model && r.label == "model")
         .expect("model row");
-    assert!(acquire < model_hdr && model_hdr < model_idx);
     assert_eq!(spine[model_idx].kind, "2 joins");
 
     for table in STAR {
@@ -3289,7 +3301,7 @@ fn source_tables_sit_in_acquire_above_the_model_band() {
             .iter()
             .position(|r| r.role == SpineRole::Asset && r.label == table)
             .unwrap_or_else(|| panic!("missing outcome table {table} in {spine:?}"));
-        assert!(pos > acquire && pos < model_hdr);
+        assert!(pos < model_idx, "{table} is listed under the model");
         assert_eq!(
             spine.get(pos + 1).map(|r| r.role),
             Some(SpineRole::PlumbingDrawer),

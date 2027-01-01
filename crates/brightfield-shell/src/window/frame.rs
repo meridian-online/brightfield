@@ -465,6 +465,7 @@ impl MeridianApp {
         // rail that is not there, which is the defect `canvas_panes` is cleared
         // per frame for.
         self.protocol.doc.spine_drawn.clear();
+        self.protocol.doc.list_menu = None;
         self.protocol.doc.compact_chip = None;
         self.protocol.doc.expand_all_chip = None;
         self.protocol.doc.new_chart_chip = None;

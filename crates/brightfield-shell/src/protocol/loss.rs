@@ -429,7 +429,7 @@ pub(super) fn loss_ui(
         );
     };
     ui.add_space(spacing::SPACE_4);
-    line(ui, &LOSS_LABEL.to_uppercase(), sem.text.muted);
+    line(ui, LOSS_LABEL, sem.text.muted);
     if loss.needs_run {
         line(ui, LOSS_NEEDS_RUN, sem.text.muted);
         return None;

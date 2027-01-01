@@ -70,11 +70,11 @@ fn a_umap_steps_values_show_under_its_node() {
     let mut win = OpWindow::on_offline_protocol_folder("umap-step").with_height(TALL_VIEWPORT);
     win.select_made_by("project");
 
-    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "VALUES"));
+    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Values"));
 
     // Arc's schema order is preserved: neighbors, min_dist, metric.
-    let values_at = pos_of(&texts, "VALUES");
-    let reads_at = pos_of(&texts, "READS");
+    let values_at = pos_of(&texts, "Values");
+    let reads_at = pos_of(&texts, "Reads");
     let values_slice = &texts[values_at..reads_at];
 
     let p_neighbors = pos_of(values_slice, "neighbors");
@@ -106,10 +106,10 @@ fn fit_is_not_set_under_reads_and_writes() {
     let mut win = OpWindow::on_offline_protocol_folder("umap-step").with_height(TALL_VIEWPORT);
     win.select_made_by("project");
 
-    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "WRITES"));
+    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Writes"));
 
-    let reads_at = pos_of(&texts, "READS");
-    let writes_at = pos_of(&texts, "WRITES");
+    let reads_at = pos_of(&texts, "Reads");
+    let writes_at = pos_of(&texts, "Writes");
     assert!(reads_at < writes_at, "READS precedes WRITES: {texts:?}");
 
     let reads_slice = &texts[reads_at..writes_at];
@@ -134,7 +134,7 @@ fn fit_is_not_set_under_reads_and_writes() {
 fn scrolling_the_step_section_reveals_reads_and_writes() {
     let mut win = OpWindow::on_offline_protocol_folder("umap-step");
     win.select_made_by("project");
-    let _ = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "VALUES"));
+    let _ = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Values"));
 
     let rail = win
         .app
@@ -149,7 +149,7 @@ fn scrolling_the_step_section_reveals_reads_and_writes() {
             modifiers: egui::Modifiers::default(),
             phase: egui::TouchPhase::Move,
         }]);
-        if inspector_texts(&win).iter().any(|t| t == "WRITES") {
+        if inspector_texts(&win).iter().any(|t| t == "Writes") {
             saw_writes = true;
             break;
         }
@@ -168,9 +168,9 @@ fn only_described_values_show() {
         .expect("arc describes the project step");
     win.select_made_by("project");
 
-    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "VALUES"));
-    let values_at = pos_of(&texts, "VALUES");
-    let reads_at = pos_of(&texts, "READS");
+    let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Values"));
+    let values_at = pos_of(&texts, "Values");
+    let reads_at = pos_of(&texts, "Reads");
     let values_slice = &texts[values_at..reads_at];
 
     let expected_keys: Vec<&str> = described.values.iter().map(|v| v.key.as_str()).collect();
@@ -273,7 +273,7 @@ fn a_sql_steps_section_is_unchanged() {
         texts.iter().any(|t| t == "write_input"),
         "expected SQL step name in Step section: {texts:?}"
     );
-    for forbidden in ["VALUES", "Values", ASKING_STEP_VALUES] {
+    for forbidden in ["Values", ASKING_STEP_VALUES] {
         assert!(
             !texts.iter().any(|t| t == forbidden),
             "SQL step should not draw {forbidden:?}: {texts:?}"
@@ -352,7 +352,7 @@ fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
     //    and does not panic.
     let mut win = OpWindow::on_offline_protocol_folder("umap-step").with_height(TALL_VIEWPORT);
     win.select_made_by("project");
-    let _ = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "VALUES"));
+    let _ = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Values"));
 
     let manifest_path = win.dir().join("arcform.yaml");
     let edited = std::fs::read_to_string(&manifest_path)
@@ -382,8 +382,8 @@ fn an_edit_redraws_from_the_new_manifest() {
     let mut win = OpWindow::on_offline_protocol_folder("umap-step").with_height(TALL_VIEWPORT);
     win.select_made_by("project");
 
-    let before = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "VALUES"));
-    let before_slice = &before[pos_of(&before, "VALUES")..pos_of(&before, "READS")];
+    let before = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == "Values"));
+    let before_slice = &before[pos_of(&before, "Values")..pos_of(&before, "Reads")];
     assert_eq!(
         before_slice
             .iter()
@@ -408,15 +408,15 @@ fn an_edit_redraws_from_the_new_manifest() {
 
     let after = wait_for_step_values(&mut win, |t| {
         if let (Some(v), Some(r)) = (
-            t.iter().position(|s| s == "VALUES"),
-            t.iter().position(|s| s == "READS"),
+            t.iter().position(|s| s == "Values"),
+            t.iter().position(|s| s == "Reads"),
         ) {
             t[v..r].iter().filter(|s| s.as_str() == DEFAULT).count() == 3
         } else {
             false
         }
     });
-    let after_slice = &after[pos_of(&after, "VALUES")..pos_of(&after, "READS")];
+    let after_slice = &after[pos_of(&after, "Values")..pos_of(&after, "Reads")];
     assert_eq!(
         after_slice.iter().filter(|t| t.as_str() == DEFAULT).count(),
         3,

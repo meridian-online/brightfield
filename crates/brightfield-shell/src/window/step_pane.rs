@@ -40,6 +40,13 @@ use super::{CanvasHolds, MeridianApp};
 /// Default share of the split height given to the top editor pane.
 const DEFAULT_SPLIT_RATIO: f32 = 0.42;
 
+/// The most of the pane the SQL takes before it scrolls, until the split is
+/// dragged: what the step makes keeps the larger part.
+const MOST_SQL_SHARE: f32 = 0.4;
+
+/// The room Reload from disk takes at the end of the SQL's foot.
+const RELOAD_WIDTH: f32 = 112.0;
+
 /// Minimum logical height allocated to either half of the vertical split.
 const MIN_PANE_HEIGHT: f32 = 120.0;
 
@@ -57,6 +64,9 @@ const PREVIEW_FILE_LIMIT: u64 = 128 * 1024 * 1024;
 
 /// Notification id for step SQL save / conflict errors.
 const STEP_SQL_BANNER: &str = "step-sql-save";
+
+/// The banner that says a sort was saved as SQL alone.
+const SORT_KEPT_AS_SQL: &str = "sort-kept-as-sql";
 
 /// Editable in-memory buffer for one step's SQL file or pending `TypedStep`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +158,11 @@ struct LastValidPreview {
     band_facts: Option<ColumnBandFacts>,
     measure_value: Option<f64>,
     previous_measure: Option<f64>,
+    /// The CTE these rows are of, or `None` for the step's own query.
+    active_cte: Option<String>,
+    /// Whether they were read from the filter or sort arc wrote with only its
+    /// clause changed, which keeps every column the step reads.
+    keeps_columns: bool,
 }
 
 /// Minimal `RowSource` over a [`LastValidPreview`] snapshot for `data_grid`.
@@ -1249,7 +1264,11 @@ pub(super) struct StepPaneState {
     /// not ruled out ([`MeridianApp::reconcile_step_buffers_with_model`]).
     kept_unlisted: BTreeSet<StepId>,
     pub(super) last_protocol_dir: Option<PathBuf>,
-    pub(super) split_ratio: f32,
+    /// Where the split was dragged to, as a share of the pane. Until then the
+    /// SQL takes the height of its own lines.
+    pub(super) split_ratio: Option<f32>,
+    /// The share the SQL took on the last frame.
+    drawn_split: f32,
     pub(super) editor: BTreeMap<StepId, StepEditorState>,
     pub(super) pending_trust_restore: Option<(PathBuf, StepId)>,
     pub(super) last_analysis: Option<(StepId, String, usize, CursorAnalysis)>,
@@ -1283,7 +1302,8 @@ impl Default for StepPaneState {
             buffers: BTreeMap::new(),
             kept_unlisted: BTreeSet::new(),
             last_protocol_dir: None,
-            split_ratio: DEFAULT_SPLIT_RATIO,
+            split_ratio: None,
+            drawn_split: DEFAULT_SPLIT_RATIO,
             editor: BTreeMap::new(),
             pending_trust_restore: None,
             last_analysis: None,
@@ -1311,6 +1331,21 @@ impl Default for StepPaneState {
 }
 
 impl StepPaneState {
+    /// What is known of the columns of the rows last previewed for `step`.
+    pub(super) fn previewed_facts(&self, step: &str) -> Option<&ColumnBandFacts> {
+        self.last_valid
+            .as_ref()
+            .filter(|valid| valid.step == step)
+            .and_then(|valid| valid.band_facts.as_ref())
+    }
+
+    /// The column facts of the rows last previewed for `step`, where its SQL
+    /// kept every column the step reads.
+    pub(super) fn kept_facts(&self, step: &str) -> Option<&ColumnBandFacts> {
+        let keeps = self.last_valid.as_ref().is_some_and(|v| v.keeps_columns);
+        self.previewed_facts(step).filter(|_| keeps)
+    }
+
     /// Signal the background DuckDB preview worker to stop without waiting yet.
     pub(super) fn stop_preview_worker(&mut self) {
         self.worker.stop();
@@ -1691,6 +1726,8 @@ impl MeridianApp {
         if self.protocol.doc.model.picked_step().is_some() {
             self.protocol.doc.model.restore_pick((None, false));
         }
+        self.notifications
+            .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
         self.step_pane.last_protocol_dir = incoming_dir;
     }
 
@@ -1961,6 +1998,16 @@ impl MeridianApp {
         }
     }
 
+    /// Ask for the open step's rows again once a run has let its database go,
+    /// or as soon as a step is next drawn where none is open.
+    pub(super) fn refresh_step_preview_after_run(&mut self, ctx: &egui::Context) {
+        if let CanvasHolds::Step { step } = self.canvas_holds.clone() {
+            self.schedule_preview_ask(ctx, &step, Duration::ZERO, None);
+        } else {
+            self.step_pane.hold_preview_until_drawn();
+        }
+    }
+
     /// Force an immediate preview request bypassing debounce for `step`.
     pub fn step_pane_trigger_preview_now(&mut self, ctx: &egui::Context, step: &str) {
         self.schedule_preview_ask(ctx, step, Duration::ZERO, None);
@@ -2015,6 +2062,7 @@ impl MeridianApp {
             }
             let target_table = reply.analysis.target_table.clone();
             let preview_sql = reply.analysis.preview_sql.clone();
+            let active_cte = reply.analysis.active_cte.clone();
             self.step_pane.last_analysis = Some((
                 reply.step.clone(),
                 reply.sql.clone(),
@@ -2052,6 +2100,8 @@ impl MeridianApp {
                 } => {
                     let previous_measure =
                         self.protocol.doc.model.step_previous_measure(&reply.step);
+                    let keeps_columns =
+                        active_cte.is_none() && self.reads_as_clause(&reply.step, &reply.sql);
                     self.step_pane.last_valid = Some(LastValidPreview {
                         step: reply.step.clone(),
                         columns,
@@ -2060,6 +2110,8 @@ impl MeridianApp {
                         band_facts,
                         measure_value,
                         previous_measure,
+                        active_cte,
+                        keeps_columns,
                     });
                     self.step_pane.status = StepPreviewStatus::Ready;
                     self.step_pane.error_line = None;
@@ -2099,7 +2151,7 @@ impl MeridianApp {
                         CanvasHolds::Step { step } if *step == reply.step
                     );
                     if !shown {
-                        self.step_pane.last_step_drawn = None;
+                        self.step_pane.hold_preview_until_drawn();
                     } else if self.step_pane.debounce.is_none() {
                         self.schedule_preview_ask(
                             ctx,
@@ -2240,6 +2292,8 @@ impl MeridianApp {
 
         let mut saved_steps = Vec::new();
         let mut failed_step: Option<(String, bool, String)> = None;
+        // The sorts arc would not write as sorts, and why.
+        let mut kept_as_sql: Vec<(String, String)> = Vec::new();
         for step in dirty_steps {
             let Some(buf) = self.step_pane.buffers.get(&step).cloned() else {
                 continue;
@@ -2275,7 +2329,29 @@ impl MeridianApp {
                     failed_step = Some((step, true, msg));
                     break;
                 }
-                match crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current) {
+                // `arc sql rewrite` reads a filter back from its SQL and not a
+                // sort, which it would keep as SQL alone.
+                let sorted = super::filter_condition::edited_sort(&step, &buf.saved, &buf.current)
+                    .map(|request| {
+                        let keep = crate::operation::SecretsUpdate::Keep;
+                        crate::operation::update_step(&runner, &dir, &step, &request, keep)
+                    });
+                let written = match sorted {
+                    Some(Ok(done)) => Ok(done.said),
+                    // arc refuses an order its sort cannot hold, and a sort another
+                    // arc version wrote. The edit is kept as SQL, and the banner
+                    // below says so.
+                    Some(Err(why)) => {
+                        let kept =
+                            crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current);
+                        if kept.is_ok() {
+                            kept_as_sql.push((step.clone(), why));
+                        }
+                        kept
+                    }
+                    None => crate::operation::rewrite_sql(&runner, &dir, &step, &buf.current),
+                };
+                match written {
                     Ok(_) => {
                         let actual = std::fs::read_to_string(&abs_path).unwrap_or(buf.current);
                         if let Some(live) = self.step_pane.buffers.get_mut(&step) {
@@ -2324,6 +2400,17 @@ impl MeridianApp {
             self.bump_step_values_revision();
             self.step_pane.snap_revision = self.step_pane.snap_revision.wrapping_add(1);
             self.reload_manifest_after_step_sql_save(&saved_steps);
+        }
+
+        if !saved_steps.is_empty() {
+            self.notifications
+                .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
+        }
+        if let Some((title, body)) = kept_as_sql_words(&kept_as_sql) {
+            self.notifications.raise(
+                Notification::new(NotificationId::new(SORT_KEPT_AS_SQL), Severity::Info, title)
+                    .body(body),
+            );
         }
 
         if let Some((step, is_conflict, msg)) = failed_step {
@@ -2587,11 +2674,22 @@ impl MeridianApp {
         let preview_is_stale_faded =
             matches!(status, StepPreviewStatus::ErrorStaleRows(_)) && valid.is_some();
         let has_statistics_band = valid.is_some_and(|v| v.band_facts.is_some());
+        // The rows' own scope: the SQL may have been typed over since.
+        let ran_scope = valid.map_or(active_cte.as_deref(), |v| v.active_cte.as_deref());
+        let answers_check = is_check_step && ran_scope.is_none();
         let check_pass_line =
-            (is_check_step && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
+            (answers_check && matches!(status, StepPreviewStatus::Ready) && preview_rows == 0)
                 .then(|| "0 failing rows \u{b7} check passes".to_owned());
-        let status_lead =
-            status_lead_text(&status, active_cte.as_deref(), preview_rows, is_check_step);
+        let is_measure_step = matches!(seam_kind, Some(SeamKind::Measure { .. }));
+        let of = step
+            .as_deref()
+            .filter(|_| ran_scope.is_none())
+            .and_then(|step| self.step_source_rows(step));
+        let status_lead = format!(
+            "{} {}",
+            result_heading(ran_scope, is_check_step, is_measure_step),
+            result_note(&status, preview_rows, of, answers_check)
+        );
         let editor = step.as_deref().and_then(|s| self.step_pane.editor.get(s));
         let conflict_notice = self
             .step_pane
@@ -2642,7 +2740,7 @@ impl MeridianApp {
             completions: editor
                 .map(|e| e.completions.iter().map(|c| c.label.clone()).collect())
                 .unwrap_or_default(),
-            split_ratio: self.step_pane.split_ratio,
+            split_ratio: self.step_pane.drawn_split,
             is_read_only,
             is_op_step,
             is_check_step,
@@ -2682,16 +2780,52 @@ impl MeridianApp {
 
         let dark = mode.is_dark();
         let sem = semantic(dark);
-        let gap = 1.0;
+        // The SQL stands on one sheet and what the step makes on another, with
+        // the window's own gap between them.
+        let inset = chrome::pane_content_inset();
+        let gap = 2.0f32.mul_add(inset, chrome::region_gap());
         let total_h = body.height().max(1.0);
         let min_h = MIN_PANE_HEIGHT.min(total_h * 0.45);
-        let top_h =
-            (total_h * self.step_pane.split_ratio).clamp(min_h, (total_h - min_h - gap).max(min_h));
+        let notice = is_sql_editable
+            .then(|| self.step_sql_notice(step))
+            .flatten();
+        let notice_h = control::binding(spacing::ROW_DENSE).row;
+        let most = (total_h - min_h - gap).max(min_h);
+        let top_h = match self.step_pane.split_ratio {
+            Some(ratio) => (total_h * ratio).clamp(min_h, most),
+            None if is_sql_editable => {
+                let _ = self.ensure_step_buffer(step);
+                let sql = self.step_pane.buffers.get(step);
+                let lines = crate::step_editor::step_sql_height(
+                    ui,
+                    sql.map_or("", |buffer| buffer.current.as_str()),
+                );
+                let said = if notice.is_some() { notice_h } else { 0.0 };
+                (lines + said).min(total_h * MOST_SQL_SHARE).min(most)
+            }
+            None => (total_h * DEFAULT_SPLIT_RATIO).clamp(min_h, most),
+        };
+        self.step_pane.drawn_split = top_h / total_h;
         let top_rect = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), top_h));
         let split_y = top_rect.max.y;
         let bot_rect = egui::Rect::from_min_max(
             egui::pos2(body.left(), (split_y + gap).min(body.bottom())),
             body.max,
+        );
+        let pane = body.expand2(egui::vec2(inset, 0.0));
+        let below = egui::Rect::from_min_max(
+            egui::pos2(pane.left(), split_y),
+            egui::pos2(pane.right(), body.bottom() + inset),
+        );
+        // The gap runs the pane's whole width, past the inset of its content.
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(ui.clip_rect().expand(inset));
+        painter.rect_filled(below, radius::NONE, to_color32(sem.surfaces.frame));
+        chrome::sheet_foot(&painter, below.with_max_y(split_y + inset), mode);
+        chrome::sheet(
+            &painter,
+            below.with_min_y(split_y + inset + chrome::region_gap()),
+            mode,
         );
 
         let mut action = StepPaneAction::default();
@@ -2731,71 +2865,32 @@ impl MeridianApp {
                 .map(|(_, _, _, a)| a.clone());
             let tokens = lex_sql(&current_sql);
             let schema = self.step_pane.last_schema.clone();
-            let conflict_msg = self
-                .step_pane
-                .conflict_notice
-                .as_ref()
-                .filter(|(s, _)| s == step)
-                .map(|(_, m)| m.clone());
-            let save_err = self
-                .step_pane
-                .save_error
-                .as_ref()
-                .filter(|(s, _)| s == step)
-                .map(|(_, m)| m.clone());
             let has_path = self
                 .step_pane
                 .buffers
                 .get(step)
                 .is_some_and(|b| b.path.is_some());
 
-            // Dedicated top bar above the SQL editor so "Reload from disk" and
-            // conflict/error notices never overlap editor line 1 or clip off-screen.
-            if has_path || conflict_msg.is_some() || save_err.is_some() {
-                let bar_h = control::binding(spacing::ROW_DENSE).row;
+            // Why the SQL was not saved, or cannot be, above its first line.
+            if let Some((said, tone)) = &notice {
                 let avail = top_ui.available_rect_before_wrap();
-                let bar_rect =
-                    egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), bar_h));
-                let mut bar_ui = top_ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                bar_ui.shrink_clip_rect(bar_rect);
-                if has_path {
-                    let resp = bar_ui.button("Reload from disk");
-                    self.step_pane.drawn_reload_btn = Some(resp.rect);
-                    if resp.clicked() {
-                        action.reload_step = Some(step.to_owned());
-                    }
-                }
-                let step_read_only = self
-                    .step_sql_writable()
-                    .then(|| self.step_sql_refusal(step))
-                    .flatten();
-                if let Some(notice) = conflict_msg
-                    .as_deref()
-                    .or(save_err.as_deref())
-                    .or(step_read_only.as_deref())
-                {
-                    let tone_ink = if conflict_msg.is_some() {
-                        chrome::tone_colour(Tone::Warning, mode)
-                    } else if save_err.is_some() {
-                        chrome::tone_colour(Tone::Critical, mode)
-                    } else {
-                        to_color32(sem.text.secondary)
-                    };
-                    let remaining = bar_ui.available_rect_before_wrap();
-                    bar_ui.add_sized(
-                        egui::vec2(remaining.width().max(0.0), bar_h),
-                        egui::Label::new(
-                            egui::RichText::new(notice).font(ui_font()).color(tone_ink),
-                        )
-                        .truncate(),
-                    );
-                }
-                top_ui.advance_cursor_after_rect(bar_rect);
+                let bar = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), notice_h));
+                let ink = tone.map_or(to_color32(sem.text.secondary), |tone| {
+                    chrome::tone_colour(tone, mode)
+                });
+                top_ui
+                    .put(
+                        bar,
+                        egui::Label::new(egui::RichText::new(said).font(ui_font()).color(ink))
+                            .truncate(),
+                    )
+                    .on_hover_text(said);
+                top_ui.advance_cursor_after_rect(bar);
             }
+            let foot = egui::Rect::from_min_max(
+                egui::pos2(top_rect.left(), top_rect.bottom() - notice_h),
+                top_rect.max,
+            );
 
             if let Some(buf) = self.step_pane.buffers.get_mut(step) {
                 let preview_facts = self
@@ -2825,6 +2920,7 @@ impl MeridianApp {
                         id_salt: step,
                         text: &mut buf.current,
                         access,
+                        foot_trailing: if has_path { RELOAD_WIDTH } else { 0.0 },
                         mode,
                         tokens: &tokens,
                         active_select_span: analysis
@@ -2839,6 +2935,24 @@ impl MeridianApp {
                         column_marks: (!col_marks.is_empty()).then_some(&col_marks),
                     },
                 );
+                if has_path {
+                    let mut at = top_ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("step-reload")
+                            .max_rect(foot)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    let reload = meridian_egui::button(
+                        &mut at,
+                        meridian_egui::Button::new("Reload from disk")
+                            .dense()
+                            .weight(meridian_egui::Weight::Quiet),
+                    );
+                    self.step_pane.drawn_reload_btn = Some(reload.response.rect);
+                    if reload.clicked {
+                        action.reload_step = Some(step.to_owned());
+                    }
+                }
                 if outcome.run_requested {
                     action.run_requested = true;
                 }
@@ -2965,17 +3079,10 @@ impl MeridianApp {
                 });
         }
 
-        // Draggable horizontal divider.
-        let divider_rect = egui::Rect::from_min_size(
-            egui::pos2(body.left(), split_y),
-            egui::vec2(body.width(), gap),
-        );
-        ui.painter()
-            .rect_filled(divider_rect, radius::NONE, to_color32(sem.borders.subtle));
-        let grab_rect = egui::Rect::from_min_max(
-            egui::pos2(body.left(), split_y - SPLIT_GRAB_HALF),
-            egui::pos2(body.right(), split_y + gap + SPLIT_GRAB_HALF),
-        );
+        // The gap between the sheets drags.
+        let grab_rect = below
+            .with_min_y(split_y + inset - SPLIT_GRAB_HALF)
+            .with_max_y(split_y + inset + chrome::region_gap() + SPLIT_GRAB_HALF);
         let drag_resp = ui.interact(
             grab_rect,
             ui.id().with("step-pane-split"),
@@ -2986,11 +3093,11 @@ impl MeridianApp {
         }
         if drag_resp.dragged() {
             if let Some(pos) = drag_resp.interact_pointer_pos() {
-                let ratio = ((pos.y - body.top()) / total_h).clamp(
+                let ratio = ((pos.y - body.top() - gap / 2.0) / total_h).clamp(
                     min_h / total_h,
                     ((total_h - min_h - gap) / total_h).max(min_h / total_h),
                 );
-                self.step_pane.split_ratio = ratio;
+                self.step_pane.split_ratio = Some(ratio);
             }
         }
 
@@ -3042,6 +3149,27 @@ impl MeridianApp {
         }
     }
 
+    /// What stands above the SQL of `step`: that its file changed, that it was
+    /// not saved, or why it cannot be edited, with the tone to say it in.
+    fn step_sql_notice(&self, step: &str) -> Option<(String, Option<Tone>)> {
+        let of_step = |said: &Option<(StepId, String)>| {
+            said.as_ref()
+                .filter(|(s, _)| s == step)
+                .map(|(_, message)| message.clone())
+        };
+        of_step(&self.step_pane.conflict_notice)
+            .map(|said| (said, Some(Tone::Warning)))
+            .or_else(|| {
+                of_step(&self.step_pane.save_error).map(|said| (said, Some(Tone::Critical)))
+            })
+            .or_else(|| {
+                self.step_sql_writable()
+                    .then(|| self.step_sql_refusal(step))
+                    .flatten()
+                    .map(|said| (said, None))
+            })
+    }
+
     fn draw_step_bottom_pane(
         &mut self,
         ui: &mut egui::Ui,
@@ -3078,28 +3206,35 @@ impl MeridianApp {
             .filter(|(s, sql, _, _)| s == step && current_sql == Some(sql.as_str()))
             .map(|(_, _, _, a)| a.clone());
         let active_cte = analysis.as_ref().and_then(|a| a.active_cte.clone());
-        let total_rows = self
+        let valid = self
             .step_pane
             .last_valid
             .as_ref()
-            .filter(|v| v.step == step)
-            .map_or(0, |v| v.total_rows);
-        let lead = status_lead_text(&status, active_cte.as_deref(), total_rows, is_check);
+            .filter(|v| v.step == step);
+        let total_rows = valid.map_or(0, |v| v.total_rows);
+        // The rows' own scope: the SQL may have been typed over since.
+        let ran_scope = valid.map_or(active_cte, |v| v.active_cte.clone());
+        let ran_scope = ran_scope.as_deref();
+        let heading = result_heading(ran_scope, is_check, is_measure);
+        let of = self.step_source_rows(step).filter(|_| ran_scope.is_none());
+        // Only the check's own query says whether it passes. A CTE inside it with
+        // no rows says nothing of the sort.
+        let answers_check = is_check && ran_scope.is_none();
+        let note = result_note(&status, total_rows, of, answers_check);
 
-        // Status strip with bounded right-aligned recognition badge and clipped,
-        // horizontally scrollable left side so controls never collide on narrow viewports.
-        ui.painter().rect_filled(
-            strip_rect,
-            radius::NONE,
-            to_color32(sem.containers.status_bar_background),
-        );
-        let inner_strip = strip_rect.shrink2(egui::vec2(spacing::SPACE_3, 0.0));
+        let has_statistics = self.step_pane.previewed_facts(step).is_some();
+        // What the step makes, with a bounded right-aligned recognition badge
+        // and a clipped, horizontally scrollable left side so controls never
+        // collide on narrow viewports.
+        let inner_strip = strip_rect;
         let badge_text = {
             let preview_sql = analysis.as_ref().map(|a| a.preview_sql.trim());
             self.step_pane
                 .recognised_badge
                 .as_ref()
                 .filter(|(s, stmt, _)| s == step && preview_sql == Some(stmt.as_str()))
+                // The header already says so of a step arc wrote.
+                .filter(|_| self.step_clause(step).is_none())
                 .map(|(_, _, b)| b.clone())
         };
         let mut left_max_x = inner_strip.right();
@@ -3154,10 +3289,18 @@ impl MeridianApp {
             .show(&mut left_ui, |strip_ui| {
                 strip_ui.spacing_mut().item_spacing.x = spacing::SPACE_2;
                 strip_ui.label(
-                    egui::RichText::new(&lead)
-                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
+                    egui::RichText::new(&heading)
+                        .font(crate::mini_map_card::title_font(strip_ui))
+                        .color(to_color32(sem.text.primary)),
+                );
+                let counted = strip_ui.label(
+                    egui::RichText::new(&note)
+                        .font(ui_font())
                         .color(to_color32(sem.text.secondary)),
                 );
+                if has_statistics {
+                    counted.on_hover_text(PREVIEW_STATISTICS);
+                }
 
                 if let Some(a) = &analysis {
                     if !a.ctes.is_empty() {
@@ -3300,7 +3443,7 @@ impl MeridianApp {
             }
         }
 
-        if is_check && matches!(status, StepPreviewStatus::Ready) && total_rows == 0 {
+        if answers_check && matches!(status, StepPreviewStatus::Ready) && total_rows == 0 {
             content_ui.centered_and_justified(|ui| {
                 ui.label(
                     egui::RichText::new("0 failing rows \u{b7} check passes")
@@ -3317,13 +3460,6 @@ impl MeridianApp {
             .as_ref()
             .filter(|v| v.step == step);
         if let Some(preview) = valid {
-            if preview.band_facts.is_some() {
-                content_ui.label(
-                    egui::RichText::new(PREVIEW_STATISTICS)
-                        .font(egui::FontId::proportional(typography::UI_SIZE - 1.0))
-                        .color(to_color32(sem.text.muted)),
-                );
-            }
             if is_measure {
                 if let (Some(curr), Some(prev)) = (preview.measure_value, preview.previous_measure)
                 {
@@ -3379,43 +3515,81 @@ impl MeridianApp {
 }
 
 fn missing_upstream_message(missing: &[String]) -> String {
-    let what = if missing.is_empty() {
-        "this Protocol".to_owned()
+    if missing.is_empty() {
+        "This Protocol has not run yet. Choose Run to preview this step.".to_owned()
     } else {
-        missing.join(", ")
-    };
-    match crate::inspector::command_key("run-protocol") {
-        Some(key) => format!("Run {what} first ({key}) to preview this step."),
-        None => format!("Run {what} first to preview this step."),
+        format!(
+            "{} must run before this step can be previewed. Choose Run.",
+            missing.join(", ")
+        )
     }
 }
 
-fn status_lead_text(
+/// What the banner says of the sorts saved as SQL, each step with why arc
+/// would not update it. An empty list has no banner.
+fn kept_as_sql_words(kept: &[(String, String)]) -> Option<(String, String)> {
+    match kept {
+        [] => None,
+        [(step, why)] => Some((
+            format!("{step} was saved as SQL"),
+            format!("Your new order is saved, but the step is no longer a sort: {why}"),
+        )),
+        several => {
+            let each: Vec<String> = several
+                .iter()
+                .map(|(step, why)| format!("{step}: {why}"))
+                .collect();
+            Some((
+                format!("{} steps were saved as SQL", several.len()),
+                format!(
+                    "Their new orders are saved, but they are no longer sorts.\n{}",
+                    each.join("\n")
+                ),
+            ))
+        }
+    }
+}
+
+/// The heading over the rows under the SQL.
+fn result_heading(active_cte: Option<&str>, is_check: bool, is_measure: bool) -> String {
+    match active_cte {
+        Some(cte) => format!("What {cte} makes"),
+        None if is_check => "Rows that fail".to_owned(),
+        None if is_measure => "What it measures".to_owned(),
+        None => "What it makes".to_owned(),
+    }
+}
+
+/// What stands beside [`result_heading`]: how many rows, out of the `of` the
+/// step read where that is known, or why no rows are counted. `answers_check`
+/// where the rows are those a check finds at fault.
+fn result_note(
     status: &StepPreviewStatus,
-    active_cte: Option<&str>,
     total_rows: u64,
-    is_check: bool,
+    of: Option<u64>,
+    answers_check: bool,
 ) -> String {
-    let scope = active_cte.unwrap_or("final SELECT");
+    let thousands = crate::column_header::thousands;
+    let rows = match of {
+        Some(of) => format!("{} of {} rows", thousands(total_rows), thousands(of)),
+        None if total_rows == 1 => "1 row".to_owned(),
+        None => format!("{} rows", thousands(total_rows)),
+    };
     match status {
-        StepPreviewStatus::Idle => scope.to_owned(),
-        StepPreviewStatus::Pending => format!("{scope} \u{b7} updating\u{2026}"),
-        StepPreviewStatus::Ready => {
-            if is_check && total_rows == 0 {
-                format!("{scope} \u{b7} 0 failing rows \u{b7} check passes")
-            } else {
-                let rows = crate::column_header::thousands(total_rows);
-                format!("{scope} \u{b7} {rows} rows")
-            }
+        StepPreviewStatus::Idle => String::new(),
+        StepPreviewStatus::Pending => "updating\u{2026}".to_owned(),
+        StepPreviewStatus::Ready if answers_check && total_rows == 0 => {
+            "0 rows, so the check passes".to_owned()
         }
+        StepPreviewStatus::Ready => rows,
         StepPreviewStatus::ErrorStaleRows(_) => {
-            format!("{scope} \u{b7} error (showing last valid rows)")
+            "error, showing the last rows that worked".to_owned()
         }
-        StepPreviewStatus::MissingUpstream(_) => "Upstream not run".to_owned(),
-        StepPreviewStatus::RunInProgress => "Run in progress".to_owned(),
-        StepPreviewStatus::InPlaceMutation(_) => "In-place mutation".to_owned(),
-        StepPreviewStatus::NeedsTrust => "Needs trusting".to_owned(),
-        StepPreviewStatus::Unreadable(_) => "Unreadable".to_owned(),
+        StepPreviewStatus::MissingUpstream(_) => "waiting on an earlier step".to_owned(),
+        StepPreviewStatus::RunInProgress => "run in progress".to_owned(),
+        StepPreviewStatus::InPlaceMutation(_) => "changes a table in place".to_owned(),
+        StepPreviewStatus::NeedsTrust => "needs trusting".to_owned(),
+        StepPreviewStatus::Unreadable(_) => "unreadable".to_owned(),
     }
 }
 
@@ -3434,9 +3608,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_sort_saved_as_sql_is_named_with_its_reason() {
+        let kept = |steps: &[&str]| {
+            let kept: Vec<(String, String)> = steps
+                .iter()
+                .map(|step| ((*step).to_owned(), format!("why {step}")))
+                .collect();
+            kept_as_sql_words(&kept)
+        };
+        assert_eq!(kept(&[]), None);
+        let (title, body) = kept(&["first"]).expect("one step");
+        assert_eq!(title, "first was saved as SQL");
+        assert!(body.ends_with("why first"), "{body}");
+        let (title, body) = kept(&["first", "second"]).expect("two steps");
+        assert_eq!(title, "2 steps were saved as SQL");
+        assert!(
+            body.contains("first: why first") && body.contains("second: why second"),
+            "{body}"
+        );
+    }
+
+    #[test]
     fn a_previews_row_count_has_thousands_separators() {
-        let lead = status_lead_text(&StepPreviewStatus::Ready, None, 12_345, false);
-        assert_eq!(lead, "final SELECT \u{b7} 12,345 rows");
+        let note = result_note(&StepPreviewStatus::Ready, 12_345, None, false);
+        assert_eq!(note, "12,345 rows");
     }
 
     #[test]
@@ -3709,16 +3904,13 @@ mod tests {
             ),
         }
 
-        let key = crate::inspector::command_key("run-protocol").expect("Run has a key");
-        #[cfg(target_os = "macos")]
-        assert_eq!(key, "\u{2318}\u{21a9}");
         assert_eq!(
             missing_upstream_message(&[]),
-            format!("Run this Protocol first ({key}) to preview this step.")
+            "This Protocol has not run yet. Choose Run to preview this step."
         );
         assert_eq!(
             missing_upstream_message(&["seed".to_owned()]),
-            format!("Run seed first ({key}) to preview this step.")
+            "seed must run before this step can be previewed. Choose Run."
         );
     }
 

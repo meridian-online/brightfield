@@ -485,6 +485,25 @@ pub enum Access {
     ReadOnly,
 }
 
+/// What a code surface holds, which decides its highlighting and the word its
+/// status line gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    /// A chart, dashboard, model or test file.
+    Yaml,
+    /// A step's SQL.
+    Sql,
+}
+
+impl Language {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Yaml => "YAML",
+            Self::Sql => "SQL",
+        }
+    }
+}
+
 /// The themeable treatment one [`Access`] wears. Resolved from the semantic
 /// surface tokens, per mode — never hard-coded.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -538,7 +557,7 @@ pub fn code_surface(
     access: Access,
     mode: Mode,
 ) -> CodeSurfaceOutput {
-    code_surface_at(ui, id_salt, text, access, mode, None)
+    code_surface_at(ui, id_salt, text, access, mode, Language::Yaml, None)
 }
 
 /// [`code_surface`], scrolled this frame so that buffer line `scroll_to` (1-based) stands at the
@@ -549,6 +568,7 @@ pub fn code_surface_at(
     text: &mut String,
     access: Access,
     mode: Mode,
+    language: Language,
     scroll_to: Option<usize>,
 ) -> CodeSurfaceOutput {
     let dark = mode.is_dark();
@@ -586,11 +606,11 @@ pub fn code_surface_at(
     }
     let out = area
         .show(&mut inner, |ui| {
-            gutter_and_edit(ui, id_salt, text, access, dark)
+            gutter_and_edit(ui, id_salt, text, access, language, dark)
         })
         .inner;
 
-    status_line(ui, status_rect, text, &treat, &out, mode);
+    status_line(ui, status_rect, text, &treat, language, &out, mode);
     ui.advance_cursor_after_rect(avail);
     out
 }
@@ -601,6 +621,7 @@ fn gutter_and_edit(
     id_salt: &str,
     text: &mut String,
     access: Access,
+    language: Language,
     dark: bool,
 ) -> CodeSurfaceOutput {
     let sem = semantic(dark);
@@ -635,7 +656,21 @@ fn gutter_and_edit(
         // first galley row shares the gutter's first row baseline.
         let hl_font = font.clone();
         let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-            let job = yaml_layout_job(buf.as_str(), dark, hl_font.clone());
+            let job = match language {
+                Language::Yaml => yaml_layout_job(buf.as_str(), dark, hl_font.clone()),
+                Language::Sql => {
+                    let sql = buf.as_str();
+                    let tokens = brightfield_engine::lex_sql(sql);
+                    crate::step_editor::sql_layout_job(
+                        sql,
+                        &tokens,
+                        None,
+                        None,
+                        hl_font.clone(),
+                        dark,
+                    )
+                }
+            };
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let output = match access {
@@ -702,6 +737,7 @@ fn status_line(
     rect: egui::Rect,
     text: &str,
     treat: &SurfaceTreatment,
+    language: Language,
     out: &CodeSurfaceOutput,
     mode: Mode,
 ) {
@@ -744,7 +780,7 @@ fn status_line(
     painter.text(
         egui::pos2(x, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        "YAML",
+        language.word(),
         font,
         to_color32(sem.text.muted),
     );
@@ -1330,7 +1366,15 @@ impl Item<ChartDoc> for EditorPane {
             // The surface edits a copy it is given and reports no change in
             // read-only, so the text shown stays the step's.
             let mut shown = text.clone();
-            code_surface(ui, "step-sql", &mut shown, Access::ReadOnly, cx.mode);
+            code_surface_at(
+                ui,
+                "step-sql",
+                &mut shown,
+                Access::ReadOnly,
+                cx.mode,
+                Language::Sql,
+                None,
+            );
             note_drawn(doc, &title, &text, true);
             self.publish_buffer(doc);
             return;

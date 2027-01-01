@@ -121,7 +121,7 @@ fn generate_rows_started_from_graph_switches_to_grid_and_stays_open() {
     let graph_chip = win
         .text_rects
         .iter()
-        .find(|(drawn, _)| drawn == "graph")
+        .find(|(drawn, _)| drawn == "Graph")
         .expect("graph chip drawn in spine")
         .1
         .center();

@@ -87,6 +87,15 @@ impl KnownOperation {
         }
     }
 
+    /// What the operation does, as a title says it.
+    #[must_use]
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::FilterRows => "Filter rows",
+            Self::SortRows => "Sort rows",
+        }
+    }
+
     /// The word a step's name carries for what it does.
     #[must_use]
     pub fn word(&self) -> &'static str {

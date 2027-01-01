@@ -995,7 +995,7 @@ fn graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus() 
     let graph_chip = win
         .drawn
         .iter()
-        .find(|(_, text)| text == "graph")
+        .find(|(_, text)| text == "Graph")
         .expect("graph chip drawn in expanded spine")
         .0
         .center();

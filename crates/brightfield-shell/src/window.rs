@@ -2278,6 +2278,9 @@ impl MeridianApp {
             pending_foot_ask: None,
         };
         app.sync_table_sessions_type_source();
+        // The Protocol this window starts on, so its first reload reads as the
+        // same Protocol and leaving it as a change.
+        app.step_pane.last_protocol_dir = app.step_protocol_dir();
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
@@ -3316,6 +3319,13 @@ impl MeridianApp {
         self.protocol.doc.new_chart_chip
     }
 
+    /// Where a plain list's menu button was drawn on the last frame, when the
+    /// Protocol is short enough to list plainly.
+    #[must_use]
+    pub fn list_menu(&self) -> Option<egui::Rect> {
+        self.protocol.doc.list_menu
+    }
+
     /// Where the Spine header's `Compact` fold-reset chip was drawn on the last
     /// frame, when visible.
     #[must_use]
@@ -3833,6 +3843,12 @@ impl MeridianApp {
             if let Some(chip) = row.chip {
                 controls.push(chrome::NamedControl::hovered(chip.rect, chip.hint));
             }
+        }
+        if let Some(menu) = self.protocol.doc.list_menu {
+            controls.push(chrome::NamedControl::labelled(
+                menu,
+                crate::protocol::LIST_MENU,
+            ));
         }
         if let Some(chip) = self.protocol.doc.compact_chip {
             controls.push(chrome::NamedControl::labelled(
