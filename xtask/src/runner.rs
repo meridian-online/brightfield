@@ -381,6 +381,28 @@ pub fn summary_json(rows: &[Row], steps: &[Step]) -> String {
     serde_json::json!({ "steps": listed }).to_string()
 }
 
+/// What starts a line of a step's failure reason that names a failed test.
+const FAILING_TEST: &str = "failing test: ";
+
+/// A failure `reason` with a line for each of `tests`, which the summary
+/// prints and [`failing_tests`] reads back.
+pub fn with_failing_tests(mut reason: String, tests: &[String]) -> String {
+    for test in tests {
+        let _ = write!(reason, "\n      {FAILING_TEST}{test}");
+    }
+    reason
+}
+
+/// The failed tests a step's failure `reason` names, as
+/// `a_reasons_failing_tests_read_back` checks.
+pub fn failing_tests(reason: &str) -> Vec<String> {
+    reason
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(FAILING_TEST))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A wall time as a person reads it: `0.4s`, `12.3s`, `4m 05s`, `1h 02m`.
 pub fn wall(took: Duration) -> String {
     let secs = took.as_secs_f64();
@@ -398,6 +420,18 @@ pub fn wall(took: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reasons_failing_tests_read_back() {
+        let tests = [
+            "app::gpu a::b".to_owned(),
+            "src/lib.rs - c (line 4)".to_owned(),
+        ];
+        let reason = with_failing_tests("`cargo test` exited with 101".to_owned(), &tests);
+        assert!(reason.starts_with("`cargo test` exited with 101\n"));
+        assert_eq!(failing_tests(&reason), tests);
+        assert!(failing_tests("`cargo test` exited with 101").is_empty());
+    }
 
     fn ok(_: &Ctx) -> Result<(), String> {
         Ok(())
