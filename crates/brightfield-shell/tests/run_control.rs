@@ -1441,3 +1441,81 @@ fn run_is_filled_only_while_a_saved_step_is_owed_a_run() {
         "Run after a run reads {words:?}"
     );
 }
+
+/// **The number on Run is the Protocol's own count of steps, however its graph is folded.** The
+/// Protocol opened here has run nothing, and one of its three steps is a check, which the graph
+/// draws no card for. Run is filled and says three with every step in view, back at the compact
+/// drawing, and with every stage folded to a tile.
+#[test]
+fn run_counts_every_step_however_the_graph_is_folded() {
+    let dir = TempDir::new("folded");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder is made");
+        std::fs::write(path, text).expect("the file is written");
+    };
+    write(
+        "arcform.yaml",
+        "name: quakes\nsteps:\n\
+         \x20 - name: load\n    sql: models/load.sql\n\
+         \x20 - name: strong\n    sql: models/strong.sql\n\
+         \x20 - name: strong_has_rows\n    check: models/strong_has_rows.sql\n\
+         \x20   risk: an empty table reads as no strong quakes\n",
+    );
+    write(
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE quakes AS SELECT 7 AS mag;\n",
+    );
+    write(
+        "models/strong.sql",
+        "CREATE OR REPLACE TABLE strong AS SELECT * FROM quakes WHERE mag > 6;\n",
+    );
+    write(
+        "models/strong_has_rows.sql",
+        "SELECT 1 WHERE (SELECT count(*) FROM strong) = 0;\n",
+    );
+    write(
+        "report.md",
+        "---\ntitle: Strong quakes\n---\n\nStrongest: {{ tables.strong.mag }}.\n",
+    );
+    let manifest = dir.path().join("arcform.yaml");
+    let boot =
+        Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None).expect("the Protocol opens");
+    let mut win = Window::over(boot, Some(runner()));
+
+    let folds: [(&str, fn(&mut MeridianApp)); 3] = [
+        ("expanded", |app| {
+            app.protocol_model_mut().expand_all_folds()
+        }),
+        ("compact", |app| app.protocol_model_mut().reset_compact()),
+        ("every stage folded", |app| {
+            let model = app.protocol_model_mut();
+            model.expand_all_folds();
+            let stages: Vec<_> = model.folded.bands.iter().map(|b| b.id.clone()).collect();
+            for stage in stages {
+                model.toggle_stage_fold(&stage);
+            }
+            let nodes = model.displayed_graph().nodes.values();
+            assert!(
+                nodes.into_iter().all(|n| n.step.is_none()),
+                "a step is still drawn on a card of its own"
+            );
+        }),
+    ];
+    for (drawing, fold) in folds {
+        fold(&mut win.app);
+        win.settle();
+        assert_eq!(
+            win.app.filled_button(),
+            Filled::Run,
+            "{drawing}: {:?}",
+            win.app.filled_screen()
+        );
+        let run = win.app.run_control_rect().expect("the band drew Run");
+        let words = win.text_in(run);
+        assert!(
+            words.iter().any(|w| w == "Run 3 steps"),
+            "{drawing}: Run reads {words:?}"
+        );
+    }
+}

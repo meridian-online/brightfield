@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::filter::bfs_directed;
-use crate::graph::{AssetGraph, AssetId, StepId};
+use crate::graph::{AssetGraph, AssetId, AssetKind, StepId};
 
 /// What the graph's drawing knows of paths: the one the reader chose, if any,
 /// and the steps the last run left alone because a condition said no.
@@ -50,9 +50,11 @@ impl GraphPath {
     }
 
     /// The path through `step`: what it reads and what it makes, and on from
-    /// each. A step folded into a drawer runs through the node the drawer hangs
-    /// from, and a check through the node it guards. A step the graph draws in
-    /// none of these ways chooses no path.
+    /// each. What else reads the same source is left out
+    /// (`a_chosen_step_leaves_out_what_else_reads_its_source`). A step folded
+    /// into a drawer runs through the node the drawer hangs from, and a check
+    /// through the node it guards. A step the graph draws in none of these ways
+    /// chooses no path.
     #[must_use]
     pub fn through_step(mut self, graph: &AssetGraph, step: &str) -> Self {
         let mut made: BTreeSet<AssetId> = graph
@@ -60,8 +62,10 @@ impl GraphPath {
             .values()
             .filter(|n| {
                 let drawer = n.plumbing_drawer.iter().flat_map(|d| &d.steps);
-                n.step.as_deref() == Some(step)
-                    || n.tile_steps.iter().chain(drawer).any(|s| s == step)
+                // A source node carries the name of the first step that fetches
+                // it, but it is an input, not something the step makes.
+                let makes = n.kind != AssetKind::Source && n.step.as_deref() == Some(step);
+                makes || n.tile_steps.iter().chain(drawer).any(|s| s == step)
             })
             .map(|n| n.id.clone())
             .collect();
@@ -227,6 +231,28 @@ steps:
         );
         assert!(!by_step.leaves_out_edge(&table("quakes"), &table("strong")));
         assert!(by_step.leaves_out_edge(&table("quakes"), &table("joined")));
+    }
+
+    /// A source two steps fetch is one node, which carries the first one's
+    /// name. Choosing either step keeps the source and fades the other's file.
+    #[test]
+    fn a_chosen_step_leaves_out_what_else_reads_its_source() {
+        let fetch = |name: &str| {
+            format!(
+                "  - name: fetch_{name}\n    op: http_fetch@1\n    with:\n      \
+                 url: https://example.com/quakes.csv\n      out: {name}.csv\n"
+            )
+        };
+        let yaml = format!("name: quakes\nsteps:\n{}{}", fetch("a"), fetch("b"));
+        let graph = build_graph(&parse_manifest_str(&yaml).unwrap(), &BTreeMap::new());
+        let source = &graph.nodes["source.quakes.https://example.com/quakes.csv"];
+        assert_eq!(source.step.as_deref(), Some("fetch_a"));
+        for (step, other) in [("fetch_a", "b.csv"), ("fetch_b", "a.csv")] {
+            let path = GraphPath::default().through_step(&graph, step);
+            assert_eq!(left_out(&path, &graph), [other], "{step}");
+            let other = format!("file.quakes.{other}");
+            assert!(path.leaves_out_edge(&source.id, &other), "{step}");
+        }
     }
 
     /// A step with no node of its own still has a path: a drawer's step runs
