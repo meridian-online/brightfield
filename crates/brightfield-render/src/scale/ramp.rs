@@ -7,6 +7,7 @@
 
 use brightfield_spec::layout::{ColourMix, RampSettings, ScaleCurve, ScaleType};
 
+use crate::axis::{linear_tick_values_by, nice_step};
 use crate::channel::Channel;
 
 use super::mix::mixed;
@@ -15,6 +16,9 @@ use super::{ColourOverride, Scale, ScaleSet, Tuning};
 /// The colours each pair of stops is cut into for a legend's strip, where they
 /// are not mixed by red, green and blue.
 const STRIP_CUTS: usize = 24;
+
+/// The most powers of a logarithm's base a ramp names before it steps over some.
+const MOST_POWERS: usize = 10;
 
 /// How a value is carried onto a ramp: its ends, its pivot and its transform.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,7 +138,8 @@ impl RampCurve {
     }
 
     /// The powers of the logarithm's base strictly between the ends, low first;
-    /// none off a logarithm.
+    /// none off a logarithm. Where there are more than [`MOST_POWERS`] they are
+    /// stepped over as an axis's are, so a base close to one names a few.
     #[must_use]
     pub fn powers(&self) -> Vec<f64> {
         if self.kind != ScaleType::Log || self.min <= 0.0 || self.max <= self.min {
@@ -144,11 +149,39 @@ impl RampCurve {
         let shown = self.shown();
         let (lo, hi) = (self.min * shown, self.max * shown);
         let power = |v: f64| v.ln() / base.ln();
-        (power(lo).floor() as i32..=power(hi).ceil() as i32)
-            .map(|e| base.powi(e))
+        let (first, last) = (power(lo).floor(), power(hi).ceil());
+        let step = if last - first > MOST_POWERS as f64 {
+            nice_step(last - first, MOST_POWERS).round().max(1.0)
+        } else {
+            1.0
+        };
+        linear_tick_values_by(first, last, step)
+            .into_iter()
+            .map(|e| base.powf(e))
             .filter(|p| *p > lo * (1.0 + 1e-9) && *p < hi * (1.0 - 1e-9))
             .map(|p| p / shown)
             .collect()
+    }
+
+    /// The values a legend names, each by its place along the ramp, low first:
+    /// the two ends, and between them a diverging ramp's pivot or a logarithm's
+    /// [`RampCurve::powers`].
+    #[must_use]
+    pub fn named(&self) -> Vec<(f64, f64)> {
+        let mut values = vec![(0.0, self.min)];
+        values.extend(self.named_between());
+        values.push((1.0, self.max));
+        values
+    }
+
+    /// [`RampCurve::named`] without its two ends.
+    #[must_use]
+    pub fn named_between(&self) -> Vec<(f64, f64)> {
+        let between = match self.pivot {
+            Some(pivot) => vec![pivot],
+            None => self.powers(),
+        };
+        between.into_iter().map(|v| (self.fraction(v), v)).collect()
     }
 
     /// How many times the data's numbers a reader sees.
@@ -364,7 +397,7 @@ fn tuned(scale: &Scale, channel: Channel, written: &ColourOverride) -> Option<Sc
     // Ends the file writes are drawn as written unless it asks for them evened.
     let even = match settings.symmetric {
         Some(even) => even,
-        None => written.domain.is_none(),
+        None => written.ramp_ends().is_none(),
     };
     let mut curve = RampCurve::of(settings, kind, ends, clamp);
     curve.pivot = pivot;

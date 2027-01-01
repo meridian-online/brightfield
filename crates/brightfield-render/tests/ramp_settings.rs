@@ -300,3 +300,38 @@ fn a_plot_that_writes_no_setting_keeps_its_plain_scales() {
         Some(Scale::Sqrt { bent: None, .. })
     ));
 }
+
+/// A base below one is its inverse on a ramp as it is on an axis: the same
+/// colours and the same powers named.
+#[test]
+fn a_base_below_one_colours_as_its_inverse() {
+    let of = |base: &str| {
+        let drawn = draw(
+            "fill: m",
+            &format!("colorScale: log\ncolorNice: true\ncolorBase: {base}\n"),
+        );
+        let Some(Scale::Ramp(ramp)) = drawn.scales.get(Channel::Fill).cloned() else {
+            panic!("a bent ramp");
+        };
+        (drawn.inks, ramp.curve.powers())
+    };
+    let (half, two) = (of("0.5"), of("2"));
+    assert!(two.1.len() > 1, "{:?}", two.1);
+    assert_eq!(half, two);
+}
+
+/// A base close to one has more powers between two values than a legend has
+/// room for, so a few of them are named, as on an axis.
+#[test]
+fn a_small_base_names_a_few_powers_at_once() {
+    for base in ["1.0000001", "1.01", "0.9999999"] {
+        let drawn = draw("fill: m", &format!("colorScale: log\ncolorBase: {base}\n"));
+        let Some(Scale::Ramp(ramp)) = drawn.scales.get(Channel::Fill) else {
+            panic!("a bent ramp");
+        };
+        let powers = ramp.curve.powers();
+        assert!((2..=20).contains(&powers.len()), "{base}: {}", powers.len());
+        assert!(powers.windows(2).all(|p| p[0] < p[1]), "{powers:?}");
+        assert!(powers[0] > ramp.curve.min && powers[powers.len() - 1] < ramp.curve.max);
+    }
+}

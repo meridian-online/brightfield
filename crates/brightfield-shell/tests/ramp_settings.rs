@@ -5,7 +5,6 @@
 
 use crate::support::harness::said;
 use brightfield_render::channel::Channel;
-use brightfield_render::symbol::symbol_path;
 use brightfield_shell::legend::{right_legends_of, LegendSpec, PlotLegend};
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_spec::layout::Symbol;
@@ -260,7 +259,100 @@ fn a_symbol_scale_named_identity_shows_each_name_as_its_shape() {
         assert_eq!(Symbol::from_wire(label), Some(*symbol), "{label}");
     }
     assert_ne!(shapes(""), named);
-    assert!(!symbol_path(Symbol::Star, 4.0).elements().is_empty());
+    let dots = |settings: &str| {
+        let composed = chart(SHAPED, settings);
+        composed.scene.encoding().path_data.clone()
+    };
+    assert_ne!(
+        dots(""),
+        dots("symbolScale: identity\n"),
+        "the dots are drawn as the shapes their rows name"
+    );
+}
+
+/// A number a diverging or plain logarithm has no place for is passed over by
+/// name, and the chart draws as it does without it.
+#[test]
+fn a_logarithm_names_the_numbers_it_has_no_place_for() {
+    let below = "- { mark: dot, data: { from: t }, x: i, y: i, fill: { sql: '-m' } }\n\
+                 - { legend: color }\n";
+    for (items, without, written, key, because) in [
+        (
+            COLOURED,
+            "colorScale: diverging-log\n",
+            "colorPivot: 0\n",
+            "colorPivot",
+            "at or below zero on a `log` scale",
+        ),
+        (
+            COLOURED,
+            "colorScale: diverging-log\ncolorPivot: 5\n",
+            "colorDomain: [0, 100]\n",
+            "colorDomain",
+            "reaching zero or below on a `log` scale",
+        ),
+        (
+            COLOURED,
+            "colorScale: log\n",
+            "colorDomain: [-1, 100]\n",
+            "colorDomain",
+            "reaching zero or below on a `log` scale",
+        ),
+        (
+            SIZED,
+            "rScale: log\n",
+            "rDomain: [0, 31]\n",
+            "rDomain",
+            "reaching zero or below on a `log` scale",
+        ),
+        (
+            FADED,
+            "opacityDomain: [0, 31]\n",
+            "opacityScale: log\n",
+            "opacityScale",
+            "as `log` over a domain reaching zero or below",
+        ),
+        (
+            below,
+            "",
+            "colorScale: diverging-log\n",
+            "colorScale",
+            "as a logarithm of a column with no value above zero",
+        ),
+        (
+            below,
+            "",
+            "colorScale: log\n",
+            "colorScale",
+            "as a logarithm of a column with no value above zero",
+        ),
+    ] {
+        let (plain, set) = (
+            chart(items, without),
+            chart(items, &format!("{without}{written}")),
+        );
+        let lines = said(&set);
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}` setting has no effect"))
+                && lines[0].contains(because),
+            "{without}{written}: {lines:?}"
+        );
+        if items != below {
+            assert!(said(&plain).is_empty(), "{without}: {:?}", said(&plain));
+            assert_eq!(inks(&plain), inks(&set), "{without}{written}");
+            assert_eq!(
+                plain.scene.encoding().path_data,
+                set.scene.encoding().path_data,
+                "{without}{written}"
+            );
+        }
+    }
+    // One the logarithm has a place for is drawn.
+    for settings in ["colorPivot: 5\n", "colorDomain: [1, 100]\n"] {
+        let set = chart(COLOURED, &format!("colorScale: diverging-log\n{settings}"));
+        assert!(said(&set).is_empty(), "{settings}: {:?}", said(&set));
+    }
 }
 
 /// A setting nothing acts on is named, with what stands in its way.
@@ -396,6 +488,10 @@ fn a_setting_that_cannot_act_is_named() {
     for (settings, idle) in [
         ("colorPercent: true\ncolorDomain: [0, 900]\n", false),
         ("colorPercent: true\n", true),
+        (
+            "colorPercent: true\ncolorDomain: [square, star, circle]\n",
+            true,
+        ),
     ] {
         let lines = said(&chart(both, settings));
         let named = lines.iter().any(|line| line.contains("`colorPercent`"));

@@ -754,7 +754,7 @@ fn base_tick_values(lo: f64, hi: f64, base: f64, count: usize) -> Vec<f64> {
 }
 
 /// The whole multiples of `step` inside `[lo, hi]`.
-fn linear_tick_values_by(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+pub(crate) fn linear_tick_values_by(lo: f64, hi: f64, step: f64) -> Vec<f64> {
     let mut value = (lo / step).ceil() * step;
     let mut out = Vec::new();
     while value <= hi + step * 0.001 {
@@ -1121,7 +1121,7 @@ fn compute_time_ticks(
 }
 
 /// Compute a "nice" step size for tick spacing.
-fn nice_step(span: f64, target_count: usize) -> f64 {
+pub(crate) fn nice_step(span: f64, target_count: usize) -> f64 {
     let raw_step = span / target_count as f64;
     let magnitude = 10_f64.powf(raw_step.log10().floor());
     let residual = raw_step / magnitude;

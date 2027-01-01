@@ -372,7 +372,7 @@ fn block_width_in(legend: &LegendSpec, name: Option<&str>, words: &LegendWords) 
         LegendSpec::Diverging {
             min, max, pivot, ..
         } => vec![*min, *max, *pivot],
-        LegendSpec::Curved { curve, .. } => curve_values(curve).iter().map(|(_, v)| *v).collect(),
+        LegendSpec::Curved { curve, .. } => curve.named().iter().map(|(_, v)| *v).collect(),
         LegendSpec::Steps { edges, .. } => edges.clone(),
     };
     let widest = values
@@ -1730,7 +1730,7 @@ fn below_block(
                 whole: ramp,
                 horizontal: true,
             });
-            below_values(painter, ramp, &curve_values(curve), &at);
+            below_values(painter, ramp, &curve.named(), &at);
         }
         LegendSpec::Diverging {
             min,
@@ -1929,20 +1929,6 @@ fn below_value(
         galley,
         ink,
     );
-}
-
-/// The values a bent ramp names, each by its place along the ramp, low first: its
-/// ends, and between them a diverging ramp's pivot or the powers of a logarithm's
-/// base.
-fn curve_values(curve: &RampCurve) -> Vec<(f64, f64)> {
-    let between = match curve.pivot {
-        Some(pivot) => vec![pivot],
-        None => curve.powers(),
-    };
-    let mut values = vec![(0.0, curve.min)];
-    values.extend(between.into_iter().map(|v| (curve.fraction(v), v)));
-    values.push((1.0, curve.max));
-    values
 }
 
 /// Where `value` stands along a log ramp from `min` to `max`: `0.0` at the low
@@ -2217,12 +2203,12 @@ fn draw_block(
             ));
         }
         LegendSpec::Curved { curve, stops } => {
-            let inner: Vec<(f64, f64)> = curve
-                .powers()
-                .into_iter()
-                .filter(|_| curve.pivot.is_none())
-                .map(|v| (curve.fraction(v), v))
-                .collect();
+            // The pivot is drawn by a place of its own.
+            let inner = if curve.pivot.is_some() {
+                Vec::new()
+            } else {
+                curve.named_between()
+            };
             let values = RampValues {
                 stops,
                 max: curve.max,

@@ -17,8 +17,8 @@ use brightfield_spec::ast::{
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
     colour_domain, literal_attribute, read_colour_scale, read_domains_in, read_plot_scales_in,
-    read_tick_format, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
-    resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    read_ramp_settings, read_tick_format, resolve_axis_ends, resolve_axis_reverse,
+    resolve_axis_titles, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
     resolve_colour_scale_quantize, resolve_colour_scheme_name, resolve_colour_steps,
     resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle, ColourDomain,
@@ -29,6 +29,7 @@ use brightfield_spec::layout::{
 use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
+use indexmap::IndexMap;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
@@ -288,7 +289,24 @@ fn drawn_ends(scale: &Scale) -> Option<Ends> {
     } else {
         1.0
     };
-    Ends::new(lo * shown, hi * shown)
+    Ends::new(as_shown(lo, shown), as_shown(hi, shown))
+}
+
+/// How many times the data's numbers a file's `colorDomain` and `colorPivot`
+/// are: a hundred on a colour scale in percent.
+pub(crate) fn colour_shown(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> f64 {
+    read_ramp_settings(plot, params, "color").shown()
+}
+
+/// The data's `value` as its file writes it, `shown` times as large, without
+/// the last digits a product in floating point adds.
+pub(crate) fn as_shown(value: f64, shown: f64) -> f64 {
+    if shown == 1.0 {
+        return value;
+    }
+    format!("{:.13e}", value * shown)
+        .parse()
+        .unwrap_or(value * shown)
 }
 
 /// The name of the ticks row, which is found by typing it.
@@ -1995,6 +2013,9 @@ fn colour_rows(
         .and_then(SequentialScheme::from_wire)
         .unwrap_or_default();
     let reverse = resolve_colour_reverse(plot, &spec.params);
+    // The file writes its pivot and ends in percent on a scale in percent, so the
+    // rows show the chart's numbers and the column's the same way.
+    let shown = colour_shown(plot, &spec.params);
     let names = matches!(drawn.get(Channel::Fill), Some(Scale::Colour { .. }));
     let row = |name, value, set, says, reason| SettingRow {
         name,
@@ -2049,7 +2070,9 @@ fn colour_rows(
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
         Some(Scale::Ramp(ramp)) => ramp.curve.pivot,
         _ => None,
-    };
+    }
+    .map(|pivot| as_shown(pivot, shown));
+    let columns_pivot = moments.map(|moments| as_shown(auto_pivot(moments), shown));
     let written_pivot = resolve_colour_pivot(plot, &spec.params);
     let facts = ColourScaleFacts {
         pivot: diverging.then(|| written_pivot.or(drawn_pivot)).flatten(),
@@ -2057,9 +2080,9 @@ fn colour_rows(
         // pivot it drew is the auto one: nothing in the file is the analyst's
         // beyond the scale.
         auto_pivot: if diverging && written_pivot.is_none() {
-            drawn_pivot.or_else(|| moments.map(auto_pivot))
+            drawn_pivot.or(columns_pivot)
         } else {
-            moments.map(auto_pivot).or(drawn_pivot)
+            columns_pivot.or(drawn_pivot)
         },
         // Colours the file writes set a stepped scale's count, so there is no
         // count to show, compare or type. A quantile scale samples them.
@@ -2256,14 +2279,15 @@ fn colour_rows(
                 domain_max,
                 ..
             },
-        ) => Ends::new(*domain_min, *domain_max),
-        Some(Scale::Ramp(ramp)) => Ends::new(ramp.curve.min, ramp.curve.max),
+        ) => Some((*domain_min, *domain_max)),
+        Some(Scale::Ramp(ramp)) => Some((ramp.curve.min, ramp.curve.max)),
         Some(Scale::Quantile { thresholds, .. }) => thresholds
             .first()
             .zip(thresholds.last())
-            .and_then(|(lo, hi)| Ends::new(*lo, *hi)),
+            .map(|(lo, hi)| (*lo, *hi)),
         _ => None,
-    };
+    }
+    .and_then(|(lo, hi)| Ends::new(as_shown(lo, shown), as_shown(hi, shown)));
     let domain = SettingRow {
         by_name: true,
         kind: SettingKind::Typed,

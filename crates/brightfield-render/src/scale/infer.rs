@@ -389,7 +389,8 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
     if let Some(settings) = settings.filter(|s| tunes(s) || s.linear || s.scale.scale.is_set()) {
         // A logarithm has no place for the zero the other scales start from.
         let positive = positives.first().copied().zip(positives.last().copied());
-        let (ends, range) = match (settings.scale.scale.scale(), r_domain, positive) {
+        let placed = r_domain.filter(|(low, _)| *low > 0.0);
+        let (ends, range) = match (settings.scale.scale.scale(), placed, positive) {
             (ScaleType::Log, None, Some(ends)) => (
                 ends,
                 r_range.unwrap_or_else(|| infer_radial_range(ends, h25)),

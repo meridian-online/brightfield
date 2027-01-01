@@ -146,21 +146,23 @@ pub fn sequential_legend_size(scale: &Scale) -> Option<(f64, f64)> {
 /// value)`, low first. A linear ramp names its two ends and its middle. A
 /// logarithmic one names its two ends and each power of ten between them that
 /// stands clear of both, since its middle value is not the middle of its bar. One
-/// the plot's settings bend names its ends and the value at its middle.
+/// the plot's settings bend names what its curve does
+/// ([`crate::scale::RampCurve::named`]), clear of its ends in the same way.
 fn ramp_labels(scale: &Scale, dmin: f64, dmax: f64) -> Vec<(f64, f64)> {
-    if let Scale::Ramp(ramp) = scale {
-        return vec![(0.0, dmin), (0.5, ramp.curve.value_at(0.5)), (1.0, dmax)];
-    }
-    if !matches!(scale, Scale::LogSequential { .. }) {
-        return vec![(0.0, dmin), (0.5, (dmin + dmax) / 2.0), (1.0, dmax)];
-    }
-    let clear = (f64::from(LABEL_SIZE) + 2.0) / BAR_HEIGHT;
-    let mut labels = vec![(0.0, dmin)];
-    labels.extend(
-        scale
+    let between: Vec<(f64, f64)> = match scale {
+        Scale::Ramp(ramp) => ramp.curve.named_between(),
+        Scale::LogSequential { .. } => scale
             .log_decades()
             .into_iter()
             .filter_map(|v| scale.log_fraction(v).map(|t| (t, v)))
+            .collect(),
+        _ => vec![(0.5, (dmin + dmax) / 2.0)],
+    };
+    let clear = (f64::from(LABEL_SIZE) + 2.0) / BAR_HEIGHT;
+    let mut labels = vec![(0.0, dmin)];
+    labels.extend(
+        between
+            .into_iter()
             .filter(|(t, _)| *t >= clear && *t <= 1.0 - clear),
     );
     labels.push((1.0, dmax));

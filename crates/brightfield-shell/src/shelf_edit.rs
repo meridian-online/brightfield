@@ -79,7 +79,7 @@ use brightfield_spec::vocab::{ImplStatus, MarkKind};
 
 use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
-use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
+use crate::shelf::{as_shown, auto_pivot, colour_shown, own_colour_range, ColourScaleWrite};
 pub use own::{put_label_layer, put_size_layer};
 pub(crate) use own::{LABEL_KEY, SIZE_KEY};
 pub(crate) use summary::holds_no_numbers;
@@ -1061,7 +1061,12 @@ fn scale_leaves_column(
             Some(moments) => ChartEdit::SetPlotAttribute {
                 plot: plot.clone(),
                 key: "colorPivot".to_string(),
-                value: number_value(auto_pivot(moments)),
+                // In the numbers the file writes, a hundred times the column's
+                // on a scale in percent.
+                value: number_value(as_shown(
+                    auto_pivot(moments),
+                    colour_shown(target, &spec.params),
+                )),
             },
             None => unset("colorPivot"),
         });

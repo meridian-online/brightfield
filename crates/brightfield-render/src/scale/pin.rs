@@ -4,7 +4,7 @@ use brightfield_spec::ast::{ParamNode, PlotNode};
 use brightfield_spec::layout::{
     read_ramp_settings, resolve_colour_domain, resolve_colour_range, resolve_colour_scale_quantize,
     resolve_colour_steps, ColourDomain, DomainReading, DomainReadings, FixedDomains, RampSettings,
-    DEFAULT_COLOUR_STEPS,
+    ScaleType, DEFAULT_COLOUR_STEPS,
 };
 use indexmap::IndexMap;
 
@@ -596,6 +596,14 @@ impl ColourOverride {
         }
     }
 
+    /// The ends the file writes for a ramp, where its scale has a place for
+    /// them: a logarithm has none for an end at or below zero.
+    #[must_use]
+    pub(super) fn ramp_ends(&self) -> Option<(f64, f64)> {
+        let log = self.ramp.curve().kind == ScaleType::Log;
+        self.domain.filter(|(lo, _)| !log || *lo > 0.0)
+    }
+
     /// Whether the override carries nothing to apply.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -685,7 +693,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
                 pivot,
                 stops,
             } => {
-                let (domain_min, domain_max) = ov.domain.unwrap_or((*domain_min, *domain_max));
+                let (domain_min, domain_max) = ov.ramp_ends().unwrap_or((*domain_min, *domain_max));
                 // brightfield's own pair draws the design system's ramp in the
                 // theme the set is drawn in: the file's three colours are the
                 // light theme's, and a scheme written beside the pair is not

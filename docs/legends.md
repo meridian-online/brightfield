@@ -98,11 +98,12 @@ A legend that filters its own plot would otherwise lose the rows it has not chos
 A plot's `color` settings are read by `read_ramp_settings` (`brightfield-spec/src/layout/ramp_settings.rs`) and put on the plot's one colour scale by `apply_ramp_settings` (`brightfield-render/src/scale/ramp.rs`), after the marks have built it, so the marks and the legend always move together. A plot that writes none of them keeps the plain scale it had. They are applied in Observable Plot's order: reversed, carried to zero or made even about the pivot, then rounded.
 
 - **`colorScale: pow`, `sqrt` and `symlog`**, and `diverging-pow`, `diverging-sqrt`, `diverging-log` and `diverging-symlog`, bend the ramp. `colorExponent`, `colorConstant` and `colorBase` set the curve, and each is noted on a scale of another kind.
+- **A logarithm has no place for zero or below.** A `colorPivot` or `colorDomain` that reaches it on `log` or `diverging-log` is noted and the rows' own numbers stand in, and so is the scale itself over a column with no value above zero. `rDomain` and `opacityScale: log` are noted in the same way. A `colorBase` below one is its inverse, as on an axis, and a base so close to one that it has more than ten powers between the ends has a few of them named.
 - **`colorZero` and `colorNice`** move the scale's ends. `colorNice` takes `true` or a count of steps. On a diverging scale `true` asks for one step, as it does in Mosaic, which often leaves the ends alone; a count such as `10` rounds them as on any other scale.
 - **`colorSymmetric: true`** makes the ends of a diverging scale even about its pivot, also when `colorDomain` wrote them. Without it a written domain is drawn as written (DEV-0010), and `false` leaves the rows' own ends.
 - **`colorInterpolate`** is the space (`rgb`, `hsl`, `hcl` or `lab`) the colours of a `colorRange` are mixed in.
 - **`colorClamp: false`** lets a value past the ends of a `colorRange` go on past its colours. Without it each value past an end wears that end's colour (DEV-0036).
-- **`colorPercent`** writes the legend's values times a hundred, with a percent sign in its title, and reads `colorDomain`, `colorPivot` and `colorConstant` as percentages.
+- **`colorPercent`** writes the legend's values times a hundred, with a percent sign in its title, and reads `colorDomain`, `colorPivot` and `colorConstant` as percentages. The chart shelf's pivot and domain rows show and write percentages with it.
 - **`colorTickFormat`** writes the legend's values.
 - **A setting with nothing to act on is noted** (`pipeline/ramp_notes.rs`): on a colour of names, on steps, on a chart with no colour column, and on a cell, a raster or a heatmap, which draw a straight ramp of their own.
 

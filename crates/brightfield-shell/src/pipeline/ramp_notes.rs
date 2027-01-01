@@ -1,10 +1,10 @@
 //! Notes for the colour, opacity, radius and symbol scale settings a plot
 //! writes and nothing in it acts on.
 
-use brightfield_render::channel::Channel;
+use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::scale::{ColourOverride, Scale, ScaleSet};
 use brightfield_spec::analysis::plot_legend_column;
-use brightfield_spec::ast::{PlotNode, SpecValue};
+use brightfield_spec::ast::{Component, PlotNode, SpecValue};
 use brightfield_spec::layout::{
     literal_attribute, read_ramp_settings, refused_setting_warning, AxisFormat, RampSettings,
     ScaleType,
@@ -70,6 +70,11 @@ pub(super) fn inert_ramp_settings(
                 out.push(unused(&format!("{prefix}{ending}"), plot, because));
             }
         }
+        if settings.curve().kind == ScaleType::Log {
+            for (ending, because) in why.off_the_logarithm(scales) {
+                out.push(unused(&format!("{prefix}{ending}"), plot, because));
+            }
+        }
     }
     if read_ramp_settings(node, &spec.params, "symbol").identity {
         if scales.get(Channel::Symbol).is_none() {
@@ -87,6 +92,15 @@ pub(super) fn inert_ramp_settings(
         }
     }
     out
+}
+
+/// `value` as a number, where it is one.
+fn number(value: &SpecValue) -> Option<f64> {
+    match value {
+        SpecValue::Integer(n) => Some(*n as f64),
+        SpecValue::Float(f) if f.is_finite() => Some(*f),
+        _ => None,
+    }
 }
 
 fn unused(attribute: &str, plot: Option<&str>, because: &str) -> ParseWarning {
@@ -148,11 +162,84 @@ impl Why<'_> {
         }
     }
 
+    /// The two numbers the plot writes as the scale's domain, low then high: a
+    /// list of names, or a word, is no such pair.
+    fn ends(&self) -> Option<(f64, f64)> {
+        let Some(SpecValue::Array(items)) = self.written("Domain") else {
+            return None;
+        };
+        let [lo, hi] = items.as_slice() else {
+            return None;
+        };
+        let (lo, hi) = (number(lo)?, number(hi)?);
+        (lo < hi).then_some((lo, hi))
+    }
+
     /// Whether the plot writes a number that a percent rescales.
     fn moved(&self) -> bool {
-        ["Domain", "Pivot", "Constant", "Nice"]
-            .iter()
-            .any(|ending| self.asks(ending))
+        self.ends().is_some()
+            || ["Pivot", "Constant", "Nice"]
+                .iter()
+                .any(|ending| self.asks(ending))
+    }
+
+    /// What the plot writes that a scale along a logarithm has no place for, by
+    /// the setting's ending: the scale itself where the column has no value
+    /// above zero, and otherwise a pivot or a domain that reaches zero.
+    fn off_the_logarithm(&self, scales: &ScaleSet) -> Vec<(&'static str, &'static str)> {
+        let reaches_zero = self.ends().is_some_and(|(lo, _)| lo <= 0.0);
+        let domain = ("Domain", "reaching zero or below on a `log` scale");
+        match self.prefix {
+            "color" => {
+                let drawn = [Channel::Fill, Channel::Stroke].map(|channel| scales.get(channel));
+                let reaches = |scale: &Scale| scale.domain_max().is_some_and(|high| high > 0.0);
+                let along = |scale: &Scale| match scale {
+                    Scale::LogSequential { .. } => reaches(scale),
+                    Scale::Ramp(ramp) => ramp.curve.kind == ScaleType::Log && reaches(scale),
+                    _ => false,
+                };
+                if drawn.into_iter().flatten().any(along) {
+                    let pivot = self.written("Pivot").and_then(number);
+                    let off = pivot.is_some_and(|pivot| pivot <= 0.0) && self.settings.diverging;
+                    let pivot = ("Pivot", "at or below zero on a `log` scale");
+                    return [(off, pivot), (reaches_zero, domain)]
+                        .into_iter()
+                        .filter_map(|(off, note)| off.then_some(note))
+                        .collect();
+                }
+                // A diverging scale is not drawn without a value above zero, and a
+                // plain one is drawn in one colour, over no domain.
+                let undrawn = drawn.iter().all(|scale| match scale {
+                    None | Some(Scale::Linear { .. }) => true,
+                    Some(scale @ (Scale::LogSequential { .. } | Scale::Ramp(_))) => !reaches(scale),
+                    Some(_) => false,
+                });
+                let column = self.node.items.iter().any(|item| {
+                    let Component::Mark(mark) = item else {
+                        return false;
+                    };
+                    let map =
+                        ChannelMap::from_mark_in_spec(mark, Some(self.node), &self.spec.params);
+                    map.has(Channel::Fill) || map.has(Channel::Stroke)
+                });
+                if undrawn && column {
+                    let because = "as a logarithm of a column with no value above zero";
+                    return vec![("Scale", because)];
+                }
+                Vec::new()
+            }
+            "opacity" if plot_legend_column(self.node, LegendChannel::Opacity).is_some() => {
+                let because = "as `log` over a domain reaching zero or below";
+                reaches_zero
+                    .then_some(("Scale", because))
+                    .into_iter()
+                    .collect()
+            }
+            "r" if scales.get(Channel::R).is_some() => {
+                reaches_zero.then_some(domain).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Why a percent is passed over where no legend writes the values and no
