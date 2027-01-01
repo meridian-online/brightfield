@@ -8,7 +8,9 @@ use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::appearance::Appearance;
-use brightfield_shell::capture::{bench_frames_with_clock, BenchFrameConfig, BenchFrameSample};
+use brightfield_shell::capture::{
+    bench_frames_with_clock, bench_frames_with_clock_held, BenchFrameConfig, BenchFrameSample,
+};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, COUNT_STATUS_ID, STATUS_LEAD_ID};
 use brightfield_sql::ir::ScalarValue;
@@ -41,6 +43,32 @@ fn brush_selection_and_contributor(
 fn parse_displayed_selected(words: &str) -> Option<u64> {
     let head = words.split_whitespace().next()?;
     head.replace(',', "").parse().ok()
+}
+
+/// Holds the clock at frame `at` until the front door's map has landed, so the
+/// frames after it are at rest.
+///
+/// The map's worker asks for a frame just after it hands the map over, so the
+/// request can come once the map is no longer awaited. Ten more frames take it
+/// in. They are a fixed number, whatever they ask for, so a door that never
+/// stops asking still reaches the frames the test counts.
+fn hold_for_front_door_map(at: usize) -> impl FnMut(&MeridianApp, usize) -> bool {
+    let mut after_landing = 10;
+    move |app, i| {
+        if i != at {
+            return false;
+        }
+        if app.front_door_map_awaited() {
+            return true;
+        }
+        assert!(
+            app.front_door_map().size().is_some(),
+            "the front door has no map to wait for"
+        );
+        let more = after_landing > 0;
+        after_landing -= i32::from(more);
+        more
+    }
 }
 
 /// Assert that an idle frame requests no immediate animation repaint and carries
@@ -333,7 +361,7 @@ fn preferences_segmented_and_chrome_settle_to_zero_idle_repaints() {
         0.20, 0.30, 0.45, // open Preferences + modal fade settle
         0.60, 0.68, 0.76, 0.90, // Appearance -> Dark (segmented glide + theme swap)
         1.10, 1.18, 1.26, 1.40, // Appearance -> Light
-        1.60, 1.80, // Escape closes Preferences
+        1.60, 1.80, // Escape closes Preferences, then the wait for the map
         2.00, 2.50, 3.00, 3.50, 4.00, 4.50, 5.00, 6.00, 7.00, // 5 s idle rest
     ];
 
@@ -341,7 +369,7 @@ fn preferences_segmented_and_chrome_settle_to_zero_idle_repaints() {
     let mut modes_seen = Vec::new();
     let mut has_watch = false;
 
-    bench_frames_with_clock(
+    bench_frames_with_clock_held(
         BenchFrameConfig {
             boot: Boot::empty(),
             mode: Mode::Light,
@@ -368,6 +396,7 @@ fn preferences_segmented_and_chrome_settle_to_zero_idle_repaints() {
             modes_seen.push(app.mode());
             samples_seen.push(*sample);
         },
+        hold_for_front_door_map(14),
     )
     .expect("preferences segmented idle check");
 
@@ -630,7 +659,7 @@ fn measure_brush_sweep(reduced_motion: bool) -> (FrameSummary, FrameSummary, usi
 
 fn measure_steady_and_segmented(reduced_motion: bool) -> (FrameSummary, FrameSummary, usize) {
     // 5 warm-up, 30 steady frames, 12 Preferences segmented switch frames,
-    // 3 settle frames, then 11 idle frames spanning 5.0 seconds.
+    // 3 settle frames, the wait for the map, then 11 idle frames spanning 5.0 seconds.
     const WARMUP: usize = 5;
     const STEADY: usize = 30;
     const TRANSITION: usize = 12;
@@ -642,7 +671,7 @@ fn measure_steady_and_segmented(reduced_motion: bool) -> (FrameSummary, FrameSum
     let mut transition_durations = Vec::with_capacity(TRANSITION);
     let mut idle_repaints = 0usize;
 
-    bench_frames_with_clock(
+    bench_frames_with_clock_held(
         BenchFrameConfig {
             boot: Boot::empty(),
             mode: Mode::Light,
@@ -691,6 +720,7 @@ fn measure_steady_and_segmented(reduced_motion: bool) -> (FrameSummary, FrameSum
                 idle_repaints += 1;
             }
         },
+        hold_for_front_door_map(WARMUP + STEADY + TRANSITION + SETTLE - 1),
     )
     .expect("steady and segmented sweep");
 
