@@ -2037,6 +2037,7 @@ impl MeridianApp {
             );
             return;
         }
+        let asked = self.step_loss.take_ask();
         if !self.back_to_model() {
             self.protocol.doc.model.select_step(step.clone());
             self.canvas_holds = CanvasHolds::Step { step };
@@ -2058,6 +2059,7 @@ impl MeridianApp {
         }
         if matches!(wanted, CanvasHolds::View { .. }) {
             if let Some(node) = self.protocol.doc.model.table().cloned() {
+                self.step_loss.ask_again(asked, &node);
                 self.canvas_holds = CanvasHolds::View {
                     node,
                     view: crate::protocol::NodeView::Grid,

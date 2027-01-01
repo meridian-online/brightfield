@@ -75,7 +75,7 @@ impl<K: PartialEq, T> Flight<K, T> {
 }
 
 /// The rows or values the grid was asked to show, and what has been read.
-struct Asked {
+pub(super) struct Asked {
     dir: PathBuf,
     run: String,
     step: String,
@@ -196,6 +196,28 @@ impl StepLossHost {
         if let Some((_, counts)) = &mut self.counts {
             counts.retain(|_, (_, count)| matches!(count, ValueCount::Counted(_)));
         }
+    }
+
+    /// Take what the grid was asked to show, so it outlasts the change of
+    /// document that opens its table ([`Self::ask_again`]).
+    pub(super) fn take_ask(&mut self) -> Option<Asked> {
+        self.asked_flight = None;
+        self.asked.take()
+    }
+
+    /// Ask for `asked` once more, in the grid of `node`, whose document has
+    /// just been opened for it
+    /// (`rows_asked_for_in_a_step_open_over_another_tables_grid`).
+    pub(super) fn ask_again(
+        &mut self,
+        asked: Option<Asked>,
+        node: &brightfield_protocol::graph::AssetId,
+    ) {
+        self.asked = asked.map(|asked| Asked {
+            node: node.clone(),
+            in_grid: false,
+            ..asked
+        });
     }
 
     /// Whether a read held up by a run may be tried again yet.

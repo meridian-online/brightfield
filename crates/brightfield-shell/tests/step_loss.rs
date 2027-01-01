@@ -1395,3 +1395,39 @@ fn a_repair_among_several_tables_is_kept_in_the_model() {
         })
     });
 }
+
+/// The rows asked for in a step's pane open at the first click, though the grid
+/// behind the pane is of another table, which is let go on the way.
+#[test]
+fn rows_asked_for_in_a_step_open_over_another_tables_grid() {
+    let csv = year_of_orders("another_table");
+    let folder = csv.parent().expect("a folder");
+    std::fs::write(folder.join("regions.csv"), "region,manager\n1,Ann\n2,Bo\n").expect("a table");
+    let mut win = Window::open_with_runner(Boot::empty(), Some(scenes::runner()));
+    win.open_path(folder);
+    let pane = win.app.model_pane().expect("the model opens");
+    let dir = pane.protocol.dir.clone();
+    drop(win);
+    let kept = "CREATE OR REPLACE TABLE kept AS SELECT * FROM regions WHERE manager = 'Ann';\n";
+    let mut win = with_steps(&dir, &[("kept", kept)]);
+    let ctx = win.ctx.clone();
+    let orders = brightfield_render::model_scene::Selection::Dataset("orders".into());
+    assert!(win.app.open_model_in_grid(&ctx, &orders));
+    win.settle();
+    win.expand_spine();
+    let row = win.app.spine_rows().iter().find(|r| r.matches_step("kept"));
+    let mark = row.and_then(|r| r.step_rect).expect("the step's mark");
+    win.click(mark.center());
+    win.settle();
+    let step = "kept".to_string();
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Step { step });
+    assert_eq!(win.app.model_grid_table(), Some("orders"));
+    show_section(&mut win, Section::Step);
+    until(&mut win, "the filter's count", |w| {
+        says(w, SHOW_ROWS_LEFT_OUT)
+    });
+    click_text(&mut win, SHOW_ROWS_LEFT_OUT);
+    until(&mut win, "the rows left out", |w| w.app.shows_lost_rows());
+    assert_eq!(win.app.model_grid_table(), Some("kept"));
+    assert_eq!(grid_page(&win, &["manager"]), Some(cells(&[&["Bo"]])));
+}
