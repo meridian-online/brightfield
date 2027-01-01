@@ -426,7 +426,7 @@ impl FacetGrid {
     /// Lay `values`' panels out inside `outer`'s plot area. When they do not
     /// all fit, the first that do are laid out.
     #[must_use]
-    pub fn new(values: FacetValues, outer: ChartLayout) -> Self {
+    pub fn new(mut values: FacetValues, outer: ChartLayout) -> Self {
         let (across, down) = values.counts();
         // A side the plot is not split along has one panel, the whole plot area.
         let (one_across, one_down) = (values.fx.is_none(), values.fy.is_none());
@@ -446,6 +446,18 @@ impl FacetGrid {
             outer.height,
             MIN_PANEL.1,
         );
+        // A range not used turns no panels round.
+        let backwards = |side: &FacetSideSettings| side.range.is_some_and(|(a, b)| a > b);
+        if let Some(fx) = values.fx.as_mut().filter(|_| x.refused.ends) {
+            if backwards(&values.settings.x) {
+                fx.reverse();
+            }
+        }
+        if let Some(fy) = values.fy.as_mut().filter(|_| y.refused.ends) {
+            if backwards(&values.settings.y) {
+                fy.reverse();
+            }
+        }
         Self {
             values,
             outer,

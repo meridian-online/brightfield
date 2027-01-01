@@ -286,18 +286,6 @@ fn param_channel_expr(name: &str, params: &IndexMap<String, ParamNode>) -> Strin
     }
 }
 
-/// Whether `item` in a rule's `data: [...]` list is a scalar value (including
-/// a `{ date: '...' }` object or `$param` ref) rather than a row object/array.
-fn is_rule_scalar(item: &SpecValue) -> bool {
-    match item {
-        SpecValue::Object(map) => {
-            map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
-        }
-        SpecValue::Array(_) => false,
-        _ => true,
-    }
-}
-
 /// Lower a `ruleX`/`ruleY`, inline-scalar `dotX`/`dotY`/`textX`/`textY`, or
 /// dataless `text`/`textX`/`textY`/`dot`/`dotX`/`dotY`/`circle` mark without a
 /// table source. Returns `None` for any other mark or data shape.
@@ -306,7 +294,7 @@ fn lower_mark_without_table(
     ctx: &LowerCtx<'_>,
 ) -> Option<Result<QueryPlan, EmitError>> {
     match &mark.data {
-        Some(MarkData::Inline(items))
+        Some(data @ MarkData::Inline(items))
             if matches!(
                 mark.kind,
                 MarkKind::RuleX
@@ -315,8 +303,7 @@ fn lower_mark_without_table(
                     | MarkKind::DotY
                     | MarkKind::TextX
                     | MarkKind::TextY
-            ) && !items.is_empty()
-                && items.iter().all(is_rule_scalar) =>
+            ) && data.lists_values() =>
         {
             if items.len() > MAX_INLINE_RULE_ITEMS {
                 return Some(Err(EmitError::InlineRowLimit { count: items.len() }));
@@ -3116,7 +3103,7 @@ impl MarkLower for AxisGridLowerer {
             Some(MarkData::Inline(items)) if items.is_empty() => Ok(QueryPlan::Singleton {
                 columns: vec!["1 AS __bf_axis".to_string()],
             }),
-            Some(MarkData::Inline(items)) if items.iter().all(is_rule_scalar) => {
+            Some(data @ MarkData::Inline(items)) if data.lists_values() => {
                 if items.len() > MAX_INLINE_RULE_ITEMS {
                     return Err(EmitError::InlineRowLimit { count: items.len() });
                 }

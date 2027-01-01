@@ -1823,20 +1823,9 @@ impl ChannelMap {
                 | MarkKind::GridX => Channel::X,
                 _ => Channel::Y,
             };
-            if !mark.options.contains_key(pos.wire_name()) {
-                if let Some(brightfield_spec::ast::MarkData::Inline(items)) = &mark.data {
-                    let scalar = !items.is_empty()
-                        && items.iter().all(|v| match v {
-                            SpecValue::Object(m) => {
-                                m.len() == 1 && matches!(m.get("date"), Some(SpecValue::String(_)))
-                            }
-                            SpecValue::Array(_) => false,
-                            _ => true,
-                        });
-                    if scalar {
-                        cm.insert(pos, RULE_VALUE_COL.to_string());
-                    }
-                }
+            let listed = mark.data.as_ref().is_some_and(|data| data.lists_values());
+            if listed && !mark.options.contains_key(pos.wire_name()) {
+                cm.insert(pos, RULE_VALUE_COL.to_string());
             }
         }
         // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL

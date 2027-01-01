@@ -1597,6 +1597,24 @@ fn an_axis_marks_rows_are_filtered_picked_and_named() {
                 "{mark}, {count}"
             );
         }
+        // Rows that place no tick leave none, and no ticks of another kind.
+        for gone in [
+            "filter: { sql: x < 0 }",
+            "filter: { sql: x < 0 }, ticks: 2",
+            "filter: { sql: x < 0 }, interval: 4",
+        ] {
+            assert_eq!(
+                over(&format!(", {gone}")).len() + 5,
+                plain.len(),
+                "{mark}, {gone}"
+            );
+        }
+        if split.is_empty() {
+            for count in ["", ", ticks: 2", ", tickSpacing: 90", ", interval: 4"] {
+                let off = format!("{{ mark: {mark}, data: [{{ x: 50 }}], x: x{count} }}");
+                assert_eq!(labels(&off).len() + 5, plain.len(), "{off}");
+            }
+        }
         // A column's words are for rows that place ticks: other ticks keep theirs.
         for ticks in ["", ", ticks: [1, 5]", ", tickSpacing: 300"] {
             let bare = labels(&format!("{{ mark: {mark}{ticks} }}"));

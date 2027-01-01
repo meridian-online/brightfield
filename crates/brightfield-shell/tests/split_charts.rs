@@ -429,12 +429,20 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
         ("fx: g", "axisX, ticks: [20, 60], text: [p, q]".to_string()),
         ("fx: g", format!("axisX, {over}, x: a, text: g")),
         ("fx: a", "axisFx, interval: 25".to_string()),
+        // No column of the rows places these ticks.
+        ("fx: g", format!("axisX, {over}, x: null, ticks: 3")),
+        ("fx: g", format!("axisX, {over}, x: 5, tickSpacing: 90")),
+        (
+            "fx: g",
+            format!("axisFx, {over}, fx: g, facet: null, ticks: [north]"),
+        ),
     ] {
         let lines = said(&dots(&format!("{split}\n  - {{ mark: {mark} }}"), ""));
         assert!(lines.is_empty(), "`{mark}`: {lines:?}");
     }
     let steps = "where the axis has no such steps";
     let rows = "on an axis or grid mark with `data`";
+    let days = "data: [{ date: '2024-02-01' }, { date: '2024-04-01' }]";
     for (split, mark, key, because) in [
         (
             "fx: g",
@@ -484,6 +492,19 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
             "ticks",
             rows,
         ),
+        ("fx: g", format!("axisX, {days}, ticks: 2"), "ticks", rows),
+        (
+            "fx: g",
+            format!("axisX, {days}, interval: month"),
+            "interval",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: null, text: g"),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
         (
             "fx: g",
             "axisX, text: km".to_string(),
@@ -503,6 +524,23 @@ fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
                 && lines[0].contains(&format!("`{key}`"))
                 && lines[0].contains(because),
             "`{mark}`: {lines:?}"
+        );
+    }
+}
+
+/// **A `padding` that a side's own inner padding stands in for is not blamed**
+/// for the spacing that does not fit.
+#[test]
+fn only_the_padding_that_is_used_is_named() {
+    for (split, attrs) in [
+        ("fx: g", "fxPadding: 0.2\nfxPaddingInner: 1"),
+        // The plot's `padding` still spaces the rows.
+        ("fx: g\n    fy: g", "padding: 0.2\nfxPaddingInner: 1"),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert!(
+            lines.len() == 1 && lines[0].contains("`fxPaddingInner`"),
+            "`{attrs}`: {lines:?}"
         );
     }
 }

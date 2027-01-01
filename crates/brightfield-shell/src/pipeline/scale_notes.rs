@@ -2,7 +2,7 @@
 //! acts on.
 
 use brightfield_render::axis::{axis_scale_word, tick_count_applies};
-use brightfield_render::channel::Channel;
+use brightfield_render::channel::{Channel, ChannelMap};
 use brightfield_render::facet::{FacetGrid, Refused};
 use brightfield_render::mark::{interval_cuts_axis, interval_cuts_names};
 use brightfield_render::scale::{Scale, ScaleSet};
@@ -339,11 +339,18 @@ pub(super) fn inert_facet_settings(
             let ranged = asks(&own("Range"));
             let insets = [own("Inset"), own(before), own(after)];
             let paddings = [own("Padding"), own("PaddingInner"), own("PaddingOuter")];
+            // An inner padding stands in for the one both gaps are read from.
+            let inner = asks(&paddings[1]);
             let shared = (!asks(&paddings[0])).then(|| "padding".to_string());
+            let paddings: Vec<String> = paddings
+                .into_iter()
+                .chain(shared)
+                .filter(|key| !inner || key.contains("Inner") || key.contains("Outer"))
+                .collect();
             let written = [(ends && ranged, vec![own("Range")])]
                 .into_iter()
                 .chain([(ends && !ranged, insets.to_vec())])
-                .chain([(spacing, paddings.into_iter().chain(shared).collect())])
+                .chain([(spacing, paddings)])
                 .filter(|(refused, _)| *refused)
                 .flat_map(|(_, keys)| keys)
                 .filter(|key| asks(key));
@@ -398,19 +405,25 @@ fn inert_axis_mark_options(
                 because: because.to_string(),
             });
         };
-        let (listed, over_rows) = match &mark.data {
-            None => (false, false),
-            Some(MarkData::Inline(items)) => {
-                let is_row = |item: &SpecValue| matches!(item, SpecValue::Object(_));
-                let rows = items.iter().any(is_row);
-                (!items.is_empty() && !rows, rows)
-            }
-            Some(_) => (false, true),
+        let listed = mark.data.as_ref().is_some_and(MarkData::lists_values);
+        let no_data = match &mark.data {
+            Some(MarkData::Inline(items)) => items.is_empty(),
+            data => data.is_none(),
         };
-        // The column that places a mark's ticks is named for its axis.
         let along = mark.kind.wire_name()[4..].to_ascii_lowercase();
-        let placed_by_rows = over_rows && mark.options.contains_key(&along);
-        if !listed && !over_rows {
+        // Whether a column of the mark's rows is where its ticks are.
+        let bound =
+            |channel| ChannelMap::from_mark_in_spec(mark, Some(node), &spec.params).has(channel);
+        let facets = || resolve_mark_facets(mark, node);
+        let placed_by_rows = !listed
+            && !no_data
+            && match along.as_str() {
+                "x" => bound(Channel::X),
+                "y" => bound(Channel::Y),
+                "fx" => facets().fx.is_some(),
+                _ => facets().fy.is_some(),
+            };
+        if no_data {
             for key in ["select", "sort", "reverse", "z"] {
                 if written(key) {
                     idle(key, "on an axis or grid mark with no `data`");

@@ -433,12 +433,9 @@ pub(super) fn resolve_ticks(
         return ticks_from_column(batch, RULE_VALUE_COL, scale, axis, texts.as_ref());
     }
     // The rows of a mark that names a column are its ticks, as Observable Plot has
-    // it, whatever else the mark says of ticks.
-    if let Some(column) = position {
-        let from_rows = ticks_from_column(batch, column, scale, axis, texts.as_ref());
-        if !from_rows.is_empty() {
-            return from_rows;
-        }
+    // it, whatever else the mark says of ticks. Where no row is left, nor is a tick.
+    if let Some(column) = position.filter(|column| batch.column_by_name(column).is_some()) {
+        return ticks_from_column(batch, column, scale, axis, texts.as_ref());
     }
     if let Some(AxisTicks::Values(values)) = &axis.ticks {
         return in_order(ticks_at(scale, values, axis));

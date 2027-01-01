@@ -716,6 +716,25 @@ fn no_spacing_puts_a_panel_off_the_chart_or_makes_it_too_small() {
                 "{prefix}{unused}"
             );
         }
+        // A range written backwards turns the panels round only where it is used.
+        for (range, names) in [
+            ("[5, 0]", ["1", "2", "3"]),
+            ("[900, 800]", ["1", "2", "3"]),
+            ("[280, 20]", ["3", "2", "1"]),
+        ] {
+            let drawn = draw(
+                marks,
+                &format!("{prefix}Range: {range}\n"),
+                &["1", "2", "3"],
+                &HeldPanels::default(),
+            );
+            let held = if prefix == "fx" {
+                drawn.grid.column_names()
+            } else {
+                drawn.grid.row_names()
+            };
+            assert_eq!(held, names, "{prefix}Range: {range}");
+        }
         for held in [
             "Inset: -500",
             "Inset: -1.0e+308",

@@ -457,6 +457,22 @@ pub enum MarkData {
     Inline(Vec<SpecValue>),
 }
 
+impl MarkData {
+    /// Whether this is an inline list of values, such as `[10, 50]`, and not of
+    /// rows. A `{ date: '2024-02-01' }` and a `$param` are values.
+    #[must_use]
+    pub fn lists_values(&self) -> bool {
+        let is_value = |item: &SpecValue| match item {
+            SpecValue::Object(map) => {
+                map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
+            }
+            SpecValue::Array(_) => false,
+            _ => true,
+        };
+        matches!(self, Self::Inline(items) if !items.is_empty() && items.iter().all(is_value))
+    }
+}
+
 /// The parameter a mark's `from: $param` takes its table from, or `None` when
 /// `from` is the table's own name.
 #[must_use]
