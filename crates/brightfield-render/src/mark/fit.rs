@@ -222,7 +222,9 @@ impl Map<'_> {
         }
         let inside = Inside::new(&rings);
         let edge = self.edge_places();
-        if cut {
+        // A side can step over the far side of a round map, so its edge is always
+        // asked about place by place.
+        if cut || matches!(self.edge, Edge::Angle(_)) {
             // A round map's edge is its outline, place for place. The projection
             // itself gives no place to one that near the far side of the globe.
             let drawn: Vec<Option<(f64, f64)>> = match self.edge {
@@ -525,6 +527,18 @@ mod tests {
             shapes_frame(Projection::Identity, &[GeoShape::Sphere]),
             None
         );
+    }
+
+    /// A side through the place opposite the centre takes in the rim beside it,
+    /// wherever along the side its curve is followed through.
+    #[test]
+    fn a_side_past_the_far_side_takes_in_the_rim_it_holds() {
+        let map = Projection::AzimuthalEqualArea;
+        for half in [45.0, 45.1, 45.06, 60.13] {
+            let (u0, u1, ..) =
+                shapes_frame(map, &[square(90.0, 180.0, -half, half)]).expect("a box");
+            assert!((u1 - 2.0).abs() < 1e-4 && u0 > 0.0, "{half}: {u0} {u1}");
+        }
     }
 
     /// A sphere is the whole of each map.
