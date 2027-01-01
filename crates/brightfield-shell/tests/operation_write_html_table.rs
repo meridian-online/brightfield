@@ -4,7 +4,7 @@
 //! verify written HTML on disk and post-Run Inspector summary, and edit in
 //! place.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brightfield_shell::operation_ui::write_html_table::TITLE_FIELD;
 use brightfield_shell::protocol::{SinkOutputTarget, EDIT_STEP, REVEAL_IN_FINDER};
@@ -77,21 +77,6 @@ fn open_edit_step(win: &mut OpWindow) {
         win.run(Vec::new());
     }
     panic!("arc's description never arrived for Edit step");
-}
-
-fn cmd_s_close_form(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    let started = Instant::now();
-    while win.making().is_some() {
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "Cmd+S never closed form: {:?}",
-            win.said()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        win.settle();
-    }
-    win.settle();
 }
 
 #[test]
@@ -174,7 +159,7 @@ fn write_html_table_palette_preview_keep_save_run_summary_and_edit() {
     open_edit_step(&mut reopened);
     reopened.click_text("Write a complete web page");
     reopened.settle();
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.model_of("sales_html").contains("<!DOCTYPE html>"));
     reopened.show_grid_of("sales_html");
     show_inspector(&mut reopened);
