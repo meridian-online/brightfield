@@ -340,8 +340,9 @@ pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode)
     if check.rows_returned > kept {
         ui.label(
             egui::RichText::new(format!(
-                "First {kept} of {} rows, as the run recorded them.",
-                check.rows_returned
+                "First {} of {} rows, as the run recorded them.",
+                crate::column_header::thousands(kept),
+                crate::column_header::thousands(check.rows_returned)
             ))
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
@@ -1235,7 +1236,7 @@ mod tests {
             risk: "a duplicated code publishes two meanings for one key".into(),
             severity: "error".into(),
             success: false,
-            rows_returned: 25,
+            rows_returned: 12345,
             sample: vec![vec![Some("C".into()), None]],
             sample_columns: vec!["code".into(), "label".into()],
             error: None,
@@ -1261,11 +1262,11 @@ mod tests {
         for want in [
             CHECKS_LABEL.to_uppercase().as_str(),
             "unique",
-            "failed, 25 rows: a duplicated code publishes two meanings for one key",
+            "failed, 12,345 rows: a duplicated code publishes two meanings for one key",
             "code",
             "C",
             "NULL",
-            "First 1 of 25 rows, as the run recorded them.",
+            "First 1 of 12,345 rows, as the run recorded them.",
             MEASURES_LABEL.to_uppercase().as_str(),
             "size.codes",
             "1,012 \u{b7} +12 (+1.2%)",

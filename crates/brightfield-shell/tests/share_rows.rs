@@ -269,7 +269,8 @@ fn excel_waits_for_sheet_limit_while_csv_stays_available() {
     match win_over.app.availability_of(SAVE_ROWS_EXCEL) {
         Some(Availability::Missing(reason)) => {
             assert!(
-                reason.contains(&too_many.to_string()) && reason.contains("CSV"),
+                reason.contains(&brightfield_shell::column_header::thousands(too_many))
+                    && reason.contains("CSV"),
                 "expected reason naming row count and offering CSV, got {reason:?}"
             );
         }

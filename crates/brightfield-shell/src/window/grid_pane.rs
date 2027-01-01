@@ -459,6 +459,14 @@ pub(super) fn new_chart_width(ui: &egui::Ui, buttons: &HeaderButtons) -> f32 {
     })
 }
 
+/// The width the header's buttons take together, `New chart` among them. A
+/// claim wraps, so its header holds room back for them all.
+pub(super) fn claim_reserve(ui: &egui::Ui, buttons: &HeaderButtons) -> u16 {
+    (header_buttons_width(ui, buttons) + new_chart_width(ui, buttons))
+        .clamp(0.0, f32::from(u16::MAX))
+        .ceil() as u16
+}
+
 /// The width a grid's `N of M columns` note takes beside its row count, its
 /// margins included, or `0.0` when every column is on screen and no note is
 /// drawn.

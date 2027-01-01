@@ -182,12 +182,23 @@ pub(super) fn draw_canvas_chart_pane(
     let Some(tile) = ws.tile_of(key) else {
         return super::grid_pane::HeaderButtonsDrawn::default();
     };
+    // The pane draws its own sheet, which stops above a foot, so a foot needs one under it. Drawn
+    // twice, a sheet's rounded corners come out a shade darker.
+    if super::dashboard_page::foot_words(body, &charts.doc).is_some() {
+        chrome::sheet(ui.painter(), body, mode);
+    }
+    let (inside, invite) = super::dashboard_page::carve_foot(ui, body, &charts.doc, mode);
+    head.invite = invite;
+    let mut node_header = head.header.clone();
+    if node_header.claim.is_some() {
+        node_header.trailing_reserve = super::grid_pane::claim_reserve(ui, buttons);
+    }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(body)
+            .max_rect(inside)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    child.shrink_clip_rect(body);
+    child.shrink_clip_rect(inside);
     let mut behavior = PaneChrome::new(
         &mut charts.doc,
         &mut charts.items,
@@ -197,7 +208,7 @@ pub(super) fn draw_canvas_chart_pane(
         requests,
         affordances,
     )
-    .with_node_header(key, head.header.clone());
+    .with_node_header(key, node_header);
     let _ = behavior.pane_ui(&mut child, tile, &mut key);
     // The behaviour has already queued an activity the header was asked for.
     head.drawn = behavior.header_drawn().cloned();
@@ -207,11 +218,8 @@ pub(super) fn draw_canvas_chart_pane(
     let Some(drawn) = head.drawn.as_ref() else {
         return super::grid_pane::HeaderButtonsDrawn::default();
     };
-    let header = egui::Rect::from_min_size(
-        body.min,
-        egui::vec2(body.width(), chrome::header_band_height()),
-    );
-    let room = super::grid_pane::grid_trailing_room(header, drawn.leading_end(), drawn.switcher);
+    let room =
+        super::grid_pane::grid_trailing_room(header_row(body), drawn.leading_end(), drawn.switcher);
     super::grid_pane::draw_header_buttons(
         ui,
         room,
@@ -241,6 +249,9 @@ pub(super) struct CanvasHeader<'a> {
     pub(super) header: &'a NodeHeader,
     /// What it did, once the pane carrying it has drawn.
     pub(super) drawn: Option<chrome::HeaderDrawn>,
+    /// What the pane's foot said, on a page where a drag on one chart filters
+    /// another.
+    pub(super) invite: Option<super::dashboard_page::InviteDrawn>,
 }
 
 impl CanvasHeader<'_> {
@@ -841,7 +852,10 @@ pub(super) fn draw_canvas_pane_group(
         }
     }
 
-    let map_subject = head.apply(map_subject);
+    let mut map_subject = head.apply(map_subject);
+    if map_subject.claim.is_some() && !grid_here {
+        map_subject.trailing_reserve = super::grid_pane::claim_reserve(ui, buttons);
+    }
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     let hero_leading_end = hero_head.leading_end();
     let hero_switcher = hero_head.switcher;
@@ -851,7 +865,7 @@ pub(super) fn draw_canvas_pane_group(
     let mut buttons_drawn = super::grid_pane::HeaderButtonsDrawn::default();
     let mut map_room = map_header;
     if !grid_here {
-        map_room = grid_trailing_room(map_header, hero_leading_end, hero_switcher);
+        map_room = grid_trailing_room(header_row(map_rect), hero_leading_end, hero_switcher);
         (map_room, buttons_drawn) = super::grid_pane::draw_header_buttons(
             ui,
             map_room,
@@ -860,6 +874,19 @@ pub(super) fn draw_canvas_pane_group(
             requests,
         );
     }
+    let (map_inside, invite) = super::dashboard_page::carve_foot(ui, map_rect, &charts.doc, mode);
+    head.invite = invite;
+    let hero_body = if head.invite.is_some() {
+        egui::Rect::from_min_max(
+            hero_body.min,
+            egui::pos2(
+                hero_body.right(),
+                map_inside.bottom() - chrome::pane_content_inset(),
+            ),
+        )
+    } else {
+        hero_body
+    };
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
     let map_pane = CanvasPane {
         name: "map",
@@ -1055,10 +1082,10 @@ pub(super) fn draw_canvas_standalone_split(
         head,
         buttons,
     );
-    let chart_header = egui::Rect::from_min_size(
-        rects.hero.min,
-        egui::vec2(rects.hero.width(), chrome::header_band_height()),
-    );
+    let mut chart_header = header_row(rects.hero);
+    if let Some(claim) = head.drawn.as_ref().and_then(|drawn| drawn.claim.as_ref()) {
+        chart_header.max.y = claim.bottom;
+    }
     let chart_body = egui::Rect::from_min_max(
         egui::pos2(rects.hero.left(), chart_header.bottom()),
         rects.hero.max,
@@ -1130,6 +1157,15 @@ pub(super) fn pane_body_drawn(
     );
     let (body, drawn) = chrome::pane_frame_drawn(&mut pane, subject, true, mode);
     (body.max_rect(), drawn)
+}
+
+/// The row of `pane`'s header its controls stand in: the whole of a header
+/// that is one row, and the first of one that leads with a claim.
+fn header_row(pane: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        pane.min,
+        egui::vec2(pane.width(), chrome::header_band_height()),
+    )
 }
 
 /// The header band a pane actually drew, derived from the content rect
@@ -1661,12 +1697,29 @@ impl MeridianApp {
             }
             _ => None,
         };
+        let claim = self.claim_for(holds);
+        // The crumbs say which version is on show, and a claim stands in their
+        // place, so the note beside it says so.
+        let shown_version = self.charts.doc.shown_version().filter(|_| claim.is_some());
+        let state_note = match shown_version {
+            Some((_, at, kind)) => Some((
+                format!(
+                    "as {} {}",
+                    crate::versions::as_words(kind),
+                    self.charts.doc.versions().time_words(at)
+                ),
+                Tone::Neutral,
+            )),
+            None => state_note,
+        };
         NodeHeader {
             breadcrumb,
             activities,
             size_note,
             state_note,
             titled: matches!(holds, CanvasHolds::Dashboard { .. }),
+            claim,
+            trailing_reserve: 0,
         }
     }
 
@@ -1676,6 +1729,13 @@ impl MeridianApp {
     #[must_use]
     pub fn pane_header(&self) -> Option<&chrome::HeaderDrawn> {
         self.pane_header.as_ref()
+    }
+
+    /// What the canvas's foot said on the last frame, on a page where a drag on
+    /// one chart filters another. `None` on any other canvas.
+    #[must_use]
+    pub fn drag_invite(&self) -> Option<&super::dashboard_page::InviteDrawn> {
+        self.drag_invite.as_ref()
     }
 
     /// The content box the DAG canvas pane was handed by the last frame this
@@ -2383,6 +2443,8 @@ impl MeridianApp {
             size_note: None,
             state_note,
             titled: false,
+            claim: None,
+            trailing_reserve: 0,
         }
     }
 }
