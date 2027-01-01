@@ -3108,6 +3108,82 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
     );
 }
 
+/// A table of several kept over its earlier rows as a run landed shows the run's on the way back
+/// from another the grid moved to, and a banner where they cannot be read.
+#[test]
+fn a_kept_table_of_several_shows_the_runs_rows_on_the_way_back() {
+    use brightfield_shell::node_activity::NodeActivity;
+    // The files are copied, since this one is written to.
+    scratch();
+    let files = tempfile::tempdir().expect("a folder");
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../brightfield-engine/tests/data/own_files");
+    for entry in std::fs::read_dir(from).expect("the files") {
+        let entry = entry.expect("a file");
+        std::fs::copy(entry.path(), files.path().join(entry.file_name())).expect("its copy");
+    }
+    let sales = files.path().join("sales.csv");
+    let write_sales = |rows: usize| {
+        let lines =
+            (1..=rows).map(|i| format!("{i},{},{}.5\n", ["a", "b", "c"][i % 3], i * i % 17));
+        let text = std::iter::once("id,name,mag\n".to_string()).chain(lines);
+        std::fs::write(&sales, text.collect::<String>()).expect("the CSV writes");
+    };
+    write_sales(20);
+    let mut win = Window::open(files.path(), false);
+    let dir = win.pane().protocol.dir.clone();
+    let ctx = win.ctx.clone();
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    let recorded = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM sales";
+    let args = ["sql", "record", "--name", "sales_named", recorded];
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &args);
+    assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    run_and_land(&mut win);
+    let drawn_rows = |win: &Window| {
+        let drawn = win.app.chart_doc().grid_drawn();
+        drawn.expect("the grid drew").rows
+    };
+    let before = drawn_rows(&win);
+
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win.app.chart_doc_mut().apply_interaction(
+        brightfield_engine::coordinator::Interaction::Select {
+            name,
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
+        }
+    ));
+    win.frame(Vec::new());
+    write_sales(21);
+    run_and_land(&mut win);
+    assert_eq!(drawn_rows(&win), before, "{:?}", said(&win));
+
+    let nodes = win.app.protocol_model().tables();
+    let node = |name: &str| {
+        let found = nodes.iter().find(|(_, label, _)| label == name);
+        found.expect("it is in the graph").0.clone()
+    };
+    let (sales, named) = (node("sales"), node("sales_named"));
+    let go = |win: &mut Window, to: &String| {
+        let moved = win.app.move_to_node(&ctx, to, NodeActivity::Grid);
+        assert!(moved, "{to}: {:?}", said(win));
+        win.frame(Vec::new());
+    };
+    go(&mut win, &named);
+    go(&mut win, &sales);
+    assert_eq!(drawn_rows(&win), 21, "{:?}", said(&win));
+
+    go(&mut win, &named);
+    let database = arc::spec::protocol_db_path(&dir).expect("the database's path");
+    let conn = duckdb::Connection::open(database).expect("the database");
+    conn.execute_batch("DROP TABLE sales").expect("it goes");
+    drop(conn);
+    go(&mut win, &sales);
+    assert_eq!(said(&win), ["Could not read the rows of sales"]);
+}
+
 /// **A moved grid judges staleness by its own rows**, not by the originally opened model table:
 /// rows read after a run raise no before-run banner when returning from their step over an
 /// unsaved filter, while a moved node whose reread was skipped for unsaved edits still raises the

@@ -231,6 +231,9 @@ struct ReopenedPage {
     unread: Option<(std::path::PathBuf, String)>,
     chart: std::path::PathBuf,
     figures: crate::protocol::HeldFigures,
+    /// The table whose grid copy is from before the last run and could not be written again, and
+    /// why.
+    uncopied: Option<(String, String)>,
 }
 
 impl MeridianApp {
@@ -559,18 +562,7 @@ impl MeridianApp {
                 false
             }
             Err(e) => {
-                eprintln!("the rows of {table} could not be read again: {e}");
-                self.notifications.raise(
-                    Notification::new(
-                        banner,
-                        Severity::Error,
-                        format!("Could not read the rows of {table}"),
-                    )
-                    .body(format!(
-                        "The grid still shows the rows from the previous run. {}",
-                        crate::app::banner_error(&e)
-                    )),
-                );
+                self.say_rows_not_read(&table, &e);
                 true
             }
         }
@@ -1428,6 +1420,7 @@ impl MeridianApp {
                     self.attach_recorded_step_parquets(&dir);
                 }
                 self.finish_page_again_banners(page.unread, page.chart);
+                let uncopied = page.uncopied;
                 let model = &mut self.protocol.doc.model;
                 model.hold_node(
                     moved.opened_as,
@@ -1440,6 +1433,9 @@ impl MeridianApp {
                 let page = model.default_held_chart();
                 model.set_held_chart(page);
                 self.dismiss_last_run_banners();
+                if let Some((table, e)) = uncopied {
+                    self.say_rows_not_read(&table, &e);
+                }
                 self.wire_chart_columns();
                 Ok(())
             }
@@ -1510,7 +1506,7 @@ impl MeridianApp {
     /// Read the page of the table the file opened as, its grid copy written again first where the
     /// database has changed since: a run that landed over a page kept as it was did not write it.
     fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
-        self.refresh_the_grid_copy();
+        let uncopied = self.refresh_the_grid_copy().err();
         let mut opened = self.open_the_held_file()?;
         let figures = figures_of(&opened.protocol);
         let chart = opened.protocol.chart_file();
@@ -1526,26 +1522,53 @@ impl MeridianApp {
             unread,
             chart,
             figures,
+            uncopied,
         })
     }
 
-    fn refresh_the_grid_copy(&self) {
-        let Some(own) = self.own_protocol.as_ref().filter(|_| self.model.is_none()) else {
-            return;
+    /// Write the grid copy the held file is again where the database has changed since, or answer
+    /// the table and why it could not be.
+    fn refresh_the_grid_copy(&self) -> Result<(), (String, String)> {
+        use crate::own_files::{database_changed, grid_copy, grid_copy_is_current, grid_copy_path};
+        use brightfield_render::model_scene::Selection;
+        let model = self.model.as_ref();
+        let own = model.map_or(self.own_protocol.as_ref(), |m| Some(&m.doc.protocol));
+        let Some(own) = own else {
+            return Ok(());
         };
-        let [only] = &own.sources.tables[..] else {
-            return;
+        let table = match &own.sources.tables[..] {
+            _ if model.is_some() => self.model_grid_table(),
+            [only] => Some(only.name.as_str()),
+            _ => None,
         };
         let source = self.protocol.doc.model.source();
-        let changed = crate::own_files::database_changed(own);
-        if source.is_none_or(|s| s.data != crate::own_files::grid_copy_path(own, &only.name))
-            || crate::own_files::grid_copy_is_current(own, &only.name, changed)
-        {
-            return;
-        }
-        if let Err(e) = crate::own_files::grid_copy(own, &only.name) {
-            eprintln!("the rows of {} could not be copied again: {e}", only.name);
-        }
+        let Some(table) = table
+            .filter(|table| source.is_some_and(|s| s.data == grid_copy_path(own, table)))
+            .filter(|table| !grid_copy_is_current(own, table, database_changed(own)))
+        else {
+            return Ok(());
+        };
+        let copied = match model {
+            Some(model) => (model.doc).grid_snapshot(&Selection::Dataset(table.to_string())),
+            None => grid_copy(own, table),
+        };
+        copied.map(drop).map_err(|e| (table.to_string(), e))
+    }
+
+    /// Say that the rows of `table` could not be read again, so the earlier ones are shown.
+    fn say_rows_not_read(&mut self, table: &str, e: &str) {
+        eprintln!("the rows of {table} could not be read again: {e}");
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(super::model_pane::GRID_BEFORE_RUN),
+                Severity::Error,
+                format!("Could not read the rows of {table}"),
+            )
+            .body(format!(
+                "The grid still shows the rows from the previous run. {}",
+                crate::app::banner_error(e)
+            )),
+        );
     }
 
     fn finish_page_again_banners(
@@ -1602,6 +1625,9 @@ impl MeridianApp {
             self.attach_recorded_step_parquets(&dir);
         }
         self.finish_page_again_banners(page.unread, page.chart);
+        if let Some((table, e)) = page.uncopied {
+            self.say_rows_not_read(&table, &e);
+        }
         Ok(())
     }
 
