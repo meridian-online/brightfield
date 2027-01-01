@@ -83,9 +83,16 @@ fn chart_leads_with_the_picture_over_a_few_of_its_rows() {
         );
         // The rows are the chart's, so its header is the one header, and says
         // how many it reads.
+        // At the smallest window the count gives way to New chart, and the
+        // rows' own footer still says it.
+        let counts_rows = |(at, said): &(egui::Rect, String)| {
+            said.contains("rows")
+                && (size == SMALLEST || at.center().y < chart.center().y)
+                && chart.x_range().contains(at.center().x)
+        };
         assert!(
-            win.drawn.iter().any(|(_, said)| said.contains("rows")),
-            "{size:?}: the header does not count the rows"
+            win.drawn.iter().any(counts_rows),
+            "{size:?}: the rows are not counted"
         );
         assert_eq!(win.app.filled_button(), Filled::None, "{size:?}");
         // At the smallest window the long title gives way to New chart.
@@ -284,6 +291,38 @@ fn a_chart_whose_rows_are_another_tables_lists_none_beneath() {
     assert_eq!(live.rows_source(), Some("price_bands"), "fixture check");
     assert!(!win.app.rows_beneath());
 
+    // So are they where the file reads the other table by a name of its own.
+    let named = format!(
+        "data:\n  bands: 'SELECT total AS price FROM price_bands'\nplot:\n{PRICES}{}",
+        BANDS
+            .replace("from: price_bands", "from: bands")
+            .replace("total", "price")
+    );
+    let mut win = on_saved("rows-named", &[("charts/a.yaml", &named)], "a · chart");
+    let ctx = win.ctx.clone();
+    assert!(win.app.remove_shelf_layer(&ctx, 0), "{}", win.said());
+    win.settle();
+    let live = win.app.chart_doc().live_dashboard().expect("a live chart");
+    assert_eq!(live.rows_source(), Some("bands"), "fixture check");
+    assert!(!win.app.rows_beneath());
+    // A name for a query of the canvas's own table still lists its rows.
+    on_saved(
+        "rows-renamed",
+        &[(
+            "charts/a.yaml",
+            "data:\n  mine: 'SELECT * FROM prices'\nplot:\n  - mark: dot\n    \
+             data: { from: mine }\n    x: beds\n    y: price\n",
+        )],
+        "a · chart",
+    );
+
+    // Rows written on the first mark are no table's.
+    let inline = format!("plot:\n  - mark: ruleY\n    data: [15]\n{PRICES}");
+    let win = open_saved("rows-inline", &[("charts/a.yaml", &inline)], "a · chart");
+    let live = win.app.chart_doc().live_dashboard().expect("a live chart");
+    assert_eq!(live.rows_source(), None, "fixture check");
+    assert!(!win.app.rows_beneath());
+
     let other = format!("plot:\n{BANDS}{PRICES}");
     let mut win = open_saved("rows-other", &[("charts/a.yaml", &other)], "a · chart");
     assert!(
@@ -336,6 +375,18 @@ fn a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart() {
     ] {
         let chart = format!(
             "plot:\n  - mark: {mark}\n    data: {{ from: prices }}\n    x: {x}\n    y: {{ count: }}\n"
+        );
+        let win = on_saved(stem, &[("charts/a.yaml", &chart)], "a · chart");
+        assert_eq!(open_cards(&win), Vec::<String>::new(), "{x}");
+    }
+    // So does a parameter that names the column.
+    for (stem, x) in [
+        ("cards-param", "{ column: $metric }"),
+        ("cards-param-sql", "{ sql: '$$metric / 1e3' }"),
+    ] {
+        let chart = format!(
+            "params:\n  metric: price\nplot:\n  - mark: dot\n    data: {{ from: prices }}\n    \
+             x: {x}\n    y: beds\n"
         );
         let win = on_saved(stem, &[("charts/a.yaml", &chart)], "a · chart");
         assert_eq!(open_cards(&win), Vec::<String>::new(), "{x}");

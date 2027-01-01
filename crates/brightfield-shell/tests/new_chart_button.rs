@@ -729,6 +729,79 @@ fn discard_over_a_new_chart_leaves_the_edits_of_the_chart_it_replaced() {
     );
 }
 
+/// Step back out of a new chart takes its notice down, so Discard is not left
+/// to act on the edits of the chart put back.
+#[test]
+fn stepping_back_out_of_a_new_chart_takes_its_notice_down() {
+    let (mut win, _, _) = edited_chart("ncnotice-back");
+    win.press("cmd-alt-n");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0), "no cell was picked");
+    win.settle();
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    assert!(win.app.step_back(&ctx), "{}", win.said());
+    win.settle();
+    assert!(win.app.draft().is_none(), "the draft is still there");
+    assert_eq!(win.app.chart_doc().unsaved_edits().len(), 1);
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the new chart's notice is left over the chart put back"
+    );
+}
+
+/// Text the YAML editor saved into a generated chart's temporary file is no
+/// move that Step back takes back, and Discard lets it go all the same.
+#[test]
+fn discard_takes_back_text_saved_into_the_generated_file() {
+    let mut win = scenes::two_tables("ncnotice-generated", &[]);
+    win.press("cmd-alt-c");
+    win.settle();
+    crate::support::harness::open_console_tab(
+        &mut win,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(vec![e]),
+    );
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::editor::EDITOR
+    )));
+    win.settle();
+    let rail = win
+        .app
+        .region_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
+        .expect("the console is open");
+    let top = rail.top() + brightfield_workbench::chrome::rail_selector_height();
+    win.click(egui::pos2(rail.left() + 150.0, top + 32.0));
+    win.settle();
+    win.type_text("# typed by hand\n");
+    win.settle();
+    win.app.open_queue().ask_verb("save-spec");
+    win.settle();
+    assert!(win.app.chart_doc().editor_buffer().is_none());
+    assert!(win.app.chart_doc().has_unsaved_work(), "fixture check");
+
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "no notice: {}",
+        win.said()
+    );
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "the text is still unsaved: {}",
+        win.said()
+    );
+    assert!(!win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    assert!(win.app.chart_doc().live_dashboard().is_some());
+}
+
 #[test]
 fn discard_drops_a_new_chart_begun_on_the_shelf() {
     let mut win = scenes::two_tables("ncnotice-shelf", &[]);

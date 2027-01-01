@@ -497,6 +497,11 @@ impl MeridianApp {
             table: table.clone(),
         };
         self.settled_canvas = self.canvas_holds.clone();
+        if self.rail_shut_for_dashboard && self.rows_beneath() {
+            self.rail_shut_for_dashboard = false;
+            self.collapsed
+                .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+        }
         ctx.request_repaint();
         true
     }

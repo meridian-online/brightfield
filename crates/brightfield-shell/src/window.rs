@@ -559,6 +559,10 @@ pub struct MeridianApp {
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
     ledger_closed_by_user: bool,
+    /// Whether the right rail is shut because a dashboard of several charts
+    /// took its width, and nobody has moved it since. Opening one chart with
+    /// its rows from there opens the rail again.
+    rail_shut_for_dashboard: bool,
     /// **Which pane of the split has focus**: the chart's or the grid's. The
     /// canvas's latch holds the dashboard either way, so that what reads the
     /// latch (the spine's mark, the Outline's chips, the inspector) reads the
@@ -1873,6 +1877,7 @@ impl MeridianApp {
             split_open: false,
             split_user_choice: None,
             ledger_closed_by_user: false,
+            rail_shut_for_dashboard: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
             grid_sort,

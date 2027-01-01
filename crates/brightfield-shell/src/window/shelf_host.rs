@@ -313,7 +313,12 @@ pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Opt
 /// itself, the one a bin cuts or a summary reads, or the one a transform or a
 /// SQL expression is of. A transform of several columns adds none of them,
 /// since its axis pictures none, and a bin of several adds its own text.
-fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
+/// `param` gives the column a parameter names now.
+fn axis_columns(
+    value: &SpecValue,
+    param: &dyn Fn(&str) -> Option<String>,
+    on: &mut BTreeSet<String>,
+) {
     match value {
         SpecValue::String(column)
         | SpecValue::Aggregate {
@@ -323,11 +328,17 @@ fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
             on.insert(column.to_ascii_lowercase());
         }
         SpecValue::Bin { operand, .. } => {
-            on.insert(bin_source_column(operand).to_ascii_lowercase());
+            let operand = match operand {
+                BinOperand::Expression(sql) => {
+                    BinOperand::Expression(with_param_columns(sql, param))
+                }
+                BinOperand::Column(_) => operand.clone(),
+            };
+            on.insert(bin_source_column(&operand).to_ascii_lowercase());
         }
         SpecValue::Transform(computed) => {
             let mut read = BTreeSet::new();
-            computed_columns(&computed.expr, &mut read);
+            computed_columns(&computed.expr, param, &mut read);
             if read.len() == 1 {
                 on.append(&mut read);
             }
@@ -339,22 +350,48 @@ fn axis_columns(value: &SpecValue, on: &mut BTreeSet<String>) {
 /// The columns a computed channel is of, in lower case, through the transforms
 /// it nests, with a SQL expression of several columns as its own text.
 /// The columns a window is ordered or split by are not on the axis.
-fn computed_columns(expr: &ChannelExpr, on: &mut BTreeSet<String>) {
+fn computed_columns(
+    expr: &ChannelExpr,
+    param: &dyn Fn(&str) -> Option<String>,
+    on: &mut BTreeSet<String>,
+) {
     match expr {
         ChannelExpr::Column(column) => {
             on.insert(column.to_ascii_lowercase());
         }
         ChannelExpr::Sql(sql) => {
-            let operand = BinOperand::Expression(sql.text.clone());
+            let operand = BinOperand::Expression(with_param_columns(&sql.text, param));
             on.insert(bin_source_column(&operand).to_ascii_lowercase());
         }
         ChannelExpr::Call(call) => {
             for arg in &call.args {
-                computed_columns(arg, on);
+                computed_columns(arg, param, on);
             }
         }
-        ChannelExpr::ColumnParam(_) | ChannelExpr::Literal(_) | ChannelExpr::Param(_) => {}
+        ChannelExpr::ColumnParam(name) => {
+            on.extend(param(&name.0).map(|column| column.to_ascii_lowercase()));
+        }
+        ChannelExpr::Literal(_) | ChannelExpr::Param(_) => {}
     }
+}
+
+/// `sql` with each `$$name` that `param` gives a column for written as that
+/// column, quoted.
+fn with_param_columns(sql: &str, param: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut pieces = sql.split("$$");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let end = piece
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(piece.len());
+        let (name, rest) = piece.split_at(end);
+        match param(name) {
+            Some(column) => out.push_str(&format!("\"{}\"", column.replace('"', "\"\""))),
+            None => out.push_str(&format!("$${name}")),
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 /// Whether `table`, as a mark's `from:` holds it, is a name the page made for
@@ -816,10 +853,13 @@ impl MeridianApp {
     /// (`a_chart_whose_rows_are_another_tables_lists_none_beneath` in
     /// `tests/chart_screen.rs`).
     ///
-    /// A chart that names neither the held table nor another of the Protocol's
-    /// is not judged: it may read the held table under a name this cannot match.
+    /// A name the chart file gives a query of its own is judged by the tables
+    /// that query reads. Rows written on the mark itself are no table's, so they
+    /// count as another's too. A chart that reads neither the held table nor
+    /// another of the Protocol's is not judged: it may read the held table under
+    /// a name this cannot match.
     pub(super) fn lists_another_tables_rows(&self) -> bool {
-        use brightfield_spec::ast::{declared_table, Mark, MarkData};
+        use brightfield_spec::ast::{declared_table, DataSourceKind, Mark, MarkData};
         let Some(live) = self.charts.doc.live_dashboard() else {
             return false;
         };
@@ -831,21 +871,29 @@ impl MeridianApp {
             }
             _ => None,
         };
-        let Some(listed) = marks.get(live.rows_mark()).and_then(|mark| table_of(mark)) else {
+        let Some(rows_mark) = marks.get(live.rows_mark()) else {
             return false;
         };
-        if self.draws_held_table(Some(&listed)) {
+        let Some(listed) = table_of(rows_mark) else {
+            return matches!(rows_mark.data, Some(MarkData::Inline(_)));
+        };
+        let mut reads = match spec.data.get(&listed).map(|entry| &entry.kind) {
+            Some(DataSourceKind::Shorthand(sql) | DataSourceKind::Query(sql)) => {
+                crate::protocol_panels::query_tables(sql)
+            }
+            _ => Vec::new(),
+        };
+        reads.push(listed);
+        if reads.iter().any(|t| self.draws_held_table(Some(t))) {
             return false;
         }
         let model = &self.protocol.doc.model;
-        model
-            .tables()
-            .into_iter()
-            .any(|(id, label, _)| model.table() != Some(&id) && label.eq_ignore_ascii_case(&listed))
-            || marks
-                .iter()
-                .filter_map(|mark| table_of(mark))
-                .any(|table| self.draws_held_table(Some(&table)))
+        model.tables().into_iter().any(|(id, label, _)| {
+            model.table() != Some(&id) && reads.iter().any(|t| label.eq_ignore_ascii_case(t))
+        }) || marks
+            .iter()
+            .filter_map(|mark| table_of(mark))
+            .any(|table| self.draws_held_table(Some(&table)))
     }
 
     /// The columns of the held table the hero's plot puts on x or y, in lower
@@ -879,6 +927,10 @@ impl MeridianApp {
         let lower = |layer: &ShelfLayer| layer.table.as_deref().map(str::to_ascii_lowercase);
         let first = layers.first().and_then(lower);
         let marks = crate::shelf_edit::marks_of(plot);
+        let param = |name: &str| match live.param_value(name) {
+            Some(SpecValue::String(column)) => Some(column.clone()),
+            _ => None,
+        };
         for layer in &layers {
             if !(reads_held(layer) || !named && lower(layer) == first) {
                 continue;
@@ -886,7 +938,7 @@ impl MeridianApp {
             for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
                 for channel in ["x", "x1", "x2", "y", "y1", "y2"] {
                     if let Some(ValueOrParamRef::Value(value)) = mark.options.get(channel) {
-                        axis_columns(value, &mut on);
+                        axis_columns(value, &param, &mut on);
                     }
                 }
             }
@@ -2199,7 +2251,7 @@ mod tests {
             panic!("no x in {text}");
         };
         let mut on = std::collections::BTreeSet::new();
-        super::axis_columns(value, &mut on);
+        super::axis_columns(value, &|_| None, &mut on);
         on.into_iter().collect()
     }
 

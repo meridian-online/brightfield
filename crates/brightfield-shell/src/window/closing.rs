@@ -1184,13 +1184,23 @@ impl MeridianApp {
             self.charts.doc.toggle_removal(&step);
         }
         self.drop_evictable_editor_buffer();
+        // Text the YAML editor saved into the generated file is no move Step
+        // back takes back: making the page again writes that file afresh
+        // (`discard_takes_back_text_saved_into_the_generated_file` in
+        // `tests/new_chart_button.rs`). Over a moved-to node the page is not
+        // the one in view, so the text is left to Save.
+        if self.charts.doc.generated_text_saved() && !self.holds_a_moved_node() {
+            if let Err(e) = self.restore_opened_table_page() {
+                eprintln!("the generated page could not be made again: {e}");
+            }
+        }
         let settled = !self.has_evictable_chart_or_editor_work();
         let (severity, said) = if settled {
             (Severity::Info, "Discarded the unsaved edits")
         } else {
             (
                 Severity::Warning,
-                "Some edits could not be discarded. Save them, or undo them one at a time.",
+                "Some edits could not be discarded. Save them to go on.",
             )
         };
         self.toasts.push(Toast::new(severity, said));
@@ -1216,9 +1226,14 @@ impl MeridianApp {
         let showing = self.notifications.iter().any(|n| {
             !n.actions.is_empty() && UNSAVED_NOTICES.map(NotificationId::new).contains(&n.id)
         });
-        if !showing || self.has_evictable_chart_or_editor_work() {
-            return;
+        if showing && !self.has_evictable_chart_or_editor_work() {
+            self.take_down_unsaved_notices();
         }
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`], leaving the one
+    /// about a retyped column up with no buttons.
+    pub(super) fn take_down_unsaved_notices(&mut self) {
         let retyped = self.retyped_unsaved.take();
         self.dismiss_unsaved_notices();
         if let Some((dataset, field)) = retyped {

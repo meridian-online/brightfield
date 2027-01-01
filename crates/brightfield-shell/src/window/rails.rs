@@ -517,6 +517,7 @@ impl MeridianApp {
         let within_doc = mode == RailDefaultsMode::WithinDocument;
         let never_reopen_ledger = within_doc || self.ledger_closed_by_user;
         self.inspector_open.clear();
+        self.rail_shut_for_dashboard = false;
         // **A Protocol's panel tiles overview takes the window's width.** The
         // ledger and inspector have nothing to say about the tile gallery, and
         // the navigator starts thin so two tiles stand side by side at the
@@ -568,6 +569,7 @@ impl MeridianApp {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             } else {
                 self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+                self.rail_shut_for_dashboard = true;
             }
             if reset_spine && self.rails_shut_for_tiles {
                 self.set_spine_width(self.spine_open_width);
@@ -679,6 +681,9 @@ impl MeridianApp {
     /// Toggle a rail's collapsed state, keeping the navigator's `SpineWidth` in
     /// sync when the rail is the navigator.
     pub(super) fn toggle_rail_collapsed(&mut self, id: RegionId) {
+        if id == arrangement::INSPECTOR_RAIL {
+            self.rail_shut_for_dashboard = false;
+        }
         if id == arrangement::NAVIGATOR_RAIL {
             self.rails_shut_for_tiles = false;
             if self.spine_width == crate::spine::SpineWidth::Thin {
@@ -1185,6 +1190,7 @@ impl MeridianApp {
         ) {
             return false;
         }
+        self.rail_shut_for_dashboard = false;
         if !self.collapsed.remove(&arrangement::INSPECTOR_RAIL) {
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         }

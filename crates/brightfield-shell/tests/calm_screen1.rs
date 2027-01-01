@@ -1448,6 +1448,32 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     assert!(!dash_win.app.split_is_open());
     assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
 
+    // One chart opened from the dashboard has its rows beneath it and the rail
+    // the dashboard shut open beside it. A rail the reader shuts stays shut.
+    let open_row = |win: &mut scenes::Window, label: &str| {
+        let row = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Asset && r.label == label)
+            .unwrap_or_else(|| panic!("no {label} row in the spine"))
+            .rect
+            .center();
+        win.click(row);
+        win.settle();
+    };
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    open_row(&mut dash_win, "by_region");
+    assert!(dash_win.app.rows_beneath(), "{}", dash_win.said());
+    assert!(!dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    dash_win.app.open_queue().ask_verb("toggle-inspector-rail");
+    dash_win.settle();
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    open_row(&mut dash_win, "overview");
+    open_row(&mut dash_win, "by_region");
+    assert!(dash_win.app.rows_beneath(), "{}", dash_win.said());
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
     // Case 2: Saved chart (`charts/by_region.yaml`, no `dashboards/`).
     let chart_dir = tmp.path().join("with_chart_only");
     build_protocol(&chart_dir, false);

@@ -497,8 +497,11 @@ impl MeridianApp {
         }
         let placed = self.held_axis_columns();
         Some(
-            ColumnProfile::expand_struct_fields(held)
-                .iter()
+            held.iter()
+                .flat_map(|p| match p.struct_fields.as_slice() {
+                    [] => std::slice::from_ref(p),
+                    fields => fields,
+                })
                 .filter(|p| p.moments.is_some() || p.temporal.is_some())
                 .filter(|p| !crate::protocol_panels::is_lineage_column(&p.name))
                 .filter(|p| p.distinct > 1 && !crate::dashboard::numbers_the_rows(p))
