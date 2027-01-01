@@ -346,6 +346,24 @@ fn a_row_put_in_another_order_is_read_out_as_itself() {
     }
 }
 
+/// A hexagon its mark leaves out is not on screen to be read out.
+#[test]
+fn a_hexagon_left_out_is_not_read_out() {
+    let at = (Value(5.0), Value(7.0));
+    let hexbin = |own: &str| {
+        let spec = chart(
+            "hexbin",
+            "x: a, y: b, fill: { count: }",
+            &format!("tip: true{own}"),
+        );
+        read_out(&spec, at)
+    };
+    assert!(!hexbin("").is_empty());
+    assert!(!hexbin(", filter: { sql: a = 5 }").is_empty());
+    assert!(hexbin(", filter: { sql: a <> 5 }").is_empty());
+    assert!(hexbin(", select: minX").is_empty());
+}
+
 /// A dot under another mark has no part in the plot's own readout, so its extra
 /// channels bring up a tip.
 #[test]

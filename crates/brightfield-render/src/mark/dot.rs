@@ -264,9 +264,11 @@ pub(super) fn placed_dots(
     let mut draw_order: Vec<(usize, f64)> = (0..batch.num_rows())
         .filter_map(|i| Some((i, radius.radius(i)?)))
         .collect();
-    if radius.is_channel() {
+    let style = channel_map.style();
+    if radius.is_channel() && style.sort.is_none() && !style.reverse {
         // Observable Plot sorts data-driven bubbles by descending radius so
-        // smaller circles are drawn on top and not occluded by larger ones.
+        // smaller circles are drawn on top and not occluded by larger ones,
+        // unless the mark writes an order of its own.
         draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
 

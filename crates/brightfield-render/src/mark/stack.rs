@@ -610,34 +610,31 @@ impl RowSortKeys {
         })
     }
 
+    /// The order of rows `a` and `b`. One with no value comes last whichever way
+    /// the rest run.
     pub(super) fn cmp_rows(&self, a: usize, b: usize) -> std::cmp::Ordering {
-        let ord = if let Some(nums) = &self.numbers {
-            match (
-                nums.get(a).copied().flatten(),
-                nums.get(b).copied().flatten(),
-            ) {
-                (Some(x), Some(y)) => x.total_cmp(&y),
+        fn compare<T>(
+            a: Option<T>,
+            b: Option<T>,
+            descending: bool,
+            by: impl Fn(&T, &T) -> std::cmp::Ordering,
+        ) -> std::cmp::Ordering {
+            match (a, b) {
+                (Some(x), Some(y)) if descending => by(&y, &x),
+                (Some(x), Some(y)) => by(&x, &y),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             }
+        }
+        if let Some(nums) = &self.numbers {
+            let at = |row: usize| nums.get(row).copied().flatten();
+            compare(at(a), at(b), self.descending, f64::total_cmp)
         } else if let Some(labels) = &self.labels {
-            match (
-                labels.get(a).and_then(|v| v.as_deref()),
-                labels.get(b).and_then(|v| v.as_deref()),
-            ) {
-                (Some(x), Some(y)) => x.cmp(y),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
+            let at = |row: usize| labels.get(row).and_then(|v| v.as_deref());
+            compare(at(a), at(b), self.descending, |x, y| x.cmp(y))
         } else {
             std::cmp::Ordering::Equal
-        };
-        if self.descending {
-            ord.reverse()
-        } else {
-            ord
         }
     }
 }

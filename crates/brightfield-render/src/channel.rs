@@ -449,7 +449,7 @@ pub struct ChannelMap {
     filter_column: Option<String>,
     row_select: Option<RowSelect>,
     orders_rows: (bool, bool),
-    orders_points: bool,
+    orders_points: (bool, bool),
     r_domain: Option<(f64, f64)>,
     r_range: Option<(f64, f64)>,
     literal_texts: Option<Vec<Option<String>>>,
@@ -890,6 +890,17 @@ fn ordered_rows(kind: MarkKind, style: &MarkStyle) -> (bool, bool) {
     )
 }
 
+/// Whether `sort`, and `reverse`, are written on a mark of `kind` whose points they
+/// put in order.
+fn ordered_points(kind: MarkKind, style: &MarkStyle) -> (bool, bool) {
+    let line = matches!(kind, MarkKind::Line | MarkKind::LineX | MarkKind::LineY);
+    let area = matches!(kind, MarkKind::Area | MarkKind::AreaX | MarkKind::AreaY);
+    (
+        style.sort.is_some() && (line || area),
+        style.reverse && line,
+    )
+}
+
 impl ChannelMap {
     /// Create an empty channel map.
     pub fn new() -> Self {
@@ -1303,9 +1314,10 @@ impl ChannelMap {
         self.orders_rows
     }
 
-    /// Whether the mark is a line, whose `sort` and `reverse` order its points.
+    /// Whether the mark's `sort`, and its `reverse`, put the points it joins in
+    /// order. An area's `reverse` turns its stack instead.
     #[must_use]
-    pub fn orders_points(&self) -> bool {
+    pub fn orders_points(&self) -> (bool, bool) {
         self.orders_points
     }
 
@@ -1738,10 +1750,7 @@ impl ChannelMap {
             .then_some(cm.style.select)
             .flatten();
         cm.orders_rows = ordered_rows(mark.kind, &cm.style);
-        cm.orders_points = matches!(
-            mark.kind,
-            MarkKind::Line | MarkKind::LineX | MarkKind::LineY
-        );
+        cm.orders_points = ordered_points(mark.kind, &cm.style);
         if matches!(mark.kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY) {
             let value_ch = if mark.kind == MarkKind::ErrorbarX {
                 Channel::X
@@ -2169,10 +2178,7 @@ impl ChannelMap {
             .then_some(cm.style.select)
             .flatten();
         cm.orders_rows = ordered_rows(mark.kind, &cm.style);
-        cm.orders_points = matches!(
-            mark.kind,
-            MarkKind::Line | MarkKind::LineX | MarkKind::LineY
-        );
+        cm.orders_points = ordered_points(mark.kind, &cm.style);
         let parallels = plot.and_then(|plot| resolve_projection_parallels(plot, params));
         cm.set_projection(MarkProjection::of(mark.kind, plot).at_parallels(parallels));
         cm.projection_frame = cm

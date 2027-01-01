@@ -748,6 +748,21 @@ fn dot_column_r_uses_sqrt_scale_skips_null_or_nonpositive_and_sorts_largest_firs
         "largest bubble draws first so smaller bubbles render on top"
     );
 
+    // An order the mark writes stands over it, and the rows come in that order.
+    for order in ["sort: x", "sort: null", "reverse: true"] {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    r: pop\n    \
+             fill: fill\n    {order}\n"
+        ));
+        let mut scene = Scene::new();
+        DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(
+            scene.encoding().draw_data,
+            vec![to_word("a"), to_word("b"), to_word("c")],
+            "{order}"
+        );
+    }
+
     // Explicit rRange: [2, 10] anchors 0 -> 2 and max (160) -> 10.
     let cm_ranged = parse_first_mark_cm(
         "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: pop\n\

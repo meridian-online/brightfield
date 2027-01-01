@@ -1628,17 +1628,20 @@ pub(crate) fn select_row_indices(
             group_cols.push(column_as_labels(batch, col));
         }
     }
-    // An axis mark draws its ticks one apart from another, and a line orders its
-    // points itself, so the order `sort` and `reverse` put their rows in shows here
-    // only in which of them is first or last.
+    // An axis mark draws its ticks one apart from another, and a line or an area
+    // orders its points itself, so the order `sort` and `reverse` put their rows in
+    // shows here only in which of them is first or last.
     let mut ordered = candidates.to_vec();
-    if channel_map.axis_mark().is_some() || channel_map.orders_points() {
-        if let Some(keys) = stack::RowSortKeys::of(batch, channel_map) {
-            ordered.sort_by(|&a, &b| keys.cmp_rows(a, b));
-        }
-        if channel_map.style().reverse {
-            ordered.reverse();
-        }
+    let axis = channel_map.axis_mark().is_some();
+    let (sorts, reverses) = channel_map.orders_points();
+    if let Some(keys) = (axis || sorts)
+        .then(|| stack::RowSortKeys::of(batch, channel_map))
+        .flatten()
+    {
+        ordered.sort_by(|&a, &b| keys.cmp_rows(a, b));
+    }
+    if reverses || (axis && channel_map.style().reverse) {
+        ordered.reverse();
     }
     let mut groups: BTreeMap<Vec<Option<String>>, Vec<usize>> = BTreeMap::new();
     for row in ordered {
@@ -4080,6 +4083,8 @@ mod tests {
             ("sort: { channel: '-x' }", vec![3, 2, 1, 0]),
             ("reverse: true", vec![3, 2, 1, 0]),
             ("sort: n, reverse: true", vec![2, 0, 3, 1]),
+            ("sort: '-n'", vec![0, 3, 1, 2]),
+            ("sort: '-n', select: first", vec![0]),
             ("sort: n, select: first", vec![1]),
             ("sort: n, reverse: true, select: last", vec![1]),
             ("sort: n, filter: keep", vec![1, 0, 2]),
@@ -4090,6 +4095,9 @@ mod tests {
         // A line orders its points itself, and one is picked by that order.
         assert_eq!(drawn("line", "y: n, sort: n"), [0, 1, 2, 3]);
         assert_eq!(drawn("line", "y: n, sort: n, select: first"), [1]);
+        // So does an area, whose `reverse` is of its stack.
+        assert_eq!(drawn("areaY", "y: n, sort: '-x', select: first"), [3]);
+        assert_eq!(drawn("areaY", "y: n, reverse: true, select: first"), [0]);
     }
 
     #[test]

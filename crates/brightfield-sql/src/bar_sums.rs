@@ -45,20 +45,6 @@ pub struct BarSumPass {
     value: String,
 }
 
-/// Whether the readout of `mark` is of its rows one by one, which a sum of them
-/// would lose.
-fn reads_out_its_rows(mark: &Mark) -> bool {
-    ["title", "tip", "channels"].iter().any(|key| {
-        let silent = matches!(
-            mark.options.get(*key),
-            None | Some(ValueOrParamRef::Value(
-                SpecValue::Null | SpecValue::Bool(false)
-            ))
-        );
-        !silent
-    })
-}
-
 impl BarSumPass {
     /// The pass for `mark`, or `None` when it does not stack its
     /// rows, or when the column it stacks also gives its category, panel or colour.
@@ -76,7 +62,6 @@ impl BarSumPass {
     ) -> Option<Self> {
         if brightfield_spec::layout::resolve_mark_filter(mark).is_some()
             || mark_row_select(mark, params).is_some()
-            || reads_out_its_rows(mark)
         {
             return None;
         }
@@ -253,18 +238,6 @@ mod tests {
         assert_eq!(keys(&format!("{bar}: 2px")), Some(vec!["k".to_string()]));
         let by_column = Some(vec!["k".to_string(), "n".to_string()]);
         assert_eq!(keys(&format!("{bar}: n")), by_column);
-    }
-
-    /// A sum of the rows would lose the title each of them has.
-    #[test]
-    fn a_bar_that_reads_out_its_rows_keeps_them() {
-        let bar = "mark: barY, x: k, y: v";
-        for readout in ["title: n", "tip: true", "channels: { N: n }"] {
-            assert_eq!(keys(&format!("{bar}, {readout}")), None, "{readout}");
-        }
-        for silent in ["tip: false", "title: null"] {
-            assert!(keys(&format!("{bar}, {silent}")).is_some(), "{silent}");
-        }
     }
 
     #[test]

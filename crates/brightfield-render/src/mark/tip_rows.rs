@@ -80,7 +80,7 @@ impl TipRows {
             )?,
             MarkKind::RegressionX | MarkKind::RegressionY => fit(batch, channel_map, scales)?,
             MarkKind::Hexbin => {
-                let found = hexagons(batch, channel_map, scales)?;
+                let found = kept(hexagons(batch, channel_map, scales)?, batch, channel_map);
                 let points = centres(&found, batch.num_rows());
                 own(found, points)
             }
@@ -184,6 +184,22 @@ fn boxed(row: usize, rect: Rect) -> Element {
     Element {
         row,
         outline: Outline::Box(rect),
+    }
+}
+
+/// The shapes of `found` the mark draws, in the order it draws them: those of the
+/// rows its `filter` and its `select` keep.
+fn kept(found: Vec<Element>, batch: &RecordBatch, map: &ChannelMap) -> Vec<Element> {
+    match super::filter_rows_for_mark(batch, map) {
+        super::MarkFilterRows::Unfiltered => found,
+        super::MarkFilterRows::MissingColumn(_) => Vec::new(),
+        super::MarkFilterRows::Filtered { rows, .. } => {
+            let mut by_row: std::collections::HashMap<usize, Element> = found
+                .into_iter()
+                .map(|element| (element.row, element))
+                .collect();
+            rows.iter().filter_map(|row| by_row.remove(row)).collect()
+        }
     }
 }
 
