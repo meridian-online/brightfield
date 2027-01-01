@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::ProtocolDbGate;
+use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::protocol::{Pick, SpineRole};
 use brightfield_shell::run::Runner;
@@ -1130,6 +1131,57 @@ fn cmd_w_keeps_dirty_sql_across_in_place_reload_and_document_swap_clears() {
         "second Protocol must show its own SQL with zero leaked buffers"
     );
     assert!(!win.app.has_dirty_step_sql());
+}
+
+/// The same hold for a Protocol the window started on: the first change of
+/// documents in it is not a change of Protocol.
+#[test]
+fn unsaved_sql_outlives_a_table_click_in_a_protocol_the_window_started_on() {
+    let (_g, dir) = isolate("started_proto");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: started\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - t_a\n",
+    );
+    write_file(
+        &dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE t_a AS SELECT 1 AS a;\n",
+    );
+    seed_duckdb(
+        &dir.join("local.duckdb"),
+        "CREATE TABLE t_a AS SELECT 1 AS a;",
+    );
+    trust::Store::current().trust(&dir).expect("trust dir");
+    let manifest = dir.join("arcform.yaml");
+    let boot = Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None).expect("it opens");
+    let mut win = TestWin::new();
+    win.app = MeridianApp::headless(boot, Mode::Light).running_with(Some(runner()));
+    win.settle();
+    win.click_step_row("load");
+    let typed = "CREATE OR REPLACE TABLE t_a AS SELECT 999 AS a;\n";
+    win.app.set_step_sql_text(&win.ctx, "load", typed);
+
+    let table = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "t_a")
+        .cloned()
+        .expect("t_a asset row");
+    win.click(table.rect.center());
+    win.settle();
+    assert_eq!(
+        win.app.step_sql_buffer("load").map(|b| b.current.as_str()),
+        Some(typed)
+    );
 }
 
 #[test]

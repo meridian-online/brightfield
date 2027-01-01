@@ -1708,12 +1708,6 @@ impl MeridianApp {
             self.reset_step_pane_state(incoming);
             return;
         }
-        // A Protocol the window started on has no folder noted here, so leaving
-        // it for the front door reads as no change.
-        if incoming.is_none() {
-            self.notifications
-                .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
-        }
         self.step_pane.last_protocol_dir = incoming.clone();
         self.restore_step_pick_after_open();
         self.refresh_clean_step_buffers();

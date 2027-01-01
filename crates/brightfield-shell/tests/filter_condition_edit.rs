@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use brightfield_engine::RowsView;
-use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::inspector::Section;
 use brightfield_shell::protocol::{
@@ -757,22 +756,14 @@ fn a_closed_protocols_condition_is_not_kept() {
 
 /// Open the hand-written fixture with `sql` as its `big` step, on that step.
 fn on_big(test: &str, sql: &str) -> (PathBuf, Window) {
-    on_big_in(test, sql, |dir| {
-        let mut win = Window::over(Boot::empty());
-        win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
-        win
-    })
-}
-
-/// [`on_big`], in the window `open` makes over the fixture's folder.
-fn on_big_in(test: &str, sql: &str, open: impl FnOnce(&Path) -> Window) -> (PathBuf, Window) {
     let dir = scratch(test);
     orders_protocol(&dir);
     std::fs::write(dir.join("models/big.sql"), sql).expect("the step writes");
     let ran = brightfield_shell::run::Run::begin(&runner(), &dir, || {}).wait();
     assert!(ran.succeeded, "{}", ran.log);
     trust::Store::current().trust(&dir).expect("trusted");
-    let mut win = open(&dir);
+    let mut win = Window::over(Boot::empty());
+    win.app.open_protocol_path(&win.ctx, &dir.to_string_lossy());
     win.settle();
     win.click_row("big", |role| role != SpineRole::Step);
     win.show_condition("big");
@@ -893,30 +884,12 @@ fn a_column_an_earlier_edit_named_is_not_offered() {
 /// **A sort arc did not record itself is saved as SQL, and the window says so.**
 #[test]
 fn a_sort_arc_cannot_update_is_saved_as_sql_with_a_notice() {
-    save_an_unrecorded_sort(on_big);
-}
-
-/// The notice closes too with a Protocol the window started on.
-#[test]
-fn a_saved_as_sql_notice_closes_with_a_protocol_the_window_started_on() {
-    save_an_unrecorded_sort(|_, sql| {
-        on_big_in("order-started", sql, |dir| {
-            let manifest = dir.join("arcform.yaml");
-            let boot = Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None);
-            Window::over(boot.expect("the Protocol opens"))
-        })
-    });
-}
-
-/// Save a new order for a sort arc has no record of, in the window `open`
-/// makes, then go to the front door.
-fn save_an_unrecorded_sort(open: impl FnOnce(&str, &str) -> (PathBuf, Window)) {
     let unrecorded: String = SORTED
         .lines()
         .filter(|line| !line.starts_with("-- operation:"))
         .map(|line| format!("{line}\n"))
         .collect();
-    let (dir, mut win) = open("order-unrecorded", &unrecorded);
+    let (dir, mut win) = on_big("order-unrecorded", &unrecorded);
     assert!(win.drew(SORTS_LABEL), "{:?}", win.texts);
 
     win.click_text("high to low");

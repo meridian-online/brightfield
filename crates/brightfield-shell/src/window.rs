@@ -2244,6 +2244,9 @@ impl MeridianApp {
             pending_foot_ask: None,
         };
         app.sync_table_sessions_type_source();
+        // The Protocol this window starts on, so its first reload reads as the
+        // same Protocol and leaving it as a change.
+        app.step_pane.last_protocol_dir = app.step_protocol_dir();
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
