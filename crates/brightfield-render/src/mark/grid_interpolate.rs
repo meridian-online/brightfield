@@ -203,7 +203,7 @@ fn random_walk(samples: &[Sample], nx: usize, ny: usize) -> Vec<f64> {
     cells
 }
 
-/// d3's `randomLcg`, so a walk is the same on every drawing.
+/// d3's `randomLcg`, so a walk is the same each time it is drawn.
 struct Lcg(i32);
 
 impl Lcg {

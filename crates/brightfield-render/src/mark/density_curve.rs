@@ -114,7 +114,7 @@ fn height(points: &[(f64, f64)], at: f64, sigma: f64) -> f64 {
 }
 
 /// The curves of `batch` over the axis `scales` has. `None` where there is no
-/// axis, or nothing to draw on it.
+/// axis, or no row to draw on it.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn curves(
     axis: DensityAxis,

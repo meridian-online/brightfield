@@ -564,8 +564,8 @@ fn a_raster_or_a_heatmap_sums_a_column_in_each_cell() {
     }
 }
 
-/// A `densityY` that is smoothed in pixels keeps every row, in each of its
-/// groups, and cuts a log axis into cells even in the logarithm.
+/// A `densityY` that is smoothed in pixels keeps the rows it is given, in
+/// each of its groups, and cuts a log axis into cells even in the logarithm.
 #[test]
 fn a_curves_cells_hold_every_row_and_are_even_on_its_axis() {
     let conn = Connection::open_in_memory().expect("DuckDB opens");

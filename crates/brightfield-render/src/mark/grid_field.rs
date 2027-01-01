@@ -1,8 +1,8 @@
 //! What a `contour` and a `density` draw of a smoothed field: lines and bands at
 //! its levels, or a point on each of its cells.
 //!
-//! The field is either the hundred-cell one a mark takes when its file says
-//! nothing of its cells, or the grid of pixel-sized cells Mosaic counts
+//! The field is either the hundred-cell one a mark takes when its file leaves
+//! its cells alone, or the grid of pixel-sized cells Mosaic counts
 //! ([`super::pixel_grid`]), and both are drawn here.
 
 use arrow::record_batch::RecordBatch;
