@@ -124,7 +124,7 @@ pub fn red_nights(
     let mut posts = Vec::new();
     for sha in commits_with_a_verdict(graphql_json, context)? {
         let endpoint = format!("repos/{REPO}/commits/{sha}/statuses?per_page=100");
-        let json = output_within(gh, &["api", &endpoint], CALL_TIMEOUT)?;
+        let json = output_within(gh, &["api", &endpoint, "--paginate"], CALL_TIMEOUT)?;
         posts.extend(read_posts(&json, context)?);
         let ended = posts
             .iter()
@@ -444,10 +444,12 @@ mod tests {
         assert!(read_newest_verdict(r#"{"data":null}"#, "nightly-gate").is_err());
     }
 
-    /// Run the shell in `newest-nightly.yml` with a `gh` that answers its query
-    /// with `answer` (or answers with an error, for `None`), and give back whether
-    /// it passed and the arguments of the status it posted, if it posted one.
-    fn run_the_copy(tag: &str, answer: Option<&str>) -> (bool, Option<String>) {
+    /// Run the shell in `newest-nightly.yml`, for a push that brought the
+    /// commits `pushed`, with a `gh` whose first `fails` calls print an error's
+    /// body and fail and which then answers the query with `answer`. Gives back
+    /// the arguments of the statuses it posted, if it posted any, and fails the
+    /// test when the shell does not pass. It needs `jq`, as the workflow does.
+    fn run_the_copy(tag: &str, pushed: &str, fails: u32, answer: &str) -> Option<String> {
         use std::os::unix::fs::PermissionsExt;
         let workflow =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/newest-nightly.yml");
@@ -461,18 +463,17 @@ mod tests {
         let dir = scratch(tag);
         let posted = dir.join("posted");
         let gh = dir.join("gh");
-        let body = match answer {
-            Some(answer) => {
-                fs::write(dir.join("answer"), answer).unwrap();
-                format!(
-                    "case \"$2\" in graphql) cat '{}' ;; *) printf '%s\\n' \"$@\" > '{}' ;; esac",
-                    dir.join("answer").display(),
-                    posted.display()
-                )
-            }
-            None => "echo 'HTTP 502' >&2; exit 1".to_owned(),
-        };
-        fs::write(&gh, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::write(dir.join("answer"), answer).unwrap();
+        fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\necho x >> calls\n\
+                 if [ \"$(wc -l < calls)\" -le {fails} ]; then echo '{{\"message\":\"Bad Gateway\"}}'; exit 1; fi\n\
+                 case \"$2\" in graphql) cat answer ;; *) printf '%s\\n' \"$@\" >> posted ;; esac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
         let out = std::process::Command::new("bash")
@@ -480,11 +481,13 @@ mod tests {
             .env("PATH", format!("{}:{path}", dir.display()))
             .env("REPO", REPO)
             .env("SHA", "feedface")
+            .env("PUSHED", pushed)
             .output()
             .unwrap();
+        assert!(out.status.success(), "the job failed: {out:?}");
         let args = fs::read_to_string(&posted).ok();
         fs::remove_dir_all(&dir).unwrap();
-        (out.status.success(), args)
+        args
     }
 
     /// The answer the copy's query gets: the history of one commit rather than
@@ -504,9 +507,9 @@ mod tests {
                 ("0123456789", &[("nightly-gate", state)]),
                 ("olderstill", &[("nightly-gate", "FAILURE")]),
             ]);
-            let (passed, args) = run_the_copy(&format!("copy-{posted_state}"), Some(&json));
-            assert!(passed, "the job passes whatever it posts");
-            let args = args.expect("a status is posted");
+            // The first answer fails with a body, which the retry leaves out.
+            let args = run_the_copy(&format!("copy-{posted_state}"), "feedface", 1, &json)
+                .expect("a status is posted");
             let has = |want: &str| args.lines().any(|line| line == want);
             assert!(
                 has("repos/meridian-online/brightfield/statuses/feedface"),
@@ -526,8 +529,25 @@ mod tests {
     #[test]
     fn a_copy_that_cannot_be_made_posts_nothing_and_passes() {
         let none = copy_answer(&[("only", &[("local-gate", "SUCCESS")])]);
-        assert_eq!(run_the_copy("copy-none", Some(&none)), (true, None));
-        assert_eq!(run_the_copy("copy-down", None), (true, None));
+        assert_eq!(run_the_copy("copy-none", "feedface", 0, &none), None);
+        assert_eq!(run_the_copy("copy-down", "feedface", 9, &none), None);
+        let no_commit = r#"{"data":{"repository":{"object":null}}}"#;
+        assert_eq!(run_the_copy("copy-null", "feedface", 0, no_commit), None);
+    }
+
+    #[test]
+    fn each_commit_a_push_brings_carries_the_copy() {
+        let json = copy_answer(&[("0123456789", &[("nightly-gate", "FAILURE")])]);
+        let marked = |tag: &str, pushed: &str| -> Vec<String> {
+            run_the_copy(tag, pushed, 0, &json)
+                .expect("statuses are posted")
+                .lines()
+                .filter_map(|line| line.rsplit_once("/statuses/"))
+                .map(|(_, sha)| sha.to_owned())
+                .collect()
+        };
+        assert_eq!(marked("copy-two", "beef feedface"), ["beef", "feedface"]);
+        assert_eq!(marked("copy-bare", ""), ["feedface"]);
     }
 
     #[test]

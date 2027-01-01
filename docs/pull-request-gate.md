@@ -221,7 +221,7 @@ The `main-red` issue is left for a coding session on the first two red nights, w
 
 ### The newest verdict on every commit
 
-`newest-nightly.yml`, a Linux job on each push to `main`, repeats the newest `nightly-gate` verdict on the pushed commit as the `newest-nightly` status, for example `Nightly on 9f1b911, 2026-12-31: failed at test-one-thread and 3 more after 44 steps, 1h 10m`, with a link to the commit the nightly ran on. So the commit list stays red until a nightly passes, and the next commit after a green one is green. The nightly also posts its own verdict as `newest-nightly` on the commit it ran on, in place of the older one that commit was pushed with. A commit pushed while a nightly runs keeps the verdict before it.
+`newest-nightly.yml`, a Linux job on each push to `main`, repeats the newest `nightly-gate` verdict on each commit the push brought as the `newest-nightly` status, for example `Nightly on 9f1b911, 2026-12-31: failed at test-one-thread and 3 more after 44 steps, 1h 10m`, with a link to the commit the nightly ran on. So the commit list stays red until a nightly passes, and the next commit after a green one is green. The nightly also posts its own verdict as `newest-nightly` on the commit it ran on, in place of the older one that commit was pushed with. A commit pushed while a nightly runs keeps the verdict before it.
 
 The copy has a name of its own because the gate reads any `nightly-gate` status as a run of the nightly: a copy under that name would hide a nightly that had stopped. The job passes when it posts a red status, and passes with a warning when GitHub does not answer it or the last 100 commits hold no verdict, since a failed workflow run on `main` holds up merges, those that repair `main` among them.
 
