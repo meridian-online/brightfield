@@ -287,8 +287,8 @@ fn main() -> ExitCode {
 }
 
 /// Whether this run starts the DuckDB parity check: when the tree pins another
-/// arc than `main`, and when that cannot be read, so a run never leaves the
-/// check out on a guess. Says which on the terminal, and so in a gate's log.
+/// arc than `main`, and when that cannot be read, rather than leave the check
+/// out on a guess. Says which on the terminal, and so in a gate's log.
 fn parity_is_due(root: &Path) -> bool {
     match steps::arc_move(root) {
         Ok(None) => false,
