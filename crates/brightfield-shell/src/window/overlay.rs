@@ -992,14 +992,8 @@ impl MeridianApp {
                 let title = format!("Adding {what}");
                 let chrome = ModalChrome::new().title(&title).without_esc_hint().narrow();
                 ModalLayer::show(ctx, "bf-overlay-adding", &chrome, |ui| {
-                    let sem = meridian_design::semantic(ui.visuals().dark_mode);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            egui::RichText::new(ADDING_BODY)
-                                .color(chrome::colour(sem.text.secondary)),
-                        );
-                    });
+                    // Still under reduced motion, which the cue reads from the context.
+                    let _ = meridian_egui::loading(ui, meridian_egui::Loading::new(ADDING_BODY));
                 });
                 close = false;
             }
