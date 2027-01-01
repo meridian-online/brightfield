@@ -1,10 +1,10 @@
 //! Notes for the colour, opacity, radius and symbol scale settings a plot
 //! writes and nothing in it acts on.
 
-use brightfield_render::channel::{Channel, ChannelMap};
+use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ColourOverride, Scale, ScaleSet};
 use brightfield_spec::analysis::plot_legend_column;
-use brightfield_spec::ast::{Component, PlotNode, SpecValue};
+use brightfield_spec::ast::{PlotNode, SpecValue};
 use brightfield_spec::layout::{
     literal_attribute, read_ramp_settings, refused_setting_warning, AxisFormat, RampSettings,
     ScaleType,
@@ -202,27 +202,28 @@ impl Why<'_> {
                     let pivot = self.written("Pivot").and_then(number);
                     let off = pivot.is_some_and(|pivot| pivot <= 0.0) && self.settings.diverging;
                     let pivot = ("Pivot", "at or below zero on a `log` scale");
-                    return [(off, pivot), (reaches_zero, domain)]
+                    // A straight or stepped scale beside it takes the written ends.
+                    let taken = drawn.into_iter().flatten().any(|scale| match scale {
+                        Scale::Sequential { .. }
+                        | Scale::Quantized { .. }
+                        | Scale::Diverging { .. } => true,
+                        Scale::Ramp(ramp) => ramp.curve.kind != ScaleType::Log,
+                        _ => false,
+                    });
+                    return [(off, pivot), (reaches_zero && !taken, domain)]
                         .into_iter()
                         .filter_map(|(off, note)| off.then_some(note))
                         .collect();
                 }
-                // A diverging scale is not drawn without a value above zero, and a
-                // plain one is drawn in one colour, over no domain.
-                let undrawn = drawn.iter().all(|scale| match scale {
-                    None | Some(Scale::Linear { .. }) => true,
-                    Some(scale @ (Scale::LogSequential { .. } | Scale::Ramp(_))) => !reaches(scale),
-                    Some(_) => false,
-                });
-                let column = self.node.items.iter().any(|item| {
-                    let Component::Mark(mark) = item else {
-                        return false;
-                    };
-                    let map =
-                        ChannelMap::from_mark_in_spec(mark, Some(self.node), &self.spec.params);
-                    map.has(Channel::Fill) || map.has(Channel::Stroke)
-                });
-                if undrawn && column {
+                // A diverging scale is not drawn without a value above zero, which
+                // leaves the values' own, and a plain one is drawn in one colour,
+                // over no domain.
+                let absent = |scale: &Scale| match scale {
+                    Scale::Linear { .. } => scale.domain_max().is_some_and(|high| high <= 0.0),
+                    Scale::LogSequential { .. } | Scale::Ramp(_) => !reaches(scale),
+                    _ => false,
+                };
+                if drawn.into_iter().flatten().any(absent) {
                     let because = "as a logarithm of a column with no value above zero";
                     return vec![("Scale", because)];
                 }

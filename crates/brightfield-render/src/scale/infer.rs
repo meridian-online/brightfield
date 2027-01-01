@@ -397,6 +397,11 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
             ),
             _ => ((d0, d1), (r0, r1)),
         };
+        // A written domain the logarithm passed over leaves the rows' own ends.
+        let passed_over = settings.scale.scale.scale() == ScaleType::Log
+            && placed.is_none()
+            && positive.is_some();
+        let anchored_to_data = anchored_to_data || passed_over;
         return Some(radius_scale(settings, ends, range, anchored_to_data));
     }
     Some(Scale::Sqrt {

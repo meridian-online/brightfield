@@ -335,3 +335,22 @@ fn a_small_base_names_a_few_powers_at_once() {
         assert!(powers[0] > ramp.curve.min && powers[powers.len() - 1] < ramp.curve.max);
     }
 }
+
+/// Ends the rows gave are the sample's on a sampled plot, and a written domain
+/// the logarithm passes over gives none.
+#[test]
+fn a_radius_domain_a_logarithm_passes_over_leaves_the_rows_ends() {
+    for (low, rows) in [(0, true), (1, false)] {
+        let drawn = draw(
+            "r: m",
+            &format!("rScale: log\nrDomain: [{low}, 31]\nrRange: [1, 10]\n"),
+        );
+        let Some(Scale::Sqrt {
+            anchored_to_data, ..
+        }) = drawn.scales.get(Channel::R)
+        else {
+            panic!("a radius scale");
+        };
+        assert_eq!(*anchored_to_data, rows, "{low}");
+    }
+}

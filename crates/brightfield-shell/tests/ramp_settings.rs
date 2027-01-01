@@ -348,10 +348,26 @@ fn a_logarithm_names_the_numbers_it_has_no_place_for() {
             );
         }
     }
-    // One the logarithm has a place for is drawn.
-    for settings in ["colorPivot: 5\n", "colorDomain: [1, 100]\n"] {
-        let set = chart(COLOURED, &format!("colorScale: diverging-log\n{settings}"));
-        assert!(said(&set).is_empty(), "{settings}: {:?}", said(&set));
+    // One the logarithm has a place for is drawn, one a second scale takes acts,
+    // and bars that draw no ramp hold values above zero all the same.
+    let outlined =
+        "- { mark: dot, data: { from: t }, x: i, y: i, fill: m, stroke: m, strokeWidth: 3 }\n";
+    let bars = "- { mark: barY, data: { from: t }, x: k, y: i, fill: m }\n";
+    for (items, settings) in [
+        (COLOURED, "colorScale: diverging-log\ncolorPivot: 5\n"),
+        (
+            COLOURED,
+            "colorScale: diverging-log\ncolorDomain: [1, 100]\n",
+        ),
+        (outlined, "colorScale: log\ncolorDomain: [0, 100]\n"),
+        (bars, "colorScale: log\n"),
+    ] {
+        let set = chart(items, settings);
+        let lines = said(&set);
+        assert!(
+            lines.iter().all(|line| !line.contains("no effect")),
+            "{items}{settings}: {lines:?}"
+        );
     }
 }
 
