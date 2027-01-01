@@ -1,0 +1,8 @@
+# egui's stock spinner asks for another frame each time it is drawn and does not read the
+# reduced-motion setting. A wait is drawn with the design system's loading cue, which does.
+disallowed-methods = [
+    { path = "egui::Ui::spinner", reason = "draw a wait with `meridian_egui::loading`, which is still under reduced motion" },
+]
+disallowed-types = [
+    { path = "egui::Spinner", reason = "draw a wait with `meridian_egui::loading`, which is still under reduced motion" },
+]

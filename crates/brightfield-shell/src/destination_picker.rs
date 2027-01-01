@@ -69,6 +69,8 @@ pub const NEEDS_CREDENTIALS: &str =
     "This store needs credentials before you can browse it. Pick a saved set, or add one.";
 /// The button that asks for a folder's next page.
 pub const LOAD_MORE: &str = "Load more";
+/// What the remote browser says while a folder's listing is under way.
+pub const LISTING_FOLDER: &str = "Listing the folder\u{2026}";
 /// The button that stops a listing.
 pub const STOP_LISTING: &str = "Cancel";
 /// What a path inside the Protocol's folder is said to be.
@@ -1457,8 +1459,8 @@ impl DestinationModal {
         }
         if self.remote.browser.is_listing() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                note(ui, "Listing\u{2026}");
+                // Still under reduced motion, which the cue reads from the context.
+                let _ = meridian_egui::loading(ui, meridian_egui::Loading::new(LISTING_FOLDER));
                 if button(ui, Button::new(STOP_LISTING).dense()).clicked {
                     self.remote.browser.cancel();
                 }

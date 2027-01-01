@@ -357,6 +357,24 @@ pub fn apply_mode_without_unaligned_marker(ctx: &egui::Context, mode: design::Mo
     }
 }
 
+/// Set how long egui's own animations run (a scroll bar growing in, an area fading in): no time
+/// under reduced motion, and the design system's usual time otherwise. Returns whether that
+/// changed the styles.
+///
+/// Applying a mode's styles puts the usual time back, so the window asks this on every frame.
+pub(crate) fn apply_animation_time(ctx: &egui::Context, reduced_motion: bool) -> bool {
+    let seconds = if reduced_motion {
+        0.0
+    } else {
+        meridian_design::motion::ANIMATION_TIME
+    };
+    if ctx.global_style().animation_time == seconds {
+        return false;
+    }
+    ctx.all_styles_mut(|style| style.animation_time = seconds);
+    true
+}
+
 /// Install the bundled Meridian fonts and apply `mode`'s styles via
 /// [`apply_mode_without_unaligned_marker`].
 pub fn apply_theme_without_unaligned_marker(ctx: &egui::Context, mode: design::Mode) {
