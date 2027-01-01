@@ -171,6 +171,10 @@ impl Window {
 
     fn run_to_completion(&mut self) {
         assert!(self.app.run_protocol(&self.ctx), "the run did not start");
+        self.wait_for_the_run();
+    }
+
+    fn wait_for_the_run(&mut self) {
         let deadline = Instant::now() + PATIENCE;
         while self.app.run_outstanding() {
             assert!(Instant::now() < deadline, "the run did not land");
@@ -906,10 +910,9 @@ fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
     assert_eq!(tile_names(&win), expected_cols);
 }
 
-#[test]
-fn a_snapshot_held_by_an_open_saved_chart_survives_a_run_landing() {
-    let root = TempDir::new("snapshot-survives-run");
-    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+/// The housing folder with its filter step run and a saved chart over that step open.
+fn window_with_a_saved_chart_over_the_filter_step(root: &TempDir) -> Window {
+    let folder = saved_housing_folder(root, Some(FILTER_CONDITION), None);
     let charts_dir = folder.join("charts");
     std::fs::create_dir_all(&charts_dir).expect("charts dir");
     std::fs::write(
@@ -922,39 +925,109 @@ fn a_snapshot_held_by_an_open_saved_chart_survives_a_run_landing() {
 
     let mut win = reopen(&folder, DEFAULT_SCREEN);
     win.run_to_completion();
-
     win.click_grid_under(FILTER_STEP);
     win.press_key(
         egui::Key::C,
         egui::Modifiers::COMMAND | egui::Modifiers::ALT,
     );
-    let snap_path = win
-        .app
-        .chart_doc()
-        .drawn_over
-        .as_ref()
-        .expect("saved chart drawn over step")
-        .rows[0]
-        .1
-        .clone();
-    assert!(snap_path.is_file(), "snapshot must exist before run lands");
+    assert_the_saved_chart_is_open(&win);
+    win
+}
+
+fn assert_the_saved_chart_is_open(win: &Window) {
+    let doc = win.app.chart_doc();
+    assert!(
+        doc.spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/filter_plot.yaml")),
+        "the saved chart is not open: {:?}",
+        doc.spec_path
+    );
+    assert!(!doc.composed.plots.is_empty());
+}
+
+/// The file the open saved chart reads its step's rows from.
+fn rows_file_of_the_open_chart(win: &Window) -> PathBuf {
+    let drawn_over = win.app.chart_doc().drawn_over.as_ref();
+    let drawn_over = drawn_over.expect("the saved chart is drawn over the step");
+    drawn_over.rows[0].1.clone()
+}
+
+/// How many rows of the Parquet file `file` meet `condition`.
+fn rows_in(file: &Path, condition: &str) -> u64 {
+    let sql = format!(
+        "SELECT count(*) FROM read_parquet('{}') WHERE {condition}",
+        file.display()
+    );
+    let db = Connection::open_in_memory().expect("a database");
+    db.query_row(&sql, [], |row| row.get(0))
+        .expect("the file reads")
+}
+
+/// After a run lands, an open saved chart reads a fresh copy of the rows, and the copy it read
+/// before is deleted. The grid beneath it shows the fresh copy's rows.
+#[test]
+fn a_run_landing_moves_an_open_saved_chart_to_a_fresh_snapshot() {
+    let root = TempDir::new("snapshot-after-run");
+    let mut win = window_with_a_saved_chart_over_the_filter_step(&root);
+    let before = rows_file_of_the_open_chart(&win);
+    assert!(before.is_file(), "snapshot must exist before run lands");
 
     win.run_to_completion();
 
+    assert_the_saved_chart_is_open(&win);
+    let after = rows_file_of_the_open_chart(&win);
     assert!(
-        snap_path.is_file(),
-        "landing a run deleted snapshot {} still held by open saved chart",
-        snap_path.display()
+        after.is_file(),
+        "the open chart reads {}, which is gone",
+        after.display()
+    );
+    assert_ne!(
+        after, before,
+        "the chart still reads the earlier run's rows"
     );
     assert!(
-        win.app
-            .chart_doc()
-            .spec_path
-            .as_ref()
-            .is_some_and(|p| p.ends_with("charts/filter_plot.yaml")),
-        "open saved chart must stay loaded when run lands"
+        !before.exists(),
+        "the earlier run's copy {} was left behind",
+        before.display()
     );
-    assert!(!win.app.chart_doc().composed.plots.is_empty());
+    let grid = win.app.chart_doc().grid_drawn();
+    assert_eq!(
+        grid.expect("the rows beneath the chart").rows,
+        rows_in(&after, "true")
+    );
+}
+
+/// An open saved chart with unsaved edits keeps the rows it was edited over, so a run that lands
+/// leaves their file in place.
+#[test]
+fn a_run_landing_keeps_the_snapshot_an_edited_saved_chart_reads() {
+    let root = TempDir::new("snapshot-kept-for-edits");
+    let mut win = window_with_a_saved_chart_over_the_filter_step(&root);
+    let before = rows_file_of_the_open_chart(&win);
+
+    assert!(win.app.run_protocol(&win.ctx), "the run did not start");
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some("house_age > 30".to_string()),
+        order: None,
+    });
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(win.app.run_outstanding(), "the run landed before the edit");
+    win.wait_for_the_run();
+
+    assert_the_saved_chart_is_open(&win);
+    assert!(win.app.chart_doc().has_unsaved_work(), "the edit went");
+    assert_eq!(rows_file_of_the_open_chart(&win), before);
+    assert!(
+        before.is_file(),
+        "landing a run deleted snapshot {} still held by the edited chart",
+        before.display()
+    );
+    let grid = win.app.chart_doc().grid_drawn();
+    assert_eq!(
+        grid.expect("the rows beneath the chart").rows,
+        rows_in(&before, "house_age > 30")
+    );
 }
 
 #[test]
