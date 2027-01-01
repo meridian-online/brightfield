@@ -30,7 +30,12 @@ fn drawn(composed: &Composed) -> String {
 
 /// The chart of `plot` at rest, and with the town Birch selected.
 fn rest_and_selected(plot: &str) -> (String, String) {
-    let text = format!("{ROWS}{plot}xDomain: [0, 14]\nyDomain: [0, 14]\n");
+    at_rest_and_selected(&format!("{plot}xDomain: [0, 14]\nyDomain: [0, 14]\n"))
+}
+
+/// The same of a chart that keeps the axes its rows give it.
+fn at_rest_and_selected(plot: &str) -> (String, String) {
+    let text = format!("{ROWS}{plot}");
     let mut live = LiveDashboard::load_str(&text, None).unwrap_or_else(|e| panic!("{e}\n{text}"));
     let rest = drawn(&live.present().expect("the chart composes"));
     let selected = live
@@ -48,7 +53,7 @@ fn rest_and_selected(plot: &str) -> (String, String) {
 }
 
 /// The marks that draw a shape for each row, and their channels.
-const BY_ROW: [(&str, &str); 9] = [
+const BY_ROW: [(&str, &str); 10] = [
     ("dotX", "x: a"),
     ("dotY", "y: b"),
     ("circle", "x: a, y: b"),
@@ -58,6 +63,7 @@ const BY_ROW: [(&str, &str); 9] = [
     ("tickY", "y: b"),
     ("link", "x1: a, y1: b, x2: lo, y2: hi"),
     ("arrow", "x1: a, y1: b, x2: lo, y2: hi"),
+    ("rectY", "x1: lo, x2: hi, y: b"),
 ];
 
 /// Each is dimmed by row, and in another order it is the same row that is not.
@@ -86,6 +92,32 @@ fn a_highlight_dims_the_rows_not_selected_in_any_order() {
         let source = "  ordered: { query: SELECT * FROM towns ORDER BY b }\n";
         let (_, expected) = rest_and_selected(&format!("{source}{ordered}{acts}"));
         assert_eq!(sorted, expected, "{mark} dims by row in the order it draws");
+    }
+}
+
+/// The rows outside the selection wear what the highlight writes for them, on a
+/// bar for each row and on one that counts them or adds them up.
+#[test]
+fn a_bar_dims_as_its_highlight_says() {
+    for channels in [
+        "x: name, y: b",
+        "x: name, y: { count: }",
+        "x: name, y: { sum: b }",
+    ] {
+        let lit = |style: &str| {
+            let plot = format!(
+                "plot:\n  - {{ mark: barY, data: {{ from: towns }}, {channels} }}\n  \
+                 - {{ select: highlight, by: $picked{style} }}\n"
+            );
+            at_rest_and_selected(&plot)
+        };
+        let (rest, usual) = lit("");
+        assert_ne!(rest, usual, "{channels}");
+        for style in [", opacity: 0.6", ", fill: red"] {
+            let (at_rest, own) = lit(style);
+            assert_eq!(at_rest, rest, "{channels}{style}");
+            assert_ne!(own, usual, "{channels}{style}");
+        }
     }
 }
 

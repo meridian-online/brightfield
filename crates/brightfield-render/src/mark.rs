@@ -146,17 +146,23 @@ pub struct HighlightStyle {
 }
 
 impl From<&brightfield_spec::analysis::HighlightStyle> for HighlightStyle {
-    /// Resolve a spec-side highlight `otherwise` style (CSS-hex colour strings)
+    /// Resolve a spec-side highlight `otherwise` style (CSS colour strings)
     /// into the render style (parsed `Color`s). Shared by app assembly
     /// AND the command-log mark rebuild, so a re-queried mark dims
     /// identically after a structural edit / undo (a rebuild that dropped this
     /// silently killed highlight dimming).
     fn from(style: &brightfield_spec::analysis::HighlightStyle) -> Self {
+        let colour = |written: &Option<String>| {
+            written
+                .as_deref()
+                .and_then(parse_colour_literal)
+                .filter(|colour| colour.components[3] > 0.0)
+        };
         HighlightStyle {
             opacity: style.opacity,
-            fill: style.fill.as_deref().and_then(parse_css_hex),
+            fill: colour(&style.fill),
             fill_opacity: style.fill_opacity,
-            stroke: style.stroke.as_deref().and_then(parse_css_hex),
+            stroke: colour(&style.stroke),
             stroke_opacity: style.stroke_opacity,
         }
     }
