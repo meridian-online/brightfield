@@ -1016,6 +1016,28 @@ fn a_stack_of_curves_goes_by_its_groups_own_values() {
     assert_eq!(of("month", "month"), expected);
     assert_eq!(of("month", "z"), expected);
     assert_ne!(of("month", "'-month'"), expected);
+
+    // A `z` beside a colour column is the one the stack goes by.
+    let rows: String = (1..=6)
+        .map(|i| {
+            let more = format!(
+                "        - {{ a: {i}, place: {}, part: q{} }}\n",
+                7 - i,
+                i % 2
+            );
+            more.repeat(i % 5 + 1)
+        })
+        .collect();
+    let of = |order: &str| {
+        let text = format!(
+            "data:\n    t:\n{rows}plot:\n  - {{ mark: densityY, data: {{ from: t }}, x: a, \
+             fill: part, z: place, stack: true, order: {order} }}\n"
+        );
+        drawn(&text, true).expect("the curves are drawn")
+    };
+    assert_eq!(of("z"), of("place"));
+    assert_eq!(of("'-z'"), of("'-place'"));
+    assert_ne!(of("z"), of("part"));
 }
 
 /// A curve drawn as circles is circles, whatever symbol is asked for.

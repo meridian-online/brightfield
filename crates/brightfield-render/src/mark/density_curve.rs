@@ -134,6 +134,16 @@ fn height(points: &[(f64, f64)], at: f64, sigma: f64) -> f64 {
         .sum()
 }
 
+/// `order` by the column `by` instead, in the direction it had.
+fn ordered_by(order: &StackOrder, by: &str) -> StackOrder {
+    let by = StackOrder::Column(by.to_string());
+    if order.unwrap_direction().1 {
+        StackOrder::Descending(Box::new(by))
+    } else {
+        by
+    }
+}
+
 /// The curves of `batch` over the axis `scales` has. `None` where there is no
 /// axis, or no row to draw on it.
 #[allow(clippy::cast_precision_loss)]
@@ -238,18 +248,19 @@ pub(super) fn curves(
     let from = UInt64Array::from(from);
     let mut named = None;
     let mut style = channel_map.style().clone();
+    // The series is the curve from here on, so an order by the `z` written is one
+    // by its column.
+    if let (Some(order), Series::Column(z)) = (&style.order, &style.series) {
+        if *order.unwrap_direction().0 == StackOrder::Z && split.contains(&z.as_str()) {
+            style.order = Some(ordered_by(order, z));
+        }
+    }
     for (name, labels) in split.iter().zip(&labels) {
         let mut held = arrow::compute::take(batch.column_by_name(name)?, &from, None).ok()?;
         if let Some(numbers) = array_as_f64(held.as_ref()) {
             if let Some(order) = &style.order {
-                let (by, descending) = order.unwrap_direction();
-                if *by == StackOrder::Column((*name).to_string()) {
-                    let by = StackOrder::Column(ORDER.to_string());
-                    style.order = Some(if descending {
-                        StackOrder::Descending(Box::new(by))
-                    } else {
-                        by
-                    });
+                if order.column() == Some(*name) {
+                    style.order = Some(ordered_by(order, ORDER));
                     columns.push((ORDER.to_string(), Arc::new(Float64Array::from(numbers))));
                 }
             }
@@ -326,14 +337,19 @@ pub(super) fn curves(
         })
     } else if kind.starts_with("dot") || matches!(kind, "circle" | "hexagon") {
         drawn.insert(rises, HEIGHT.to_string());
-        if kind == "hexagon" {
-            style.symbol = Some(SymbolOrColumn::Constant(Symbol::Hexagon));
+        let shape = match kind {
+            "hexagon" => Some(Symbol::Hexagon),
+            "circle" => Some(Symbol::Circle),
+            _ => None,
+        };
+        if let Some(shape) = shape {
+            style.symbol = Some(SymbolOrColumn::Constant(shape));
         }
         Box::new(DotRenderer {
             scheme: crate::scale::SequentialScheme::default(),
             colour_scale: crate::scale::ColourScale::default(),
             axis: DotAxis::Xy,
-            circle_only: kind == "circle",
+            circle_only: false,
         })
     } else {
         if options.is_on("stack") {

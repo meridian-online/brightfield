@@ -177,6 +177,21 @@ fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     );
 }
 
+/// A curve is split by a column its query is told of by name, so a param on its
+/// `z` splits nothing and is reported.
+#[test]
+fn a_param_on_a_curves_z_is_named() {
+    let of = |mark: &str, z: &str| {
+        unconsumed(&format!(
+            "params: {{ p: c }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    \
+             y: b\n    z: {z}\n"
+        ))
+    };
+    assert!(of("densityY", "$p").contains("densityY:z"));
+    assert!(!of("densityY", "c").contains("densityY:z"));
+    assert!(!of("lineY", "$p").contains("lineY:z"));
+}
+
 /// Every shipped example must stay clean. These are the specs the product
 /// hands a first-time user, and one of them silently ignoring an instruction
 /// is the same defect this gate exists to catch — caught at home instead.
