@@ -126,7 +126,6 @@ pub(super) fn grids_of(
         .collect();
     let mut names: Vec<Vec<Option<&str>>> = Vec::new();
     let mut grids: Vec<DensityGrid> = Vec::new();
-    let mut samples: Vec<Vec<Sample>> = Vec::new();
     for row in 0..batch.num_rows() {
         let (Some(i), Some(j), Some(value)) = (whole(across[row]), whole(up[row]), density[row])
         else {
@@ -147,16 +146,19 @@ pub(super) fn grids_of(
                 cells: vec![0.0; nx * ny],
                 held: vec![false; nx * ny],
             });
-            samples.push(Vec::new());
             grids.len() - 1
         });
         grids[at].cells[j * nx + i] += value;
         grids[at].held[j * nx + i] = true;
-        samples[at].push((i, j, value));
     }
     if let Some(how) = interpolate {
-        for (grid, samples) in grids.iter_mut().zip(&samples) {
-            grid.cells = filled(how, samples, nx, ny);
+        for grid in &mut grids {
+            let cells = grid.cells.iter().zip(&grid.held).enumerate();
+            let samples: Vec<Sample> = cells
+                .filter(|(_, (_, held))| **held)
+                .map(|(at, (value, _))| (at % nx, at / nx, *value))
+                .collect();
+            grid.cells = filled(how, &samples, nx, ny);
             grid.held.fill(true);
         }
     }
@@ -764,6 +766,16 @@ mod tests {
         let times = arrow::array::TimestampMicrosecondArray::from(vec![0, 1_000_000, 0]);
         assert_eq!(held(&split_by(Arc::new(times))), (2, 3.0));
         let many = Float64Array::from_iter_values((0..250).map(f64::from));
-        assert_eq!(held(&split_by(Arc::new(many))), (MOST_GROUPS, 250.0));
+        let many = split_by(Arc::new(many));
+        assert_eq!(held(&many), (MOST_GROUPS, 250.0));
+        // Filling the cells between keeps what the last grid's own cell holds.
+        let filled = grids_of(
+            &many,
+            &["g"],
+            Some(Interpolate::Nearest),
+            0.0,
+            (100.0, 100.0),
+        );
+        assert_eq!(filled[MOST_GROUPS - 1].cells, [151.0, 151.0]);
     }
 }
