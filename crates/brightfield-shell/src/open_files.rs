@@ -23,7 +23,7 @@ fn raised(soft: Option<u64>, hard: Option<u64>) -> Option<u64> {
     (target > soft).then_some(target)
 }
 
-/// Raise this process's soft limit on open files to [`WANTED`], or to its hard
+/// Raise this process's soft limit on open files to 10,240, or to its hard
 /// limit where that is lower. A higher limit is left as it is, and so is one
 /// the system refuses to change: Brightfield then runs under the limit it had.
 #[cfg(unix)]
