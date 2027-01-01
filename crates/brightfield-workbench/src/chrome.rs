@@ -560,10 +560,10 @@ pub fn pane_frame_drawn(
     let mut content = outer;
     let mut drawn = HeaderDrawn::default();
     if header {
-        let band =
+        let row =
             egui::Rect::from_min_size(outer.min, egui::vec2(outer.width(), header_band_height()));
-        drawn = header_band(ui, band, subject, mode);
-        content.min.y += band.height();
+        drawn = header_band(ui, row, subject, mode);
+        content.min.y = drawn.claim.as_ref().map_or(row.bottom(), |c| c.bottom);
     }
 
     let content = content.shrink(pane_content_inset());
@@ -1440,16 +1440,42 @@ pub struct HeaderDrawn {
     pub size_note: Option<egui::Rect>,
     /// Where the stale state note was drawn beside the table name, when it was.
     pub state_note: Option<egui::Rect>,
+    /// The claim the header led with, when its subject has one. Its title is
+    /// also [`Self::title`].
+    pub claim: Option<ClaimDrawn>,
+}
+
+/// A claim as a pane's header drew it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaimDrawn {
+    /// Where the line under the claim was drawn, when it has one.
+    pub line: Option<egui::Rect>,
+    /// The size the claim was set in, in logical points.
+    pub size: f32,
+    /// Whether the claim or its line was cut short. The hover then says it
+    /// whole.
+    pub cut: bool,
+    /// Whether the claim stands under the header's controls, with their row to
+    /// themselves, and not beside them.
+    pub under_controls: bool,
+    /// Where the header ends and the pane's content may start.
+    pub bottom: f32,
 }
 
 impl HeaderDrawn {
     /// Where the header's leading end stops: the right edge of the furthest of
     /// its title or crumbs, its size note, and its state note. Controls placed
     /// between the leading content and the right-aligned activity switcher
-    /// start right of this, so nothing lands on them.
+    /// start right of this, so nothing lands on them. A claim that stands under
+    /// the controls leaves their row clear, so it is not counted.
     #[must_use]
     pub fn leading_end(&self) -> Option<f32> {
+        let under = self
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.under_controls);
         self.title
+            .filter(|_| !under)
             .into_iter()
             .chain(self.size_note)
             .chain(self.state_note)
@@ -1462,15 +1488,122 @@ impl HeaderDrawn {
 /// The font a pane's screen title is drawn in: [`typography::TITLE_SIZE`]
 /// (`18` pt) in Inter SemiBold, falling back to the proportional family when
 /// the design system's fonts are not installed.
-fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
+#[must_use]
+pub fn screen_title_font(ui: &egui::Ui) -> egui::FontId {
+    title_font(ui, typography::TITLE_SIZE)
+}
+
+/// The titles' weight, Inter SemiBold, at `size`.
+fn title_font(ui: &egui::Ui, size: f32) -> egui::FontId {
     let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
     let family = if ui.fonts(|f| f.families().contains(&semibold)) {
         semibold
     } else {
         egui::FontFamily::Proportional
     };
-    egui::FontId::new(typography::TITLE_SIZE, family)
+    egui::FontId::new(size, family)
 }
+
+/// The least width a claim is given beside the header's controls. The state note gives way to keep
+/// it, and with no note left to drop the claim stands under the controls instead.
+const CLAIM_LEAST_WIDTH: f32 = 240.0;
+
+/// The most rows a claim takes at [`typography::CLAIM_SIZE`]. A longer one
+/// steps down to [`typography::TITLE_SIZE`], and is cut short past as many
+/// rows of that.
+const CLAIM_ROWS: usize = 2;
+
+/// The most rows the line under a claim takes.
+const CLAIM_LINE_ROWS: usize = 2;
+
+/// Draw `claim` at the head of a pane: its title between `x.0` and `x.1`,
+/// clear of the controls in `row`, or under them across the header where that
+/// is too narrow, and the line under it across the header.
+fn draw_claim(
+    ui: &egui::Ui,
+    row: egui::Rect,
+    x: (f32, f32),
+    claim: &crate::subject::Claim,
+    mode: Mode,
+    drawn: &mut HeaderDrawn,
+) {
+    let sem = semantic(mode.is_dark());
+    let laid = |text: &str, font: egui::FontId, ink: Rgba, width: f32, rows: usize| {
+        let mut job =
+            egui::text::LayoutJob::simple(text.to_owned(), font, colour(ink), width.max(0.0));
+        job.wrap.max_rows = rows;
+        ui.painter().layout_job(job)
+    };
+    let across = row.right() - spacing::PANEL_PADDING - x.0;
+    let under_controls = x.1 - x.0 < CLAIM_LEAST_WIDTH;
+    let (top, title_width) = if under_controls {
+        (row.bottom(), across)
+    } else {
+        (row.top() + spacing::SPACE_4, x.1 - spacing::SPACE_4 - x.0)
+    };
+    let title = |size: f32| {
+        laid(
+            &claim.title,
+            title_font(ui, size),
+            sem.text.primary,
+            title_width,
+            CLAIM_ROWS,
+        )
+    };
+    let mut size = typography::CLAIM_SIZE;
+    let mut galley = title(size);
+    if galley.elided {
+        size = typography::TITLE_SIZE;
+        galley = title(size);
+    }
+    let mut cut = galley.elided;
+    let title_rect = egui::Rect::from_min_size(egui::pos2(x.0, top), galley.size());
+    ui.painter()
+        .galley(title_rect.min, galley, colour(sem.text.primary));
+    let mut bottom = title_rect.bottom();
+    let line = claim.line.as_deref().map(|line| {
+        let galley = laid(line, ui_font(), sem.text.secondary, across, CLAIM_LINE_ROWS);
+        cut |= galley.elided;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x.0, title_rect.bottom() + spacing::SPACE_2),
+            galley.size(),
+        );
+        ui.painter()
+            .galley(rect.min, galley, colour(sem.text.secondary));
+        bottom = rect.bottom();
+        rect
+    });
+    // The title and the line each take the pointer over their own words. One rect round both would
+    // reach over the controls beside the title, and take their hover from them.
+    let id = ui.id().with("claim");
+    let mut response = ui.interact(title_rect, id, egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, claim.title.as_str())
+    });
+    if let Some(line) = line {
+        response |= ui.interact(line, id.with("line"), egui::Sense::hover());
+    }
+    if cut {
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(CLAIM_HOVER_WIDTH);
+            ui.label(&claim.title);
+            if let Some(line) = &claim.line {
+                ui.label(line);
+            }
+        });
+    }
+    drawn.title = Some(title_rect);
+    drawn.claim = Some(ClaimDrawn {
+        line,
+        size,
+        cut,
+        under_controls,
+        bottom: bottom.max(row.bottom()),
+    });
+}
+
+/// The widest the hover that says a cut claim whole is drawn.
+const CLAIM_HOVER_WIDTH: f32 = 420.0;
 
 /// Choose the screen title font (`18` pt SemiBold) when the full title or crumb
 /// trail fits in `room`, stepping down to UI-sized SemiBold (`13` pt) when a
@@ -1644,6 +1777,29 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     let normal_limit = (controls_left - spacing::SPACE_4 - state_reserved).max(x);
     let limit =
         (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
+    // A claim takes the header's whole leading end, and the header grows under
+    // the row its controls stand in.
+    if let Some(claim) = &subject.claim {
+        if let Some((galley, color)) = state_galley {
+            let size = galley.size();
+            let at = egui::pos2(
+                controls_left - trailing_reserve - size.x,
+                rect.center().y - size.y / 2.0,
+            );
+            // With no room for both, the claim keeps it: the spine's row says
+            // the state too.
+            if at.x > x + CLAIM_LEAST_WIDTH {
+                ui.painter().galley(at, galley, color);
+                drawn.state_note = Some(egui::Rect::from_min_size(at, size));
+            }
+        }
+        let right = drawn
+            .state_note
+            .map_or(controls_left - trailing_reserve, |note| note.left());
+        draw_claim(ui, rect, (x, right), claim, mode, &mut drawn);
+        return drawn;
+    }
+
     let title_font = fitted_title_font(ui, subject, (limit - x).max(0.0));
     if subject.breadcrumb.is_empty() {
         let mut job = egui::text::LayoutJob::simple_singleline(
@@ -2260,8 +2416,6 @@ pub enum StatusCentre<'a> {
     /// Nothing in the middle.
     #[default]
     None,
-    /// A surface's key grammar, such as the asset graph's motion keys.
-    Grammar(&'a str),
     /// A command's key, taught after a pointer use.
     Teaching {
         /// The command's label.
@@ -2356,8 +2510,7 @@ fn live_status_entries<'a>(
 }
 
 /// The status band: leading entries at the left, an optional centre line
-/// (a surface's key grammar or a taught command key), and trailing entries at
-/// the right.
+/// (a taught command key), and trailing entries at the right.
 ///
 /// Drawn inside a fixed bottom `Panel` framed with [`band_frame`]. Enforces
 /// [`HideAffordance::Transient`] by dropping entries whose lifetime has
@@ -2446,7 +2599,7 @@ pub fn status_band(
         rect.right()
     };
     if avail_right > avail_left {
-        draw_status_centre(ui, rect, avail_left, avail_right, centre, mode);
+        draw_status_centre(ui, rect, avail_left, avail_right, centre);
     }
 
     out
@@ -2465,47 +2618,10 @@ fn draw_status_centre(
     avail_left: f32,
     avail_right: f32,
     centre: StatusCentre<'_>,
-    mode: Mode,
 ) {
-    let sem = semantic(mode.is_dark());
-    let (text, font, color) = match centre {
-        StatusCentre::None => return,
-        StatusCentre::Grammar(line) => (
-            line.to_string(),
-            egui::TextStyle::Small.resolve(ui.style()),
-            colour(sem.text.muted),
-        ),
-        StatusCentre::Teaching { command, keystroke } => {
-            draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
-            return;
-        }
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), color);
-    let width = galley.size().x;
-    let avail_width = avail_right - avail_left;
-    let left = if width <= avail_width {
-        let ideal = band.center().x - width * 0.5;
-        ideal.clamp(avail_left, avail_right - width)
-    } else {
-        avail_left
-    };
-    let slot = egui::Rect::from_min_max(
-        egui::pos2(left, band.top()),
-        egui::pos2((left + width).min(avail_right), band.bottom()),
-    );
-    let clip = egui::Rect::from_min_max(
-        egui::pos2(avail_left, band.top()),
-        egui::pos2(avail_right, band.bottom()),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(slot)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.shrink_clip_rect(clip);
-    child.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate());
+    if let StatusCentre::Teaching { command, keystroke } = centre {
+        draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
+    }
 }
 
 /// Draw [`meridian_egui::teaching_message`] centred on `band` within

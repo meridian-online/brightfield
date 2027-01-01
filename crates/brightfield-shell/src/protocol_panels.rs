@@ -288,7 +288,7 @@ pub enum PanelProblem {
     UnreadableTable {
         /// The table, as the panel names it.
         from: String,
-        /// What stopped the copy, in DuckDB's words.
+        /// What stopped the copy, in DuckDB's words or Brightfield's.
         reason: String,
     },
     /// Anything else the composition refused, in its own words.
@@ -318,7 +318,10 @@ impl PanelProblem {
                 format!("Brightfield cannot show {} yet.", features.join(", "))
             }
             Self::UnreadableTable { from, reason } => {
-                format!("The table {from} could not be read from the Protocol's database: {reason}")
+                format!(
+                    "The table {from} could not be read for this chart. Check the step that \
+                     makes it, then run the Protocol. The reason given: {reason}"
+                )
             }
             Self::Failed(reason) => reason.clone(),
         }
@@ -2205,7 +2208,7 @@ const NOT_CALLS: [&str; 12] = [
 /// after `DISTINCT` (`a IS DISTINCT FROM b`) names no table, nor does a
 /// function call or a subquery standing after it. A name the query defines
 /// itself with `WITH … AS` is its own, and is left out.
-fn query_tables(sql: &str) -> Vec<String> {
+pub(crate) fn query_tables(sql: &str) -> Vec<String> {
     let tokens = tokens(sql);
     // Whether each parenthesis open around a token is a function call's.
     let mut calls: Vec<bool> = Vec::new();

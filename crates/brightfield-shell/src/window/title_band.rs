@@ -731,8 +731,17 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
         .x
 }
 
-/// The words on the title band's Run control.
+/// The words on the title band's Run control while it is not the filled button.
 pub const RUN_LABEL: &str = "Run";
+
+/// The words on Run as the filled button: how many steps it is there to run.
+fn run_label(owed: Option<usize>) -> std::borrow::Cow<'static, str> {
+    match owed {
+        None | Some(0) => RUN_LABEL.into(),
+        Some(1) => "Run 1 step".into(),
+        Some(n) => format!("Run {n} steps").into(),
+    }
+}
 
 impl MeridianApp {
     /// The rect the top bar's Home button occupied in the last frame this
@@ -832,6 +841,11 @@ impl MeridianApp {
             },
             filled: self.filled_button() == Filled::Run,
         });
+        let run_says = run_label(
+            run.as_ref()
+                .filter(|run| run.filled)
+                .map(|_| self.steps_owed()),
+        );
         // Share, beside Run on every Protocol, opening the Share menu below it.
         let share = (!door).then(|| TitleRun {
             key: self.keycap_of(crate::share_menu::SHARE),
@@ -985,12 +999,14 @@ impl MeridianApp {
             // The renderer line is a developer diagnostic — a stranger's first
             // launch should not read "egui · Vello · wgpu 29". It appears only
             // under the devtools flag; the flow toggle is a real affordance and
-            // always draws when the protocol view supplies one.
+            // draws whenever the graph itself is on the canvas.
             let renderer =
                 crate::devtools::enabled().then(|| format!("egui · Vello · wgpu 29  —  {theme}"));
-            let toggle = graph_on_canvas.then(|| match flow {
-                Flow::Vertical => ("flow: vertical ⇄".to_string(), "horizontal"),
-                Flow::Horizontal => ("flow: horizontal ⇄".to_string(), "vertical"),
+            // The Steps sheet covers the graph, so there is nothing to flip.
+            let flips = graph_on_canvas && !self.protocol.doc.model.show_sheet();
+            let toggle = flips.then(|| match flow {
+                Flow::Vertical => ("flow: vertical".to_string(), "horizontal"),
+                Flow::Horizontal => ("flow: horizontal".to_string(), "vertical"),
             });
             // Run stands at the band's right end, drawn first so everything else is laid out
             // against its left edge and none of it covers it. While its run, or a download
@@ -1000,15 +1016,17 @@ impl MeridianApp {
             let mut right = ui.max_rect().right();
             if let Some(run) = run.as_ref().filter(|_| !in_runs_place) {
                 let command = TitleCommand {
-                    label: RUN_LABEL,
+                    label: &run_says,
                     icon: &meridian_egui::icons::PLAYER_PLAY,
                     reason_id: "title-run-reason",
                 };
                 let drawn = title_command_ui(ui, band, &command, run);
                 bar.run_rect = Some(drawn.rect);
                 bar.run = drawn.clicked;
-                bar.controls
-                    .push(chrome::NamedControl::labelled(drawn.rect, RUN_LABEL));
+                bar.controls.push(chrome::NamedControl::labelled(
+                    drawn.rect,
+                    run_says.to_string(),
+                ));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
             let share_command = TitleCommand {
@@ -1196,7 +1214,7 @@ impl MeridianApp {
                     if let Some((label, next)) = toggle {
                         let response = ui
                             .button(egui::RichText::new(&label).font(ui_font()))
-                            .on_hover_text(format!("switch to {next} flow"));
+                            .on_hover_text(format!("Switch to {next} flow (T)"));
                         bar.toggle_flow = response.clicked();
                         bar.controls
                             .push(chrome::NamedControl::labelled(response.rect, label));

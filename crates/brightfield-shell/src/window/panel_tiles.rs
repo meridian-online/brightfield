@@ -20,6 +20,9 @@ use crate::protocol_panels::{OpenProblem, ProtocolPanels};
 
 use super::{boot_tile_body, MeridianApp};
 
+/// The notice that unsaved edits stopped a move among the panels.
+pub(super) const PANEL_UNSAVED: &str = "panel-unsaved";
+
 /// Result handed back by the panel tile loader worker thread.
 type LoadedPanelTile = Result<(LiveDashboard, Composed), String>;
 
@@ -156,7 +159,7 @@ impl MeridianApp {
     /// transition; refuses with a warning banner and returns `false` only if
     /// Versions cannot record them.
     fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
-        let banner = NotificationId::new("panel-unsaved");
+        let banner = NotificationId::new(PANEL_UNSAVED);
         if self.has_evictable_chart_or_editor_work() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.notifications.raise(
@@ -165,11 +168,8 @@ impl MeridianApp {
                         Severity::Warning,
                         "Could not keep unsaved edits in Versions",
                     )
-                    .body(format!(
-                        "{} {} or Step back before {action}.",
-                        crate::app::ended_as_a_sentence(&why),
-                        self.save_words()
-                    )),
+                    .body(super::closing::unsaved_not_kept_words(&why, action))
+                    .actions(super::closing::unsaved_actions()),
                 );
                 return false;
             }
@@ -267,7 +267,7 @@ impl MeridianApp {
                     // view with a stale remembered index.
                     if self.panel_tile_opening() {
                         self.notifications
-                            .dismiss(NotificationId::new("panel-unsaved"));
+                            .dismiss(NotificationId::new(PANEL_UNSAVED));
                         self.panel_before_grid = None;
                         self.graph_reached_from = None;
                         self.canvas_holds = super::CanvasHolds::Chart;
@@ -284,7 +284,7 @@ impl MeridianApp {
             }
         }
         self.notifications
-            .dismiss(NotificationId::new("panel-unsaved"));
+            .dismiss(NotificationId::new(PANEL_UNSAVED));
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Chart;
         self.documents_changed_within();
@@ -297,9 +297,13 @@ impl MeridianApp {
     /// **Esc goes back from a panel open from its tile, a Report preview, a
     /// standalone table Grid, or a Graph over panel tiles with no open escape
     /// target** (no focused filter search, no active filter or lineage focus,
-    /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`),
-    /// as the next rung of the Esc ladder: an overlay, a field holding the
-    /// keyboard, the shelf and a selection each take the key first.
+    /// and no open Steps sheet: `!self.protocol.doc.model.has_escape_target()`)
+    /// and no choice the graph is drawn round, as the next rung of the Esc
+    /// ladder: an overlay, a field holding the keyboard, the shelf and a
+    /// selection each take the key first. A panel left open under the graph
+    /// waits for the graph
+    /// (`escape_over_the_graph_of_an_open_tile_lets_go_of_the_choice_first`),
+    /// and a selection on it, which the graph hides, does not hold the key.
     pub(super) fn tile_back_key(&mut self, ctx: &egui::Context) {
         let in_grid = self.model_behind_grid();
         let on_report_over_tiles =
@@ -308,15 +312,15 @@ impl MeridianApp {
             self.tiles.is_some() && matches!(self.canvas_holds, super::CanvasHolds::View { .. });
         let on_graph_over_tiles = self.tiles.is_some()
             && matches!(self.canvas_holds, super::CanvasHolds::Graph)
-            && !self.protocol.doc.model.has_escape_target();
-        let open = in_grid
-            || on_report_over_tiles
-            || on_grid_over_tiles
-            || on_graph_over_tiles
-            || self
+            && !self.protocol.doc.model.has_escape_target()
+            && !self.protocol.doc.model.has_choice();
+        let on_tile = !matches!(self.canvas_holds, super::CanvasHolds::Graph)
+            && self
                 .tiles
                 .as_ref()
                 .is_some_and(|tiles| tiles.selected().is_some());
+        let open =
+            in_grid || on_report_over_tiles || on_grid_over_tiles || on_graph_over_tiles || on_tile;
         // A widget that held the keyboard at the end of the last frame takes
         // this Esc as its way out: egui lets go of the focused widget on a
         // bare Esc as the frame begins, so the focus asked about below has
@@ -326,9 +330,9 @@ impl MeridianApp {
             || self.overlay.is_some()
             || ctx.egui_wants_keyboard_input()
             || self.shelf_holds_keys()
-            || self.charts.doc.selection_active()
+            || (self.charts.doc.selection_active() && !on_graph_over_tiles)
             || self.charts.doc.making().is_some()
-            || self.charts.doc.foot_asking().is_some()
+            || (self.charts.doc.foot_asking().is_some() && !on_graph_over_tiles)
         {
             return;
         }

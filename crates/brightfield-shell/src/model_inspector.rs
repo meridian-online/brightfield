@@ -1120,7 +1120,12 @@ pub fn inspect(
             };
             let evidence = vec![
                 format!("Value overlap: {:.0}%", e.value_overlap * 100.0),
-                format!("Orphans: {} of {} {} rows", e.orphans, e.child_rows, r.from),
+                format!(
+                    "Orphans: {} of {} {} rows",
+                    crate::column_header::thousands(e.orphans),
+                    crate::column_header::thousands(e.child_rows),
+                    r.from
+                ),
                 format!(
                     "Key types: {types}, {}",
                     if e.types_agree { "agree" } else { "differ" }

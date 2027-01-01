@@ -25,7 +25,7 @@ use super::canvas_panes::{
     canvas_head, drag_canvas_split, draw_canvas_chart_pane, draw_canvas_pane_group,
     draw_canvas_standalone_split, draw_chart_pane, draw_empty_canvas, draw_protocol_pane,
     empty_canvas_words, with_canvas_banner, CanvasGroup, CanvasHeader, PaneChromeContext,
-    PaneContext, StandaloneSplit,
+    PaneContext, RowsPlace, StandaloneSplit,
 };
 use super::grid_pane::{
     draw_sample_band, draw_unheld_pane, hero_placements_for, HeaderButtons, HeaderButtonsDrawn,
@@ -301,6 +301,7 @@ impl MeridianApp {
         self.poll_step_preview(&ctx);
         // Background read-only DuckDB DESCRIBE/EXPLAIN measurements for expanded CTEs.
         self.poll_cte_measurements(&ctx);
+        self.poll_step_loss(&ctx);
         // A close that waited for those runs, now they have landed.
         self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
@@ -499,6 +500,7 @@ impl MeridianApp {
         // …and the canvas's pane header, which a frame with the front door,
         // the graph or the tiles on the canvas does not draw.
         self.pane_header = None;
+        self.drag_invite = None;
         self.crumb_link_rect = None;
         self.quarantine_badge = None;
         self.header_buttons_drawn = HeaderButtonsDrawn::default();
@@ -1426,7 +1428,6 @@ impl MeridianApp {
             self.close_stale_retype();
             self.declare_format_offer();
             let held_ref_joins = self.declare_column_reference_joins(&ctx);
-            let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
@@ -1492,9 +1493,15 @@ impl MeridianApp {
             let rail_tab = self.explorer.tab;
             // The rows a condition keeps are profiled for the grid's header
             // band and the Columns tab, so only while one of them is drawn,
-            // by the tab this frame shows.
+            // by the tab this frame shows. The canvas may have no grid where
+            // the tab follows one: the suggestions list no rows, nor does a
+            // chart on a window too short for them, which only the last frame
+            // knows.
+            let canvas_has_rows = grid_drawn
+                && self.four_square_shown().is_none()
+                && (!self.rows_beneath() || self.charts.doc.grid_drawn().is_some());
             let figures_drawn =
-                grid_drawn || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
+                canvas_has_rows || (!inspector_collapsed && rail_tab == RightRailTab::Columns);
             self.follow_grid_condition(ui.ctx(), figures_drawn);
             self.sync_manifest_facts(!inspector_collapsed && rail_tab == RightRailTab::Inspector);
             self.charts.doc.protocol_confined =
@@ -1621,17 +1628,14 @@ impl MeridianApp {
                     .selected_column()
                     .map(|column| column.column.clone()),
             };
-            // What the canvas is showing, which is the leaf of the crumb line
-            // rather than the pane's own kind: each pane of the group below
-            // already carries its own title in its own header band, so a head
-            // band repeating one of them would name a part and not the whole.
+            // What the graph's head says: what the Protocol does, or the Steps
+            // sheet while that is shown. Each pane of the group below already
+            // carries its own title in its own header band, so a head band
+            // repeating one of them would name a part and not the whole.
             let canvas_name = if graph_on_canvas && self.protocol.doc.model.show_sheet() {
                 self.pane_title_of(STEPS)
             } else {
-                crumbs
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| self.pane_title_of(graph))
+                self.protocol.doc.model.graph_title()
             };
             // What a view of a node is named after: the **table**, not the
             // crumb line's leaf. That names the document — the file that
@@ -1647,7 +1651,15 @@ impl MeridianApp {
             // **A statement on the statement form shows its rows instead**,
             // once a read of it has found some, under the name it would be
             // kept as.
-            let typed = self.typed_grid_step();
+            // The rows a step left out, asked for in the Step section, are shown
+            // the same way, and give way to a statement or an operation.
+            let typed = match self.typed_grid_step() {
+                Some(step) => {
+                    self.close_lost_rows();
+                    Some(step)
+                }
+                None => self.lost_rows_grid_step(),
+            };
             let preview = if typed.is_some() {
                 None
             } else {
@@ -1842,6 +1854,7 @@ impl MeridianApp {
             let mut head = CanvasHeader {
                 header: &node_header,
                 drawn: None,
+                invite: None,
             };
             // **The split's two panes, each under its own node header**: the
             // chart's half and the grid's, whichever of them has focus. The
@@ -1870,10 +1883,11 @@ impl MeridianApp {
             // grid view, beside the hero while a Protocol chart or panel is
             // split, or beside a live standalone chart once Split is opened.
             let standalone_split = self.standalone_split_open();
+            let rows_beneath = self.rows_beneath();
             let canvas_draws_grid = !graph_on_canvas
                 && unheld.is_none()
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
-                    || (self.split_open
+                    || ((self.split_open || rows_beneath)
                         && projections[projection].item == CHART
                         && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
             let had_grid = self.charts.doc.grid_drawn().is_some();
@@ -1955,6 +1969,14 @@ impl MeridianApp {
                 },
             );
             self.explorer.describe(explorer_table.clone());
+            // After `describe`, which forgets the last table's cards. The held
+            // table is the one the chart reads; a statement's rows on the grid
+            // are not it.
+            if matches!(explorer_table, explorer_rail::ExplorerTable::Held(_)) {
+                if let Some(linked) = self.linked_columns(&held_table) {
+                    self.explorer.link(linked);
+                }
+            }
             // Decide before drawing `INSPECTOR_RAIL` whether the canvas will
             // already draw `HERO_PLOT` (Split or Chart view) so the mini-map
             // card auto-hides whenever the full hero is visible and `HERO_PLOT`
@@ -1969,12 +1991,10 @@ impl MeridianApp {
                     matches!(canvas_holds, CanvasHolds::Chart) && t.selected().is_none()
                 })
                 && canvas_holds.view() != Some(NodeView::Grid);
-            let expand_opens_split = self.canvas_splits();
-            let can_expand_mini_map = expand_opens_split
-                || matches!(
-                    self.availability_of(brightfield_keys::activity::SHOW_CHART),
-                    Some(brightfield_keys::Availability::Available)
-                );
+            let can_expand_mini_map = matches!(
+                self.availability_of(brightfield_keys::activity::SHOW_CHART),
+                Some(brightfield_keys::Availability::Available)
+            );
             let show_mini_map = !canvas_shows_hero
                 && self.tiles.is_none()
                 && !self.model_behind_grid()
@@ -2313,7 +2333,6 @@ impl MeridianApp {
                             explorer_rail::MiniMapDraw {
                                 doc: &mut charts.doc,
                                 state: mini_map_state,
-                                expand_opens_split,
                             },
                             mode,
                         );
@@ -2691,14 +2710,15 @@ impl MeridianApp {
                                 } else {
                                     None
                                 };
-                                // Beneath the hero the grid is half the canvas, and
-                                // the single-pane path draws no grid at all. Both are
+                                // Beside or beneath the hero the grid's band is compact,
+                                // and the single-pane path draws no grid at all. Both are
                                 // written every frame rather than once,
                                 // so a document that moves from one to the other
                                 // cannot draw the band the previous shape wanted.
                                 //
-                                // And with the split closed, the hero has the canvas
-                                // to itself.
+                                // With the split closed, a chart drawn as one picture has
+                                // a few of its rows beneath it, and any other page has the
+                                // canvas to itself.
                                 let grid_here = canvas_draws_grid;
                                 if grid_here {
                                     charts.doc.grid_density =
@@ -2727,10 +2747,12 @@ impl MeridianApp {
                                                 CanvasHeader {
                                                     header: chart,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                                 CanvasHeader {
                                                     header: grid,
                                                     drawn: None,
+                                                    invite: None,
                                                 },
                                             )
                                         });
@@ -2757,10 +2779,15 @@ impl MeridianApp {
                                             requests: &mut requests,
                                             affordances,
                                         },
-                                        grid_here,
+                                        match (grid_here, rows_beneath) {
+                                            (false, _) => RowsPlace::Nowhere,
+                                            (true, true) => RowsPlace::Beneath,
+                                            (true, false) => RowsPlace::Beside,
+                                        },
                                     );
                                     buttons_drawn = sb_drawn;
                                     if let Some((chart, grid)) = split_heads {
+                                        head.invite.clone_from(&chart.invite);
                                         drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
                                             .into_iter()
                                             .flatten()
@@ -2817,7 +2844,7 @@ impl MeridianApp {
                                     // With the grid off the canvas there is no edge
                                     // to drag, and the split keeps its value for the
                                     // grid's return.
-                                    if grid_here {
+                                    if grid_here && !rows_beneath {
                                         canvas_split = drag_canvas_split(ui, body, split);
                                     }
                                 } else if standalone_split && item == CHART {
@@ -2878,6 +2905,7 @@ impl MeridianApp {
                     );
                 });
             regions.push((canvas.id, drawn.response.rect));
+            self.drag_invite = head.invite;
             let header_drawn = head.drawn;
             self.crumb_link_rect = header_drawn
                 .as_ref()
@@ -3420,7 +3448,10 @@ impl MeridianApp {
             self.set_active_tab();
         }
         self.trust_folder_menu_ui(&ctx, door);
-        self.notifications.show(&ctx);
+        self.settle_unsaved_notices();
+        if let Some(click) = self.notifications.show(&ctx).activated {
+            self.answer_unsaved_notice(&ctx, &click);
+        }
         self.toasts.show(&ctx);
 
         self.keyboard_held = ctx.memory(|m| m.focused().is_some());
@@ -3600,7 +3631,7 @@ impl MeridianApp {
         pending
     }
 
-    /// Derive the Grid pane header's quarantine pill (`<N> failed rows`) or
+    /// Derive the Grid pane header's quarantine pill (`<N> values not converted`) or
     /// back link (`← Back to <table>`) for the currently viewed table node.
     fn quarantine_header_control(
         &self,
@@ -3745,7 +3776,10 @@ impl MeridianApp {
             }
         };
         if let Some(preview) = self.charts.doc.grid_preview.as_ref() {
-            if !preview.is_typed() && preview.step().eq_ignore_ascii_case(&table) {
+            if !preview.is_typed()
+                && preview.lost_line().is_none()
+                && preview.step().eq_ignore_ascii_case(&table)
+            {
                 return preview
                     .page()
                     .and_then(crate::model_summary::ModelSummary::from_grid_page);

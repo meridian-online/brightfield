@@ -91,9 +91,8 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 // The window's own chrome budget.
 // ---------------------------------------------------------------------------
 
-/// The height of one of the window's own bands — the top bar, and the key-hint
-/// bar the protocol view draws — in logical points: a grid row for its content,
-/// with the panel's own vertical padding above and below.
+/// The height of the window's top bar in logical points: a grid row for its
+/// content, with the panel's own vertical padding above and below.
 ///
 /// **Declared, not measured.** A content-sized `Panel` is a component that does
 /// not expose its height until a frame has run, and the window size is computed
@@ -104,15 +103,12 @@ use crate::typed_sql::{TypedReads, TYPED_PAUSE};
 /// [`Panel::exact_size`](egui::containers::Panel::exact_size) turns the guess
 /// into a fact.
 ///
-/// **One measure for both bands, and it has to be at least as tall as either
-/// band's content.** `exact_size` does not shrink a band to fit — it clamps the
-/// rect the panel *reports*, while the content goes on occupying what it wanted,
-/// so a band pinned shorter than its content hands its sibling one point less
-/// than the number the window arithmetic subtracted. Measured: the hint row is
-/// 29 logical points, so a 28-point pin left the dock a point taller than the
-/// budget said and the DAG a point of unexplained slack. A band whose content
-/// grows past this clips rather than pushing the dock around, which is the safe
-/// direction for a row of key hints.
+/// **It has to be at least as tall as the band's content.** `exact_size` does
+/// not shrink a band to fit: it clamps the rect the panel *reports*, while the
+/// content goes on occupying what it wanted, so a band pinned shorter than its
+/// content hands its sibling less than the number the window arithmetic
+/// subtracted. A band whose content grows past this clips rather than pushing
+/// the dock around.
 ///
 /// One spelling of the number the arrangement declares for the title band,
 /// re-exported here because callers outside this crate were reading it from
@@ -548,23 +544,25 @@ pub struct MeridianApp {
     /// **Whether a chart's page is split in two**: the chart in one pane and
     /// the rows it reads in the pane beside it.
     ///
-    /// Defaults to `false` (full-width) for standalone charts, bundled gallery
-    /// starts, open panel tiles, authored dashboards (`dashboards/*.yaml`), and
-    /// saved charts (`charts/*.yaml`), and to `true` for raw single-file drops
-    /// and standard Protocols so switching to the generated auto-chart pairs it
-    /// with rows. `split-canvas` toggles it (`split_again_closes_the_pane_without_focus`).
-    /// The pair is drawn where [`MeridianApp::split_partner`] finds the other
-    /// half, or beside an open panel tile or live standalone chart.
+    /// `false` when a document opens, whatever it is: a chart takes the
+    /// canvas's width with a few of its rows beneath
+    /// ([`MeridianApp::rows_beneath`]). `split-canvas` toggles it
+    /// (`split_again_closes_the_pane_without_focus`). The pair is drawn where
+    /// [`MeridianApp::split_partner`] finds the other half, or beside an open
+    /// panel tile or live standalone chart.
     split_open: bool,
     /// Explicit split toggle chosen by the user via Split (`⌘\`) in the current
     /// document (`Some(true)` opened, `Some(false)` closed, `None` untouched).
-    /// Reset wherever `split_open` resets to [`Self::default_split_open`], so
-    /// switching between a saved chart and a generated dashboard uses each
-    /// surface's default unless the user explicitly toggled Split.
+    /// Reset when another document opens, so a chart opens full-width unless
+    /// the user asked for Split in this one.
     split_user_choice: Option<bool>,
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
     ledger_closed_by_user: bool,
+    /// Whether the right rail is shut because a dashboard of several charts
+    /// took its width, and nobody has moved it since. Opening one chart with
+    /// its rows from there opens the rail again.
+    rail_shut_for_dashboard: bool,
     /// **Which pane of the split has focus**: the chart's or the grid's. The
     /// canvas's latch holds the dashboard either way, so that what reads the
     /// latch (the spine's mark, the Outline's chips, the inspector) reads the
@@ -642,6 +640,9 @@ pub struct MeridianApp {
     /// The node a move to was refused, so the window does not ask for it again
     /// on every frame until the canvas leaves it.
     move_refused: Option<AssetId>,
+    /// The table and field the model retyped while unsaved edits kept the grid
+    /// on the values from before, which the notice about it opens again.
+    retyped_unsaved: Option<(String, String)>,
     /// The preview run of a node no run reached, and what its pane says: see
     /// [`MeridianApp::preview_unreached`].
     node_preview: preview_run::NodePreview,
@@ -1059,6 +1060,8 @@ pub struct MeridianApp {
     destination: Box<destination::DestinationHost>,
     /// Background read-only DuckDB measurement cache and worker for expanded CTEs.
     cte_measure: cte_measure::CteMeasureHost,
+    /// What each step of the Protocol lost, as far as it has been read.
+    step_loss: step_loss::StepLossHost,
     /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
     /// frame: a test's stand-in.
     grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
@@ -1423,6 +1426,9 @@ pub struct MeridianApp {
     crumb_link_rect: Option<egui::Rect>,
     /// What the canvas's pane header drew on the last frame.
     pane_header: Option<chrome::HeaderDrawn>,
+    /// What the canvas's foot said on the last frame. See
+    /// [`Self::drag_invite`].
+    drag_invite: Option<dashboard_page::InviteDrawn>,
     /// Whether a widget held the keyboard at the end of the last frame drawn:
     /// what tells an Esc that leaves a field from one that leaves a panel.
     keyboard_held: bool,
@@ -1868,9 +1874,10 @@ impl MeridianApp {
             inspector_open: std::collections::BTreeMap::new(),
             inspector_drawn: Vec::new(),
             canvas_panes: CanvasPanes::default(),
-            split_open: true,
+            split_open: false,
             split_user_choice: None,
             ledger_closed_by_user: false,
+            rail_shut_for_dashboard: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
             grid_sort,
@@ -1893,6 +1900,7 @@ impl MeridianApp {
             save_parked_node: None,
             rows_unread: None,
             move_refused: None,
+            retyped_unsaved: None,
             node_preview: preview_run::NodePreview::default(),
             table_sessions: crate::table_session::TableSessions::new(),
             focus_return: None,
@@ -2017,6 +2025,7 @@ impl MeridianApp {
             grant_asker: None,
             destination: Box::default(),
             cte_measure: cte_measure::CteMeasureHost::default(),
+            step_loss: step_loss::StepLossHost::default(),
             grant_panel: None,
             protocols_asker: None,
             protocols_panel_asker: None,
@@ -2222,6 +2231,7 @@ impl MeridianApp {
             casual_file_drop,
             crumb_link_rect: None,
             pane_header: None,
+            drag_invite: None,
             keyboard_held: false,
             keys_answered: Vec::new(),
             verbs_applied: Vec::new(),
@@ -2250,10 +2260,6 @@ impl MeridianApp {
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
-        // Standalone charts, bundled gallery starts, authored dashboards, and
-        // saved charts open full-width; raw single-file drops and standard
-        // Protocols keep split ready.
-        app.split_open = app.default_split_open();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
@@ -2331,7 +2337,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the status band's centre key line and
+    /// chip: the bare-key grammar feed, the status band's
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -2399,7 +2405,9 @@ impl MeridianApp {
         if let CanvasHolds::Step { step } = &self.canvas_holds {
             if self.protocol.doc.model.knows_step(step) {
                 if self.protocol.doc.model.pick().is_none() {
-                    self.protocol.doc.model.select_step(step.clone());
+                    let model = &mut self.protocol.doc.model;
+                    model.select_step(step.clone());
+                    model.keep_choice(false);
                 }
                 return;
             }
@@ -2549,6 +2557,7 @@ impl MeridianApp {
         self.charts.change_worker.withdraw();
         self.step_sql_read = None;
         self.cte_measure.reset();
+        self.step_loss.reset(matches!(rails, RailUpdate::Preserve));
         self.sink_output_dir_cache = None;
         self.model_summary_cache.clear();
         self.operation.clear_kept_schemas();
@@ -2673,6 +2682,7 @@ impl MeridianApp {
         self.unreached = None;
         self.save_parked_node = None;
         self.move_refused = None;
+        self.dismiss_unsaved_notices();
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
         self.notifications
@@ -2705,10 +2715,8 @@ impl MeridianApp {
         self.sync_table_sessions_type_source();
         self.sync_step_pane_on_documents_changed();
         self.reconcile_canvas_holds();
-        // Each new document opens on its own page: standalone charts, bundled
-        // gallery starts, authored dashboards, and saved charts start full-width
-        // until Split is asked for; other Protocols start with split ready. An
-        // in-place reload keeps the reader's split state.
+        // Each new document opens on its own page, full-width until Split is
+        // asked for. An in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
             self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
@@ -2720,7 +2728,7 @@ impl MeridianApp {
             }
         }
         if !matches!(rails, RailUpdate::Preserve) {
-            self.split_open = self.default_split_open();
+            self.split_open = false;
             self.split_user_choice = None;
             self.split_focus = crate::node_activity::NodeActivity::Chart;
         }
@@ -3031,6 +3039,10 @@ impl MeridianApp {
         }
         self.last_motion_settings = Some(motion);
         meridian_egui::set_motion_settings(&ctx, motion);
+        // After the theme above, whose styles carry the design system's usual time.
+        if crate::apply_animation_time(&ctx, motion.reduced_motion) {
+            ui.set_style(ctx.global_style());
+        }
     }
 
     /// Whether this window's title carries [`UNSAVED_MARK`]: the chart document
@@ -3082,6 +3094,10 @@ impl MeridianApp {
         }
         if self.graph_on_canvas() {
             format!("Protocol · {}", self.protocol.doc.model.protocol)
+        } else if !self.protocol.doc.model.protocol.is_empty() && self.page_leads_with_a_claim() {
+            // The dashboard's own title is the claim its pane leads with, so the window is named
+            // for the Protocol and the claim is said once.
+            self.protocol.doc.model.protocol.clone()
         } else {
             self.charts.doc.title().to_string()
         }
@@ -4091,6 +4107,7 @@ mod command_host;
 mod credentials_state;
 mod cte_measure;
 mod dashboard_add_sheet;
+mod dashboard_page;
 mod destination;
 mod paste_sheet;
 mod protocol_versions;
@@ -4140,6 +4157,7 @@ mod situation;
 mod sources;
 mod start;
 mod status;
+mod step_loss;
 mod step_pane;
 mod step_settings_host;
 mod title_band;
@@ -4161,8 +4179,8 @@ pub(crate) use canvas_panes::canvas_condition_frame;
 #[cfg(test)]
 pub(crate) use canvas_panes::map_pane_title;
 pub use canvas_panes::{
-    canvas_pane_rects, CanvasPane, CanvasPaneRects, CanvasPanes, CANVAS_PANE_GAP,
-    EVEN_CANVAS_SPLIT, NO_PROTOCOL_TO_KEEP_BESIDE, SPLIT_NEEDS,
+    canvas_pane_rects, rows_beneath_rects, CanvasPane, CanvasPaneRects, CanvasPanes,
+    CANVAS_PANE_GAP, EVEN_CANVAS_SPLIT, NO_PROTOCOL_TO_KEEP_BESIDE, SPLIT_NEEDS,
 };
 pub use chart_choice::WHICH_CHART_NEW;
 pub use closing::{
@@ -4170,6 +4188,7 @@ pub use closing::{
     MENU_QUIT_UNROUTED_TITLE, WAITING_FOR_RUN_BODY, WAITING_FOR_RUN_TITLE,
 };
 use column_profiles::PREVIEW_REQUIRES_DATA_FILE;
+pub use dashboard_page::InviteDrawn;
 pub use destination::RUN_NEEDS_FOLDER;
 use export::{
     CachedReportExport, ExportReportConfirmSheet, PictureToSave, ReportExportReadiness,
@@ -4249,6 +4268,7 @@ pub use status::{
     RUN_STATUS_RUNNING, SELECTED_ROWS_STATUS_ID, SHELF_EDIT_STATUS_ID, SHELF_REFUSAL_STATUS_ID,
     STATUS_LEAD_ID, TEACH_FOR, VERSION_SHOWN_STATUS_ID,
 };
+pub use step_loss::REPAIR_WAITS;
 pub use step_pane::{StepPaneSnapshot, StepPreviewStatus, StepSqlBuffer, MODEL_WRITES_THIS_STEP};
 use title_band::{TitleActivity, TopBar};
 pub use title_band::{

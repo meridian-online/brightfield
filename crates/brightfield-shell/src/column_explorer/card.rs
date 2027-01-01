@@ -413,12 +413,19 @@ fn ref_joins_block_height(items: &[crate::reference_joins::ReferenceSuggestionIt
     BODY_GAP + LINE + spacing::SPACE_1 + shown as f32 * CARD_REF_ITEM_HEIGHT + overflow
 }
 
-/// How tall `column`'s card is at `width`, from arithmetic alone.
+/// Whether `column`'s card draws a histogram, which a taller card grows.
+pub(super) fn has_histogram(column: &ExplorerColumn<'_>) -> bool {
+    matches!(body_of(column), Body::Numeric(_) | Body::Temporal(_))
+}
+
+/// How tall `column`'s card is at `width`, from arithmetic alone, its
+/// histogram drawn `taller` points over its resting height.
 pub(super) fn height(
     column: &ExplorerColumn<'_>,
     width: f32,
     filter: &ExplorerFilter<'_>,
     reference_joins: &[crate::reference_joins::ReferenceSuggestionItem],
+    taller: f32,
 ) -> f32 {
     let content = (width - 2.0 * INSET_X).max(1.0);
     let body = match body_of(column) {
@@ -426,6 +433,7 @@ pub(super) fn height(
             SWITCH_HEIGHT
                 + NOTE_HEIGHT
                 + NUMERIC_PLOT
+                + taller
                 + STRIP_GAP
                 + RUG_HEIGHT
                 + STRIP_GAP
@@ -435,6 +443,7 @@ pub(super) fn height(
         }
         Body::Temporal(..) => {
             TEMPORAL_PLOT
+                + taller
                 + STRIP_GAP
                 + LINE
                 + BODY_GAP
@@ -455,10 +464,11 @@ pub(super) fn height(
     HEADER_HEIGHT + BODY_GAP + body + note + refs_h + BOTTOM
 }
 
-/// Draw `column`'s card into `rect`.
+/// Draw `column`'s card into `rect`, its histogram `taller` points over its
+/// resting height.
 pub(super) fn draw_card(
     ui: &mut egui::Ui,
-    rect: egui::Rect,
+    (rect, taller): (egui::Rect, f32),
     column: &ExplorerColumn<'_>,
     input: &ExplorerInput<'_, '_>,
     state: &mut ColumnExplorerState,
@@ -495,11 +505,11 @@ pub(super) fn draw_card(
                 palette,
                 drawn,
             };
-            CardParts::Numeric(draw_numeric(&mut ctx, body, m))
+            CardParts::Numeric(draw_numeric(&mut ctx, body, taller, m))
         }
         Body::Temporal(d) => CardParts::Temporal(draw_temporal(
             ui,
-            BodyArea { clip, body },
+            BodyArea { clip, body, taller },
             column,
             d,
             &input.filter,
@@ -1091,6 +1101,7 @@ fn scale_hover(scale: GridScale) -> &'static str {
 fn draw_numeric(
     ctx: &mut NumericCtx<'_, '_, '_, '_, '_>,
     body: egui::Rect,
+    taller: f32,
     moments: &ColumnMoments,
 ) -> NumericCardDrawn {
     let name = ctx.column.name().to_owned();
@@ -1164,7 +1175,7 @@ fn draw_numeric(
 
     let plot = egui::Rect::from_min_size(
         egui::pos2(body.left(), note_row.bottom()),
-        egui::vec2(body.width(), NUMERIC_PLOT),
+        egui::vec2(body.width(), NUMERIC_PLOT + taller),
     );
     let gridlines = draw_gridlines(&painter, plot, &palette);
     let held = ctx.input.filter.range_of(&name).cloned();
@@ -1636,11 +1647,13 @@ fn draw_stats(
 struct BodyArea {
     clip: egui::Rect,
     body: egui::Rect,
+    /// What the histogram is drawn over its resting height.
+    taller: f32,
 }
 
 fn draw_temporal(
     ui: &egui::Ui,
-    BodyArea { clip, body }: BodyArea,
+    BodyArea { clip, body, taller }: BodyArea,
     column: &ExplorerColumn<'_>,
     distribution: Option<&TemporalDistribution>,
     filter: &ExplorerFilter<'_>,
@@ -1648,7 +1661,8 @@ fn draw_temporal(
     drawn: &mut ColumnExplorerDrawn,
 ) -> TemporalCardDrawn {
     let painter = &ui.painter().with_clip_rect(clip);
-    let plot = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), TEMPORAL_PLOT));
+    let plot =
+        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), TEMPORAL_PLOT + taller));
     draw_gridlines(painter, plot, palette);
     let held = filter.range_of(column.name()).cloned();
     let mut brush = None;

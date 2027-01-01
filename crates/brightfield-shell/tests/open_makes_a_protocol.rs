@@ -442,14 +442,17 @@ fn the_failed_rows_step_shows_only_when_rows_failed() {
     .unwrap();
     let mut win = Window::new();
     win.open(&dir);
-    assert_eq!(ingest_drawer(&win).badge_text.as_deref(), Some("1 failed"));
+    assert_eq!(
+        ingest_drawer(&win).badge_text.as_deref(),
+        Some("1 value not converted")
+    );
     win.app.protocol_model_mut().expand_all_folds();
     let rows = win.app.protocol_model().spine();
     let step = rows
         .iter()
         .find(|row| row.step_id() == Some("failed_all_cast"))
         .unwrap_or_else(|| panic!("the failed-rows step is listed: {}", win.said()));
-    assert_eq!(step.badge_text.as_deref(), Some("1 failed"));
+    assert_eq!(step.badge_text.as_deref(), Some("1 value not converted"));
     assert_eq!(
         step.quarantine_step
             .as_ref()

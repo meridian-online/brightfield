@@ -1,0 +1,91 @@
+name: newest-nightly
+
+# Repeats main's newest nightly verdict on each commit pushed to `main`, as the
+# `newest-nightly` commit status. The nightly posts `nightly-gate` on the one
+# commit it ran on, so without this every later commit shows only its quick
+# hosted checks and a red main reads green in the commit list. The status names
+# the commit and the day the verdict came from, and links to that commit.
+#
+# Its context is a name of its own. `cargo xtask gate` takes the newest
+# `nightly-gate` status on main as a run of the nightly, so a copy under that
+# name would read as a new run and hide a nightly that had stopped.
+#
+# The job passes whatever it posts, and passes with a warning when GitHub does
+# not answer it: a failed workflow run on `main` holds up merges, and the pull
+# requests that repair a red `main` are the ones that would wait. It checks out
+# and builds nothing, and runs on Linux in seconds.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Repeat the newest nightly verdict on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          # Every commit the push brought, so one that brings several marks each.
+          PUSHED: ${{ join(github.event.commits.*.id, ' ') }}
+        run: |
+          set -euo pipefail
+          # Run a command up to three times, a few seconds apart, and print
+          # what the try that worked printed: `gh` prints an error's body too.
+          try() {
+            local said
+            for pause in 5 20 0; do
+              if said=$("$@"); then printf '%s\n' "$said"; return 0; fi
+              sleep "$pause"
+            done
+            return 1
+          }
+          query='query($owner: String!, $name: String!, $sha: GitObjectID!) {
+            repository(owner: $owner, name: $name) { object(oid: $sha) { ... on Commit {
+              history(first: 100) { nodes { oid
+                status { contexts { context state description createdAt } }
+              } }
+            } } }
+          }'
+          if ! answer=$(try gh api graphql -f query="$query" \
+            -f owner="${REPO%%/*}" -f name="${REPO#*/}" -f sha="$SHA"); then
+            echo "::warning::main's newest nightly verdict could not be read, so $SHA carries no copy of it"
+            exit 0
+          fi
+          # The first commit, newest first, whose nightly passed or failed. A
+          # status GitHub shows as pending or error is not a verdict.
+          if ! verdict=$(jq -c '[.data.repository.object.history.nodes | if type == "array" then .[] else error("no history") end
+            | .oid as $oid | .status.contexts[]?
+            | select(.context == "nightly-gate" and (.state == "SUCCESS" or .state == "FAILURE"))
+            | {oid: $oid, state: (.state | ascii_downcase),
+               text: "Nightly on \($oid[0:7]), \(.createdAt[0:10]): \(.description // "")"[0:140]}
+            ] | first // empty' <<< "$answer"); then
+            echo "::warning::GitHub's answer held no history of $SHA, so it carries no copy of a verdict"
+            exit 0
+          fi
+          if [ -z "$verdict" ]; then
+            echo "::warning::no nightly verdict among the last 100 commits, so $SHA carries no copy of one"
+            exit 0
+          fi
+          from=$(jq -r .oid <<< "$verdict")
+          state=$(jq -r .state <<< "$verdict")
+          text=$(jq -r .text <<< "$verdict")
+          for commit in ${PUSHED:-$SHA}; do
+            if try gh api --method POST "repos/$REPO/statuses/$commit" \
+              -f state="$state" \
+              -f context=newest-nightly \
+              -f description="$text" \
+              -f target_url="https://github.com/$REPO/commit/$from" \
+              --silent; then
+              echo "newest-nightly $state on $commit: $text"
+            else
+              echo "::warning::the newest nightly verdict could not be posted on $commit"
+            fi
+          done

@@ -44,9 +44,6 @@ const DEFAULT_SPLIT_RATIO: f32 = 0.42;
 /// dragged: what the step makes keeps the larger part.
 const MOST_SQL_SHARE: f32 = 0.4;
 
-/// How soon a preview another reader of the database kept out asks again.
-const BUSY_RETRY: Duration = Duration::from_millis(250);
-
 /// The room Reload from disk takes at the end of the SQL's foot.
 const RELOAD_WIDTH: f32 = 112.0;
 
@@ -241,6 +238,10 @@ fn load_step_preview_params(
         }
     }
     for (key, raw_json) in last_run_params {
+        // Not a value: what the record holds in place of one it leaves out.
+        if brightfield_protocol::checks::is_redacted(raw_json) {
+            continue;
+        }
         // A value from a past run's `--param` (`cli`) must not shadow a
         // manifest default once the Run parameters field is cleared; the next
         // Run will use the default (or a newly typed value overlaid below).
@@ -497,7 +498,7 @@ fn preview_worker_loop(
                 last_schema = None;
                 has_warm.store(false, std::sync::atomic::Ordering::Relaxed);
             }
-            WorkerCommand::Run(req) => {
+            WorkerCommand::Run(req) => loop {
                 let reply = handle_worker_request(
                     &req,
                     parse_conn.as_ref(),
@@ -506,11 +507,53 @@ fn preview_worker_loop(
                     &mut last_schema,
                     &has_warm,
                 );
+                let busy = matches!(reply.outcome, WorkerOutcome::RunInProgress);
+                let interrupted = WorkerReply {
+                    seq: reply.seq,
+                    step: reply.step.clone(),
+                    sql: reply.sql.clone(),
+                    cursor_byte: reply.cursor_byte,
+                    analysis: reply.analysis.clone(),
+                    schema: None,
+                    outcome: WorkerOutcome::Superseded,
+                };
                 let _ = tx.send(reply);
                 wake.request_repaint();
-            }
+                let Some(db) = req.db_path.as_deref().filter(|_| busy) else {
+                    break;
+                };
+                if !database_frees(db, &req.stop) {
+                    // The window drops this for a preview it has replaced, and
+                    // asks again for one a write stopped.
+                    let _ = tx.send(interrupted);
+                    wake.request_repaint();
+                    break;
+                }
+            },
         }
     }
+}
+
+/// Wait for the database at `db` to be free of a run, another write and the
+/// window's other readers, and say whether that came before `stop` was
+/// signalled (`a_preview_waits_for_another_reader_and_for_a_run`). A run is
+/// waited out because a rename, or dropping a table left out of a model, holds
+/// the run's gate too and asks for no preview when it ends
+/// (`a_preview_refused_by_a_write_that_is_no_run_comes_once_the_write_ends`
+/// in `tests/step_pane.rs`).
+fn database_frees(db: &Path, stop: &PreviewStop) -> bool {
+    let gate = ProtocolDbGate::for_db(db);
+    while !stop.is_stopped() {
+        if gate.is_run_active() {
+            // A run can take minutes, so it is looked at less often.
+            std::thread::sleep(Duration::from_millis(50));
+        } else if crate::own_files::try_database_lock(db).is_some() {
+            return true;
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    false
 }
 
 fn handle_worker_request(
@@ -1681,7 +1724,7 @@ impl MeridianApp {
             self.step_pane.pending_trust_restore = None;
         }
         if self.protocol.doc.model.picked_step().is_some() {
-            self.protocol.doc.model.restore_pick(None);
+            self.protocol.doc.model.restore_pick((None, false));
         }
         self.notifications
             .dismiss(NotificationId::new(SORT_KEPT_AS_SQL));
@@ -2084,23 +2127,9 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::MissingUpstream(steps);
                     self.step_pane.error_line = None;
                 }
-                // Nothing newer was asked for, so what stopped this one was a run
-                // taking the database.
-                WorkerOutcome::RunInProgress | WorkerOutcome::Superseded => {
+                WorkerOutcome::RunInProgress => {
                     self.step_pane.status = StepPreviewStatus::RunInProgress;
                     self.step_pane.error_line = None;
-                    // A run asks again as it lands. A reader that held the
-                    // database for a moment, such as the Details tab's look for
-                    // a model, lands nothing, so the pane asks again itself.
-                    let shown = matches!(
-                        self.canvas_holds(),
-                        CanvasHolds::Step { step } if *step == reply.step
-                    );
-                    if !shown {
-                        self.step_pane.hold_preview_until_drawn();
-                    } else if !self.step_database_runs() {
-                        self.schedule_preview_ask(ctx, &reply.step, BUSY_RETRY, None);
-                    }
                 }
                 WorkerOutcome::InPlaceMutation(table) => {
                     self.step_pane.status = StepPreviewStatus::InPlaceMutation(table.clone());
@@ -2112,16 +2141,29 @@ impl MeridianApp {
                     self.step_pane.status = StepPreviewStatus::NeedsTrust;
                     self.step_pane.error_line = None;
                 }
+                // The newest preview was not replaced by the window, so a write
+                // to the database stopped it while it was opening
+                // (`a_preview_stopped_by_a_write_is_asked_for_again` in
+                // `tests/step_pane.rs`).
+                WorkerOutcome::Superseded => {
+                    let shown = matches!(
+                        &self.canvas_holds,
+                        CanvasHolds::Step { step } if *step == reply.step
+                    );
+                    if !shown {
+                        self.step_pane.hold_preview_until_drawn();
+                    } else if self.step_pane.debounce.is_none() {
+                        self.schedule_preview_ask(
+                            ctx,
+                            &reply.step,
+                            Duration::ZERO,
+                            Some(reply.cursor_byte),
+                        );
+                    }
+                }
             }
             ctx.request_repaint();
         }
-    }
-
-    /// Whether a run holds the database the step pane previews from.
-    fn step_database_runs(&self) -> bool {
-        self.step_protocol_dir()
-            .and_then(|dir| arc::spec::protocol_db_path(&dir).ok())
-            .is_some_and(|db| ProtocolDbGate::for_db(&db).is_run_active())
     }
 
     fn dispatch_step_preview(
@@ -2206,6 +2248,9 @@ impl MeridianApp {
             can_execute,
             stop: PreviewStop::default(),
         };
+        // The preview waits for the database's other readers, so a count of
+        // what a step lost is not to hold it up.
+        self.step_loss.give_way();
         self.step_pane.worker.send(ctx, req);
     }
 
@@ -2446,6 +2491,7 @@ impl MeridianApp {
             // in `tests/filter_condition_edit.rs`).
             let held = self.protocol.doc.model.selected().cloned();
             let held_step = self.protocol.doc.model.selected_step().cloned();
+            let mut chosen = self.protocol.doc.model.has_choice();
             self.protocol.doc.open_for_reload(inputs, false);
             self.charts.doc.versions_mut().invalidate();
             // The Editor reads the rewritten file again beside a grid the save
@@ -2458,7 +2504,13 @@ impl MeridianApp {
                 held_step.filter(|step| self.protocol.doc.model.knows_step(step))
             {
                 self.protocol.doc.model.select_step(step);
+            } else {
+                // The edit took away what was selected, so the first source
+                // stands selected and the reader did not choose it
+                // (`a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen`).
+                chosen = false;
             }
+            self.protocol.doc.model.keep_choice(chosen);
             self.protocol.doc.model.mark_steps_edited(saved_steps);
             self.restore_step_pick_after_open();
             self.refresh_clean_step_buffers();
@@ -2469,12 +2521,16 @@ impl MeridianApp {
 
     /// Restore `Pick::Step` after `ProtocolDoc::open` replaces `ProtocolModel`
     /// (whose constructor seeds `pick` with the first source asset) so the
-    /// Inspector keeps `StepFacts` and the spine keeps the step marked.
+    /// Inspector keeps `StepFacts` and the spine keeps the step marked. Whether
+    /// the reader had chosen something is left as it was.
     pub(super) fn restore_step_pick_after_open(&mut self) {
         self.reconcile_step_buffers_with_model();
         if let CanvasHolds::Step { step } = &self.canvas_holds {
-            if self.protocol.doc.model.knows_step(step) {
-                self.protocol.doc.model.select_step(step.clone());
+            let model = &mut self.protocol.doc.model;
+            if model.knows_step(step) {
+                let chosen = model.has_choice();
+                model.select_step(step.clone());
+                model.keep_choice(chosen);
             }
         }
     }
@@ -3573,6 +3629,12 @@ mod tests {
     }
 
     #[test]
+    fn a_previews_row_count_has_thousands_separators() {
+        let note = result_note(&StepPreviewStatus::Ready, 12_345, None, false);
+        assert_eq!(note, "12,345 rows");
+    }
+
+    #[test]
     fn extract_local_file_signature_clamps_multibyte_utf8_boundary() {
         // Place a 4-byte emoji right across byte offset start + 120 in an unclosed call.
         let prefix = "SELECT * FROM read_csv('";
@@ -4041,6 +4103,34 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_waits_for_another_reader_and_for_a_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("local.duckdb");
+        let gate = ProtocolDbGate::for_db(&db);
+        let stop = PreviewStop::default();
+        std::thread::scope(|scope| {
+            let reader = crate::own_files::database_lock(&db);
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished(), "it waits for the reader");
+            drop(reader);
+            assert!(waiting.join().expect("the wait ends"));
+
+            let run = gate.begin_run_guard();
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!waiting.is_finished(), "it waits for the run");
+            drop(run);
+            assert!(waiting.join().expect("the wait ends"));
+
+            let _run = gate.begin_run_guard();
+            let waiting = scope.spawn(|| database_frees(&db, &stop));
+            stop.stop();
+            assert!(!waiting.join().expect("a stop ends the wait"));
+        });
+    }
+
+    #[test]
     fn load_step_preview_params_overlays_given_values_and_uppercases_keys() {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(
@@ -4084,6 +4174,17 @@ mod tests {
             initial.get("REQUIRED").map(String::as_str),
             Some("last-cli")
         );
+
+        let redacted = [
+            ("env_only".to_owned(), "\"[redacted]\"".to_owned()),
+            ("required".to_owned(), "\"***REDACTED***\"".to_owned()),
+        ];
+        let without = load_step_preview_params(dir.path(), &redacted, Some(&sources));
+        assert_eq!(
+            without.get("ENV_ONLY").map(String::as_str),
+            Some("fallback")
+        );
+        assert_eq!(without.get("REQUIRED"), None);
 
         crate::run_params::give(dir.path(), "region", "south");
         crate::run_params::give(dir.path(), "env_only", "typed");

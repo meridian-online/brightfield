@@ -1258,7 +1258,7 @@ impl MeridianApp {
 
     /// Restore the table the file opened as from a saved chart (such as a
     /// choropleth) whose session does not hold that table's own rows.
-    fn restore_opened_table_page(&mut self) -> Result<(), String> {
+    pub(super) fn restore_opened_table_page(&mut self) -> Result<(), String> {
         self.open_the_page_again()?;
         let page = self.protocol.doc.model.default_held_chart();
         self.protocol.doc.model.set_held_chart(page);

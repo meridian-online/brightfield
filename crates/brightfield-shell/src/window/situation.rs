@@ -12,6 +12,34 @@ use crate::protocol::BareChart;
 
 use super::{hero_shelf_channels, CanvasHolds, MeridianApp};
 
+/// The notice raised when a column is retyped under unsaved edits.
+pub(super) const RETYPED_UNSAVED: &str = "model-grid-retyped-unsaved";
+
+/// The notice that the grid shows `dataset`'s rows from before `field` was
+/// retyped: with Save and Discard while edits hold the grid there (`held`),
+/// and with how to see the new values alone once they are settled.
+pub(super) fn retyped_notice(dataset: &str, field: &str, held: bool) -> Notification {
+    let settle = if held {
+        "Save the dashboard, or undo its edits, then open"
+    } else {
+        "Open"
+    };
+    let notice = Notification::new(
+        NotificationId::new(RETYPED_UNSAVED),
+        Severity::Warning,
+        "The grid shows values from before the type change",
+    )
+    .body(format!(
+        "The type of {dataset}.{field} changed in the model. {settle} {dataset} in the grid \
+         again to see its new values."
+    ));
+    if held {
+        notice.actions(super::closing::unsaved_actions())
+    } else {
+        notice
+    }
+}
+
 /// What retype says when it is chosen over rows the model pane opened with no
 /// column selected.
 pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
@@ -508,7 +536,10 @@ impl MeridianApp {
             let table = protocol.node_label(node);
             instead.push((
                 brightfield_keys::Need::Condition(Condition::RowsFitASheet),
-                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+                format!(
+                    "{table} has {} rows, more than an Excel sheet holds; save it as CSV.",
+                    crate::column_header::thousands(rows)
+                ),
             ));
         }
 
@@ -1023,28 +1054,36 @@ impl MeridianApp {
     /// Open `dataset`'s rows in the grid again after `field` was retyped, and
     /// select `field` there, unless the dashboard holds unsaved edits.
     fn show_retyped(&mut self, ctx: &egui::Context, dataset: &str, field: &str) {
-        let banner = NotificationId::new("model-grid-retyped-unsaved");
+        let banner = NotificationId::new(RETYPED_UNSAVED);
         if self.charts.doc.has_unsaved_work() {
-            self.notifications.raise(
-                Notification::new(
-                    banner,
-                    Severity::Warning,
-                    "The grid shows values from before the type change",
-                )
-                .body(format!(
-                    "The type of {dataset}.{field} changed in the model. Save the dashboard, or undo its \
-                     edits, then open {dataset} in the grid again to see its new values."
-                )),
-            );
+            self.retyped_unsaved = Some((dataset.to_string(), field.to_string()));
+            self.notifications
+                .raise(retyped_notice(dataset, field, true));
             self.refresh_model_possible_copies();
             return;
         }
+        self.retyped_unsaved = None;
         self.notifications.dismiss(banner);
         let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
         if self.open_model_in_grid(ctx, &target) {
             self.charts.doc.select_column(field);
         } else {
             self.refresh_model_possible_copies();
+        }
+    }
+
+    /// Once the edits the retype notice waited on are saved or discarded, open
+    /// the retyped rows the notice was about. Nothing for any other `notice`.
+    pub(super) fn show_retyped_once_settled(
+        &mut self,
+        ctx: &egui::Context,
+        notice: NotificationId,
+    ) {
+        if notice != NotificationId::new(RETYPED_UNSAVED) {
+            return;
+        }
+        if let Some((dataset, field)) = self.retyped_unsaved.take() {
+            self.show_retyped(ctx, &dataset, &field);
         }
     }
 

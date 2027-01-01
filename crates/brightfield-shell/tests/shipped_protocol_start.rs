@@ -2231,10 +2231,11 @@ fn gallery_dashboards_open_with_no_banner() {
 }
 
 /// **Every shipped gallery dashboard draws its headline once**: its panel spec
-/// carries the document title under `meta.title` rather than as a concat-level
-/// `title:` above its hero plot, so the hero plot's wrapped heading is the one
-/// headline drawn on screen and no truncated single-line concat title appears
-/// above it.
+/// carries it under `meta.title`, which the pane draws as the page's claim, and
+/// neither a concat-level `title:` nor any chart's own title says it again. The
+/// first chart's title says what that chart plots, and carries the data's
+/// credit where its licence asks for one, since a picture of the chart holds
+/// the chart's title and not the page's claim.
 #[test]
 fn every_gallery_dashboard_draws_its_headline_once() {
     let mut checked = 0;
@@ -2279,9 +2280,28 @@ fn every_gallery_dashboard_draws_its_headline_once() {
             });
         assert!(
             hero_title.is_some_and(|t| !t.is_empty()),
-            "{}: hero plot should carry its wrapped headline",
+            "{}: hero plot should say what it plots",
             start.id
         );
+        if matches!(start.id, starts::ONLINE_RETAIL | starts::EPOCH_AI_MODELS) {
+            assert!(
+                hero_title.is_some_and(|t| t.contains("CC BY 4.0")),
+                "{}: a picture of the first chart needs the data's credit",
+                start.id
+            );
+        }
+        let claim = meta_title.unwrap_or_default();
+        for (_, plot) in &plots {
+            if let Some(brightfield_spec::ast::SpecValue::String(title)) =
+                plot.attributes.get("title")
+            {
+                assert!(
+                    !title.starts_with(claim),
+                    "{}: a chart repeats the claim: {title:?}",
+                    start.id
+                );
+            }
+        }
         checked += 1;
     }
     assert_eq!(checked, 5, "expected all five shipped gallery dashboards");

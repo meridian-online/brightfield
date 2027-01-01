@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use brightfield_protocol::graph::AssetId;
 use brightfield_workbench::PaneKey;
-use meridian_egui::{Notification, NotificationId, Severity};
+use meridian_egui::{
+    Notification, NotificationAction, NotificationActionClick, NotificationId, Severity, Toast,
+    ToastLayer,
+};
 
 use crate::editor::EDITOR;
 use crate::overlays::{CloseAnswer, CloseQuestion};
@@ -130,6 +133,41 @@ impl Leaving {
 /// The banner that says a move inside the window was refused because Versions
 /// could not keep the unsaved work it would drop.
 const UNSAVED_NOT_KEPT_BANNER: &str = "internal-move-unsaved";
+
+/// Each notice raised with [`unsaved_actions`].
+const UNSAVED_NOTICES: [&str; 4] = [
+    UNSAVED_NOT_KEPT_BANNER,
+    super::panel_tiles::PANEL_UNSAVED,
+    super::model_pane::GRID_UNSAVED,
+    super::situation::RETYPED_UNSAVED,
+];
+
+/// The key of a notice's Save button.
+const SAVE_UNSAVED: &str = "save-unsaved";
+
+/// The key of a notice's Discard button.
+const DISCARD_UNSAVED: &str = "discard-unsaved";
+
+/// The two buttons a notice about unsaved edits carries, so it can be answered
+/// where it is read. Neither is filled: a screen fills one button, and the
+/// title band's Save has it.
+pub(super) fn unsaved_actions() -> [NotificationAction; 2] {
+    [
+        NotificationAction::new(SAVE_UNSAVED, "Save")
+            .hover_text("Save the Protocol and its charts"),
+        NotificationAction::new(DISCARD_UNSAVED, "Discard")
+            .hover_text("Undo every unsaved edit. This cannot be taken back."),
+    ]
+}
+
+/// What a notice says when Versions could not keep unsaved edits: the store's
+/// reason, then what to do `before` what was asked.
+pub(super) fn unsaved_not_kept_words(why: &str, before: &str) -> String {
+    format!(
+        "{} Save or discard them before {before}.",
+        crate::app::ended_as_a_sentence(why)
+    )
+}
 
 /// The banner that says the window closes once the runs it started land.
 const CLOSING_AFTER_RUN_BANNER: &str = "closing-after-run";
@@ -1091,12 +1129,117 @@ impl MeridianApp {
                 Severity::Warning,
                 "Could not keep unsaved edits in Versions",
             )
-            .body(format!(
-                "{} {} or Step back before switching.",
-                crate::app::ended_as_a_sentence(why),
-                self.save_words()
-            )),
+            .body(unsaved_not_kept_words(why, "switching"))
+            .actions(unsaved_actions()),
         );
+    }
+
+    /// **Answer a click on a notice's Save or Discard** ([`unsaved_actions`]).
+    /// The notice goes once nothing it is about is left unsaved.
+    pub(super) fn answer_unsaved_notice(
+        &mut self,
+        ctx: &egui::Context,
+        click: &NotificationActionClick,
+    ) {
+        let settled = match click.action.as_str() {
+            SAVE_UNSAVED => {
+                self.save_everything(ctx);
+                !self.has_evictable_chart_or_editor_work()
+            }
+            DISCARD_UNSAVED => self.discard_unsaved(ctx),
+            _ => return,
+        };
+        if settled {
+            self.notifications.dismiss(click.notification);
+            self.show_retyped_once_settled(ctx, click.notification);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Take back each unsaved edit in view, newest first, as Step back does,
+    /// put back each step being removed
+    /// (`discard_on_a_notice_puts_back_a_step_being_removed` in
+    /// `tests/new_chart_button.rs`), and let go of the YAML editor's text,
+    /// saying so once. Whether nothing in view is left unsaved.
+    ///
+    /// Over a new chart that holds work, the new chart goes as a whole and the
+    /// chart it took the place of comes back as it was left, its own unsaved
+    /// edits with it
+    /// (`discard_over_a_new_chart_leaves_the_edits_of_the_chart_it_replaced`
+    /// in `tests/new_chart_button.rs`).
+    fn discard_unsaved(&mut self, ctx: &egui::Context) -> bool {
+        if self.charts.draft.is_some() && self.charts.doc.has_unsaved_chart_edit() {
+            self.drop_evictable_editor_buffer();
+            self.drop_the_draft();
+            self.restore_settled_canvas();
+            self.toasts
+                .push(Toast::new(Severity::Info, "Discarded the new chart"));
+            return true;
+        }
+        // Step back says each move it takes back; this says the whole of it.
+        let toasts = std::mem::replace(&mut self.toasts, ToastLayer::new());
+        while self.step_back(ctx) {}
+        self.toasts = toasts;
+        for step in self.charts.doc.removing_steps() {
+            self.charts.doc.toggle_removal(&step);
+        }
+        self.drop_evictable_editor_buffer();
+        // Text the YAML editor saved into the generated file is no move Step
+        // back takes back: making the page again writes that file afresh
+        // (`discard_takes_back_text_saved_into_the_generated_file` in
+        // `tests/new_chart_button.rs`). Over a moved-to node the page is not
+        // the one in view, so the text is left to Save.
+        if self.charts.doc.generated_text_saved() && !self.holds_a_moved_node() {
+            if let Err(e) = self.restore_opened_table_page() {
+                eprintln!("the generated page could not be made again: {e}");
+            }
+        }
+        let settled = !self.has_evictable_chart_or_editor_work();
+        let (severity, said) = if settled {
+            (Severity::Info, "Discarded the unsaved edits")
+        } else {
+            (
+                Severity::Warning,
+                "Some edits could not be discarded. Save them to go on.",
+            )
+        };
+        self.toasts.push(Toast::new(severity, said));
+        settled
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`], as another
+    /// document arrives.
+    pub(super) fn dismiss_unsaved_notices(&mut self) {
+        for id in UNSAVED_NOTICES {
+            self.notifications.dismiss(NotificationId::new(id));
+        }
+        self.retyped_unsaved = None;
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`] once the edits they
+    /// are about are settled some other way, by the Save key or an undo, so
+    /// their Discard is not left to act on a later edit
+    /// (`a_notice_goes_with_its_edits_and_leaves_later_ones_alone` in
+    /// `tests/new_chart_button.rs`). The notice about a retyped column still
+    /// has to say how to see its new values, so it stays with no buttons.
+    pub(super) fn settle_unsaved_notices(&mut self) {
+        let showing = self.notifications.iter().any(|n| {
+            !n.actions.is_empty() && UNSAVED_NOTICES.map(NotificationId::new).contains(&n.id)
+        });
+        if showing && !self.has_evictable_chart_or_editor_work() {
+            self.take_down_unsaved_notices();
+        }
+    }
+
+    /// Take down the notices that carry [`unsaved_actions`], leaving the one
+    /// about a retyped column up with no buttons.
+    pub(super) fn take_down_unsaved_notices(&mut self) {
+        let retyped = self.retyped_unsaved.take();
+        self.dismiss_unsaved_notices();
+        if let Some((dataset, field)) = retyped {
+            self.notifications
+                .raise(super::situation::retyped_notice(&dataset, &field, false));
+        }
     }
 
     /// Take down [`Self::say_unsaved_not_kept`]'s banner, once a move it

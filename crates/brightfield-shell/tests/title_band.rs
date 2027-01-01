@@ -679,14 +679,14 @@ fn with_run_filled_only_run_draws_a_key() {
     );
 }
 
-/// **The front door draws neither Run nor the progress readout, fills no button, and draws no
+/// **The front door draws neither Run nor the progress readout, fills Open a file, and draws no
 /// status band**: it holds no Protocol to run and no document to count.
 #[test]
 fn the_front_door_draws_no_run_no_activity_and_no_status_band() {
     let win = scenes::door();
     assert_eq!(win.app.run_control_rect(), None);
     assert_eq!(win.app.activity_area_rect(), None);
-    assert_eq!(win.app.filled_button(), Filled::None);
+    assert_eq!(win.app.filled_button(), Filled::OpenFile);
     assert_eq!(win.app.region_rect(STATUS_BAND), None);
     assert!(
         !win.drawn.iter().any(|(_, text)| text == KEYS_HINT),

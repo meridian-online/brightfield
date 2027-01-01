@@ -491,6 +491,374 @@ fn new_chart_over_an_edit_versions_cannot_keep_stays_on_the_chart_and_says_why()
     );
 }
 
+/// Click the notice button reading `label`.
+fn click_notice(win: &mut scenes::Window, label: &str) {
+    let at = win
+        .drawn
+        .iter()
+        .rev()
+        .find(|(_, said)| said == label)
+        .unwrap_or_else(|| panic!("no {label} was drawn"))
+        .0
+        .center();
+    win.click(at);
+    win.settle();
+}
+
+#[test]
+fn the_notice_over_an_unkept_edit_discards_it_where_it_is_read() {
+    let (mut win, file, _) = edited_chart("ncnotice-discard");
+    let before = std::fs::read_to_string(&file).ok();
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().has_unsaved_chart_edit(),
+        "the edit is still there: {}",
+        win.said()
+    );
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the notice outlived what it was about"
+    );
+    assert_eq!(std::fs::read_to_string(&file).ok(), before);
+}
+
+/// Discard puts back a step taken off the spine and not saved, which is no
+/// move that Step back takes back.
+#[test]
+fn discard_on_a_notice_puts_back_a_step_being_removed() {
+    let dir = scenes::scratch().join(format!("ncnotice-removal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("an input folder");
+    let csv = dir.join("removal_notice.csv");
+    std::fs::write(&csv, "id,val\n1,10\n2,20\n3,40\n").expect("the table");
+    let mut win = scenes::Window::open(brightfield_shell::window::Boot::empty());
+    win.open_path(&csv);
+    let own = win.app.own_protocol().expect("a Protocol").dir.clone();
+    let manifest = own.join("arcform.yaml");
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&manifest).expect("the manifest"))
+            .expect("the manifest parses");
+    let step: serde_yaml::Value =
+        serde_yaml::from_str("name: tidy\nsql: models/09_tidy.sql\n").expect("a step");
+    doc.get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .expect("steps")
+        .push(step);
+    std::fs::write(
+        own.join("models/09_tidy.sql"),
+        "CREATE OR REPLACE TABLE \"tidy\" AS\nSELECT * FROM removal_notice;\n",
+    )
+    .expect("the step's SQL");
+    std::fs::write(&manifest, serde_yaml::to_string(&doc).expect("yaml")).expect("the manifest");
+
+    let mut win = scenes::Window::open(brightfield_shell::window::Boot::empty());
+    win.open_path(&csv);
+    if win.app.spine_width() == brightfield_shell::spine::SpineWidth::Thin {
+        win.app.open_queue().ask_verb("cycle-spine-width");
+        win.settle();
+    }
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.matches_step("tidy"))
+        .expect("the spine drew the step")
+        .rect;
+    win.click(row.center());
+    win.settle();
+    win.press("d d");
+    win.settle();
+    assert!(
+        win.app.chart_doc().is_removing("tidy"),
+        "d d removed nothing: {}",
+        win.said()
+    );
+    // Versions cannot keep the removal, so the move to another table is refused.
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "removal_notice");
+    win.settle();
+    let not_kept =
+        |win: &scenes::Window| win.app.notifications().iter().any(|n| n.title == NOT_KEPT);
+    assert!(not_kept(&win), "no notice: {}", win.said());
+    assert!(
+        win.app.chart_doc().is_removing("tidy"),
+        "fixture check: the removal went before Discard was clicked"
+    );
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().is_removing("tidy"),
+        "Discard left the step being removed"
+    );
+    assert!(!not_kept(&win), "the notice outlived the discarded removal");
+}
+
+/// A notice answers for the edits it was raised over: it stays while they are
+/// unsaved, goes when they are settled without its buttons, and is not there
+/// to discard an edit made after.
+#[test]
+fn a_notice_goes_with_its_edits_and_leaves_later_ones_alone() {
+    let not_kept =
+        |win: &scenes::Window| win.app.notifications().iter().any(|n| n.title == NOT_KEPT);
+    let (mut win, file, _) = edited_chart("ncnotice-stale");
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    win.settle();
+    assert!(not_kept(&win), "the notice left while its edit is unsaved");
+    win.press("cmd-s");
+    win.settle();
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains("an unsaved title")),
+        "the Save key wrote no title: {}",
+        win.said()
+    );
+    assert!(!not_kept(&win), "the notice outlived the edit it is about");
+    let later = RowEdit {
+        channel: ShelfChannel::X,
+        row: TITLE_ROW,
+        value: SettingValue::Text("a later title".to_owned()),
+    };
+    assert!(win.app.chart_doc_mut().set_axis_row(0, &later));
+    win.settle();
+    assert!(!not_kept(&win), "the notice is back over another edit");
+    assert!(win.app.chart_doc().has_unsaved_work());
+
+    // An undo settles one too.
+    win.press("cmd-alt-n");
+    win.settle();
+    assert!(not_kept(&win), "no notice: {}", win.said());
+    let ctx = win.ctx.clone();
+    assert!(win.app.step_back(&ctx));
+    win.settle();
+    assert!(!not_kept(&win), "the notice outlived the undone edit");
+}
+
+/// Discard on the notice about a retyped column opens the table again, whose
+/// values that are not of the new type are empty.
+#[test]
+fn discard_on_the_retype_notice_shows_the_retyped_rows() {
+    use brightfield_shell::model_inspector::ModelPicker;
+    const BEFORE_RETYPE: &str = "The grid shows values from before the type change";
+    let mut win = scenes::own_files();
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_model_in_grid(
+        &ctx,
+        &brightfield_render::model_scene::Selection::Dataset("orders".into())
+    ));
+    win.settle();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("customer_id > 0".to_owned()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert!(drew(&win, "10"), "the grid drew no order 10");
+    win.app.chart_doc_mut().select_column("id");
+    win.settle();
+    assert!(win.app.retype_selected_column(&ctx), "{}", win.said());
+    win.app.inspector_retype().with_picker(|picker| {
+        let ModelPicker::Retype {
+            labels, finetype, ..
+        } = picker
+        else {
+            panic!("not the retype picker");
+        };
+        *finetype = labels
+            .iter()
+            .find(|label| label.starts_with("datetime.date."))
+            .expect("a date type")
+            .clone();
+    });
+    win.settle();
+    win.settle();
+    let drawn = win.app.inspector_retype().drawn();
+    let at = drawn
+        .picker
+        .iter()
+        .position(|says| says == "Retype")
+        .expect("a Retype button");
+    win.click(drawn.picker_rects[at].center());
+    win.settle();
+    let told = |win: &scenes::Window| {
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == BEFORE_RETYPE)
+    };
+    assert!(told(&win), "no notice: {}", win.said());
+    click_notice(&mut win, "Discard");
+    win.settle();
+    assert!(!told(&win), "the notice outlived the edit");
+    assert!(!win.app.chart_doc().has_unsaved_work());
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .selected_column()
+            .map(|c| c.column.clone()),
+        Some("id".to_owned())
+    );
+    assert!(!drew(&win, "10"), "the grid still shows the untyped rows");
+}
+
+/// Try to leave the draft in view while Versions can keep nothing, and click
+/// the notice's Discard.
+fn discard_the_draft(win: &mut scenes::Window) {
+    win.app.set_history(None);
+    scenes::click_grid_under(win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.draft().is_some(),
+        "the draft was left: {}",
+        win.said()
+    );
+    assert!(
+        win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "leaving the draft raised no notice: {}",
+        win.said()
+    );
+    click_notice(win, "Discard");
+    assert!(win.app.draft().is_none(), "the draft is still there");
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the notice outlived the draft"
+    );
+}
+
+#[test]
+fn discard_over_a_new_chart_leaves_the_edits_of_the_chart_it_replaced() {
+    let (mut win, _, _) = edited_chart("ncnotice-over");
+    win.press("cmd-alt-n");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0), "no cell was picked");
+    win.settle();
+    discard_the_draft(&mut win);
+    assert_eq!(
+        win.app.chart_doc().unsaved_edits().len(),
+        1,
+        "the chart put back lost its edit"
+    );
+}
+
+/// Step back out of a new chart takes its notice down, so Discard is not left
+/// to act on the edits of the chart put back.
+#[test]
+fn stepping_back_out_of_a_new_chart_takes_its_notice_down() {
+    let (mut win, _, _) = edited_chart("ncnotice-back");
+    win.press("cmd-alt-n");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0), "no cell was picked");
+    win.settle();
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    assert!(win.app.step_back(&ctx), "{}", win.said());
+    win.settle();
+    assert!(win.app.draft().is_none(), "the draft is still there");
+    assert_eq!(win.app.chart_doc().unsaved_edits().len(), 1);
+    assert!(
+        !win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "the new chart's notice is left over the chart put back"
+    );
+}
+
+/// Text the YAML editor saved into a generated chart's temporary file is no
+/// move that Step back takes back, and Discard lets it go all the same.
+#[test]
+fn discard_takes_back_text_saved_into_the_generated_file() {
+    let mut win = scenes::two_tables("ncnotice-generated", &[]);
+    win.press("cmd-alt-c");
+    win.settle();
+    crate::support::harness::open_console_tab(
+        &mut win,
+        crate::support::harness::ConsoleTab::Editor,
+        |w| &w.app,
+        |w, e| w.run(vec![e]),
+    );
+    assert!(win.app.focus_pane(brightfield_workbench::PaneKey::new(
+        brightfield_shell::editor::EDITOR
+    )));
+    win.settle();
+    let rail = win
+        .app
+        .region_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
+        .expect("the console is open");
+    let top = rail.top() + brightfield_workbench::chrome::rail_selector_height();
+    win.click(egui::pos2(rail.left() + 150.0, top + 32.0));
+    win.settle();
+    win.type_text("# typed by hand\n");
+    win.settle();
+    win.app.open_queue().ask_verb("save-spec");
+    win.settle();
+    assert!(win.app.chart_doc().editor_buffer().is_none());
+    assert!(win.app.chart_doc().has_unsaved_work(), "fixture check");
+
+    win.app.set_history(None);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert!(
+        win.app.notifications().iter().any(|n| n.title == NOT_KEPT),
+        "no notice: {}",
+        win.said()
+    );
+    click_notice(&mut win, "Discard");
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "the text is still unsaved: {}",
+        win.said()
+    );
+    assert!(!win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+    assert!(win.app.chart_doc().live_dashboard().is_some());
+}
+
+#[test]
+fn discard_drops_a_new_chart_begun_on_the_shelf() {
+    let mut win = scenes::two_tables("ncnotice-shelf", &[]);
+    win.press("cmd-alt-n");
+    win.settle();
+    let table = win
+        .app
+        .protocol_model()
+        .source()
+        .expect("the file is held")
+        .profiles
+        .clone();
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .keep_shelf_column(0, ShelfChannel::X, "price", &table),
+        "the shelf refused the column: {}",
+        win.said()
+    );
+    win.settle();
+    discard_the_draft(&mut win);
+    assert!(!win.app.chart_doc().has_unsaved_work());
+}
+
+#[test]
+fn the_notice_over_an_unkept_edit_saves_it_where_it_is_read() {
+    let (mut win, file, _) = edited_chart("ncnotice-save");
+    win.app.set_history(None);
+    win.press("cmd-alt-n");
+    win.settle();
+    click_notice(&mut win, "Save");
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains("an unsaved title")),
+        "Save wrote no title to {}: {}",
+        file.display(),
+        win.said()
+    );
+    assert!(!win.app.notifications().iter().any(|n| n.title == NOT_KEPT));
+}
+
 /// Whether the last frame drew `text` anywhere.
 fn drew(win: &scenes::Window, text: &str) -> bool {
     win.drawn.iter().any(|(_, said)| said == text)

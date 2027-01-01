@@ -28,6 +28,9 @@ const FILTER_DIM_ALPHA: f32 = brightfield_render::asset_scene::FILTER_DIM_ALPHA;
 // The panes.
 // ---------------------------------------------------------------------------
 
+/// The outline's title over a Protocol with nothing in it.
+pub const NO_TABLES: &str = "No tables yet";
+
 /// The topological outline rail: uniform left stage headers and folded spine.
 pub(super) struct OutlinePane;
 
@@ -43,8 +46,8 @@ impl Item<ProtocolDoc> for OutlinePane {
             }
             EmptyState::new(
                 ICON_OUTLINE,
-                "No assets yet",
-                "This protocol declares no assets, so there is nothing to list. \
+                NO_TABLES,
+                "This Protocol has no tables or steps yet, so there is nothing to list. \
                  Open a manifest whose steps build at least one table or file.",
             )
         })
@@ -1607,6 +1610,38 @@ fn paint_trailing_pill(
     (left - spacing::SPACE_2, Some(pill_rect))
 }
 
+/// Paint a warning badge as [`paint_trailing_pill`] does, with its count alone
+/// where its words do not fit
+/// (`a_warning_badge_gives_its_count_where_its_words_do_not_fit`). The row's
+/// hover gives them whole ([`badge_hover_text`]). `1 warn` is not shortened: a
+/// step's row draws its `!` flag where that does not fit.
+fn paint_warning_badge(
+    painter: &egui::Painter,
+    row_rect: egui::Rect,
+    min_left: f32,
+    right_x: f32,
+    badge: &str,
+    inks: (egui::Color32, egui::Color32, egui::Color32),
+) -> (f32, Option<egui::Rect>) {
+    let whole = paint_trailing_pill(painter, row_rect, min_left, right_x, badge, inks);
+    match badge.split_once(' ') {
+        Some((count, words)) if whole.1.is_none() && words != "warn" => {
+            paint_trailing_pill(painter, row_rect, min_left, right_x, count, inks)
+        }
+        _ => whole,
+    }
+}
+
+/// What a header's or a drawer's hover says: its warning badge and what its
+/// filters left out, whole.
+fn badge_hover_text(row: &SpineRow) -> Option<String> {
+    let said: Vec<&str> = [&row.badge_text, &row.lost]
+        .into_iter()
+        .filter_map(|words| words.as_deref())
+        .collect();
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
 /// Paint a dashed horizontal or rectangular border using spacing tokens.
 fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
     let dash = spacing::SPACE_2;
@@ -1664,6 +1699,9 @@ fn stage_header_row(
         let _ = response
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
     }
 
     let painter = ui.painter().with_clip_rect(rect);
@@ -1774,7 +1812,7 @@ fn stage_header_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x,
@@ -1859,6 +1897,9 @@ fn group_header_row(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
+    }
 
     let painter = ui.painter().with_clip_rect(rect);
     let alpha = if muted {
@@ -1940,7 +1981,7 @@ fn group_header_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x + name_min_width,
@@ -2074,6 +2115,9 @@ fn plumbing_drawer_row(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
+    }
 
     let painter = ui.painter().with_clip_rect(rect);
     let alpha = if muted {
@@ -2173,7 +2217,7 @@ fn plumbing_drawer_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             box_rect,
             x + spacing::SPACE_6,
@@ -2186,6 +2230,17 @@ fn plumbing_drawer_row(
             ),
         )
         .0;
+    }
+    if let Some(lost) = &row.lost {
+        // Rows a filter left out are its work and no warning, so they are
+        // written in the row's own ink.
+        let ink = tint(chrome::colour(sem.text.muted));
+        let galley = painter.layout_no_wrap(lost.clone(), caption_font(), ink);
+        let left = right_x - galley.size().x;
+        if left >= x + spacing::SPACE_6 {
+            painter.galley(egui::pos2(left, cy - galley.size().y / 2.0), galley, ink);
+            right_x = left - spacing::SPACE_2;
+        }
     }
 
     let full_text = match &row.kind_badge {
@@ -2312,7 +2367,7 @@ fn drawer_step_row(
     let mut right_x = rect.right() - spacing::SPACE_3;
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x + spacing::SPACE_6,
@@ -2603,7 +2658,7 @@ fn spine_row(
         let warn = sem.role(meridian_design::Role::Warning);
         let painter = ui.painter().with_clip_rect(rect);
         let min_left = name_rect.right() + spacing::SPACE_2;
-        let (next_right, painted) = paint_trailing_pill(
+        let (next_right, painted) = paint_warning_badge(
             &painter,
             rect,
             min_left,
@@ -2697,16 +2752,27 @@ fn spine_row(
 }
 
 /// Hover tooltip text for a step, merged step/asset, or drawer-step Spine row:
-/// combines measured step duration (when present) and any open-standard marks
+/// combines its warning badge, measured step duration (when present) and any open-standard marks
 /// (`merged_step_table_row_shows_row_count_and_step_mark`).
 fn spine_row_hover_text(row: &SpineRow) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    // A narrow rail has no room for what the step lost beside its name, so the
+    // pointer reads it here.
+    if row.lost.is_some() {
+        parts.extend(row.output.clone());
+    }
+    // Nor, on a narrow one, for its warning badge's words.
+    if let Some(badge) = &row.badge_text {
+        if !parts.iter().any(|said| said.contains(badge.as_str())) {
+            parts.push(badge.clone());
+        }
+    }
     if let Some(timing) = &row.timing {
         if !timing.duration.is_empty() {
             parts.push(format!("Duration: {}", timing.duration));
         }
     }
-    if let Some(rows) = row.row_count {
+    if let Some(rows) = row.row_count.filter(|_| row.lost.is_none()) {
         parts.push(super::spine::rows_output(rows));
     }
     if !row.marks.is_empty() {
@@ -3648,6 +3714,90 @@ mod tests {
         );
     }
 
+    /// A header, a drawer and a drawer's step keep their warning at the rail's
+    /// default and least widths: the count alone where the words do not fit,
+    /// and before the rows a filter left out.
+    #[test]
+    fn a_warning_badge_gives_its_count_where_its_words_do_not_fit() {
+        let painted = |role: SpineRole, width: f32| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let (label, depth, lost) = match role {
+                SpineRole::StageHeader => ("Acquire", 0, None),
+                SpineRole::GroupHeader => ("sales", 1, None),
+                SpineRole::PlumbingDrawer => ("2 ingest steps", 2, Some("105 rows left out")),
+                _ => ("orders", 2, None),
+            };
+            let row = SpineRow {
+                label: label.to_string(),
+                kind: String::new(),
+                depth,
+                marker: SpineMarker::None,
+                role,
+                selected: false,
+                id: None,
+                step: None,
+                stage: Some(brightfield_protocol::ResolvedStage::Acquire),
+                badge_text: Some("12 values not converted".to_string()),
+                kind_badge: None,
+                hidden_matches: 0,
+                dimmed: false,
+                count_badge: (depth < 2).then_some(9),
+                struck: false,
+                state: Some(SpineState::Ok),
+                output: None,
+                row_count: None,
+                quarantine_step: None,
+                lost: lost.map(str::to_string),
+                timing: None,
+                fold: None,
+                lanes: crate::spine::Lanes::default(),
+                marks: Vec::new(),
+                shown: None,
+            };
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(egui::vec2(width, 40.0), |ui| match role {
+                    SpineRole::StageHeader => {
+                        stage_header_row(ui, &row, true, false, Mode::Light);
+                    }
+                    SpineRole::GroupHeader => {
+                        group_header_row(ui, &row, true, false, Mode::Light);
+                    }
+                    SpineRole::PlumbingDrawer => {
+                        plumbing_drawer_row(ui, &row, true, false, 0.0, Mode::Light);
+                    }
+                    _ => {
+                        let can = (false, true, false);
+                        drawer_step_row(ui, &row, can, 0.0, None, Mode::Light);
+                    }
+                });
+            });
+            let mut words = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    words.push(text.galley.text().to_string());
+                }
+            }
+            words
+        };
+        let full = "12 values not converted".to_string();
+        for role in [
+            SpineRole::StageHeader,
+            SpineRole::GroupHeader,
+            SpineRole::PlumbingDrawer,
+            SpineRole::DrawerStep,
+        ] {
+            for width in [160.0, 248.0] {
+                let words = painted(role, width);
+                assert!(
+                    words.contains(&full) || words.contains(&"12".to_string()),
+                    "{role:?} at {width}: {words:?}"
+                );
+            }
+            let words = painted(role, 480.0);
+            assert!(words.contains(&full), "{role:?}: {words:?}");
+        }
+    }
+
     #[test]
     fn drawer_step_row_paints_strikethrough_rule_when_struck() {
         let render = |struck: bool| -> (SpineRowDrawn, Vec<egui::epaint::ClippedShape>) {
@@ -3672,6 +3822,7 @@ mod tests {
                 output: None,
                 row_count: None,
                 quarantine_step: None,
+                lost: None,
                 timing: None,
                 fold: None,
                 lanes: crate::spine::Lanes::default(),
@@ -3861,6 +4012,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: Some(SpineFold {
                 family: "asset.demo.orders".to_string(),
@@ -3979,6 +4131,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: None,
             lanes: crate::spine::Lanes {

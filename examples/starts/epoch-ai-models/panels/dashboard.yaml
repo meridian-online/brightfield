@@ -15,7 +15,7 @@ vconcat:
       y: training_compute_log10
     - select: intervalXY
       as: $sel
-    title: "Training compute bends upward around 2010: since then it doubles in months, not years. Data: Epoch AI, CC BY 4.0"
+    title: "Training compute of notable models, by year published. Data: Epoch AI, CC BY 4.0"
     xDomain: Fixed
     xLabel: year published
     xTickFormat: d

@@ -473,20 +473,14 @@ impl MeridianApp {
                     && !(through_arc && has_authored_file)
             });
             let opened = if page == Some(chart) {
-                let opened = self
-                    .open_the_page_again()
-                    .map(|()| self.wire_chart_columns());
-                if opened.is_ok() && self.split_user_choice.is_none() {
-                    self.split_open = self.default_split_open();
-                }
-                opened
+                self.open_the_page_again()
+                    .map(|()| self.wire_chart_columns())
             } else {
-                let opened = self.open_chart_file(chart, table);
-                if opened.is_ok() && self.split_user_choice != Some(true) {
-                    self.split_open = false;
-                }
-                opened
+                self.open_chart_file(chart, table)
             };
+            if opened.is_ok() && self.split_user_choice != Some(true) {
+                self.split_open = false;
+            }
             if let Err(e) = opened {
                 self.toasts.push(Toast::new(
                     Severity::Error,
@@ -503,6 +497,11 @@ impl MeridianApp {
             table: table.clone(),
         };
         self.settled_canvas = self.canvas_holds.clone();
+        if self.rail_shut_for_dashboard && self.rows_beneath() {
+            self.rail_shut_for_dashboard = false;
+            self.collapsed
+                .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+        }
         ctx.request_repaint();
         true
     }

@@ -404,9 +404,9 @@ fn the_places_and_the_split_survive_a_move() {
         table: OPENED.to_string(),
     };
     assert_eq!(win.app.open_places().places(), std::slice::from_ref(&chart));
-    // The split closed, which a document arriving would open again.
+    // The split opened, which a document arriving would close again.
     win.press("cmd-\\");
-    assert!(!win.app.split_is_open(), "the split did not close");
+    assert!(win.app.split_is_open(), "the split did not open");
 
     click_grid_under(&mut win, "price_bands");
     assert_eq!(
@@ -422,7 +422,7 @@ fn the_places_and_the_split_survive_a_move() {
         !win.app.places_drawn().is_empty(),
         "the places are no longer drawn"
     );
-    assert!(!win.app.split_is_open(), "the move opened the split again");
+    assert!(win.app.split_is_open(), "the move closed the split");
 
     // The chart's place leads back to the opened table, on its dashboard.
     let tab = win

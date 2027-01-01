@@ -192,9 +192,9 @@ pub fn run(pr: u64) -> ExitCode {
         &scratch,
         &tree,
     );
-    // A stopped or panicked run leaves its DuckDB build unvouched for (no end
-    // time in `libduckdb-sys.times`) and skips pruning, which the next run
-    // does by name anyway.
+    // A stopped or panicked run does not vouch for any DuckDB it compiled (it
+    // writes no end time to `libduckdb-sys.times`; one a reusing run found
+    // there stays) and skips pruning, which the next run does by name anyway.
     let interrupted = matches!(
         &verdict,
         Err(Stop::Fail(failure))
@@ -684,10 +684,10 @@ fn check_backstop(gate_dir: &Path, pr: u64) {
         }
     };
     let query = format!("query={}", nightly_status::query(NIGHTLY_CONTEXT));
-    let seen = output_of("gh", &["api", "graphql", "-f", &query])
-        .and_then(|json| read_newest_verdict(&json, NIGHTLY_CONTEXT));
-    let seen = match seen {
-        Ok(seen) => seen,
+    let read = output_of("gh", &["api", "graphql", "-f", &query])
+        .and_then(|json| read_newest_verdict(&json, NIGHTLY_CONTEXT).map(|seen| (seen, json)));
+    let (seen, json) = match read {
+        Ok(read) => read,
         Err(e) => {
             say(&format!("main's nightly verdict could not be read: {e}"));
             return;
@@ -704,8 +704,18 @@ fn check_backstop(gate_dir: &Path, pr: u64) {
         match state {
             VerdictState::Failure => {
                 say("main is red; the gate carries on, since the fix goes forward");
+                let nights = nightly_status::red_nights(
+                    OsStr::new("gh"),
+                    &json,
+                    NIGHTLY_CONTEXT,
+                    flags::RED_NIGHTS_BEFORE_ASKING,
+                )
+                .unwrap_or_else(|e| {
+                    say(&format!("main's red nights could not be counted: {e}"));
+                    1
+                });
                 flags::raise(
-                    &MAIN_RED,
+                    flags::main_red(nights),
                     &flags::main_red_key(&sha7),
                     &format!("the nightly gate failed on main at {sha7}: {description}"),
                 );

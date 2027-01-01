@@ -107,17 +107,21 @@ fn one_key_brings_the_whole_graph_in_from_every_fold_state_and_flow() {
 }
 
 #[test]
-fn the_key_does_nothing_to_a_graph_the_steps_sheet_covers() {
+fn neither_key_does_anything_to_a_graph_the_steps_sheet_covers() {
     let mut win = Live::open(Flow::Horizontal, LAPTOP);
     win.app
         .protocol_model_mut()
         .dispatch("open-steps-sheet", None);
     win.press(egui::Key::F);
     assert!(!win.app.protocol_model().fits_graph());
-    let Some(Availability::Missing(why)) = win.app.availability_of("fit-graph") else {
-        panic!("the command is offered over the Steps sheet");
-    };
-    assert!(why.contains("Close the Steps sheet"), "{why}");
+    win.press(egui::Key::T);
+    assert_eq!(win.app.protocol_model().flow(), Flow::Horizontal);
+    for verb in ["fit-graph", "flip-flow"] {
+        let Some(Availability::Missing(why)) = win.app.availability_of(verb) else {
+            panic!("{verb} is offered over the Steps sheet");
+        };
+        assert!(why.contains("Close the Steps sheet"), "{why}");
+    }
     win.app
         .protocol_model_mut()
         .dispatch("open-steps-sheet", None);
@@ -128,6 +132,8 @@ fn the_key_does_nothing_to_a_graph_the_steps_sheet_covers() {
     );
     win.press(egui::Key::F);
     assert!(win.app.protocol_model().fits_graph());
+    win.press(egui::Key::T);
+    assert_eq!(win.app.protocol_model().flow(), Flow::Vertical);
 }
 
 #[test]
@@ -212,4 +218,26 @@ fn a_click_on_a_stage_goes_to_full_size_at_that_stage() {
         picked.as_ref().is_some_and(|id| hull.nodes.contains(id)),
         "{picked:?} is not in the stage clicked"
     );
+}
+
+/// The pane past the end of a graph smaller than it is ground as much as the
+/// gaps between the cards.
+#[test]
+fn a_click_on_the_pane_beyond_a_small_graph_lets_go_of_the_choice() {
+    let mut win = Live::open(Flow::Horizontal, LAPTOP);
+    win.press(egui::Key::F);
+    let model = win.app.protocol_model();
+    let node = model.layout().positions.keys().next().cloned();
+    win.app
+        .protocol_model_mut()
+        .select_id(node.expect("a node is drawn"));
+    win.run(vec![Vec::new(); 2]);
+    assert!(win.app.protocol_model().has_choice());
+
+    let (layout, scale) = (win.app.protocol_model().layout(), win.app.graph_scale());
+    let foot = win.pane().top() + layout.height as f32 * scale;
+    let below = egui::pos2(win.pane().center().x, win.pane().bottom() - 20.0);
+    assert!(below.y > foot + 20.0, "the graph fills its pane");
+    win.run(vec![click_at(below), Vec::new()]);
+    assert!(!win.app.protocol_model().has_choice());
 }

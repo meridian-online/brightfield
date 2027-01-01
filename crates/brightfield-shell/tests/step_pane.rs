@@ -931,6 +931,11 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
             win.app.step_pane_snapshot()
         );
     }
+    // The preview comes once the lock is free, without being asked for again.
+    let after_reader = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(after_reader, "{:?}", win.app.step_pane_snapshot());
 
     // Swapping documents while a run is in flight releases the DB gate cleanly once done.
     let swap_dir = scratch_root().join("work/run_swap_target");
@@ -1505,6 +1510,142 @@ fn missing_upstream_fires_when_db_exists_without_table_and_when_db_deleted() {
     );
 }
 
+/// A Protocol whose `doubled` step reads `items`, made already, open on
+/// `doubled` with its preview ready. Answers the window and the database.
+fn open_on_doubled(dir: &Path) -> (TestWin, PathBuf) {
+    write_file(
+        dir,
+        "arcform.yaml",
+        "name: writer_wait\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n  \
+         - name: doubled\n    \
+           sql: models/doubled.sql\n    \
+           depends_on:\n      \
+           - load\n    \
+           produces:\n      \
+           - items_doubled\n",
+    );
+    write_file(
+        dir,
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE items AS SELECT 10 AS val;\n",
+    );
+    write_file(
+        dir,
+        "models/doubled.sql",
+        "CREATE OR REPLACE TABLE items_doubled AS SELECT val * 2 AS val2 FROM items;\n",
+    );
+    let db = dir.join("local.duckdb");
+    seed_duckdb(&db, "CREATE TABLE items AS SELECT 10 AS val;");
+    let mut win = TestWin::new();
+    win.open_trusted(dir);
+    win.click_step_row("doubled");
+    let ready = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(ready, "{:?}", win.app.step_pane_snapshot());
+    (win, db)
+}
+
+/// Edit `doubled` so its preview opens the database again: it reads a file.
+fn ask_for_a_fresh_open(win: &mut TestWin, dir: &Path) {
+    write_file(dir, "more.csv", "val\n1\n2\n");
+    win.app.set_step_sql_text(
+        &win.ctx,
+        "doubled",
+        "CREATE OR REPLACE TABLE items_doubled AS \
+         SELECT i.val FROM items i, read_csv('./more.csv') m;\n",
+    );
+    win.app.step_pane_trigger_preview_now(&win.ctx, "doubled");
+}
+
+/// Renaming a Protocol and dropping a table left out of its model hold the
+/// run's gate while they write, and no run lands to ask for the preview again.
+#[test]
+fn a_preview_refused_by_a_write_that_is_no_run_comes_once_the_write_ends() {
+    let (_g, dir) = isolate("write_that_is_no_run");
+    let (mut win, db) = open_on_doubled(&dir);
+
+    let writing = ProtocolDbGate::for_db(&db).begin_run_guard();
+    ask_for_a_fresh_open(&mut win, &dir);
+    let refused = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(
+            w.app.step_pane_snapshot().status,
+            StepPreviewStatus::RunInProgress
+        )
+    });
+    assert!(refused, "{:?}", win.app.step_pane_snapshot());
+    drop(writing);
+
+    let came = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(came, "{:?}", win.app.step_pane_snapshot());
+}
+
+/// A write that starts while the preview is opening the database stops that
+/// preview, whether the write is still going when the preview notices or over.
+#[test]
+fn a_preview_stopped_by_a_write_is_asked_for_again() {
+    for over_when_noticed in [false, true] {
+        let (_g, dir) = isolate("stopped_by_a_write");
+        let (mut win, db) = open_on_doubled(&dir);
+        let gate = ProtocolDbGate::for_db(&db);
+
+        // The preview waits at the attach, past its first look at the gate.
+        let attaching = gate.lock_attach();
+        ask_for_a_fresh_open(&mut win, &dir);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            matches!(
+                win.app.step_pane_snapshot().status,
+                StepPreviewStatus::Pending
+            ),
+            "{:?}",
+            win.app.step_pane_snapshot()
+        );
+        // The write signals the preview to stop, then waits at the attach too.
+        let writer = std::thread::spawn({
+            let gate = std::sync::Arc::clone(&gate);
+            move || gate.begin_run()
+        });
+        while !gate.is_run_active() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        if over_when_noticed {
+            gate.end_run();
+        }
+        drop(attaching);
+        writer.join().expect("the write has the database");
+        if !over_when_noticed {
+            let refused = win.wait_until(PREVIEW_WAIT, |w| {
+                matches!(
+                    w.app.step_pane_snapshot().status,
+                    StepPreviewStatus::RunInProgress
+                )
+            });
+            assert!(refused, "{:?}", win.app.step_pane_snapshot());
+            gate.end_run();
+        }
+
+        let came = win.wait_until(PREVIEW_WAIT, |w| {
+            matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+        });
+        assert!(
+            came,
+            "over when noticed: {over_when_noticed}, {:?}",
+            win.app.step_pane_snapshot()
+        );
+    }
+}
+
 #[test]
 fn parameterised_step_substitutes_manifest_param_default() {
     let (_g, dir) = isolate("param_default");
@@ -1755,6 +1896,53 @@ fn external_db_and_local_csv_updates_invalidate_warm_preview() {
     );
 }
 
+/// Saving a step's SQL keeps the reader's choice while the Protocol still has
+/// it, and drops it with the source the edit stopped reading.
+#[test]
+fn a_step_edit_that_drops_the_chosen_source_leaves_nothing_chosen() {
+    let (_g, dir) = isolate("edit_drops_chosen_source");
+    write_file(
+        &dir,
+        "arcform.yaml",
+        "name: chosen_source\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+           sql: models/load.sql\n    \
+           produces:\n      \
+           - items\n",
+    );
+    write_file(&dir, "items.csv", "val\n10\n");
+    write_file(&dir, "others.csv", "val\n20\n");
+    let reading = |rows: &str, file: &str| {
+        format!("CREATE OR REPLACE TABLE items AS SELECT {rows} FROM read_csv('./{file}');\n")
+    };
+    write_file(&dir, "models/load.sql", &reading("val", "items.csv"));
+
+    let mut win = TestWin::new();
+    win.open_trusted(&dir);
+    win.click_step_row("load");
+    win.settle();
+    let source = |win: &TestWin, file: &str| {
+        let graph = win.app.protocol_model().displayed_graph();
+        let mut nodes = graph.nodes.values();
+        nodes.find(|n| n.label.contains(file)).map(|n| n.id.clone())
+    };
+    for (sql, kept) in [
+        (reading("val + 1 AS val", "items.csv"), true),
+        (reading("val", "others.csv"), false),
+    ] {
+        let chosen = source(&win, "items.csv").expect("the source is drawn");
+        win.app.protocol_model_mut().select_id(chosen);
+        win.app.set_step_sql_text(&win.ctx, "load", &sql);
+        win.chord(egui::Modifiers::COMMAND, egui::Key::S);
+        assert!(!win.app.has_dirty_step_sql(), "the edit did not save");
+        assert_eq!(source(&win, "items.csv").is_some(), kept);
+        assert_eq!(win.app.protocol_model().has_choice(), kept, "{sql}");
+    }
+}
+
 #[test]
 fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
     let (_g, dir) = isolate("run_auto_reask");
@@ -1820,7 +2008,9 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
         saw_busy
             || matches!(
                 win.app.step_pane_snapshot().status,
-                StepPreviewStatus::Ready
+                // The run may not have taken the database when the preview asked, or may have
+                // landed just now, with the ask that follows it still out.
+                StepPreviewStatus::Ready | StepPreviewStatus::Pending
             ),
         "unexpected status during run: {:?}",
         win.app.step_pane_snapshot()
@@ -1836,6 +2026,11 @@ fn run_in_progress_transitions_to_ready_automatically_when_run_lands() {
         "StepPane did not automatically transition to Ready with new rows after run landed: {:?}",
         win.app.step_pane_snapshot()
     );
+    // The landing put the step on the canvas back, which the reader did not
+    // choose again, so the graph is in full ink when they go back to it.
+    let model = win.app.protocol_model();
+    assert_eq!(model.pick(), Some(&Pick::Step("doubled".to_owned())));
+    assert!(!model.has_choice(), "a run landing chose a step");
 }
 
 /// A step's rows are read again after a run that landed behind another view.

@@ -559,7 +559,7 @@ fn lineage_focus_upstream_downstream_both_and_clear() {
         .visible_matches
         .contains(&sink));
 
-    // Also test selecting `edgar_gleif.parquet` -> Upstream -> Show all -> Clear.
+    // Also test selecting `edgar_gleif.parquet` -> Upstream -> Show full Protocol -> Clear.
     win.app.protocol_model_mut().select_id(sink.clone());
     win.settle();
     let up_sink_rect = win
@@ -583,7 +583,7 @@ fn lineage_focus_upstream_downstream_both_and_clear() {
         .visible_matches
         .contains(&acquire_band_id));
 
-    // Click Show all -> clears lineage focus while leaving other filter criteria intact.
+    // Click Show full Protocol -> clears lineage focus while leaving other filter criteria intact.
     win.app
         .protocol_model_mut()
         .set_filter_stage(Some(ResolvedStage::Publish));
@@ -595,14 +595,14 @@ fn lineage_focus_upstream_downstream_both_and_clear() {
         .lineage_buttons
         .iter()
         .find(|(d, _, _)| d.is_none())
-        .expect("Show all button")
+        .expect("Show full Protocol button")
         .2;
     win.click(show_all_rect.center());
     assert_eq!(win.app.protocol_model().filter.lineage_anchor, None);
     assert_eq!(
         win.app.protocol_model().filter.stage,
         Some(ResolvedStage::Publish),
-        "Show all clears only lineage focus, preserving stage chip"
+        "Show full Protocol clears only lineage focus, preserving stage chip"
     );
 
     // Click Clear -> resets all filters.

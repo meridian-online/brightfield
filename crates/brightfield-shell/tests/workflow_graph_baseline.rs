@@ -60,21 +60,6 @@ fn scratch(name: &str) -> std::path::PathBuf {
     dir.join(format!("{name}.capture.png"))
 }
 
-/// The locator band's trailing counts, spelled independently of
-/// `ProtocolModel::graph_counts` — `tests/navigator_spine.rs`'s own
-/// `counted_pair`, duplicated here because each integration test file is its
-/// own crate and the helper is private to that one.
-fn counted_pair(nodes: usize, steps: usize) -> String {
-    let noun = |n: usize, word: &str| {
-        if n == 1 {
-            format!("{n} {word}")
-        } else {
-            format!("{n} {word}s")
-        }
-    };
-    format!("{} \u{b7} {}", noun(nodes, "node"), noun(steps, "step"))
-}
-
 /// The frames that expand the navigator spine from `Thin` to `List`
 /// (`cycle-spine-width`, `Cmd+Shift+B`) and let its rows settle.
 fn expand_the_spine() -> Vec<Vec<egui::Event>> {
@@ -232,10 +217,8 @@ fn assert_workflow_graph_structure(app: &MeridianApp) {
         .header_counts()
         .expect("the graph holds the canvas, so its head has counts to say");
     assert_eq!(
-        counts,
-        counted_pair(model.node_count(), model.step_count()),
-        "the graph head's trailing counts are not the graph's own node and \
-         step counts"
+        counts, "1 step, 1 dashboard",
+        "the graph head's counts are not the graph's own"
     );
 
     let rows = app.spine_rows();

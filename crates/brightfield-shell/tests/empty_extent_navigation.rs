@@ -134,8 +134,8 @@ fn pan_the_map(app: &mut MeridianApp, ctx: &egui::Context) {
 
 /// Two pans past the data keep the hero placed with its axes drawn and read
 /// as empty, `composed.plots` keeps one index per tile, a click on the
-/// emptied hero still selects its column, and a pan back over the data
-/// restores the points with no reset.
+/// emptied hero still selects its column, and two pans back over the data
+/// restore the points with no reset.
 #[test]
 fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
     let (mut app, ctx) = settled();
@@ -216,29 +216,32 @@ fn a_navigated_map_with_no_data_beneath_it_stays_placed() {
         "a click on the emptied hero selected {selected:?}, not its column"
     );
 
-    // A pan back over the data restores the points, with no reset.
+    // Panning back as far as the map was carried off restores the points,
+    // with no reset.
     let reset_before = app.chart_doc().navigated();
-    let back_from = plot_data_point(&app, 0, 0.85, 0.85);
-    let back_to = plot_data_point(&app, 0, 0.15, 0.15);
-    frame(
-        &mut app,
-        &ctx,
-        vec![
-            egui::Event::PointerMoved(back_from),
-            button(back_from, egui::PointerButton::Secondary, true),
-        ],
-    );
-    for step in 1..=4 {
-        let t = step as f32 / 4.0;
-        let at = back_from + (back_to - back_from) * t;
-        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..2 {
+        let back_from = plot_data_point(&app, 0, 0.85, 0.85);
+        let back_to = plot_data_point(&app, 0, 0.15, 0.15);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(back_from),
+                button(back_from, egui::PointerButton::Secondary, true),
+            ],
+        );
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            let at = back_from + (back_to - back_from) * t;
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![button(back_to, egui::PointerButton::Secondary, false)],
+        );
+        frame(&mut app, &ctx, Vec::new());
     }
-    frame(
-        &mut app,
-        &ctx,
-        vec![button(back_to, egui::PointerButton::Secondary, false)],
-    );
-    frame(&mut app, &ctx, Vec::new());
 
     assert!(
         reset_before,

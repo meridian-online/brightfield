@@ -211,7 +211,9 @@ fn expanded_cte_measures_describe_schema_and_explain_estimate_in_window_and_insp
         );
     }
     assert!(
-        !texts.iter().any(|t| t.contains("No measured values yet")),
+        !texts
+            .iter()
+            .any(|t| t == brightfield_shell::protocol::NOT_RUN_GLOSS),
         "Measured CTE must not show the unmeasured fallback notice"
     );
 
@@ -278,7 +280,9 @@ fn expanded_cte_without_database_stays_honestly_unmeasured() {
         "unmeasured CTE must not fabricate an estimate"
     );
     assert!(
-        texts.iter().any(|t| t.contains("No measured values yet")),
+        texts
+            .iter()
+            .any(|t| t == brightfield_shell::protocol::NOT_RUN_GLOSS),
         "unmeasured CTE keeps honest unmeasured notice"
     );
 

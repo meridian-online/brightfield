@@ -227,7 +227,8 @@ pub fn bin_source_column(operand: &BinOperand) -> String {
 
 /// The column names a SQL expression reads, skipping string literals, numeric
 /// literals (including scientific notation such as `1e9`), function names,
-/// table prefixes, type names after `::` or `AS`, and common SQL keywords.
+/// table prefixes, type names after `::` or `AS`, common SQL keywords, and the
+/// params `$name` and `$$name`.
 fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
     const WORDS: [&str; 34] = [
         "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
@@ -300,6 +301,15 @@ fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
             ':' if chars.get(at + 1) == Some(&':') => {
                 typed = true;
                 at += 2;
+            }
+            '$' => {
+                while chars.get(at) == Some(&'$') {
+                    at += 1;
+                }
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                typed = false;
             }
             c if c.is_ascii_digit() => {
                 while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '_') {
@@ -656,6 +666,17 @@ mod tests {
             )),
             "\"category\".\"margin\" + \"category\".\"cost\""
         );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression("price / $scale".to_string())),
+            "price"
+        );
+        for unnamed in ["$price * 2", "$$price * 2"] {
+            assert_eq!(
+                bin_source_column(&BinOperand::Expression(unnamed.to_string())),
+                unnamed,
+                "a param is not the column it shares a name with"
+            );
+        }
     }
 
     #[test]

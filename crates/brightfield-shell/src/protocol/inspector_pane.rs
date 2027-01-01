@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use brightfield_engine::{plain_condition, Comparison, PlainCondition, PlainOrder};
 use brightfield_keys::BindingContext;
 use brightfield_protocol::checks::CheckOutcome;
-use brightfield_protocol::contract::CheckSection;
+use brightfield_protocol::contract::{CheckSection, SkipReason};
+use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::{AssetId, AssetKind};
 use brightfield_protocol::panel::{InspectorFacts, StepFacts};
 use brightfield_workbench::subject::RunState;
@@ -180,12 +181,10 @@ impl Item<ProtocolDoc> for InspectorPane {
         } else {
             let facts = doc.model.inspector(doc.canvas_holds.node());
             asset_facts_present = facts.present;
-            // The status band carries the graph's key grammar while the graph is on
-            // the canvas, and the key feed runs under that condition plus no
-            // overlay open. With an overlay open the status band still reads
-            // `y yank` and this clause is still drawn while the key goes to the
-            // overlay: the same exposure for both, kept deliberately so the two say
-            // the same thing. `CanvasHolds::Graph` is the latched form of the
+            // The graph's keys are fed while the graph is on the canvas and no
+            // overlay is open. With an overlay open this clause is still drawn
+            // while the key goes to the overlay, so the hint does not come and
+            // go with a sheet. `CanvasHolds::Graph` is the latched form of the
             // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
             // at the head of a frame and then mirrors it onto this document, and
             // the mirror is the assignment beside that call rather than something
@@ -223,6 +222,13 @@ impl Item<ProtocolDoc> for InspectorPane {
                 cx.request_repaint();
             }
             None => {}
+        }
+        if let Some(step) = doc
+            .model
+            .inspected_step(doc.canvas_holds.node())
+            .map(str::to_owned)
+        {
+            doc.draw_loss(ui, &step, mode);
         }
         // A saved operator step is edited in place from under its values, the
         // same schema form that made it opening over what the manifest holds.
@@ -362,8 +368,9 @@ pub(super) fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode)
     if check.rows_returned > kept {
         ui.label(
             egui::RichText::new(format!(
-                "First {kept} of {} rows, as the run recorded them.",
-                check.rows_returned
+                "First {} of {} rows, as the run recorded them.",
+                crate::column_header::thousands(kept),
+                crate::column_header::thousands(check.rows_returned)
             ))
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
@@ -376,6 +383,18 @@ pub const REASON_LABEL: &str = "Why";
 
 /// The heading the Step section draws over an asset's recorded content hash.
 pub const CONTENT_HASH_LABEL: &str = "Content hash";
+
+/// Why the last run's step failed.
+pub(super) fn failure_ui(ui: &mut egui::Ui, message: &str, mode: Mode) {
+    field(
+        ui,
+        mode,
+        "Failed",
+        message,
+        "What stopped this step in the last run.",
+        false,
+    );
+}
 
 /// The Step section's button that opens a saved operator step's form to
 /// change its `with:` and description in place.
@@ -958,6 +977,23 @@ fn inspector_body(
             .color(chrome::colour(sem.text.secondary)),
     )
     .on_hover_text(meaning);
+    // A file the Protocol only reads has no run to tell of.
+    if facts.producing_step.is_some() {
+        state_fields(
+            ui,
+            mode,
+            (facts.status, facts.skip_reason, stale),
+            stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason)),
+            // A record that measured it can still leave its step's state out.
+            if facts.row_count.is_some() || facts.bytes.is_some() || facts.content_hash.is_some() {
+                None
+            } else if facts.estimated_rows.is_some() || !facts.schema.is_empty() {
+                Some(ESTIMATED_GLOSS)
+            } else {
+                Some(NOT_RUN_GLOSS)
+            },
+        );
+    }
 
     let sink_action = sink_output.and_then(|summary| sink_output_ui(ui, summary, mode));
 
@@ -980,7 +1016,7 @@ fn inspector_body(
             mode,
             "Produced by",
             step,
-            "The step / operator that builds this asset.",
+            "The step that makes this.",
             false,
         ),
         None if facts.kind == AssetKind::Report => field(
@@ -1020,7 +1056,7 @@ fn inspector_body(
             mode,
             "Transform",
             t,
-            "How that step derives the asset (operator or SQL model).",
+            "How that step makes it: its SQL file, or the operator it runs.",
             false,
         );
     }
@@ -1029,30 +1065,9 @@ fn inspector_body(
         field(ui, mode, COMMAND_LABEL, command, COMMAND_GLOSS, true);
     }
 
-    field(
-        ui,
-        mode,
-        "Status",
-        step_status_word(facts.status, facts.skip_reason, stale),
-        step_status_gloss(facts.status, facts.skip_reason, stale),
-        false,
-    );
-
-    // The data-honesty channel, beside the execution channel above: what the
-    // previewed data is worth against the pipeline as it stands, ingested
-    // from the contract's recorded state + typed skip reason (see
-    // `run_state_recorded`) and composed with `EditOverlay` staleness when an
-    // edit since the run has overtaken the recorded verdict. Only for produced
-    // assets — an external input is not run.
-    if facts.producing_step.is_some() {
-        let effective =
-            stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason));
-        run_state_field(ui, mode, effective);
-    }
-
     // Measured values exist after a real run (or from read-only DuckDB
-    // DESCRIBE/EXPLAIN for an expanded CTE); an offline manifest with no
-    // database carries lineage alone, so say that rather than show blank rows.
+    // DESCRIBE/EXPLAIN for an expanded CTE). Before one there are none to
+    // draw, and the state at the head of this section has already said so.
     let cte_measured = facts.estimated_rows.is_some() || !facts.schema.is_empty();
     let measured = facts.row_count.is_some()
         || facts.bytes.is_some()
@@ -1135,21 +1150,10 @@ fn inspector_body(
                 mode,
                 "Materialized",
                 if m { "yes" } else { "no" },
-                "Whether the run actually wrote this asset.",
+                "Whether the last run wrote it.",
                 false,
             );
         }
-    } else if facts.kind != AssetKind::Report && sink_output.is_none() {
-        ui.add_space(spacing::SPACE_4);
-        ui.label(
-            egui::RichText::new(
-                "No measured values yet. This Protocol file shows how steps connect, without a \
-                 run record. Run the Protocol to see row count, size and content hash.",
-            )
-            .font(ui_font())
-            .color(chrome::colour(sem.text.muted))
-            .italics(),
-        );
     }
 
     if let Some(issue) = &facts.issue {
@@ -1315,6 +1319,47 @@ pub const COMMAND_LABEL: &str = "Command";
 /// What the Step section says under a `command:` step's line of shell.
 pub const COMMAND_GLOSS: &str = "The line of shell this step runs when the Protocol runs.";
 
+/// What the Step section says of a table with no run behind it.
+pub const NOT_RUN_GLOSS: &str = "Run the Protocol to see its rows and size here.";
+
+/// The same of a step, which has no rows or size of its own to show.
+const STEP_NOT_RUN_GLOSS: &str = "Run the Protocol to see how this step went.";
+
+/// The same, where the database has estimated its rows ahead of a run.
+const ESTIMATED_GLOSS: &str = "Its rows are an estimate until the Protocol runs.";
+
+/// The chosen thing's state, straight under its name: what the last run did
+/// (`status`, why it was skipped, and whether an edit has overtaken that), and
+/// what its data is worth now. Before a first run both are one line, since
+/// there is one thing to say, and `unrun` is the line under it.
+fn state_fields(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    (status, skip, stale): (SeamStatus, Option<SkipReason>, bool),
+    data: RunState,
+    unrun: Option<&str>,
+) {
+    let unrun = unrun.filter(|_| status == SeamStatus::NotRun && data == RunState::NeverRun);
+    if let Some(gloss) = unrun {
+        field(ui, mode, "Status", crate::window::NOT_RUN_YET, "", false);
+        ui.label(
+            egui::RichText::new(gloss)
+                .font(ui_font())
+                .color(chrome::colour(semantic(mode.is_dark()).text.muted)),
+        );
+        return;
+    }
+    field(
+        ui,
+        mode,
+        "Status",
+        step_status_word(status, skip, stale),
+        step_status_gloss(status, skip, stale),
+        false,
+    );
+    run_state_field(ui, mode, data);
+}
+
 /// What a step of this kind is, as a title: the operation's own words for one
 /// brightfield reads back, and the kind otherwise.
 fn step_title(facts: &StepFacts, clause: Option<&FilterCondition>) -> String {
@@ -1424,13 +1469,12 @@ fn step_inspector_body(
         field(ui, mode, COMMAND_LABEL, command, COMMAND_GLOSS, true);
     }
 
-    field(
+    state_fields(
         ui,
         mode,
-        "Status",
-        step_status_word(facts.status, facts.skip_reason, facts.stale),
-        step_status_gloss(facts.status, facts.skip_reason, facts.stale),
-        false,
+        (facts.status, facts.skip_reason, facts.stale),
+        stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason)),
+        Some(STEP_NOT_RUN_GLOSS),
     );
     if let Some(took) = took_ms {
         let took = crate::spine::duration_text(took);
@@ -1443,9 +1487,6 @@ fn step_inspector_body(
             false,
         );
     }
-    let effective =
-        stale_state.unwrap_or_else(|| run_state_recorded(facts.step_state, facts.skip_reason));
-    run_state_field(ui, mode, effective);
 
     step_values_ui(ui, values, mode);
     answer
@@ -1700,7 +1741,7 @@ mod tests {
             risk: "a duplicated code publishes two meanings for one key".into(),
             severity: "error".into(),
             success: false,
-            rows_returned: 25,
+            rows_returned: 12345,
             sample: vec![vec![Some("C".into()), None]],
             sample_columns: vec!["code".into(), "label".into()],
             error: None,
@@ -1726,11 +1767,11 @@ mod tests {
         for want in [
             CHECKS_LABEL,
             "unique",
-            "failed, 25 rows: a duplicated code publishes two meanings for one key",
+            "failed, 12,345 rows: a duplicated code publishes two meanings for one key",
             "code",
             "C",
             "NULL",
-            "First 1 of 25 rows, as the run recorded them.",
+            "First 1 of 12,345 rows, as the run recorded them.",
             MEASURES_LABEL,
             "size.codes",
             "1,012",
@@ -2059,7 +2100,7 @@ mod tests {
             "full content hash: {painted:?}"
         );
         assert!(
-            !painted.iter().any(|t| t.contains("No measured values yet")),
+            !painted.iter().any(|t| t == crate::window::NOT_RUN_YET),
             "measured asset must not draw pre-run notice: {painted:?}"
         );
         // Check that the painted hash galley wraps inside the narrow rail width.
@@ -2132,12 +2173,12 @@ mod tests {
         assert!(
             !hash_only_painted
                 .iter()
-                .any(|t| t.contains("No measured values yet")),
+                .any(|t| t == crate::window::NOT_RUN_YET),
             "hash-only asset must not draw pre-run notice: {hash_only_painted:?}"
         );
 
-        // 4. Offline asset (no run record): pre-run sentence names only values
-        //    that are shown once recorded (row count, size and content hash).
+        // 4. A table with no run record: one note, and no row for a value
+        //    nothing has measured.
         let offline = InspectorFacts {
             present: true,
             label: "orders".to_string(),
@@ -2150,15 +2191,15 @@ mod tests {
             let _ = inspector_body(ui, &offline, None, None, Mode::Light, true, None);
         });
         let offline_painted = painted_text(&offline_out.shapes);
-        assert!(
-            offline_painted.iter().any(|t| {
-                t == "No measured values yet. This Protocol file shows how steps connect, \
-                      without a run record. Run the Protocol to see row count, size and content \
-                      hash."
-            }),
-            "offline asset draws truthful pre-run notice: {offline_painted:?}"
+        assert_eq!(
+            offline_painted
+                .iter()
+                .filter(|t| t.contains("run yet"))
+                .count(),
+            1,
+            "one note says it has not run: {offline_painted:?}"
         );
-        for heading in ["Rows", "Size", "Content hash", "Materialized"] {
+        for heading in ["Rows", "Size", "Content hash", "Materialized", "Data"] {
             assert!(
                 !offline_painted.iter().any(|t| t == heading),
                 "offline asset must not draw measured heading {heading:?}: {offline_painted:?}"

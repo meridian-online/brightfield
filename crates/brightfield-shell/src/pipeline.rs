@@ -342,6 +342,8 @@ pub struct Composed {
     pub height: u32,
     /// The spec's `meta.title`, if declared.
     pub title: Option<String>,
+    /// The spec's `meta.description`, if declared.
+    pub description: Option<String>,
     /// The placed plots, with the scales and gesture bindings each was
     /// composed against. Empty for [`Composed::empty`] and for a page with no
     /// charts. A plot the placements skip stays here as a zero-sized handle.
@@ -585,6 +587,7 @@ impl Composed {
             width: 0,
             height: 0,
             title: None,
+            description: None,
             plots: Vec::new(),
             params: Vec::new(),
             intervals: Vec::new(),

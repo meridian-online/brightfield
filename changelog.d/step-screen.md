@@ -10,4 +10,3 @@
 - A generated step's read-only SQL is labelled SQL, not YAML.
 - The "columns start with" headings in the join and address forms are no longer cut off.
 - A step's name stays in its header on a narrow window.
-- A step's preview no longer stays on "run in progress" when nothing is running.

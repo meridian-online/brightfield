@@ -1204,6 +1204,8 @@ steps:
             start_ms: None,
             duration_ms: None,
             reads: std::collections::BTreeSet::new(),
+            place: 0,
+            writes: Default::default(),
             check: None,
             measure: None,
             stage: None,

@@ -190,6 +190,7 @@ fn a_column_from_the_outline_goes_on_the_maps_colour() {
 fn a_named_maps_picture_has_its_title_and_legend_and_not_the_panes_empty_space() {
     let (mut win, at) = drafted("picture");
     pick(&mut win, at);
+    win.press("cmd-\\");
     let ctx = win.ctx.clone();
     let name = "returned_orders_by_country";
     win.app

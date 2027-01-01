@@ -635,7 +635,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: PALMER_PENGUINS,
-            revision: 5,
+            revision: 6,
             files: PALMER_PENGUINS_FILES,
         }),
     },
@@ -654,7 +654,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: USGS_EARTHQUAKES,
-            revision: 7,
+            revision: 8,
             files: USGS_EARTHQUAKES_FILES,
         }),
     },
@@ -677,7 +677,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: NYC_YELLOW_TAXI,
-            revision: 6,
+            revision: 7,
             files: NYC_YELLOW_TAXI_FILES,
         }),
     },
@@ -696,7 +696,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: ONLINE_RETAIL,
-            revision: 6,
+            revision: 7,
             files: ONLINE_RETAIL_FILES,
         }),
     },
@@ -715,7 +715,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: EPOCH_AI_MODELS,
-            revision: 7,
+            revision: 8,
             files: EPOCH_AI_MODELS_FILES,
         }),
     },

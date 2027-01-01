@@ -20,7 +20,7 @@ A split preserves behaviour. It changes where code lives and nothing else: not w
 - **Unit tests stay with what they test.** A test that names one module's items lives in that module's `mod tests`; a test that spans modules stays in the parent's.
 - **Tests keyed to a file's path follow the code.** The tests that read source text (`crates/brightfield-shell/tests/token_discipline.rs`, `crates/brightfield-shell/tests/rail_entry_ids.rs`) walk every file under `src/`, so they read a new module without being told to. What a move can empty is an entry keyed by path: an allowlist's path suffix, or an assertion made about one file by name. Each such entry is made to hold for the modules the code moved to, so a rule that covered `window.rs` covers every file under `window/`.
 - **A path in a comment or a doc follows the code.** A comment or `docs/` page that names a file and line of a split file is corrected to the item's new home, or to the item's name where a line number added nothing. A moved comment otherwise keeps its words.
-- **A doc link is written for the module its comment sits in.** The `doc` step refuses a link that does not resolve, private items included. A name the moved code uses is imported, and its links still resolve. A name only a comment mentions is not imported (the import would be unused), so its link carries its path: `crate::app::ChartFault`, or `super::Name` for an item of the parent. Links through `Self::` and `MeridianApp::` need no change.
+- **A doc link is written for the module its comment sits in.** `cargo xtask ci --step doc --nightly` refuses a link that does not resolve, private items included. Run it after a split or a move: without `--nightly`, as in a pull request's gate, the step reads public items only, so a dead link in a private item would first show at the nightly. A name the moved code uses is imported, and its links still resolve. A name only a comment mentions is not imported (the import would be unused), so its link carries its path: `crate::app::ChartFault`, or `super::Name` for an item of the parent. Links through `Self::` and `MeridianApp::` need no change.
 - **A split stays inside its crate.** Crate boundaries are a separate question from file size.
 
 ## Parameter structs
@@ -39,7 +39,7 @@ A function that would need `#[allow(clippy::too_many_arguments)]` takes a struct
 Compiling does not show that a move changed nothing, so a moving commit is checked three ways.
 
 1. **Line accounting.** The lines of the split file at the commit the work started from are compared with the lines of the file and its child modules now, leaving out `use` lines, `mod` lines, `impl` openers and visibility prefixes, and joining a signature that a wider visibility made rustfmt wrap. Every other line must appear the same number of times on both sides. What differs is read, and is either a doc-link path or a `//!` header the rules above allow, or a mistake. When `main` changes the file while the split is open, the same count is made of `main`'s change: each line it adds is in the family once more than before, and each line it removes once fewer.
-2. **The compiler and the lints.** `cargo check` over all targets, then `cargo xtask ci --step fmt`, `--step clippy` and `--step doc`, with no new `#[allow]`.
+2. **The compiler and the lints.** `cargo check` over all targets, then `cargo xtask ci --step fmt`, `--step clippy` and `--step doc --nightly`, with no new `#[allow]`.
 3. **The tests.** The crate's unit tests on each commit; the end-to-end tests of the region a commit moved; and, before the pull request is called ready, the crate's whole suite with its end-to-end and pixel tests (`cargo xtask ci --step <test step> --nightly`), because the pull-request gate leaves `brightfield-shell`'s own test targets to the nightly and a split of the window touches every one of them.
 
 Pixel baselines are not redrawn. A move that changes a pixel is a bug in the move.
@@ -61,11 +61,13 @@ Pixel baselines are not redrawn. A move that changes a pixel is a bug in the mov
 | `column_profiles.rs` | Column profiles: a table's columns as the Columns tab, the inspector and the grid's header band read them, and the worker read behind each. |
 | `command_host.rs` | The window's side of the command form: opening it, keeping its draft as a step not yet saved, and dropping it. |
 | `credentials_state.rs` | The window's state, Keychain vault integration, and action handlers for the Credentials sheet. |
+| `step_loss.rs` | What the window reads on workers to say what each step lost: each SQL step's kind, a layout step's count, the rows or values opened from the Step section, and the repair it offers. The words and the count are `src/step_loss.rs`, and the reading of the run's record is `src/protocol/loss.rs`. |
 | `cte_measure.rs` | Background read-only DuckDB `DESCRIBE` and `EXPLAIN` measurement cache and worker for expanded SQL CTE nodes, coordinated via `ProtocolDbGate`. |
 | `destination.rs` | The window's side of the Destination modal: what it was opened for, the system panel and folder access it asks for, and stepping aside for the Credentials sheet. |
 | `downloaded_assets_state.rs` | The window's state and background jobs for the Downloaded assets sheet. |
 | `draft_chart.rs` | A new chart as a draft: opening it on the suggestion four-square under a live shelf, and putting back the chart it stood in for. |
 | `dashboard_add_sheet.rs` | Add to dashboard: the list of dashboards over the saved chart on the canvas, and adding the chart to the one taken or to a new one. |
+| `dashboard_page.rs` | What a dashboard's pane says around its page: the author's claim at its head and the foot that invites a drag. |
 | `draft_save.rs` | Save writing a draft chart or dashboard to its own file in the Protocol's folder. |
 | `explorer_rail.rs` | The right rail's Columns tab: which of the rail's two tabs is shown, which table the column explorer describes, drawing it, the re-binning reads its cards ask for, and the filter its cards edit (`ShownRows`, `FilterFeed`). |
 | `export.rs` | Exporting: a chart's picture copied or saved, and a table's rows saved as a spreadsheet or CSV. |
@@ -246,12 +248,13 @@ A channel's expression or transform has a module in two crates (`docs/channel-tr
 
 ## The protocol crate's grouping and filtering modules
 
-In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) support `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
+In `crates/brightfield-protocol/src/`, three pure, deterministic modules (backed by `BTreeMap` and `BTreeSet` with no UI dependencies) stand beside `collapse.rs`'s three-layer folding pipeline (`docs/protocol-grouping-and-filtering.md`):
 
 | Module | Holds |
 | --- | --- |
 | `stage.rs` | `ResolvedStage`, `KindBadge`, `PlumbingDrawer`, `GraphClassification`, `ClassificationInput`, and `classify_graph` (four-tier stage resolution via authored `stage:`, `arc::spec::default_stage_for_operator` with mid-pipeline vs terminal `parquet_export` refinement, SQL/structural rules, and synthetic artefact defaults; automatic kind badges; and outcome-first plumbing drawer detection). |
 | `filter.rs` | `LineageDirection`, `FilterState`, `FilterSignals`, `FilterMatches`, `evaluate_filter`, and `step_matches_filter` (non-destructive search, stage/kind/warning filtering, and directed lineage BFS over the full uncollapsed graph projected onto `FoldedGraph`). |
+| `path.rs` | `GraphPath`: the path through a chosen node or step (what feeds it and what it feeds), which nodes and edges it leaves out, and which edges a skipped step left dormant. |
 
 ## The protocol view's modules
 
@@ -260,7 +263,7 @@ In `crates/brightfield-protocol/src/`, two pure, deterministic modules (backed b
 | Module | Holds |
 | --- | --- |
 | `bare_chart.rs` | `BareChart`, and what the navigator, Run log and Problems say over a chart opened with no Protocol behind it. |
-| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`), and `graph_grammar_line`. |
+| `canvas_pane.rs` | `CanvasPane`, `frame_selection`, and canvas hit testing (`node_rect`, `CanvasHit`, `inside`, `hit_test`). |
 | `console_panes.rs` | The console bottom-dock panes: `StepsPane`, `LogPane`, and `QualityPane`. |
 | `filter_bar.rs` | `FilterBarDrawn`, `SpineFilterDrawn`, the Graph canvas quick-chip filter header and contextual one-click lineage strip, and the compact Spine filter toggle and inline filter strip. |
 | `inspector_pane.rs` | `InspectorPane`, `checks_and_measures_ui`, `inspector_body`, `field`, `kind_gloss`, `run_state_field`, and inspector drawing tests. |
