@@ -1396,6 +1396,11 @@ pub fn record_location(path: &Path) -> Result<(PathBuf, String), String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    protocol_record(&protocol, &resource)
+}
+
+/// The package of the Protocol in `protocol` that records the table `resource`, and the resource.
+fn protocol_record(protocol: &Path, resource: &str) -> Result<(PathBuf, String), String> {
     let mut packages: Vec<PathBuf> = std::fs::read_dir(protocol.join("packages"))
         .map_err(|e| format!("{}: {e}", protocol.join("packages").display()))?
         .flatten()
@@ -1404,13 +1409,13 @@ pub fn record_location(path: &Path) -> Result<(PathBuf, String), String> {
         .collect();
     packages.sort();
     for package in packages {
-        if crate::column_record::read_record(&package, &resource)?.is_some() {
-            return Ok((package, resource));
+        if crate::column_record::read_record(&package, resource)?.is_some() {
+            return Ok((package, resource.to_string()));
         }
     }
     Err(format!(
-        "{}: no package of its Protocol records the table {resource}",
-        path.display()
+        "{}: no package of the Protocol records the table {resource}",
+        protocol.display()
     ))
 }
 
@@ -1877,12 +1882,78 @@ pub(crate) fn reload_one_table_in_mode(
     use crate::own_files as own;
     let protocol = own::reload_one_source(dir, runner)?;
     own::write_packages(&protocol)?;
-    let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol)?;
+    let model = one_table_model(&protocol)?;
     own::write_silver(&protocol, &model)?;
     own::drop_unmade_silver(&protocol, &model)?;
     own::add_countries_for_a_map(&protocol, runner);
     own::run_loads(&protocol, runner)?;
     open_one_table_in_mode(&protocol, mode).map(|opened| (opened, protocol))
+}
+
+/// The model the silver step of `protocol`, an own-files Protocol of one table, is written from:
+/// each column typed as it was profiled, or as the type an analyst chose for it, which its data
+/// package keeps ([`retype_one_table`]). No file holds this model.
+///
+/// # Errors
+///
+/// The reason when a model file beside the Protocol cannot be read.
+pub(crate) fn one_table_model(
+    protocol: &crate::own_files::OwnProtocol,
+) -> Result<brightfield_ossie::Model, String> {
+    let mut model = crate::discovery::sample_pass(&crate::discovery::StandIn, protocol)?;
+    keep_chosen_types(&protocol.dir, &mut model);
+    Ok(model)
+}
+
+/// Type each column of `model` an analyst chose a type for as the data packages of the Protocol
+/// in `dir` record it.
+pub(crate) fn keep_chosen_types(dir: &Path, model: &mut brightfield_ossie::Model) {
+    for dataset in &mut model.datasets {
+        let recorded = protocol_fields(dir, &dataset.name);
+        for field in &mut dataset.fields {
+            let chosen = recorded.get(&field.name).filter(|record| record.nominated);
+            if let Some(label) = chosen.and_then(|record| record.label.clone()) {
+                field.meta.finetype = Some(label);
+                field.meta.decided_by = brightfield_ossie::DecidedBy::Analyst;
+            }
+        }
+    }
+}
+
+/// Read `column` of the one table of `protocol` as `finetype` from now on: the choice is kept in
+/// the table's data package, where Reload finds it, and the silver steps are written again with
+/// it. Run the Protocol afterwards to make the table. When a file cannot be written, the folder is
+/// put back as it was, and otherwise the files as they were are given back, for a run that fails.
+///
+/// # Errors
+///
+/// The reason when a silver step's file has been edited by hand, no package records the table, or a file cannot be read or written.
+pub(crate) fn retype_one_table(
+    protocol: &crate::own_files::OwnProtocol,
+    column: &str,
+    finetype: &str,
+) -> Result<crate::own_files::FilesBefore, String> {
+    let [table] = protocol.sources.tables.as_slice() else {
+        return Err(format!(
+            "{}: does not hold one table",
+            protocol.dir.display()
+        ));
+    };
+    if crate::own_files::silver_edited(protocol, &one_table_model(protocol)?, &table.name) {
+        return Err("the step's SQL has been edited, so change the type there.".to_string());
+    }
+    let (package, resource) = protocol_record(&protocol.dir, &table.name)?;
+    let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
+    let field = record.fields.entry(column.to_string()).or_default();
+    field.label = Some(finetype.to_string());
+    field.nominated = true;
+    crate::own_files::put_back_on_failure(&protocol.dir, || {
+        crate::column_record::write_record(&package, &resource, &record)?;
+        let model = one_table_model(protocol)?;
+        crate::own_files::write_silver(protocol, &model)?;
+        // How the column was written, its currency sign say, is read again for its new type.
+        crate::own_files::write_packages(protocol).map(|_| ())
+    })
 }
 
 /// The grid and dashboard of the one table of `protocol`, an own-files Protocol that has been

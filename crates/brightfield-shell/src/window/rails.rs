@@ -996,6 +996,13 @@ impl MeridianApp {
         self.charts.inspector_sections.reads()
     }
 
+    /// The table the inspector's Reads line drew as a link on the last frame,
+    /// and where.
+    #[must_use]
+    pub fn inspector_reads_link(&self) -> Option<(String, egui::Rect)> {
+        self.charts.inspector_sections.reads_link()
+    }
+
     /// Hand the operation panel the state of arc's description of the
     /// operation in hand, asking for it on the first frame that has one in
     /// hand. A window with no runner has none to ask, and the panel says so.

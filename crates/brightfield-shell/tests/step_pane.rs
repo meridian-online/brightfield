@@ -932,6 +932,11 @@ fn run_auto_saves_dirty_sql_or_aborts_on_refusal_and_hands_off_db_lock() {
             win.app.step_pane_snapshot()
         );
     }
+    // The preview comes once the lock is free, without being asked for again.
+    let after_reader = win.wait_until(PREVIEW_WAIT, |w| {
+        matches!(w.app.step_pane_snapshot().status, StepPreviewStatus::Ready)
+    });
+    assert!(after_reader, "{:?}", win.app.step_pane_snapshot());
 
     // Swapping documents while a run is in flight releases the DB gate cleanly once done.
     let swap_dir = scratch_root().join("work/run_swap_target");

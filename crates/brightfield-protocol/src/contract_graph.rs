@@ -132,6 +132,11 @@ pub struct StepView {
     /// check or measure step makes nothing, so these are how the window
     /// finds the table it checks or measures.
     pub reads: BTreeSet<AssetId>,
+    /// The step's place in the record, which lists steps in the order they ran.
+    pub place: usize,
+    /// The names of the tables the step made or changed, as the record lists
+    /// each statement's. A `DELETE` has its table here and no edge in the graph.
+    pub writes: BTreeSet<String>,
     /// What a check step found; `None` for other steps and for a check the
     /// run did not reach.
     pub check: Option<CheckSection>,
@@ -790,7 +795,8 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
     let steps: BTreeMap<StepId, StepView> = contract
         .steps
         .iter()
-        .map(|step| {
+        .enumerate()
+        .map(|(place, step)| {
             (
                 step.name.clone(),
                 StepView {
@@ -812,6 +818,19 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                         .iter()
                         .filter(|a| a.consumed_by.contains(&step.name))
                         .map(|a| id_of[a.id.as_str()].clone())
+                        .collect(),
+                    place,
+                    writes: contract
+                        .assets
+                        .iter()
+                        .filter(|a| a.produced_by.as_deref() == Some(step.name.as_str()))
+                        .map(|a| a.name.clone())
+                        .chain(
+                            step.sql
+                                .iter()
+                                .flat_map(|sql| &sql.statements)
+                                .flat_map(|statement| statement.produces.iter().cloned()),
+                        )
                         .collect(),
                     check: step.check.clone(),
                     measure: step.measure.clone(),

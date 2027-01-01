@@ -769,6 +769,8 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             start_ms: Some(0),
             duration_ms: Some(2_300),
             reads: std::collections::BTreeSet::new(),
+            place: 0,
+            writes: Default::default(),
             check: None,
             measure: None,
             stage: None,
@@ -905,6 +907,8 @@ steps:
             start_ms: Some(0),
             duration_ms: Some(2_300),
             reads: std::collections::BTreeSet::new(),
+            place: 0,
+            writes: Default::default(),
             check: None,
             measure: None,
             stage: None,
@@ -3452,7 +3456,7 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
         .get(orders_idx + 1)
         .filter(|r| r.role == SpineRole::PlumbingDrawer)
         .expect("orders ingest drawer");
-    assert_eq!(drawer.badge_text.as_deref(), Some("2 failed"));
+    assert_eq!(drawer.badge_text.as_deref(), Some("2 values not converted"));
     assert!(rows
         .iter()
         .any(|r| r.role == SpineRole::Asset && r.label == "order_details"));
