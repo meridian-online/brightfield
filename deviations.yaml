@@ -689,3 +689,13 @@ deviations:
       A map drawn on one point shows nothing.
     affected_specs: []
     conformance_layers_suppressed: []
+  - id: DEV-0039
+    surface: "`densityX` and `densityY` over an axis drawn on a log scale"
+    mosaic_behaviour: |
+      Mosaic smooths the counts over places evenly spaced in the logarithm, and then draws them at places evenly spaced in the data. A peak is drawn to the right of the rows that make it.
+    brightfield_behaviour: |
+      Each place of the curve is drawn where the rows it was counted from are.
+    rationale: |
+      A curve whose peak stands away from its rows misreads the data.
+    affected_specs: []
+    conformance_layers_suppressed: []

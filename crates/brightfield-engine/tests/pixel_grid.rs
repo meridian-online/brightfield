@@ -485,3 +485,180 @@ fn a_line_far_past_the_brushed_range_costs_no_more_than_the_grid() {
     assert!(columns >= 200, "{columns} columns");
     assert!((2_000..=4_000).contains(&cells), "{cells} cells");
 }
+
+/// The two-way density marks count the same cells, each by Mosaic's defaults
+/// for it: a raster a whole row to a cell, a heatmap and a contour shared among
+/// the nearest four, and a density over as many cells as the grid has.
+#[test]
+fn a_density_that_sizes_its_cells_counts_them_as_mosaic_does() {
+    let at = "x: x, y: y, width: 20, height: 12";
+    check("points", "raster", at);
+    check("points_unpadded", "raster", &format!("{at}, pad: 0"));
+    check(
+        "points_linear",
+        "raster",
+        &format!("{at}, interpolate: linear"),
+    );
+    check("points_linear", "heatmap", at);
+    check("points_linear", "contour", &format!("{at}, thresholds: 4"));
+    check(
+        "points_unpadded",
+        "density",
+        &format!("{at}, interpolate: none"),
+    );
+}
+
+/// Each group a density's `fill` names has cells of its own, and they add up to
+/// the cells of the rows together.
+#[test]
+fn a_densitys_groups_add_up_to_the_whole() {
+    let at = "x: x, y: y, width: 20, height: 12";
+    for mark in ["raster", "heatmap", "contour", "density"] {
+        let cells = |options: &str| {
+            let query = emit_all_queries(&chart(mark, options), None)
+                .remove(0)
+                .expect("the mark lowers");
+            read(&table(), &query.sql, options.contains("fill: g"))
+        };
+        let split = cells(&format!("{at}, fill: g"));
+        let mut summed: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        let mut names = std::collections::BTreeSet::new();
+        for ((group, i, j), value) in split {
+            names.insert(group);
+            *summed.entry((i, j)).or_default() += value;
+        }
+        assert_eq!(names.len(), 2, "{mark}");
+        for ((_, i, j), value) in cells(at) {
+            assert!((summed[&(i, j)] - value).abs() < 1e-9, "{mark} {i} {j}");
+        }
+    }
+}
+
+/// A `fill` that sums a column gives each cell its own rows' sum, and adding
+/// the cells up gives the column's.
+#[test]
+fn a_raster_or_a_heatmap_sums_a_column_in_each_cell() {
+    let total: f64 = table()
+        .query_row("SELECT sum(w) FROM t", [], |r| r.get(0))
+        .expect("the sum reads");
+    for (mark, options) in [
+        (
+            "raster",
+            "x: x, y: y, width: 20, height: 12, fill: { sum: w }",
+        ),
+        ("heatmap", "x: x, y: y, fill: { sum: w }"),
+        (
+            "heatmap",
+            "x: x, y: y, width: 20, height: 12, fill: { sum: w }",
+        ),
+    ] {
+        let query = emit_all_queries(&chart(mark, options), None)
+            .remove(0)
+            .expect("the mark lowers");
+        let cells = read(&table(), &query.sql, false);
+        assert!(cells.len() > 10, "{mark} {options}");
+        assert!(
+            (cells.values().sum::<f64>() - total).abs() < 1e-9,
+            "{mark} {options}"
+        );
+    }
+}
+
+/// A `densityY` that is smoothed in pixels keeps every row, in each of its
+/// groups, and cuts a log axis into cells even in the logarithm.
+#[test]
+fn a_curves_cells_hold_every_row_and_are_even_on_its_axis() {
+    let conn = Connection::open_in_memory().expect("DuckDB opens");
+    conn.execute_batch(
+        "CREATE TABLE t AS SELECT pow(10, i / 100.0) AS x, 'g' || (i % 2) AS g \
+         FROM range(301) AS r(i)",
+    )
+    .expect("the table is made");
+    let cells = |options: &str, plot: &str| -> Vec<(String, f64, f64)> {
+        let text = format!(
+            "data:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\nplot:\n\
+             - {{ mark: densityY, data: {{ from: t }}, x: x, {options} }}\n{plot}"
+        );
+        let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+        let query = emit_query(&spec, 0, None, None).expect("the mark lowers");
+        conn.prepare(&format!("SELECT g, x, __bf_count FROM ({})", query.sql))
+            .expect("the query is sound")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .expect("the query runs")
+            .collect::<Result<_, _>>()
+            .expect("the cells read")
+    };
+    let split = cells("fill: g", "");
+    let rows = |name: &str| -> f64 {
+        let own = split.iter().filter(|(group, ..)| group == name);
+        own.map(|(_, _, count)| count).sum()
+    };
+    assert_eq!((rows("g0"), rows("g1")), (151.0, 150.0));
+
+    let logged = cells("fill: g, bins: 3", "xScale: log\n");
+    let mut places: Vec<f64> = logged.iter().map(|(_, x, _)| x.log10()).collect();
+    places.sort_by(f64::total_cmp);
+    places.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    assert_eq!(places.len(), 3, "{places:?}");
+    for (place, middle) in places.iter().zip([0.5, 1.5, 2.5]) {
+        assert!((place - middle).abs() < 1e-6, "{place} is not {middle}");
+    }
+}
+
+/// A raster whose cells are named, and not measured, returns each cell's name in
+/// the column's own type.
+#[test]
+fn a_cell_named_by_a_category_keeps_its_name() {
+    let conn = table();
+    let query = emit_all_queries(
+        &chart("raster", "x: x, y: y, pixelSize: 40, fill: { mode: g }"),
+        None,
+    )
+    .remove(0)
+    .expect("the mark lowers");
+    let names: Vec<String> = conn
+        .prepare(&format!("SELECT __bf_grid_value FROM ({})", query.sql))
+        .expect("the query is sound")
+        .query_map([], |r| r.get(0))
+        .expect("the query runs")
+        .collect::<Result<_, _>>()
+        .expect("each is a name");
+    assert!(names.len() > 10);
+    assert!(names.iter().all(|name| name == "g0" || name == "g1"));
+}
+
+/// An axis of dates whose ends the plot writes in milliseconds stays one of
+/// dates, and a plot's written margins take their pixels from the grid.
+#[test]
+fn a_written_range_of_dates_stays_dates_and_written_margins_are_left_out() {
+    let conn = table();
+    let ask = |plot: &str, what: &str| -> String {
+        let text = format!(
+            "data:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\nplot:\n\
+             - {{ mark: raster, data: {{ from: t }}, x: d, y: y, pixelSize: 1 }}\n{plot}"
+        );
+        let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+        let facts = SourceFacts {
+            dates: [("t".to_string(), "\"d\"".to_string())].into(),
+            ..SourceFacts::default()
+        };
+        let query =
+            emit_query_keyed(&spec, 0, None, None, &[], None, &facts).expect("the mark lowers");
+        conn.query_row(
+            &format!("SELECT ({what})::VARCHAR FROM ({}) LIMIT 1", query.sql),
+            [],
+            |r| r.get(0),
+        )
+        .expect("the query runs")
+    };
+    let dates = "xDomain: [1577836800000, 1580515200000]\n";
+    assert_eq!(ask(dates, "__bf_grid_x0"), "2020-01-01 00:00:00");
+    assert_eq!(ask(dates, "__bf_grid_x1"), "2020-02-01 00:00:00");
+    let size = "width: 400\nheight: 300\n";
+    assert_eq!(ask(size, "__bf_grid_nx || ' ' || __bf_grid_ny"), "340 250");
+    let margins = format!("{size}marginLeft: 100\nmarginTop: 0\n");
+    assert_eq!(
+        ask(&margins, "__bf_grid_nx || ' ' || __bf_grid_ny"),
+        "280 270"
+    );
+}

@@ -1,15 +1,18 @@
 //! Marks drawn as a grid of pixel-sized cells over the plot: `denseLine`, which
-//! adds up the lines that cross each cell, and `rasterTile`, which counts the
-//! rows that fall in it.
+//! adds up the lines that cross each cell, `rasterTile`, which counts the rows
+//! that fall in it, and a `raster`, `heatmap`, `contour` or `density` whose file
+//! sizes or groups its cells ([`density_in_pixels`]).
 //!
-//! Both queries follow Mosaic's own: the same bins, the same line steps and the
+//! Each query follows Mosaic's own: the same bins, the same line steps and the
 //! same normalisation. They return one row for each cell that holds anything,
 //! as whole numbers counted from the low end of each axis, beside the two ends
 //! of each axis in the column's own type, so a date axis stays one. Ends the plot
 //! rounds come back as numbers.
 
 use brightfield_spec::ast::{MarkData, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{DomainReading, PlotAxis, ScaleType};
+use brightfield_spec::layout::{
+    density_groups, density_in_pixels, grid_defaults, DomainReading, PlotAxis, ScaleType,
+};
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use crate::error::EmitError;
@@ -27,6 +30,10 @@ pub const GRID_Y_ENDS: [&str; 2] = ["__bf_grid_y0", "__bf_grid_y1"];
 pub const GRID_SIZE: [&str; 2] = ["__bf_grid_nx", "__bf_grid_ny"];
 /// Which cell a row is, across from the low end of x and up from that of y.
 pub const GRID_CELL: [&str; 2] = ["__bf_grid_i", "__bf_grid_j"];
+
+/// What a cell's own rows come to where the mark sums them up, in the type the
+/// summary has: a number, or the name that stands for the cell.
+pub const GRID_VALUE: &str = "__bf_grid_value";
 
 /// The word that asks for a cell's density where a column's name would go.
 pub const DENSITY: &str = "density";
@@ -74,6 +81,10 @@ pub enum GridCells {
         linear: String,
         /// Where the cells are counted from on x and on y, as SQL.
         origin: [String; 2],
+        /// The summary of a cell's rows it holds in place of adding them up, as
+        /// SQL over the input's columns. Such a row is in one cell, whatever
+        /// `linear` says.
+        value: Option<String>,
     },
 }
 
@@ -243,9 +254,35 @@ impl PixelGrid {
                 )
             }
             GridCells::Points {
+                value: Some(value),
+                origin: [ox, oy],
+                ..
+            } => {
+                let grouped: String = (0..self.groups.len())
+                    .map(|i| format!("__bf_g{i} AS g{i}, "))
+                    .collect();
+                format!(
+                    "p AS (SELECT {}q.*, floor((v.__bf_vx - ({ox})) * s.xs) \
+                     - floor((s.xl - ({ox})) * s.xs) AS __bf_cx, \
+                     floor((v.__bf_vy - ({oy})) * s.ys) \
+                     - floor((s.yl - ({oy})) * s.ys) AS __bf_cy \
+                     FROM ({input}) AS q, s, \
+                     LATERAL (SELECT {px} AS __bf_vx, {py} AS __bf_vy) AS v \
+                     WHERE {}), \
+                     c AS (SELECT {grouped}TRY_CAST(__bf_cx AS INTEGER) AS i, \
+                     TRY_CAST(__bf_cy AS INTEGER) AS j, \
+                     {value} AS held, TRY_CAST(held AS DOUBLE) AS density FROM p \
+                     GROUP BY {keys_only}__bf_cx, __bf_cy)",
+                    named("__bf_g", &self.groups),
+                    inside("v.__bf_vx", "v.__bf_vy", pad),
+                    keys_only = keys("__bf_g", self.groups.len()),
+                )
+            }
+            GridCells::Points {
                 weight,
                 linear,
                 origin: [ox, oy],
+                value: None,
             } => {
                 let weight = weight
                     .as_ref()
@@ -257,9 +294,7 @@ impl PixelGrid {
                      (v.vy - ({oy})) * s.ys AS yp, floor((s.xl - ({ox})) * s.xs) AS xb, \
                      floor((s.yl - ({oy})) * s.ys) AS yb \
                      FROM ({input}) AS q, s, LATERAL (SELECT {px} AS vx, {py} AS vy) AS v \
-                     WHERE v.vx >= s.xl AND v.vy >= s.yl \
-                     AND (v.vx < s.xh OR ({pad} > 0 AND v.vx = s.xh)) \
-                     AND (v.vy < s.yh OR ({pad} > 0 AND v.vy = s.yh))), \
+                     WHERE {}), \
                      o AS (SELECT * FROM (VALUES (0, 0), (1, 0), (0, 1), (1, 1)) AS t(a, b) \
                      WHERE ({linear}) OR (a = 0 AND b = 0)), \
                      c AS (SELECT {groups}TRY_CAST(floor(xp) - xb AS INTEGER) + a AS i, \
@@ -268,6 +303,7 @@ impl PixelGrid {
                      * abs(1 - b - (yp - floor(yp))) ELSE w END) AS density \
                      FROM p, o GROUP BY ALL)",
                     named("g", &self.groups),
+                    inside("v.vx", "v.vy", pad),
                 )
             }
         };
@@ -280,15 +316,23 @@ impl PixelGrid {
         let order: String = (0..self.groups.len())
             .map(|i| format!("c.g{i}, "))
             .collect();
+        // A cell that adds up to nothing is an empty one. A summary of nothing
+        // is a value like any other.
+        let (own, held) = match &self.cells {
+            GridCells::Points { value: Some(_), .. } => {
+                (format!("c.held AS {GRID_VALUE}, "), "c.held IS NOT NULL")
+            }
+            _ => (String::new(), "c.density <> 0"),
+        };
         let [x0, x1] = GRID_X_ENDS;
         let [y0, y1] = GRID_Y_ENDS;
         let [nx, ny] = GRID_SIZE;
         let [i, j] = GRID_CELL;
         format!(
             "{head}, {cells} SELECT {columns}s.x0 AS {x0}, s.x1 AS {x1}, s.y0 AS {y0}, \
-             s.y1 AS {y1}, s.nx AS {nx}, s.ny AS {ny}, c.i AS {i}, c.j AS {j}, \
+             s.y1 AS {y1}, s.nx AS {nx}, s.ny AS {ny}, c.i AS {i}, c.j AS {j}, {own}\
              CAST(c.density AS DOUBLE) AS __bf_count FROM c, s \
-             WHERE c.density <> 0 AND c.i >= 0 AND c.i < s.nx AND c.j >= 0 AND c.j < s.ny \
+             WHERE {held} AND c.i >= 0 AND c.i < s.nx AND c.j >= 0 AND c.j < s.ny \
              ORDER BY {order}c.j, c.i"
         )
     }
@@ -341,6 +385,16 @@ fn rounded_ends(axis: &str, from: &str) -> String {
     )
 }
 
+/// The rows of `v` inside the grid: from the low end of each axis up to its high
+/// end, which has a cell where the grid is `pad` cells short.
+fn inside(x: &str, y: &str, pad: &str) -> String {
+    format!(
+        "{x} >= s.xl AND {y} >= s.yl \
+         AND ({x} < s.xh OR ({pad} > 0 AND {x} = s.xh)) \
+         AND ({y} < s.yh OR ({pad} > 0 AND {y} = s.yh))"
+    )
+}
+
 /// `g0, g1, ` for two columns, and nothing for none.
 fn keys(prefix: &str, n: usize) -> String {
     (0..n).map(|i| format!("{prefix}{i}, ")).collect()
@@ -386,7 +440,45 @@ fn option_column(mark: &Mark, key: &str) -> Option<String> {
     }
 }
 
-/// Lowers `denseLine` and `rasterTile` to a [`PixelGrid`].
+/// The summary a density's `fill` asks for in each cell, as SQL with no name:
+/// `None` for a count of rows, which the cells are filled with already.
+fn summed_fill(mark: &Mark) -> Option<String> {
+    use crate::ir::AggregateExpr;
+    let counted = matches!(
+        mark.options.get("fill")?,
+        ValueOrParamRef::Value(SpecValue::Aggregate { column: None, .. })
+    );
+    if counted || !matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap) {
+        return None;
+    }
+    Some(match crate::lower::opt_aggregate(&mark.options, "fill")? {
+        AggregateExpr::Call(call) => crate::ir::AggregateCall {
+            alias: None,
+            ..call
+        }
+        .to_string(),
+        AggregateExpr::Raw(sql) => {
+            let alias = quoted_name(&brightfield_spec::transform::computed_column("fill"));
+            sql.strip_suffix(&format!(" AS {alias}"))?.to_string()
+        }
+    })
+}
+
+/// Lowers a two-way density mark: to the grid its file sizes, and with the
+/// lowerer it wraps where the file says nothing of its cells.
+pub struct SizedGridLowerer<L>(pub L);
+
+impl<L: MarkLower> MarkLower for SizedGridLowerer<L> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        if density_in_pixels(mark) {
+            PixelGridLowerer.lower(mark, ctx)
+        } else {
+            self.0.lower(mark, ctx)
+        }
+    }
+}
+
+/// Lowers a mark to a [`PixelGrid`].
 pub struct PixelGridLowerer;
 
 impl MarkLower for PixelGridLowerer {
@@ -406,7 +498,9 @@ impl MarkLower for PixelGridLowerer {
             },
         );
         let (width, height) = ctx.plot_px.unwrap_or(FALLBACK_PLOT_PX);
-        let pixel = option_sql(mark, "pixelSize").unwrap_or_else(|| "1".to_string());
+        let defaults = grid_defaults(mark.kind);
+        let pixel = option_sql(mark, "pixelSize")
+            .unwrap_or_else(|| defaults.map_or(1.0, |d| d.pixel_size).to_string());
         let axis = |column: String, pixels: f64, key: &str, on: PlotAxis| {
             let scale = ctx.scales.axis(on);
             let nice = match on {
@@ -414,13 +508,26 @@ impl MarkLower for PixelGridLowerer {
                 PlotAxis::Y => ctx.axis_ends.y.nice,
             };
             let operand = (source.clone(), column.clone());
+            let dated = ctx.dates.contains(&operand);
+            // A date's axis is written in milliseconds, and stays a date's.
+            let written = |value: f64| {
+                if !dated {
+                    return value.to_string();
+                }
+                let micros = format!("CAST({value} * 1000 AS BIGINT)");
+                if ctx.zoned.contains(&operand) {
+                    crate::ir::zoned_instant(&micros)
+                } else {
+                    format!("make_timestamp({micros})")
+                }
+            };
             let cells = option_sql(mark, key)
                 .unwrap_or_else(|| format!("round({pixels} / nullif({pixel}, 0))"));
             GridAxis {
                 column,
                 calculated: None,
                 ends: match ctx.domains.axis(on) {
-                    DomainReading::Ends { lo, hi, .. } => Some((lo.to_string(), hi.to_string())),
+                    DomainReading::Ends { lo, hi, .. } => Some((written(*lo), written(*hi))),
                     _ => None,
                 },
                 // The axis itself rounds the ends of a linear or power scale over
@@ -430,7 +537,7 @@ impl MarkLower for PixelGridLowerer {
                         scale.kind,
                         ScaleType::Linear | ScaleType::Pow | ScaleType::Sqrt
                     )
-                    && !ctx.dates.contains(&operand),
+                    && !dated,
                 cells: format!("CAST(least({MOST_CELLS}, greatest(1, {cells})) AS INTEGER)"),
                 space: bin_space_expr("{}", scale),
             }
@@ -462,7 +569,7 @@ impl MarkLower for PixelGridLowerer {
                 written.unwrap_or_else(|| "0".to_string())
             };
             GridCells::Points {
-                weight: option_column(mark, "weight"),
+                weight: option_column(mark, "weight").filter(|_| defaults.is_none()),
                 linear: match mark.options.get("interpolate") {
                     Some(
                         ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
@@ -470,9 +577,17 @@ impl MarkLower for PixelGridLowerer {
                     Some(ValueOrParamRef::Value(SpecValue::String(s))) => {
                         s.eq_ignore_ascii_case("linear").to_string()
                     }
-                    _ => "false".to_string(),
+                    Some(_) => "false".to_string(),
+                    None => defaults.is_some_and(|d| d.linear).to_string(),
                 },
-                origin: [origin(0), origin(1)],
+                // A tile is counted from a fixed point, so its cells stay put as
+                // the axes move. A density is counted from where its axes start.
+                origin: if defaults.is_some() {
+                    ["s.xl".to_string(), "s.yl".to_string()]
+                } else {
+                    [origin(0), origin(1)]
+                },
+                value: defaults.and_then(|_| summed_fill(mark)),
             }
         };
         Ok(QueryPlan::PixelGrid {
@@ -481,8 +596,13 @@ impl MarkLower for PixelGridLowerer {
                 x: axis(column("x")?, width, "width", PlotAxis::X),
                 y: axis(column("y")?, height, "height", PlotAxis::Y),
                 rows: Box::new(rows),
-                groups: option_column(mark, "fill").into_iter().collect(),
-                pad: option_sql(mark, "pad").unwrap_or_else(|| "1".to_string()),
+                groups: if defaults.is_some() {
+                    density_groups(mark).into_iter().map(quoted_name).collect()
+                } else {
+                    option_column(mark, "fill").into_iter().collect()
+                },
+                pad: option_sql(mark, "pad")
+                    .unwrap_or_else(|| defaults.map_or(1.0, |d| d.pad).to_string()),
                 cells,
             }),
         })

@@ -695,6 +695,12 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("geo", &["tip"]),
+    ("raster", crate::layout::GRID_OPTION_KEYS),
+    ("heatmap", crate::layout::GRID_OPTION_KEYS),
+    ("contour", crate::layout::GRID_OPTION_KEYS),
+    ("density", crate::layout::GRID_OPTION_KEYS),
+    ("densityX", crate::layout::CURVE_OPTION_KEYS),
+    ("densityY", crate::layout::CURVE_OPTION_KEYS),
     ("text", TEXT_KEYS),
     ("textX", TEXT_XY_KEYS),
     ("textY", TEXT_XY_KEYS),
@@ -1178,20 +1184,19 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
             mark,
             "text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy"
         ),
-        "type" => !matches!(mark, "regressionX" | "regressionY"),
+        "type" => !matches!(
+            mark,
+            "regressionX" | "regressionY" | "density" | "densityX" | "densityY" | "hexbin"
+        ),
         "stroke" => PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
-        // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
-        "fill" => matches!(mark, "heatmap" | "image"),
-        "fillOpacity" => matches!(
-            mark,
-            "line" | "lineX" | "lineY" | "link" | "contour" | "image"
-        ),
+        "fill" => mark == "image",
+        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "link" | "image"),
         // A picture has no fill or edge of its own.
         "paintOrder" => PICTURES.contains(&mark),
         _ if key.starts_with("stroke") => PICTURES.contains(&mark),
-        // Each bins the axis it is named for, and the counts make the other.
+        // Each rises along the axis it is named for, which the counts make.
         "x" => mark == "densityX",
         "y" => mark == "densityY",
         _ => false,

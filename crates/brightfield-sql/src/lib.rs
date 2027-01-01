@@ -15,6 +15,7 @@ pub mod clause;
 pub(crate) mod computed;
 pub mod conform;
 pub mod cube;
+mod density_curve;
 pub mod emit;
 pub mod error;
 

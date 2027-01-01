@@ -30,6 +30,7 @@ mod conic;
 mod contour;
 mod delaunay;
 mod density;
+mod density_curve;
 mod dot;
 mod drawn;
 mod errorbar;
@@ -37,6 +38,8 @@ mod fit;
 mod frame;
 mod geo;
 mod globe;
+mod grid_field;
+mod grid_interpolate;
 mod heatmap;
 mod hexbin;
 mod hexgrid;
@@ -101,7 +104,7 @@ pub use raster::RasterRenderer;
 pub use rect::{RectKind, RectRenderer};
 pub use regression::RegressionRenderer;
 pub use rule::{RuleAxis, RuleRenderer};
-pub use specialist::{is_specialist, Colouring, SpecialistOptions};
+pub use specialist::{is_specialist, reads_specialist_options, Colouring, SpecialistOptions};
 pub use text::{TextAxis, TextAxisRenderer, TextRenderer};
 pub use tick::{TickAxis, TickRenderer};
 pub use vector::{
@@ -2183,9 +2186,10 @@ fn specialist_renderer(
         MarkKind::Sphere | MarkKind::Graticule => Some(Box::new(GlobeRenderer {
             graticule: kind == MarkKind::Graticule,
         })),
-        MarkKind::DenseLine | MarkKind::RasterTile => {
-            Some(Box::new(PixelGridRenderer { colouring }))
-        }
+        MarkKind::DenseLine | MarkKind::RasterTile => Some(Box::new(PixelGridRenderer {
+            colouring,
+            gaps: false,
+        })),
         MarkKind::Voronoi => delaunay(DelaunayKind::Voronoi),
         MarkKind::VoronoiMesh => delaunay(DelaunayKind::VoronoiMesh),
         MarkKind::DelaunayMesh => delaunay(DelaunayKind::DelaunayMesh),
@@ -2332,6 +2336,7 @@ pub fn configured_renderer(
         MarkKind::Contour => Some(Box::new(ContourRenderer {
             thresholds,
             bandwidth,
+            scheme,
         })),
         MarkKind::Geo => Some(Box::new(GeoRenderer {
             scheme,

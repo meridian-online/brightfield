@@ -6,9 +6,11 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
-use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{merge_cell_extent, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::outline::outline_stroke;
+use super::pixel_grid::{is_grid, PixelGridRenderer};
+use super::specialist::Colouring;
 use super::{column_as_f64, FillColour, HighlightState, MarkRenderer, DENSITY_COUNT_COL};
 
 /// Minimum alpha for an occupied bin on the legacy single-hue fallback (when
@@ -163,6 +165,19 @@ pub struct RasterRenderer {
     pub scheme: SequentialScheme,
 }
 
+impl RasterRenderer {
+    /// What draws the cells a file sizes in pixels.
+    fn in_pixels(&self) -> PixelGridRenderer {
+        PixelGridRenderer {
+            colouring: Colouring {
+                scheme: self.scheme,
+                colour_scale: ColourScale::default(),
+            },
+            gaps: true,
+        }
+    }
+}
+
 impl MarkRenderer for RasterRenderer {
     fn ramp_channels(&self) -> &'static [Channel] {
         &[Channel::Fill]
@@ -176,6 +191,11 @@ impl MarkRenderer for RasterRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        if is_grid(batch) {
+            self.in_pixels()
+                .render(scene, batch, channel_map, scales, None);
+            return;
+        }
         let (Some(x_col), Some(y_col)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
         else {
             return;
@@ -209,8 +229,11 @@ impl MarkRenderer for RasterRenderer {
         // Prefer the Fill Sequential ramp (built by augment_scales). Its domain
         // spans [min_count, max_count] of the drawn cells, and each cell maps
         // directly through `map_continuous`, matching `DotRenderer`. A missing
-        // or non-Sequential Fill scale falls back to alpha-on-default-blue.
+        // or non-Sequential Fill scale falls back to alpha-on-default-blue, and
+        // one written colour is as solid as its cell is full.
+        let solid = channel_map.colour_in(Channel::Fill, scales.ink());
         let fill_ramp = match scales.get(Channel::Fill) {
+            _ if solid.is_some() => None,
             Some(scale @ (Scale::Sequential { .. } | Scale::Ramp(_))) => Some(scale),
             _ => None,
         };
@@ -254,6 +277,11 @@ impl MarkRenderer for RasterRenderer {
                 },
                 (Some((_, categories)), _) => categories.resolve(i),
                 (None, Some(ramp)) => Color::new(ramp.map_continuous(count)),
+                (None, None) if solid.is_some() => {
+                    let ink = solid.unwrap_or(scales.ink().mark_default);
+                    #[allow(clippy::cast_possible_truncation)]
+                    ink.multiply_alpha((count / max_count).clamp(0.0, 1.0) as f32)
+                }
                 (None, None) => {
                     // Legacy fallback: single-hue with count-proportional alpha,
                     // floored at RASTER_MIN_T so every occupied cell is visible.
@@ -279,6 +307,11 @@ impl MarkRenderer for RasterRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        if is_grid(batch) {
+            self.in_pixels()
+                .augment_scales(scales, batch, channel_map, x_range, y_range);
+            return;
+        }
         for (channel, range) in [(Channel::X, x_range), (Channel::Y, y_range)] {
             let Some(col) = channel_map.get(channel) else {
                 continue;
@@ -296,6 +329,9 @@ impl MarkRenderer for RasterRenderer {
             }
         }
 
+        if channel_map.colour(Channel::Fill).is_some() {
+            return;
+        }
         if let Some(col) = measured_fill(channel_map, batch) {
             let values = column_as_f64(batch, col).unwrap_or_default();
             let (lo, hi) = values

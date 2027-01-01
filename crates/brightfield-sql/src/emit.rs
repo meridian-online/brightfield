@@ -320,12 +320,31 @@ const PLOT_MARGIN_Y: f64 = 20.0 + 30.0;
 
 /// The pixel AREA (`width`, `height`) of the plot enclosing the mark at
 /// `mark_index` — its declared `width`/`height` (or Mosaic defaults) minus the
-/// default margins. This is the "static plot pixel extent at emit time" the
+/// margins. This is the "static plot pixel extent at emit time" the
 /// hexbin lowerer bins in. `None` when the mark is not inside a plot.
-fn enclosing_plot_area_px(spec: &Spec, mark_index: usize) -> Option<(f64, f64)> {
+///
+/// A margin the plot writes takes the place of its side's default, except under
+/// a hexbin, whose lattice is laid out over the default margins.
+fn enclosing_plot_area_px(
+    spec: &Spec,
+    mark_index: usize,
+    kind: brightfield_spec::vocab::MarkKind,
+) -> Option<(f64, f64)> {
+    use brightfield_spec::layout::{
+        DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
+    };
     let dims = collect_mark_plot_dims(spec);
     let (w, h) = *dims.get(mark_index)?;
-    Some(((w - PLOT_MARGIN_X).max(1.0), (h - PLOT_MARGIN_Y).max(1.0)))
+    let (mut across, mut up) = (PLOT_MARGIN_X, PLOT_MARGIN_Y);
+    let plot = crate::plot_of_each_mark(spec).get(mark_index).copied()?;
+    if let Some(plot) = plot.filter(|_| kind != brightfield_spec::vocab::MarkKind::Hexbin) {
+        let written = brightfield_spec::layout::resolve_plot_margins_in(plot, &spec.params);
+        across = written.left.unwrap_or(DEFAULT_MARGIN_LEFT)
+            + written.right.unwrap_or(DEFAULT_MARGIN_RIGHT);
+        up = written.top.unwrap_or(DEFAULT_MARGIN_TOP)
+            + written.bottom.unwrap_or(DEFAULT_MARGIN_BOTTOM);
+    }
+    Some(((w - across).max(1.0), (h - up).max(1.0)))
 }
 
 /// The scale types the mark's enclosing plot declared, or linear on both axes
@@ -922,7 +941,7 @@ fn lower_mark_plan_with_params(
     let ctx = LowerCtx {
         data_sources: &spec.data,
         params: &spec.params,
-        plot_px: enclosing_plot_area_px(spec, mark_index),
+        plot_px: enclosing_plot_area_px(spec, mark_index, mark.kind),
         scales: enclosing_plot_scales(spec, mark_index),
         domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),

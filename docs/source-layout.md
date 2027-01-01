@@ -140,15 +140,18 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `axis_mark.rs` | `AxisMarkRenderer`, `ExplicitAxisKind`, `render_axis_mark_on_panel`, `render_axis_mark_title_only`, `render_facet_axis_mark`, `render_facet_grid_mark`, and `resolve_axis_anchor` (`axisX`, `axisY`, `axisFx`, `axisFy`, `gridX`, `gridY`, `gridFx`, and `gridFy`). Its child modules under `axis_mark/` hold where an axis's parts stand (`placed.rs`), its ticks (`ticks.rs`) and the routine that draws a mark's axis and a plot's own (`geometry.rs`). |
 | `bar.rs` | `BarAxis`, `BarRenderer` (`barY` and `barX`), and in-bar label placement. |
 | `cell.rs` | `CellAxis` and `CellRenderer` (`cell`, `cellX`, and `cellY` categorical grids). |
-| `contour.rs` | `ContourRenderer` (`contour` iso-lines over the shared KDE grid). |
+| `contour.rs` | `ContourRenderer` (`contour` lines and bands, over the shared KDE grid or the pixel-sized one). |
 | `delaunay.rs` | `DelaunayRenderer` (`voronoi`, `voronoiMesh`, `delaunayMesh`, `delaunayLink` and `hull`), over the triangulation in `src/delaunay.rs`. |
 | `density.rs` | `DensityAxis`, `Density1DRenderer`, `KdeGrid`, `build_kde_grid`, and `Density2DRenderer`. |
+| `density_curve.rs` | The curve of a `densityX` or `densityY` smoothed in pixels, as rows for an area, a line or dots. |
 | `dot.rs` | `DotRenderer` (`dot`), `DotRadius`, `NumberFill`, and `number_ramp_for`. |
 | `drawn.rs` | `elements` and `row_points`: where a drawn mark's rows are on screen, for `crate::pick` to choose among. |
 | `errorbar.rs` | `ErrorbarAxis`, `ErrorbarRenderer` (`errorbarX` and `errorbarY`), and `normal_quantile`. |
 | `frame.rs` | `FrameRenderer` (`frame` plot border or single-edge line, drawn outside the mark clip). |
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
+| `grid_field.rs` | The lines, bands and points a `contour` and a `density` draw of a field of densities. |
+| `grid_interpolate.rs` | The `nearest`, `barycentric` and `random-walk` filling of a grid's empty cells. |
 | `heatmap.rs` | `HeatmapRenderer` (`heatmap` KDE-smoothed density ramp). |
 | `hexbin.rs` | `HexbinRenderer` (`hexbin` pointy-top hexagonal density bins) and hexbin column names. |
 | `hexgrid.rs` | `HexgridRenderer` (`hexgrid` decorative dataless hex mesh) and sibling lattice reconstruction. |
@@ -156,7 +159,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `line.rs` | `LineAxis` and `LineRenderer` (`line`, `lineY`, and `lineX`). |
 | `link.rs` | `LinkRenderer` (`link`) and shared paired-endpoint scale and position resolution (`link` and `arrow`). |
 | `outline.rs` | `Outline`, `RampedStroke`, `augment_stroke_ramp`, and whether a mark that is usually filled wears its fill or an outline. |
-| `pixel_grid.rs` | `PixelGridRenderer` (`denseLine` and `rasterTile`) and the smoothing of their cells. |
+| `pixel_grid.rs` | `PixelGridRenderer` (`denseLine`, `rasterTile`, and a `raster` or `heatmap` whose file sizes its cells) and the smoothing of their cells. |
 | `projection.rs` | `Projection`, `MERCATOR_CLIP_LAT`, and map projection forward transforms shared by `dot.rs` and `geo.rs`. |
 | `raster.rs` | `RasterRenderer` (`raster` binned 2D heatmap) and `bin_step` recovery. |
 | `rect.rs` | `RectKind` and `RectRenderer` (`rect`, `rectX`, and `rectY`). |

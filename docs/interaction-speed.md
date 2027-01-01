@@ -29,6 +29,11 @@ heatmap or a bar chart all reduce many rows to few marks — so there is somethi
 to pre-compute. A raw scatter does not: every row is its own dot, and a summary
 of "every row, individually" is the data again.
 
+A raster, heatmap, contour or density mark whose file sizes its cells in pixels
+(`pixelSize`, `bandwidth` and the like, `docs/density-marks.md`) is queried afresh
+on each change. Its rows are shared among cells by where they fall inside one,
+which a summary does not keep.
+
 **The thing you are changing has to have bounded distinct values.** The cube is
 keyed on the column your gesture moves. If that column has forty distinct values,
 the cube has forty slots per bin. If it has one distinct value per row, the cube

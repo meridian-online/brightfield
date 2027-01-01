@@ -763,3 +763,14 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A map drawn on one point shows nothing.
 
 
+## DEV-0039 — `densityX` and `densityY` over an axis drawn on a log scale
+
+**Mosaic behaviour.** Mosaic smooths the counts over places evenly spaced in the logarithm, and then draws them at places evenly spaced in the data. A peak is drawn to the right of the rows that make it.
+
+
+**Brightfield behaviour.** Each place of the curve is drawn where the rows it was counted from are.
+
+
+**Rationale.** A curve whose peak stands away from its rows misreads the data.
+
+

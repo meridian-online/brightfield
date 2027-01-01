@@ -853,8 +853,8 @@ pub fn draws_bin_span(kind: MarkKind, channel: &str) -> bool {
 }
 
 /// Whether a `kind` mark can take a value of a group of rows on `channel`. A
-/// density or a regression reads the rows themselves, and a hexbin, a raster or
-/// a map makes its own groups and has a value for each on `fill` alone.
+/// density or a regression reads the rows themselves, and a hexbin, a raster, a
+/// heatmap or a map makes its own groups and has a value for each on `fill` alone.
 #[must_use]
 pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
     match kind {
@@ -865,7 +865,6 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
         | MarkKind::Density
         | MarkKind::DensityX
         | MarkKind::DensityY
-        | MarkKind::Heatmap
         | MarkKind::Contour
         | MarkKind::DenseLine
         | MarkKind::RasterTile
@@ -879,7 +878,9 @@ pub fn takes_aggregate(kind: MarkKind, channel: &str) -> bool {
         | MarkKind::GridY
         | MarkKind::GridFx
         | MarkKind::GridFy => false,
-        MarkKind::Hexbin | MarkKind::Raster | MarkKind::Geo => channel == "fill",
+        MarkKind::Hexbin | MarkKind::Raster | MarkKind::Heatmap | MarkKind::Geo => {
+            channel == "fill"
+        }
         _ => true,
     }
 }

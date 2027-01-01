@@ -187,6 +187,26 @@ fn explicit_oriented_spans(
     )
 }
 
+/// The lowest and highest values an area oriented along `axis` reaches in `batch`
+/// once its series stand on one another.
+pub(super) fn stacked_spans_extent(
+    axis: AreaAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) -> Option<(f64, f64)> {
+    let (along, value) = match axis {
+        AreaAxis::X => (Channel::Y, Channel::X),
+        _ => (Channel::X, Channel::Y),
+    };
+    let along = channel_values(batch, channel_map, along)?;
+    let values = channel_values(batch, channel_map, value)?;
+    area_spans(batch, channel_map, &along, &values)
+        .into_iter()
+        .flatten()
+        .map(|(from, to)| (from.min(to), from.max(to)))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
 /// The lowest and highest values `channel_map`'s area reaches in `batch`, or
 /// `None` for a mark that does not stack.
 pub(crate) fn stacked_area_extent(

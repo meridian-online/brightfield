@@ -1,28 +1,8 @@
 - layer: 3
-  at: plot 2, mark 2 (raster), x cells
-  mosaic: 0.0491071 wide
-  brightfield: 0.275 wide
-  cause: cell-size
-- layer: 3
-  at: plot 2, mark 2 (raster), y cells
-  mosaic: 0.0571429 wide
-  brightfield: 0.24 wide
-  cause: cell-size
-- layer: 3
-  at: plot 2, mark 2 (raster), fill
-  mosaic: '31849 values, 3 different: v1 x13081, v3 x11238, v2 x7530'
-  brightfield: not read
-  cause: grid-colours
-- layer: 3
   at: plot 2, mark 3 (dot), stroke
   mosaic: currentColor
   brightfield: the mark's default colour
   cause: inherited-colour
-- layer: 3
-  at: plot 2, color scale
-  mosaic: ordinal v1 to v2 to v3
-  brightfield: linear 1 to 233
-  cause: grid-colours
 - layer: 3
   at: plot 2, opacity scale
   mosaic: linear 0 to 2

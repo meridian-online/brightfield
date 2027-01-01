@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{grid_defaults, GridDefaults};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
@@ -32,8 +33,13 @@ const OPTIONS: &[&str] = &[
     "gap",
     "height",
     "imageRendering",
+    "interpolate",
     "length",
     "multiple",
+    "normalize",
+    "offset",
+    "pad",
+    "pixelSize",
     "preserveAspectRatio",
     "rotate",
     "round",
@@ -41,6 +47,8 @@ const OPTIONS: &[&str] = &[
     "ry",
     "shape",
     "src",
+    "stack",
+    "type",
     "unit",
     "width",
     "z",
@@ -55,9 +63,28 @@ pub struct SpecialistOptions {
     length_in_pixels: bool,
     plot_has_scheme: bool,
     pictures: Option<Arc<Pictures>>,
+    grid: Option<GridDefaults>,
 }
 
-/// Whether marks of `kind` are drawn from [`SpecialistOptions`].
+/// Whether marks of `kind` read [`SpecialistOptions`]: the specialist marks, and
+/// the densities, whose cells and curves the same options size.
+#[must_use]
+pub fn reads_specialist_options(kind: MarkKind) -> bool {
+    use MarkKind as M;
+    is_specialist(kind)
+        || matches!(
+            kind,
+            M::Raster
+                | M::Heatmap
+                | M::Contour
+                | M::Density
+                | M::DensityX
+                | M::DensityY
+                | M::Hexbin
+        )
+}
+
+/// Whether marks of `kind` are drawn from [`SpecialistOptions`] alone.
 #[must_use]
 pub fn is_specialist(kind: MarkKind) -> bool {
     use MarkKind as M;
@@ -116,7 +143,30 @@ impl SpecialistOptions {
             length_in_pixels: false,
             plot_has_scheme: false,
             pictures: None,
+            grid: grid_defaults(mark.kind),
         }
+    }
+
+    /// What a `raster`, `heatmap`, `contour` or `density` takes for a grid
+    /// option it does not write. `None` for any other mark.
+    pub(super) fn grid(&self) -> Option<GridDefaults> {
+        self.grid
+    }
+
+    /// What the option holds.
+    pub(super) fn value(&self, key: &str) -> Option<&SpecValue> {
+        self.values.get(key)
+    }
+
+    /// Whether the option was written, whatever it holds.
+    pub(super) fn wrote(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
+    /// The smoothing in pixels: the one written, or the mark's own.
+    pub(super) fn bandwidth(&self) -> f64 {
+        self.number("bandwidth")
+            .unwrap_or_else(|| self.grid.map_or(0.0, |grid| grid.bandwidth))
     }
 
     /// Each option written that these marks read, with its value.

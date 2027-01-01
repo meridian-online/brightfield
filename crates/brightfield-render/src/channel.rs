@@ -6,14 +6,14 @@
 
 use std::collections::HashMap;
 
-use crate::mark::{is_specialist, SpecialistOptions};
+use crate::mark::{reads_specialist_options, SpecialistOptions};
 use brightfield_spec::ast::{
     AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    data_domains_in, declared_plot_size, mark_kind_row_selects, plot_scale_key,
-    read_axis_mark_settings, read_ramp_settings, read_scale_settings, resolve_fixed_domains,
-    resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
+    curve_bins, data_domains_in, declared_plot_size, density_in_pixels, mark_kind_row_selects,
+    plot_scale_key, read_axis_mark_settings, read_ramp_settings, read_scale_settings,
+    resolve_fixed_domains, resolve_mark_facets, resolve_plot_scales_in, resolve_plot_stack_offset,
     resolve_projection_domain, resolve_projection_parallels, AxisSettings, FixedDomains,
     FrameAnchor, MarkFacets, MarkStackOffset, MarkStyle, NumberOrColumn, PlotAxis, PlotScales,
     RowSelect, ScaleType, StackOffset, Symbol,
@@ -1700,7 +1700,7 @@ impl ChannelMap {
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
             apply_opacity_option(&mut cm, mark.kind, v);
         }
-        if is_specialist(mark.kind) {
+        if reads_specialist_options(mark.kind) {
             cm.specialist = SpecialistOptions::of(mark, &IndexMap::new());
         }
         cm.style = MarkStyle::of(mark, &IndexMap::new());
@@ -2108,7 +2108,7 @@ impl ChannelMap {
                 }
             }
         }
-        if is_specialist(mark.kind) {
+        if reads_specialist_options(mark.kind) {
             cm.specialist = SpecialistOptions::of(mark, params);
             cm.specialist.set_plot_has_scheme(
                 plot.is_some_and(|plot| plot.attributes.contains_key("colorScheme")),
@@ -2189,7 +2189,10 @@ impl ChannelMap {
                     .map(|f| f as i64)
                     .filter(|&n| n > 0)
             };
-            let bins = if mark.kind == MarkKind::Contour {
+            let curve = matches!(mark.kind, MarkKind::DensityX | MarkKind::DensityY);
+            let bins = if curve && density_in_pixels(mark) {
+                curve_bins(mark)
+            } else if mark.kind == MarkKind::Contour {
                 bin_opt("bins").unwrap_or(100)
             } else {
                 bin_opt("thresholds")

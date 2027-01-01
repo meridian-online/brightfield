@@ -1,13 +1,14 @@
 //! Hexbin mark renderer (`hexbin` pointy-top hexagonal density bins).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::BezPath;
+use kurbo::{Affine, BezPath};
 use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
+use crate::symbol::{symbol_path, Symbol};
 
 use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
 use super::raster::{merge_measured_ramp, RASTER_MIN_T};
@@ -47,6 +48,9 @@ pub(super) const HEX_Y1_COL: &str = "__bf_hex_y1";
 /// scheme rides `MarkInput::renderer_override` (live-rebuild parity). A missing
 /// or non-continuous Fill scale falls back to alpha-on-default-blue (floored at
 /// `RASTER_MIN_T` so the sparsest hex stays visible).
+///
+/// `type: circle` (or `dot`) draws a circle half a `binWidth` in radius on each
+/// centre in place of the hexagon.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HexbinRenderer {
     /// The continuous colour scheme (default viridis).
@@ -121,6 +125,11 @@ impl MarkRenderer for HexbinRenderer {
         let outline = Outline::of(scales, channel_map, batch);
         let categories = FillColour::of(scales, channel_map, batch);
 
+        let round = matches!(
+            channel_map.specialist().text("type"),
+            Some("circle" | "dot")
+        );
+
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
                 (x_vals[i], y_vals[i], dx_vals[i], dy_vals[i])
@@ -149,6 +158,11 @@ impl MarkRenderer for HexbinRenderer {
                 continue;
             }
             path.close_path();
+            if round {
+                let (x, y) = (x_scale.map_f64(cx), y_scale.map_f64(cy));
+                let radius = (x_scale.map_f64(cx + dx) - x).abs();
+                path = Affine::translate((x, y)) * symbol_path(Symbol::Circle, radius);
+            }
 
             let value = fill_vals.as_ref().and_then(|v| v[i]);
             let colour = match (fill_ramp, value) {

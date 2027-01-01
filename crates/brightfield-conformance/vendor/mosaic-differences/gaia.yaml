@@ -1,23 +1,13 @@
 - layer: 3
-  at: plot 1, mark 1 (raster), x cells
-  mosaic: 0.0349755 wide
-  brightfield: 0.0723993 wide
-  cause: cell-size
-- layer: 3
   at: plot 1, color scale
   mosaic: pow 0 to 27
-  brightfield: linear 1 to 40
-  cause: scale-options
-- layer: 3
-  at: plot 4, mark 1 (raster), x cells
-  mosaic: 0.0876819 wide
-  brightfield: 0.0894351 wide
-  cause: cell-size
+  brightfield: linear 1 to 27
+  cause: grid-colours
 - layer: 3
   at: plot 4, mark 1 (raster), y cells
-  mosaic: 0.0800982 wide
-  brightfield: 0.128155 wide
-  cause: cell-size
+  mosaic: 2370 values, 0 to 159, sum 94106
+  brightfield: 2370 values, 0 to 159, sum 280356 (#572c4a28)
+  cause: scale-options
 - layer: 3
   at: plot 4, y scale
   mosaic: linear 21.0304 to 8.21465
@@ -26,5 +16,15 @@
 - layer: 3
   at: plot 4, color scale
   mosaic: pow 0 to 44
-  brightfield: linear 1 to 58
+  brightfield: linear 1 to 44
+  cause: grid-colours
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 4 mark 1 (raster), y cells
+  mosaic: 2120 values, 0 to 159, sum 78775
+  brightfield: 2120 values, 0 to 159, sum 256187 (#f0bd190d)
+  cause: scale-options
+- layer: 4
+  at: plot 3, interactor 1, brush, plot 4 mark 1 (raster), y cells
+  mosaic: 1397 values, 0 to 159, sum 50413
+  brightfield: 1397 values, 0 to 158, sum 170314 (#e851c377)
   cause: scale-options

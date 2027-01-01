@@ -781,10 +781,23 @@ pub(super) fn consumed_option_shape_is_readable(
         }
         _ => {}
     }
-    // A raster is coloured by a summary of each cell's rows, and not by one
-    // colour or by a column that splits them.
-    if (mark_name, key) == ("raster", "fill") {
-        return names_a_transform(val);
+    // A raster and a heatmap take one colour, a column that splits them or a
+    // summary of each cell's rows.
+    if matches!((mark_name, key), ("raster" | "heatmap", "fill")) {
+        return val.is_string() && maybe_lift(val).is_none() || names_a_transform(val);
+    }
+    // The shapes a point or a curve is drawn as. Labels are not among them.
+    if key == "type" {
+        let shapes: &[&str] = match mark_name {
+            "density" => &["dot", "circle", "hexagon", "cell"],
+            "hexbin" => &["dot", "circle", "hexagon"],
+            "densityX" => &["areaX", "lineX", "dotX"],
+            "densityY" => &["areaY", "lineY", "dot", "dotY", "circle", "hexagon"],
+            _ => &[],
+        };
+        if !shapes.is_empty() {
+            return val.as_str().is_some_and(|shape| shapes.contains(&shape));
+        }
     }
     if maybe_lift(val).is_some() {
         return true;
@@ -950,12 +963,16 @@ pub(super) fn consumed_option_shape_is_readable(
             | "round"
             | "rx"
             | "ry"
+            | "stack"
             | "unit",
         )
-        | ("denseLine" | "rasterTile", "width" | "height") => !names_a_transform(val),
-        // A hexbin is coloured by a summary of each hexagon's rows, and not by
-        // one colour or by a column that splits them.
-        ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
+        | (
+            "denseLine" | "rasterTile" | "raster" | "heatmap" | "contour" | "density",
+            "width" | "height",
+        ) => !names_a_transform(val),
+        // A hexbin takes one colour or a summary of each hexagon's rows, and not
+        // a column that splits them.
+        ("hexbin", "fill") => val.as_str().is_none_or(crate::vocab::is_colour_literal),
         (
             "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY" | "axisX" | "axisY"
             | "axisFx" | "axisFy",

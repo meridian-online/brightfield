@@ -11,7 +11,10 @@ use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_pe
 use crate::paint::Paint;
 use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 
+use super::density_curve::{curves, fit_height, in_pixels};
+use super::grid_field::{draw_points, frame_size, pixel_fields, pixel_grids, Field};
 use super::outline::outline_stroke;
+use super::pixel_grid::{fit_axes, is_grid};
 use super::raster::bin_step;
 use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL, DOT_RADIUS};
 
@@ -50,6 +53,10 @@ pub enum DensityAxis {
 /// Gaussian KDE is evaluated over a fixed grid via `kde_1d_weighted` (robust to
 /// the gapped, non-uniform centres a GROUP BY leaves behind), then drawn as a
 /// filled path against a synthesised normalised density axis.
+///
+/// A file that writes `bandwidth`, `normalize`, `stack`, `offset` or `type`, or
+/// that splits the mark by a column, is drawn Mosaic's curve instead: see
+/// `density_curve`.
 pub struct Density1DRenderer {
     pub axis: DensityAxis,
 }
@@ -91,6 +98,13 @@ impl MarkRenderer for Density1DRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        if in_pixels(self.axis, batch, channel_map) {
+            if let Some(made) = curves(self.axis, batch, channel_map, scales) {
+                made.renderer
+                    .render(scene, &made.rows, &made.channels, scales, None);
+            }
+            return;
+        }
         // Bin column is the axis specified by the renderer; count is the
         // density-mapped channel.
         let (bin_channel, density_channel) = match self.axis {
@@ -202,6 +216,10 @@ impl MarkRenderer for Density1DRenderer {
             DensityAxis::X => (Channel::X, x_range, Channel::Y, y_range),
             DensityAxis::Y => (Channel::Y, y_range, Channel::X, x_range),
         };
+        if in_pixels(self.axis, batch, channel_map) {
+            fit_height(self.axis, scales, batch, channel_map, density_range);
+            return;
+        }
 
         // Widen the bin axis to the padded KDE domain (±3σ past the data,
         // matching `render`'s grid) so the tapered tails are on-plot rather than
@@ -464,6 +482,10 @@ pub(crate) fn build_kde_grid_with_steps(
 /// The lowerer emits `(x_bin, y_bin, count)`; this renderer reconstructs the
 /// rectangular histogram via the shared crate-private `build_kde_grid` helper
 /// and draws a circle per cell with alpha proportional to normalised density.
+///
+/// A file that sizes its cells in pixels is drawn from the grid Mosaic counts,
+/// with a set of points for each group its `fill` or `stroke` names. `type:`
+/// says what each point is: a circle, a hexagon or the whole cell.
 pub struct Density2DRenderer;
 
 impl MarkRenderer for Density2DRenderer {
@@ -475,6 +497,20 @@ impl MarkRenderer for Density2DRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        let options = channel_map.specialist();
+        if is_grid(batch) {
+            let Some(frame) = frame_size(scales) else {
+                return;
+            };
+            let pad = options
+                .number("pad")
+                .unwrap_or_else(|| options.grid().map_or(0.0, |grid| grid.pad));
+            let offset = if pad == 0.0 { 0.5 } else { 0.0 };
+            let grids = pixel_grids(batch, channel_map, frame);
+            let fields = pixel_fields(&grids, batch, scales, pad, offset);
+            draw_points(scene, batch, channel_map, scales, &fields);
+            return;
+        }
         let x_col = match channel_map.get(Channel::X) {
             Some(c) => c,
             None => return,
@@ -498,6 +534,21 @@ impl MarkRenderer for Density2DRenderer {
             None => return,
         };
 
+        if matches!(options.text("type"), Some("hexagon" | "cell")) {
+            let place = |scale: &Scale, centres: &[f64]| -> Vec<f64> {
+                centres.iter().map(|v| scale.map_f64(*v)).collect()
+            };
+            let field = Field {
+                row: 0,
+                values: &grid.density,
+                xs: place(x_scale, &grid.x_centres),
+                ys: place(y_scale, &grid.y_centres),
+                edges: [0.0; 4],
+                scales: None,
+            };
+            draw_points(scene, batch, channel_map, scales, &[field]);
+            return;
+        }
         let (rows, cols) = (grid.rows(), grid.cols());
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let radius = DOT_RADIUS.max(2.0);
@@ -519,6 +570,18 @@ impl MarkRenderer for Density2DRenderer {
                 let circle = Circle::new((px, py), radius);
                 paint.draw(scene, 0, &circle, thinned(fill), thinned(stroke));
             }
+        }
+    }
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        if is_grid(batch) {
+            fit_axes(scales, batch, channel_map, x_range, y_range);
         }
     }
 }

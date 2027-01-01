@@ -13,18 +13,19 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{
-    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotCurves, ScaleCurve,
-    ScaleType, StackOffset, StackOrder,
+    curve_bins, density_groups, density_in_pixels, DomainReadings, MarkFacets, MarkStackOffset,
+    MarkStyle, PlotAxis, PlotCurves, ScaleCurve, ScaleType, StackOffset, StackOrder,
 };
 use brightfield_spec::vocab::MarkKind;
 
 use crate::bins::NumberScheme;
+use crate::density_curve::{curve_plan, CurveAxis};
 use crate::error::EmitError;
 use crate::ir::{
     AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SelectionResolution,
     SortDir,
 };
-use crate::pixel_grid::PixelGridLowerer;
+use crate::pixel_grid::{PixelGridLowerer, SizedGridLowerer};
 
 /// Context available during lowering — spec-level data sources, params, selections.
 #[derive(Debug)]
@@ -1234,7 +1235,7 @@ pub fn grid_operands(
 
 /// How a grid's axis measures its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GridAxis {
+pub(crate) enum GridAxis {
     /// By the number itself.
     Number,
     /// By its time in microseconds, since DuckDB cannot divide one span of
@@ -1285,6 +1286,19 @@ impl MarkLower for DensityLowerer {
                     .filter(|&(lo, _)| !(scale.kind == ScaleType::Log && lo <= 0.0))
             };
 
+        let one_way = |column: &str, measured, curve, domain| {
+            if !density_in_pixels(mark) {
+                return build_density_1d(&source, column, measured, domain, bin_count);
+            }
+            let axis = CurveAxis {
+                column,
+                measured,
+                curve,
+                domain,
+            };
+            curve_plan(&source, &axis, curve_bins(mark), &density_groups(mark))
+        };
+
         match self.kind {
             DensityLowerKind::BinX => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
@@ -1292,7 +1306,7 @@ impl MarkLower for DensityLowerer {
                 })?;
                 let x_axis = GridAxis::of(ctx, &source, x);
                 let x_domain = usable_domain(x_axis, ctx.scales.x, &ctx.domains.x);
-                Ok(build_density_1d(&source, x, x_axis, x_domain, bin_count))
+                Ok(one_way(x, x_axis, ctx.scales.x, x_domain))
             }
             DensityLowerKind::BinY => {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
@@ -1300,7 +1314,7 @@ impl MarkLower for DensityLowerer {
                 })?;
                 let y_axis = GridAxis::of(ctx, &source, y);
                 let y_domain = usable_domain(y_axis, ctx.scales.y, &ctx.domains.y);
-                Ok(build_density_1d(&source, y, y_axis, y_domain, bin_count))
+                Ok(one_way(y, y_axis, ctx.scales.y, y_domain))
             }
             DensityLowerKind::TwoD => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
@@ -1343,7 +1357,7 @@ impl MarkLower for DensityLowerer {
 
 /// Format a finite float as a SQL DOUBLE literal so `FLOAT` columns widen to
 /// `DOUBLE` before bin subtraction/division and negative values stay unambiguous.
-fn sql_f64_literal(v: f64) -> String {
+pub(crate) fn sql_f64_literal(v: f64) -> String {
     format!("CAST({v:?} AS DOUBLE)")
 }
 
@@ -1368,7 +1382,7 @@ fn sql_f64_literal(v: f64) -> String {
 ///
 /// Over dates and times the same sum is done in microseconds and the centre is
 /// a timestamp, so the axis is a time axis and a brush on it compares times.
-fn equiwidth_bin_centre(
+pub(crate) fn equiwidth_bin_centre(
     table: &str,
     col: &str,
     axis: GridAxis,
@@ -1401,7 +1415,7 @@ fn equiwidth_bin_centre(
 
 /// Row filter for one grid axis: non-null, and bounded to `[lo, hi]` when the
 /// plot fixed the axis's numeric domain.
-fn grid_axis_filter(col_q: &str, domain: Option<(f64, f64)>) -> String {
+pub(crate) fn grid_axis_filter(col_q: &str, domain: Option<(f64, f64)>) -> String {
     match domain {
         Some((lo, hi)) => format!(
             "{col_q} IS NOT NULL AND {col_q} >= {} AND {col_q} <= {}",
@@ -1429,7 +1443,7 @@ pub(crate) fn equiwidth_bin_index(value: &str, lo: &str, hi: &str, bins: i64) ->
 /// `CAST(COUNT(*) AS DOUBLE) AS __bf_count`, byte-identical to the string form
 /// it replaced. Shared by the density lowerers and by [`RectLowerer`]'s binned
 /// histogram, which reads the same reserved column on the renderer side.
-fn density_count_expr() -> AggregateExpr {
+pub(crate) fn density_count_expr() -> AggregateExpr {
     AggregateExpr::Call(AggregateCall {
         func: AggregateFunction::Count,
         args: vec!["*".to_string()],
@@ -2402,7 +2416,7 @@ pub(crate) fn bin_space_expr(value: &str, curve: ScaleCurve) -> String {
 /// The inverse of [`bin_space_expr`]: a bin edge, computed in bin space, back
 /// in the column's own units — which is what the renderer draws and what the
 /// axis labels.
-fn from_bin_space_expr(expr: &str, curve: ScaleCurve) -> String {
+pub(crate) fn from_bin_space_expr(expr: &str, curve: ScaleCurve) -> String {
     match curve.kind {
         ScaleType::Linear => expr.to_string(),
         ScaleType::Log => format!("pow({}, {expr})", curve.base),
@@ -3244,36 +3258,36 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         ),
         (
             MarkKind::Density,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Raster reuses the 2D density binning — the same (x centre, y centre,
         // count) grid — and renders filled cells coloured by count.
         (
             MarkKind::Raster,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Heatmap reuses the same 2D density binning; the renderer smooths the
         // reconstructed grid (kde_2d) and ramps EVERY cell — raster's smoothed
         // sibling. Zero new SQL (density marks).
         (
             MarkKind::Heatmap,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Contour rides the same binning behind the thresholds attr-shield —
         // see ContourAttrShield.
         (
             MarkKind::Contour,
-            Box::new(ContourAttrShield {
+            Box::new(SizedGridLowerer(ContourAttrShield {
                 inner: DensityLowerer {
                     kind: DensityLowerKind::TwoD,
                 },
-            }),
+            })),
         ),
         // Hexbin — Mosaic's flagship at-scale mark, pixel-space hex binning
         // fully in SQL (hexbin follow-up).

@@ -23,7 +23,9 @@ use brightfield_render::scale::{infer_scales_multi, ColourOverride, PinnedDomain
 use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
-use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse, FACET_OPTION_KEYS};
+use brightfield_spec::layout::{
+    AxesSettings, AxisEnds, AxisReverse, CURVE_OPTION_KEYS, FACET_OPTION_KEYS, GRID_OPTION_KEYS,
+};
 use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format, ImplStatus};
@@ -283,7 +285,7 @@ fn values(key: &str) -> &'static [&'static str] {
         "thresholds" => &["3"],
         "bins" => &["4"],
         "binWidth" => &["50"],
-        "type" => &["pointy"],
+        "type" => &["pointy", "circle", "cell", "lineX", "lineY"],
         "label" => &["value", "percent", "'Axis Title'"],
         "fx" | "fy" => &["d"],
         "facet" => &["null"],
@@ -314,7 +316,8 @@ fn values(key: &str) -> &'static [&'static str] {
         "pixelSize" | "bandwidth" => &["8"],
         "unit" => &["0.5"],
         "multiple" => &["2", "5"],
-        "normalize" => &["false"],
+        "normalize" => &["false", "max"],
+        "stack" => &["true"],
         "origin" => &["[5, 5]"],
         "symbol" => &["star", "c"],
         "lineAnchor" => &["bottom", "top"],
@@ -791,6 +794,34 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                 with.push(("split", "over"));
             }
             with.extend(pairs(beside(key)));
+            // A density that writes one option of its grid or its curve is drawn
+            // as Mosaic's, so it is one already here, and the option alone
+            // makes the difference.
+            match mark {
+                "raster" | "heatmap" | "contour" | "density" if GRID_OPTION_KEYS.contains(&key) => {
+                    with.push(if key == "pixelSize" {
+                        ("pad", "1")
+                    } else {
+                        ("pixelSize", "9")
+                    });
+                }
+                "densityX" | "densityY" if CURVE_OPTION_KEYS.contains(&key) => {
+                    with.push(if key == "bandwidth" {
+                        ("normalize", "false")
+                    } else {
+                        ("bandwidth", "40")
+                    });
+                    if matches!(key, "stack" | "offset" | "normalize") {
+                        with.push(("fill", "c"));
+                    }
+                    if key == "offset" {
+                        with.push(("stack", "true"));
+                    }
+                }
+                // Lines have no area to fill.
+                "contour" if key == "fillOpacity" => with.push(("fill", "density")),
+                _ => {}
+            }
             // In series of one row each, the pick has nothing to choose between.
             if own.is_some() && key == "reverse" {
                 with.retain(|(name, _)| *name != "z");
@@ -903,4 +934,18 @@ fn an_option_nothing_reads_leaves_the_chart_as_it_was() {
     let plain = drawn(&chart("dot", &options), false).expect("it draws");
     options.push(("bend", "40"));
     assert_eq!(drawn(&chart("dot", &options), false), Some(plain));
+}
+
+/// A raster that sizes its cells in pixels paints one named by a category in
+/// that category's colour.
+#[test]
+fn a_raster_sized_in_pixels_paints_a_cell_in_its_names_colour() {
+    let draw = |fill: &'static str| {
+        let mut options = pairs("x: a, y: b, pixelSize: 40");
+        options.push(("fill", fill));
+        drawn(&chart("raster", &options), false).expect("it draws")
+    };
+    let named = draw("{ mode: c }");
+    assert_ne!(named, draw("{ mode: d }"));
+    assert_ne!(named, draw("steelblue"));
 }

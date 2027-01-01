@@ -15,6 +15,7 @@
 mod axis;
 mod axis_settings;
 mod colour;
+mod density;
 mod facet;
 mod facet_settings;
 mod filter;
@@ -59,6 +60,10 @@ pub use colour::{
     resolve_colour_scale_quantize, resolve_colour_scheme_name, resolve_colour_steps, ColourDomain,
     ColourScaleReading, ColourSchemeReading, ColourStepsReading, DEFAULT_COLOUR_STEPS,
     DEFAULT_QUANTILE_STEPS, DRAWN_COLOUR_SCALES, DRAWN_COLOUR_SCHEMES, MAX_COLOUR_STEPS,
+};
+pub use density::{
+    curve_bins, density_groups, density_in_pixels, grid_defaults, GridDefaults, CURVE_OPTION_KEYS,
+    DENSITY_WORD, GRID_OPTION_KEYS,
 };
 pub(crate) use facet::named_mark_facets;
 pub use facet::{

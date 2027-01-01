@@ -348,14 +348,25 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
     };
     assert_eq!(on("areaY", "y1: c, y2: d"), BTreeSet::new());
     assert!(on("densityX", "fill: red").contains("densityX:x"));
-    assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
-    assert!(on("raster", "fill: red").contains("raster:fill"));
+    assert!(on("density", "type: text").contains("density:type"));
+    assert!(on("densityY", "type: textY").contains("densityY:type"));
+    assert!(on("hexbin", "type: text").contains("hexbin:type"));
+    assert!(on("hexbin", "fill: a").contains("hexbin:fill"));
     assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
     assert!(on("contour", "opacity: n").contains("contour:opacity"));
     assert!(on("regressionY", "opacity: n").contains("regressionY:opacity"));
-    assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
     for (mark, options) in [
         ("raster", "fill: density"),
+        ("raster", "fill: red, bandwidth: 4, pixelSize: 3, pad: 0"),
+        ("raster", "fill: c, interpolate: nearest"),
+        (
+            "heatmap",
+            "fill: { sum: c }, bandwidth: 15, width: 30, height: 20",
+        ),
+        ("heatmap", "fill: red"),
+        ("contour", "fill: density, fillOpacity: 0.5, bandwidth: 15"),
+        ("density", "type: hexagon, pad: 1"),
+        ("hexbin", "fill: red, type: circle"),
         ("hexbin", "fill: { count: }"),
         ("rect", "x1: c, y1: d"),
         ("contour", "thresholds: 5"),
