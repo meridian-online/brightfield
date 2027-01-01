@@ -446,26 +446,31 @@ impl LiveDashboard {
     /// `value:` bound to a selection (such as `sorted-bars.yaml`), so the first
     /// paint opens already filtered to that value.
     fn seed_initial_menu_selections(&mut self) {
+        for (name, contributor, predicate) in self.menu_clauses_at_load() {
+            let session = self.coordinator.session_mut();
+            session.set_selection_state(&name, contributor, predicate);
+        }
+    }
+
+    /// The selection, contributor and clause each menu's declared `value:`
+    /// publishes as the page loads.
+    fn menu_clauses_at_load(&self) -> Vec<(String, ComponentPath, Predicate)> {
         use brightfield_model::inputs::menu::PageMenuModel;
         use brightfield_model::inputs::InputAction;
         use brightfield_spec::layout::collect_input_nodes;
 
-        let actions: Vec<InputAction> = collect_input_nodes(&self.spec)
+        collect_input_nodes(&self.spec)
             .into_iter()
             .filter_map(|(path, inp)| PageMenuModel::from_input(&self.spec, &path, inp))
-            .filter_map(|model| model.initial_action())
-            .collect();
-        let session = self.coordinator.session_mut();
-        for action in actions {
-            if let InputAction::Select {
-                name,
-                contributor,
-                predicate,
-            } = action
-            {
-                session.set_selection_state(&name, contributor, predicate);
-            }
-        }
+            .filter_map(|model| match model.initial_action()? {
+                InputAction::Select {
+                    name,
+                    contributor,
+                    predicate,
+                } => Some((name, contributor, predicate)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
@@ -2302,8 +2307,14 @@ impl LiveDashboard {
     /// viewport clauses (which are navigation state cleared by Reset view).
     #[must_use]
     pub fn chart_gesture_clauses(&self) -> Vec<(String, Predicate)> {
+        self.chart_gesture_clauses_apart_from(&[])
+    }
+
+    /// [`Self::chart_gesture_clauses`] without the contributors in `but`.
+    fn chart_gesture_clauses_apart_from(&self, but: &[&str]) -> Vec<(String, Predicate)> {
         let pz = self.pan_zoom_contributor_paths();
-        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len());
+        let mut skip: Vec<&str> = Vec::with_capacity(2 + pz.len() + but.len());
+        skip.extend(but);
         skip.push(crate::app::GRID_CONTRIBUTOR);
         skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
         skip.extend(pz.iter().map(String::as_str));
@@ -2322,20 +2333,34 @@ impl LiveDashboard {
         })
     }
 
-    /// Whether a gesture on a chart narrows what any plot of the page draws:
-    /// the rows of [`Self::rows_selected_on_a_chart`], or those of another
-    /// mark. A selection that only highlights narrows none.
+    /// Whether the reader holds a selection that narrows the rows read at
+    /// [`Self::rows_mark`] or those any mark draws, which reading the page
+    /// again would lose. One that only highlights narrows none, and a menu
+    /// still at the value its file gives it is set again as the page loads.
     #[must_use]
-    pub fn selection_narrows_a_plot(&self) -> bool {
+    pub fn reader_narrowed_a_plot(&self) -> bool {
+        let held = self.coordinator.session().current_selections();
+        let at_load = self.menu_clauses_at_load();
+        let untouched: Vec<&str> = at_load
+            .iter()
+            .filter(|(name, by, clause)| {
+                (held.get(name).into_iter().flatten())
+                    .any(|(path, now)| path == by && now == clause)
+            })
+            .map(|(_, by, _)| by.0.as_str())
+            .collect();
+        let of_the_rows = self.rows_selection();
         let marks = collect_marks(&self.spec);
         let filters = |name: &str| {
-            marks.iter().any(|mark| {
-                matches!(&mark.data, Some(MarkData::From { filter_by: Some(by), .. })
-                    if by.0 == name)
-            })
+            of_the_rows.as_deref() == Some(name)
+                || marks.iter().any(|mark| {
+                    matches!(&mark.data, Some(MarkData::From { filter_by: Some(by), .. })
+                        if by.0 == name)
+                })
         };
-        self.rows_selected_on_a_chart()
-            || (self.chart_gesture_clauses().iter()).any(|(name, _)| filters(name))
+        self.chart_gesture_clauses_apart_from(&untouched)
+            .iter()
+            .any(|(name, _)| filters(name))
     }
 
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,

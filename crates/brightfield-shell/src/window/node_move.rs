@@ -544,15 +544,13 @@ impl MeridianApp {
                 self.say_rows_before_run(&table, kept);
                 return true;
             }
-            // A file opened flat is what its page reads, so there is no copy to write.
-            let copied = match self
-                .own_protocol
-                .as_ref()
-                .map(|own| (own, &own.sources.tables[..]))
-            {
-                Some((own, [only])) => crate::own_files::grid_copy(own, &only.name),
-                _ => Ok(file),
-            };
+            let own = self.own_protocol.as_ref();
+            let copied =
+                match own.filter(|own| file == crate::own_files::grid_copy_path(own, &table)) {
+                    Some(own) => crate::own_files::grid_copy(own, &table),
+                    // A file opened flat is what its page reads, so there is no copy to write.
+                    None => Ok(file),
+                };
             (table, copied)
         };
         let read = copied.and_then(|_| {
@@ -593,7 +591,7 @@ impl MeridianApp {
         {
             return Some(KeptOverOldRows::Edits);
         }
-        if (doc.live_dashboard()).is_some_and(|live| live.selection_narrows_a_plot()) {
+        if (doc.live_dashboard()).is_some_and(|live| live.reader_narrowed_a_plot()) {
             return Some(KeptOverOldRows::Selection);
         }
         (doc.row_marks().showing().is_some()).then_some(KeptOverOldRows::Marks)

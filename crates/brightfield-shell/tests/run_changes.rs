@@ -533,6 +533,61 @@ fn rows_selected_for_another_plot_keep_the_earlier_rows() {
     assert_eq!(held(&win), 1, "{said}");
 }
 
+/// A menu's own default is set again as the page loads, so it holds nothing back; a choice the
+/// reader made there does.
+#[test]
+fn a_menu_at_its_default_goes_over_the_rows_the_run_made() {
+    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::write(
+        &chart,
+        "params:\n  picked: { select: intersect }\nvconcat:\n  - input: menu\n    as: $picked\n    \
+         from: quakes\n    column: place\n    value: place 0\n  - plot:\n      - mark: dot\n        \
+         data: { from: quakes, filterBy: $picked }\n        x: id\n        y: mag\n",
+    )
+    .expect("the chart");
+    write_csv(dir.path(), 50);
+    run(&mut win);
+    let held = |win: &Window| {
+        let live = win.app.chart_doc().live_dashboard().expect("a live page");
+        let clauses = live.chart_gesture_clauses();
+        clauses
+            .iter()
+            .map(|(_, c)| c.to_string())
+            .collect::<Vec<_>>()
+    };
+    let default = held(&win);
+    assert_eq!(default.len(), 1, "{default:?}");
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(!said.contains("from before the last run"), "{said}");
+    assert_eq!(id_figures(&win)[1], 65, "{said}");
+    assert_eq!(held(&win), default);
+
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let by = live
+        .session()
+        .current_selections()
+        .get("picked")
+        .and_then(|c| c.first());
+    let contributor = by.expect("the menu's clause").0.clone();
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "picked".to_string(),
+            contributor,
+            predicate: SqlPredicate::Expr("place = 'place 1'".to_string()),
+        }));
+    win.settle();
+    run(&mut win);
+    let said = win.said();
+    assert!(said.contains("a selection made on a chart"), "{said}");
+}
+
 /// Click the spine's row for `table`.
 fn open_row(win: &mut Window, table: &str) {
     let rows = win.app.spine_rows();
