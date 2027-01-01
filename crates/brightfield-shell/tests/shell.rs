@@ -193,6 +193,7 @@ mod number_band;
 mod older_panels_reopen;
 mod one_step_protocol;
 mod one_window;
+mod open_file_limit;
 mod open_gestures;
 mod open_hand_written;
 mod open_makes_a_protocol;
