@@ -5,6 +5,7 @@
 //! The query and the drawing both ask here, so a mark is never counted one way
 //! and drawn the other.
 
+use super::StackOrder;
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
 use crate::vocab::{is_colour_literal, MarkKind};
 
@@ -62,13 +63,25 @@ pub fn idle_curve_options(mark: &Mark) -> Vec<(&'static str, &'static str)> {
             mark.options.get("stack"),
             Some(ValueOrParamRef::Value(SpecValue::Bool(true)) | ValueOrParamRef::Param(_))
         );
+    let round = matches!(drawn_as, "circle" | "hexagon");
+    let order = match mark.options.get("order") {
+        Some(ValueOrParamRef::Value(SpecValue::String(word))) => StackOrder::from_wire(word),
+        _ => None,
+    };
+    let groups = density_groups(mark);
+    let strange = order
+        .as_ref()
+        .and_then(StackOrder::column)
+        .is_some_and(|column| !groups.contains(&column));
     let idle = |key: &str| match key {
         "curve" | "tension" if !(line || area) => Some("on a density drawn as dots"),
         "marker" | "markerStart" | "markerMid" | "markerEnd" if !line => {
             Some("on a density not drawn as a line")
         }
         "r" | "rotate" | "symbol" if line || area => Some("on a density not drawn as dots"),
+        "symbol" if round => Some("on a density drawn as circles or hexagons"),
         "order" if !stacked => Some("on a density that does not stack"),
+        "order" if strange => Some("by a column that does not split the density"),
         _ => None,
     };
     CURVE_OPTION_KEYS
@@ -147,7 +160,8 @@ fn is_curve(kind: MarkKind) -> bool {
 }
 
 /// The columns that split a density mark into groups, each with a grid or a
-/// curve of its own: what its `fill` and its `stroke` name, and a curve's `z`.
+/// curve of its own: what its `fill` and its `stroke` name, and a curve's `z`,
+/// which is a column even where it spells a colour.
 #[must_use]
 pub fn density_groups(mark: &Mark) -> Vec<&str> {
     let channels: &[&str] = match mark.kind {
@@ -160,8 +174,8 @@ pub fn density_groups(mark: &Mark) -> Vec<&str> {
     let mut groups = Vec::new();
     for key in channels {
         if let Some(ValueOrParamRef::Value(SpecValue::String(name))) = mark.options.get(*key) {
-            if name != DENSITY_WORD && !is_colour_literal(name) && !groups.contains(&name.as_str())
-            {
+            let colour = *key != "z" && (name == DENSITY_WORD || is_colour_literal(name));
+            if !name.is_empty() && !colour && !groups.contains(&name.as_str()) {
                 groups.push(name.as_str());
             }
         }
@@ -231,7 +245,11 @@ mod tests {
         assert_eq!(idle("marker: dot, r: 3"), ["marker", "r"]);
         assert_eq!(idle("type: lineY, marker: dot, symbol: star"), ["symbol"]);
         assert_eq!(idle("type: dot, curve: step, r: 3"), ["curve"]);
+        assert_eq!(idle("type: circle, symbol: star"), ["symbol"]);
+        assert_eq!(idle("type: hexagon, symbol: star, r: 3"), ["symbol"]);
         assert_eq!(idle("order: value"), ["order"]);
+        assert_eq!(idle("stack: true, z: c, order: d"), ["order"]);
+        assert!(idle("stack: true, z: c, order: '-c'").is_empty());
         assert!(idle("stack: true, order: value, curve: step").is_empty());
         assert!(idle_curve_options(&mark("mark: dot, marker: dot")).is_empty());
     }
@@ -275,5 +293,8 @@ mod tests {
         let two = mark("mark: contour, fill: species, stroke: island");
         assert_eq!(density_groups(&two), ["species", "island"]);
         assert!(density_groups(&mark("mark: raster, stroke: species")).is_empty());
+        let named_as_a_colour = mark("mark: densityY, fill: gold, z: gold");
+        assert_eq!(density_groups(&named_as_a_colour), ["gold"]);
+        assert!(density_groups(&mark("mark: densityY, fill: gold")).is_empty());
     }
 }

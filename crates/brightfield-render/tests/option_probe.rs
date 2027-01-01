@@ -994,3 +994,39 @@ fn a_count_on_fill_is_the_density_and_a_number_splits_it() {
         assert_ne!(split, draw(Some("a")), "{mark}");
     }
 }
+
+/// Curves split by a number stack in the number's order, and a `z` in the order
+/// its groups come, however many there are.
+#[test]
+fn a_stack_of_curves_goes_by_its_groups_own_values() {
+    let rows: String = (1..=12)
+        .map(|i| {
+            let more = format!("        - {{ a: {i}, month: {i}, name: m{i:02} }}\n");
+            more.repeat(i % 5 + 1)
+        })
+        .collect();
+    let of = |split: &str, order: &str| {
+        let text = format!(
+            "data:\n    t:\n{rows}plot:\n  - {{ mark: densityY, data: {{ from: t }}, x: a, \
+             z: {split}, stack: true, order: {order} }}\n"
+        );
+        drawn(&text, true).expect("the curves are drawn")
+    };
+    let expected = of("name", "name");
+    assert_eq!(of("month", "month"), expected);
+    assert_eq!(of("month", "z"), expected);
+    assert_ne!(of("month", "'-month'"), expected);
+}
+
+/// A curve drawn as circles is circles, whatever symbol is asked for.
+#[test]
+fn a_curve_of_circles_takes_no_symbol() {
+    let of = |shape: &str, symbol: &str| {
+        let set = [("x", "a"), ("type", shape), ("symbol", symbol)];
+        drawn(&chart("densityY", &set), true)
+    };
+    let plain = of("circle", "circle");
+    assert!(plain.is_some());
+    assert_eq!(of("circle", "star"), plain);
+    assert_ne!(of("dot", "star"), plain);
+}

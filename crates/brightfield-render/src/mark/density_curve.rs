@@ -11,7 +11,9 @@ use arrow::array::{ArrayRef, Float64Array, StringArray, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::SpecValue;
-use brightfield_spec::layout::{Series, Symbol, SymbolOrColumn, CURVE_OPTION_KEYS, DENSITY_WORD};
+use brightfield_spec::layout::{
+    Series, StackOrder, Symbol, SymbolOrColumn, CURVE_OPTION_KEYS, DENSITY_WORD,
+};
 use brightfield_spec::vocab::MarkKind;
 
 use crate::channel::{Channel, ChannelMap};
@@ -26,8 +28,11 @@ use super::{array_as_f64, column_as_f64, MarkRenderer, DENSITY_COUNT_COL};
 
 /// The column a curve's height is returned in.
 pub(super) const HEIGHT: &str = "__bf_density";
-/// The column that tells one curve from another.
+/// The column that tells one curve from another, by its place among them.
 const SERIES: &str = "__bf_curve";
+/// The numbers of the group column a stack's `order` names, which the curves'
+/// own copy of it holds as names.
+const ORDER: &str = "__bf_curve_order";
 
 /// Mosaic's smoothing where the file writes none, in pixels.
 const BANDWIDTH: f64 = 20.0;
@@ -221,20 +226,33 @@ pub(super) fn curves(
             on.push(value_at(scale, at, lo, hi));
             high.push(height * unit);
             from.push(*row as u64);
-            series.push(curve.to_string());
+            series.push(curve as f64);
         }
     }
 
     let mut columns: Vec<(String, ArrayRef)> = vec![
         (column.to_string(), Arc::new(Float64Array::from(on))),
         (HEIGHT.to_string(), Arc::new(Float64Array::from(high))),
-        (SERIES.to_string(), Arc::new(StringArray::from(series))),
+        (SERIES.to_string(), Arc::new(Float64Array::from(series))),
     ];
     let from = UInt64Array::from(from);
     let mut named = None;
+    let mut style = channel_map.style().clone();
     for (name, labels) in split.iter().zip(&labels) {
         let mut held = arrow::compute::take(batch.column_by_name(name)?, &from, None).ok()?;
-        if array_as_f64(held.as_ref()).is_some() {
+        if let Some(numbers) = array_as_f64(held.as_ref()) {
+            if let Some(order) = &style.order {
+                let (by, descending) = order.unwrap_direction();
+                if *by == StackOrder::Column((*name).to_string()) {
+                    let by = StackOrder::Column(ORDER.to_string());
+                    style.order = Some(if descending {
+                        StackOrder::Descending(Box::new(by))
+                    } else {
+                        by
+                    });
+                    columns.push((ORDER.to_string(), Arc::new(Float64Array::from(numbers))));
+                }
+            }
             // The marks a curve is drawn with colour a series by its name.
             let text = from.iter().map(|row| labels[row? as usize].as_deref());
             held = Arc::new(text.collect::<StringArray>());
@@ -278,7 +296,6 @@ pub(super) fn curves(
     .ok()?;
 
     let mut drawn = channel_map.clone();
-    let mut style = drawn.style().clone();
     if !split.is_empty() {
         style.series = Series::Column(SERIES.to_string());
     }
@@ -316,7 +333,7 @@ pub(super) fn curves(
             scheme: crate::scale::SequentialScheme::default(),
             colour_scale: crate::scale::ColourScale::default(),
             axis: DotAxis::Xy,
-            circle_only: false,
+            circle_only: kind == "circle",
         })
     } else {
         if options.is_on("stack") {

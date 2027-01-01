@@ -808,6 +808,10 @@ pub(super) fn consumed_option_shape_is_readable(
             return val.as_str().is_some_and(|shape| shapes.contains(&shape));
         }
     }
+    // The query splits a curve by a column it is told of by name.
+    if key == "z" && matches!(mark_name, "densityX" | "densityY") && maybe_lift(val).is_some() {
+        return false;
+    }
     if maybe_lift(val).is_some() {
         return true;
     }
