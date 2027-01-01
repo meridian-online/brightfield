@@ -420,7 +420,7 @@ pub(crate) fn sync_page_inputs(doc: &mut ChartDoc) {
                 }
                 InputAction::Select { .. } => {}
             }
-            if doc.apply_input_action(action) {
+            if doc.apply_page_action(action) {
                 dispatched_any = true;
             }
         }
@@ -482,7 +482,7 @@ pub(crate) fn draw_page_inputs(
         clear_unseen_table_hovers(doc, &std::collections::HashSet::new(), &mut stale);
         let mut cleared = false;
         for action in stale {
-            if doc.apply_input_action(action) {
+            if doc.apply_page_action(action) {
                 cleared = true;
             }
         }
@@ -742,7 +742,22 @@ pub(crate) fn draw_page_inputs(
     }
 
     for action in actions {
-        if doc.apply_input_action(action) {
+        // A table publishes the row under the pointer, which nobody chose.
+        let hovered = match &action {
+            InputAction::Select { contributor, .. }
+            | InputAction::ClearSelect { contributor, .. } => doc
+                .page_inputs
+                .tables
+                .values()
+                .any(|table| table.contributor == *contributor),
+            InputAction::SetParam { .. } => false,
+        };
+        let applied = if hovered {
+            doc.apply_page_action(action)
+        } else {
+            doc.apply_input_action(action)
+        };
+        if applied {
             repaint = true;
         }
     }

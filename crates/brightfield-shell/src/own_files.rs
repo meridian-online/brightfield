@@ -2278,6 +2278,9 @@ pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
         std::fs::copy(&from, &to).map_err(|e| step_file_error(dir, file, &e))?;
     }
     let loads_only = serde_yaml::to_string(&manifest).map_err(|e| e.to_string())?;
+    // The loads run in the scratch folder and make this Protocol's tables, whether or not a
+    // preview of the Protocol follows.
+    crate::preview_writes::count_started(dir);
     let at = scratch.path().join("arcform.yaml");
     std::fs::write(&at, loads_only).map_err(|e| format!("{}: {e}", at.display()))?;
     run_loads(

@@ -566,6 +566,19 @@ impl ProtocolModel {
         &self.tiles
     }
 
+    /// Take the figures of the table the file opened as, read again, for the held columns and
+    /// tiles and for the source a later layout of this Protocol takes them from.
+    pub(crate) fn take_figures(&mut self, figures: super::HeldFigures) {
+        self.columns.clone_from(&figures.columns);
+        self.tiles.clone_from(&figures.tiles);
+        if let Some(source) = self.source.as_mut() {
+            source.columns = figures.columns;
+            source.tiles = figures.tiles;
+            source.profiles = figures.profiles;
+            source.casts = figures.casts;
+        }
+    }
+
     /// Update the display representation of `column` across the held table's columns, tiles, and
     /// underlying `OneStepProtocol` source after its preference changed in the source record, so
     /// subsequent in-place Protocol reloads (`adopt_saved_protocol`, `land_run`) keep it.

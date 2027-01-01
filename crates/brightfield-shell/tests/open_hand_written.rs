@@ -1766,13 +1766,127 @@ fn a_run_leaves_the_held_document_alone_while_it_has_unsaved_work() {
     assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
     wait_for_the_run(&mut win);
 
+    let banners = win.all_banners();
     assert!(
-        win.app.notifications().is_empty(),
-        "unsaved work must skip the re-read without raising a banner: {:?}",
-        win.all_banners()
+        banners.len() == 1 && banners[0].contains("orders shows rows from before the last run"),
+        "unsaved work skips the re-read, and one banner says so: {banners:?}"
     );
     assert!(win.app.chart_doc().has_unsaved_work());
     assert_eq!(grid_rows(&win), Some(4));
+}
+
+/// A run that fails says nothing of new rows over a table with unsaved work.
+#[test]
+fn a_failed_run_says_nothing_of_new_rows_over_unsaved_work() {
+    let (_held, _root) = isolate("failed_run_over_unsaved_work");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    win.app.chart_doc_mut().mark_draft_edited();
+    std::fs::write(
+        dir.path().join("models/create_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT * FROM no_such_table;\n",
+    )
+    .expect("create_orders.sql writes");
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    let banners = win.all_banners();
+    let word = win.app.protocol_model().last_run_word();
+    assert_eq!(word, "failed", "the run did not fail");
+    assert!(
+        !banners
+            .iter()
+            .any(|b| b.contains("from before the last run")),
+        "{banners:?}"
+    );
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert_eq!(grid_rows(&win), Some(4));
+}
+
+/// A table kept over its earlier rows as a run landed shows the run's once its grid is opened
+/// again from a chart drawn over another table too.
+#[test]
+fn a_kept_table_opened_again_from_a_chart_shows_the_runs_rows() {
+    use brightfield_shell::grid_foot::FootField;
+    let (_held, _root) = isolate("kept_table_opened_again_from_a_chart");
+    let dir = ran_create_then_upsert();
+    std::fs::create_dir_all(dir.path().join("charts")).expect("a folder");
+    std::fs::write(
+        dir.path().join("charts/amounts.yaml"),
+        "plot:\n  - mark: dot\n    data: { from: orders }\n    x: order_id\n    y: amount\n  - mark: dot\n    data: { from: doubled }\n    x: order_id\n    y: amount\n",
+    )
+    .expect("the chart");
+    let manifest = dir.path().join("arcform.yaml");
+    let steps = std::fs::read_to_string(&manifest).expect("the manifest reads");
+    let doubled = "  - name: doubled\n    sql: models/doubled.sql\n";
+    std::fs::write(&manifest, format!("{}\n{doubled}", steps.trim_end())).expect("the manifest");
+    std::fs::write(
+        dir.path().join("models/doubled.sql"),
+        "CREATE OR REPLACE TABLE doubled AS SELECT order_id, amount * 2 AS amount FROM orders;\n",
+    )
+    .expect("the step");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    // Enough rows for the table to have a dashboard of its own.
+    let csv = dir.path().join("data/orders.csv");
+    let add_rows = |ids: std::ops::Range<usize>| {
+        let mut text = std::fs::read_to_string(&csv).expect("the data reads");
+        for id in ids {
+            text.push_str(&format!("{id},Eli,{}.75\n", id * id % 17));
+        }
+        std::fs::write(&csv, text).expect("the data writes");
+    };
+    add_rows(200..220);
+    let out = brightfield_shell::run::arc_with_args(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        dir.path(),
+        &["run"],
+    );
+    assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    // The last step's table is the one the Protocol opens on.
+    assert_eq!(win.held_table().as_deref(), Some("doubled"));
+    win.show_grid_of("doubled");
+    let held_rows = |win: &Window| win.app.protocol_model().columns()[0].rows;
+    let before = held_rows(&win);
+
+    add_rows(220..221);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    win.app
+        .chart_doc_mut()
+        .foot_offer(FootField::Where, "order_id < 5".to_owned());
+    wait_for_the_run(&mut win);
+    let old = |win: &Window| {
+        let banners = win.all_banners();
+        banners
+            .iter()
+            .any(|b| b.contains("from before the last run"))
+    };
+    assert!(old(&win), "{:?}", win.all_banners());
+    assert_eq!(held_rows(&win), before);
+
+    for label in ["amounts", "doubled"] {
+        let rows = win.app.spine_rows().to_vec();
+        let labels: Vec<_> = rows.iter().map(|r| &r.label).collect();
+        let row = rows.iter().find(|r| r.label == label);
+        let row = row.unwrap_or_else(|| panic!("no row {label}: {labels:?}"));
+        win.click(row.rect.center());
+        win.settle();
+    }
+    assert_eq!(held_rows(&win), before + 1, "{:?}", win.all_banners());
+    assert!(!old(&win), "{:?}", win.all_banners());
 }
 
 /// In the managed edition a Protocol with a `command:` step opens restricted

@@ -2576,6 +2576,8 @@ impl MeridianApp {
         let Some(path) = self.data_file_to_reload() else {
             return;
         };
+        // A flat file is read again with no preview, which would put the last run's counts away.
+        self.run_changes = None;
         self.open_keeping_grid(ctx, &path);
     }
 

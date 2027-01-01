@@ -1106,6 +1106,9 @@ impl MeridianApp {
         record_open: bool,
     ) {
         self.restricted = None;
+        // A pane read afresh, as after a step back, may hold other tables than the last run made,
+        // and no preview may have run to say so.
+        self.run_changes = None;
         let dir = doc.protocol.dir.clone();
         doc.set_before_run(self.join_workbench.worker.drain_handle());
         doc.set_before_run_reference(self.reference_joins.drain_handle());
@@ -1841,8 +1844,7 @@ impl MeridianApp {
                 }
                 self.notifications
                     .dismiss(NotificationId::new("open-model-grid"));
-                self.notifications
-                    .dismiss(NotificationId::new(GRID_BEFORE_RUN));
+                self.dismiss_last_run_banners();
                 ctx.request_repaint();
                 true
             }
@@ -1970,6 +1972,62 @@ impl MeridianApp {
         true
     }
 
+    /// Say that `table` keeps what `kept` names over rows from before the last run, and how to
+    /// see the new ones: from the Model where the Protocol has one, by Reload data over a single
+    /// file, and by another run for a table neither of them reads.
+    pub(super) fn say_rows_before_run(
+        &mut self,
+        table: &str,
+        kept: super::node_move::KeptOverOldRows,
+    ) {
+        use super::node_move::KeptOverOldRows;
+        let (holds, first) = match kept {
+            KeptOverOldRows::Edits => ("It holds unsaved edits", "Save or undo the edits"),
+            KeptOverOldRows::Selection => (
+                "It holds a selection made on a chart",
+                "Clear or keep the selection",
+            ),
+            KeptOverOldRows::Marks => ("It shows its marked rows alone", "Show every row"),
+            KeptOverOldRows::Control => {
+                ("One of its controls has been changed", "Note how it is set")
+            }
+        };
+        if kept == KeptOverOldRows::Control {
+            self.charts.doc.note_control_told();
+        }
+        let source = self.protocol.doc.model.source();
+        let how = if self.moved.is_some() || source.is_some_and(|source| source.through_arc) {
+            "run the Protocol again"
+        } else if self.model.is_some() {
+            "open the table again from the Model"
+        } else {
+            "choose Reload data"
+        };
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRID_BEFORE_RUN),
+                Severity::Warning,
+                format!("{table} shows rows from before the last run"),
+            )
+            .body(format!(
+                "{holds}, so its rows were not read again. {first}, then {how} to see the new \
+                 rows."
+            )),
+        );
+    }
+
+    /// Say that the open `panel` still draws the rows from before the last run.
+    pub(super) fn say_panel_before_run(&mut self, panel: &str) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRID_BEFORE_RUN),
+                Severity::Warning,
+                format!("{panel} shows rows from before the last run"),
+            )
+            .body("Go back to the gallery and open it again to see the new rows."),
+        );
+    }
+
     /// **Settle what a step was left for**, once a frame and before the canvas is followed, so it
     /// holds for each way out of a step: its row, its place, its close, and its header's Grid and
     /// Chart.
@@ -2027,20 +2085,11 @@ impl MeridianApp {
         }) else {
             return;
         };
-        if held && self.has_evictable_chart_or_editor_work() {
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(GRID_BEFORE_RUN),
-                    Severity::Warning,
-                    format!("{table} shows rows from before the last run"),
-                )
-                .body(
-                    "It holds unsaved edits, so its rows were not read again. Save or undo the \
-                     edits, then open the table again from the Model to see the new rows.",
-                ),
-            );
+        if let Some(kept) = held.then(|| self.kept_over_old_rows()).flatten() {
+            self.say_rows_before_run(&table, kept);
             return;
         }
+        let view = held.then(|| self.view_to_carry(self.protocol.doc.model.columns()));
         let asked = self.step_loss.take_ask();
         if !self.back_to_model() {
             self.protocol.doc.model.select_step(step.clone());
@@ -2060,6 +2109,9 @@ impl MeridianApp {
                 self.notifications.raise(why);
             }
             return;
+        }
+        if let Some(view) = view {
+            self.put_view_back(view);
         }
         if matches!(wanted, CanvasHolds::View { .. }) {
             if let Some(node) = self.protocol.doc.model.table().cloned() {
@@ -2102,8 +2154,7 @@ impl MeridianApp {
             self.drop_evictable_editor_buffer();
         }
         self.notifications.dismiss(banner);
-        self.notifications
-            .dismiss(NotificationId::new(GRID_BEFORE_RUN));
+        self.dismiss_last_run_banners();
         let Some(mut model) = self.model.take() else {
             return false;
         };
@@ -2212,6 +2263,8 @@ impl MeridianApp {
                 return false;
             }
         };
+        // The Model screen draws no sheet, and the one held is of the run before this.
+        self.run_changes = None;
         model.last_run = finished
             .record
             .as_deref()

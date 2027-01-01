@@ -554,6 +554,7 @@ impl ChartDoc {
     /// Drive one spec-declared scalar parameter with any [`SpecValue`] (string,
     /// number, boolean, null, or array), used by page menus and sliders.
     pub fn set_param_value(&mut self, name: &str, value: SpecValue) -> bool {
+        self.note_control_used();
         self.apply_interaction(Interaction::SetParam {
             name: name.to_string(),
             value,

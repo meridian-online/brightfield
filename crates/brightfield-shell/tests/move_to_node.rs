@@ -692,6 +692,99 @@ fn a_saved_chart_over_a_moved_node_stays_when_its_rows_are_read_again() {
     );
 }
 
+/// Make `price_bands` in `dir`'s database with `rows` rows, as a run would: enough of them to have
+/// a chart of their own.
+fn make_bands(dir: &Path, rows: usize) {
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TABLE price_bands AS
+         SELECT CASE WHEN i % 2 = 0 THEN 'low' ELSE 'high' END AS band, 7001 + i * i AS total
+         FROM range({rows}) t(i);"
+    ))
+    .expect("the run's table");
+}
+
+/// How many rows the held table's `total` was measured over.
+fn total_rows(win: &scenes::Window) -> u64 {
+    let columns = win.app.protocol_model().columns();
+    let total = columns.iter().find(|c| c.column == "total");
+    total.expect("the column").rows
+}
+
+/// A run's rows go under a saved chart over a table the window moved to, and under a filter on
+/// that table.
+#[test]
+fn a_moved_nodes_chart_and_filter_go_over_the_rows_a_run_made() {
+    let dir = ran_folder("rereadnew", &[("charts/bands.yaml", PLOT_OVER_BANDS)]);
+    make_bands(&dir, 20);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(total_rows(&win), 20);
+    let toggled = (win.app.chart_doc_mut()).toggle_explorer_value("band", Some("low".to_string()));
+    assert!(toggled, "{}", win.said());
+    win.settle();
+    let filter = win.app.chart_doc().explorer_filter().clone();
+    make_bands(&dir, 30);
+    win.app.read_moved_rows_again();
+    win.settle();
+    assert_eq!(total_rows(&win), 30, "{}", win.said());
+    assert_eq!(win.app.chart_doc().explorer_filter(), &filter);
+
+    let dir = ran_folder("rereadnewchart", &[("charts/bands.yaml", PLOT_OVER_BANDS)]);
+    make_bands(&dir, 20);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    win.press("cmd-alt-c");
+    win.settle();
+    let held = win.app.protocol_model().held_chart().cloned();
+    make_bands(&dir, 30);
+    win.app.read_moved_rows_again();
+    win.settle();
+    assert_eq!(total_rows(&win), 30, "{}", win.said());
+    assert_eq!(win.app.protocol_model().held_chart().cloned(), held);
+    let shown = win.app.chart_doc().spec_path.clone();
+    assert!(
+        shown.is_some_and(|p| p.ends_with("charts/bands.yaml")),
+        "the saved chart was let go"
+    );
+}
+
+/// Rows selected on a chart of a table the window moved to keep the earlier rows, and a banner
+/// says so.
+#[test]
+fn rows_selected_over_a_moved_node_keep_the_earlier_rows() {
+    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    let dir = ran_folder("rereadselected", &[]);
+    make_bands(&dir, 20);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name,
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: SqlPredicate::Expr("total = 7001".to_string()),
+        }));
+    win.settle();
+    make_bands(&dir, 30);
+    win.app.read_moved_rows_again();
+    win.settle();
+    let said = win.said();
+    assert!(
+        said.contains("price_bands shows rows from before"),
+        "{said}"
+    );
+    assert_eq!(total_rows(&win), 20, "{said}");
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    assert!(live.rows_selected_on_a_chart(), "the selection went");
+}
+
 #[test]
 fn a_mark_on_a_moved_nodes_row_is_that_tables_beside_its_chart_too() {
     use brightfield_shell::row_marks::{Mark, MARKS_FILE};

@@ -559,6 +559,9 @@ pub struct MeridianApp {
     /// Whether the user explicitly collapsed the console (`LEDGER_RAIL`) in
     /// the current document, reset when a new document opens.
     ledger_closed_by_user: bool,
+    /// Whether the user opened the console in the current document. A finished run puts away a
+    /// Run log the document opened with, and leaves one that was asked for.
+    ledger_opened_by_user: bool,
     /// Whether the right rail is shut because a dashboard of several charts
     /// took its width, and nobody has moved it since. Opening one chart with
     /// its rows from there opens the rail again.
@@ -840,6 +843,21 @@ pub struct MeridianApp {
     /// Where the pane header's New chart and Step back buttons drew on the
     /// last frame. Cleared at the head of each frame.
     header_buttons_drawn: HeaderButtonsDrawn,
+    /// What the last run this window took changed in the data, until the sheet that says it is
+    /// closed, the Protocol runs again or another document opens
+    /// ([`MeridianApp::run_changes`]).
+    run_changes: Option<crate::run_changes::RunChanges>,
+    /// Whether a run or preview of its folder has landed, finished or not, since the rows of the
+    /// opened table were read.
+    opened_before_run: bool,
+    /// The resolved folder of that run, and how many previews of it had started when the run
+    /// landed ([`crate::preview_writes::started_in`]).
+    run_changes_as_of: (PathBuf, u64),
+    /// Where the last frame drew that sheet, if it did.
+    run_changes_drawn: Option<crate::run_changes::RunChangesDrawn>,
+    /// Whether the last frame's canvas was too short for that sheet, so that Share is filled
+    /// only beside it.
+    run_changes_left_out: bool,
     /// Revision bumped on run landings, trust changes, and document swaps to invalidate Report preview.
     report_view_revision: u64,
     /// Cached disk probe for `export-report-pdf` availability, keyed by directory, confinement,
@@ -1877,6 +1895,7 @@ impl MeridianApp {
             split_open: false,
             split_user_choice: None,
             ledger_closed_by_user: false,
+            ledger_opened_by_user: false,
             rail_shut_for_dashboard: false,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_split,
@@ -1953,6 +1972,11 @@ impl MeridianApp {
             reference_joins: Box::new(reference_joins::ReferenceJoinsHost::default()),
             quarantine_badge: None,
             header_buttons_drawn: HeaderButtonsDrawn::default(),
+            run_changes: None,
+            opened_before_run: false,
+            run_changes_as_of: (PathBuf::new(), 0),
+            run_changes_drawn: None,
+            run_changes_left_out: false,
             report_view_revision: 0,
             report_export_cache: std::sync::Mutex::new(None),
             report_export: ReportExportWorker::default(),
@@ -2685,8 +2709,8 @@ impl MeridianApp {
         self.dismiss_unsaved_notices();
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
-        self.notifications
-            .dismiss(NotificationId::new(model_pane::GRID_BEFORE_RUN));
+        self.dismiss_last_run_banners();
+        self.opened_before_run = false;
         self.trust_folder_menu_open = false;
         self.trust_folder_menu_anchor = None;
         self.pending_foot_ask = None;
@@ -2718,8 +2742,10 @@ impl MeridianApp {
         // Each new document opens on its own page, full-width until Split is
         // asked for. An in-place reload keeps the reader's split state.
         if matches!(rails, RailUpdate::Defaults) {
+            self.run_changes = None;
             self.last_possible_copies = None;
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = false;
             self.last_picked_step = None;
             self.step_output_pick = None;
             self.protocol.doc.model.filter_search_focused = false;
@@ -3791,6 +3817,12 @@ impl MeridianApp {
             if badge.rect.is_positive() {
                 controls.push(chrome::NamedControl::labelled(badge.rect, &badge.label));
             }
+        }
+        if let Some(changes) = &self.run_changes_drawn {
+            controls.push(chrome::NamedControl::labelled(
+                changes.close,
+                crate::run_changes::CLOSE_LABEL,
+            ));
         }
         for button in self.header_buttons_drawn.iter() {
             if button.rect.is_positive() {

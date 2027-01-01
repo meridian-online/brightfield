@@ -694,9 +694,11 @@ impl MeridianApp {
             self.collapsed.insert(id);
             if id == arrangement::LEDGER_RAIL {
                 self.ledger_closed_by_user = true;
+                self.ledger_opened_by_user = false;
             }
         } else if id == arrangement::LEDGER_RAIL {
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
     }
 
@@ -832,6 +834,20 @@ impl MeridianApp {
             .and_then(|(_, strip)| strip.stub_dot)
     }
 
+    /// Put the console away once a run has finished well, where it stands on the Run log only
+    /// because the document opened with it: what the run changed is on the canvas, and the log is
+    /// a click away on the run status. A console the user opened, or one on another tab, stays.
+    pub(super) fn put_the_log_away(&mut self) {
+        let on_the_log = region_panes(
+            arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL),
+        )
+        .get(self.ledger_panel)
+            == Some(&crate::protocol::LOG);
+        if on_the_log && !self.ledger_opened_by_user {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+        }
+    }
+
     /// Open the ledger rail on `pane`, one of the panes the arrangement declares in it.
     pub(super) fn open_ledger_on(&mut self, pane: ItemId) {
         if let Some(index) =
@@ -842,6 +858,7 @@ impl MeridianApp {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
     }
 
@@ -1156,8 +1173,10 @@ impl MeridianApp {
         if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
             self.ledger_closed_by_user = true;
+            self.ledger_opened_by_user = false;
         } else {
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
         ctx.request_repaint();
         true

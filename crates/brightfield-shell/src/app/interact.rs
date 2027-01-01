@@ -390,8 +390,39 @@ impl ChartDoc {
     }
 
     /// Dispatch a framework-free [`brightfield_model::inputs::InputAction`]
-    /// emitted by a page input widget through the coordinator seam.
+    /// the reader made on a page input through the coordinator seam.
     pub fn apply_input_action(&mut self, action: brightfield_model::inputs::InputAction) -> bool {
+        self.note_control_used();
+        self.apply_page_action(action)
+    }
+
+    /// Record on the session that the reader used a control of the page.
+    pub(crate) fn note_control_used(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.note_control_used();
+        }
+    }
+
+    /// Record that a banner told the reader a run kept the page for a control.
+    pub(crate) fn note_control_told(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.note_control_told();
+        }
+    }
+
+    /// Let go of a control the reader has been told of, as the next run lands.
+    pub(crate) fn let_told_control_go(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.let_told_control_go();
+        }
+    }
+
+    /// As [`Self::apply_input_action`], for an action the page takes itself,
+    /// such as a slider brought back inside its data's range.
+    pub(crate) fn apply_page_action(
+        &mut self,
+        action: brightfield_model::inputs::InputAction,
+    ) -> bool {
         use brightfield_model::inputs::InputAction;
         let interaction = match action {
             InputAction::SetParam { name, value } => Interaction::SetParam { name, value },
@@ -522,6 +553,11 @@ impl ChartDoc {
             .partition(|(_, c)| c.0 == GRID_CONTRIBUTOR);
         self.active_selections = grid;
         self.explorer_filter.clear();
+        // A menu cleared here is one the page would set again as it loads.
+        let menus = &self.page_inputs.menus;
+        if (gestures.iter()).any(|(_, by)| menus.values().any(|menu| menu.contributor == *by)) {
+            self.note_control_used();
+        }
         for (name, contributor) in gestures {
             self.reconcile_retracted_slider(&contributor);
             self.apply_interaction(Interaction::ClearSelect { name, contributor });
@@ -535,6 +571,7 @@ impl ChartDoc {
     /// what turns at most one of them into an interaction. Splitting the two
     /// is the coalescing — see [`crate::interval_drag`].
     pub fn note_interval_drag(&mut self, control: &IntervalControl, value: f64) {
+        self.note_control_used();
         self.interval_drags.note(control.key(), value);
     }
 
