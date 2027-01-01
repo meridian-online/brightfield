@@ -224,6 +224,11 @@ pub struct SectionHandle(Rc<RefCell<SectionState>>);
 struct SectionState {
     drawing: Option<Section>,
     reads: Option<String>,
+    /// The tables the Reads line may open, in lower case.
+    links: std::collections::BTreeSet<String>,
+    /// The table the Reads line drew as a link on the last frame, and where.
+    link: Option<(String, egui::Rect)>,
+    asked: Option<String>,
 }
 
 impl SectionHandle {
@@ -233,6 +238,24 @@ impl SectionHandle {
         let mut state = self.0.borrow_mut();
         state.drawing = None;
         state.reads = None;
+        state.link = None;
+    }
+
+    /// Say which tables the Reads line may open: those whose grid the window
+    /// can put on the canvas.
+    pub(crate) fn set_links(&self, tables: std::collections::BTreeSet<String>) {
+        self.0.borrow_mut().links = tables;
+    }
+
+    /// The table the Reads line drew as a link on the last frame, and where.
+    #[must_use]
+    pub fn reads_link(&self) -> Option<(String, egui::Rect)> {
+        self.0.borrow().link.clone()
+    }
+
+    /// Take the table whose link was clicked.
+    pub(crate) fn take_reads_ask(&self) -> Option<String> {
+        self.0.borrow_mut().asked.take()
     }
 
     /// Say which section the pane's body is drawn for next.
@@ -517,6 +540,12 @@ impl RetypeHandle {
     #[must_use]
     pub fn drawn(&self) -> crate::model_inspector::InspectorDrawn {
         self.0.borrow().drawn.clone()
+    }
+
+    /// Add an edit chosen outside the picker, for the window to take as it
+    /// takes the picker's own.
+    pub(crate) fn choose(&self, action: crate::model_inspector::ModelAction) {
+        self.0.borrow_mut().chosen.push(action);
     }
 
     /// The edits chosen since the last take.
@@ -1353,11 +1382,23 @@ impl InspectorPane {
         match line {
             Some(line) => {
                 let sem = semantic(mode.is_dark());
-                ui.label(
-                    egui::RichText::new(line)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.primary)),
-                );
+                let text = egui::RichText::new(&line)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.primary));
+                let table = line.split(" \u{b7} ").next().unwrap_or_default();
+                let mut state = self.sections.0.borrow_mut();
+                if state.links.contains(&table.to_lowercase()) {
+                    let link = ui
+                        .add(egui::Link::new(text.underline()))
+                        .on_hover_text(format!("Go to the step that made {table}"));
+                    state.link = Some((table.to_string(), link.rect));
+                    if link.clicked() {
+                        state.asked = Some(table.to_string());
+                        ui.ctx().request_repaint();
+                    }
+                } else {
+                    ui.label(text);
+                }
             }
             None if doc.live_spec().is_none() => muted_line(ui, mode, NOT_LIVE),
             None => muted_line(ui, mode, NO_READS),

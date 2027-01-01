@@ -65,6 +65,8 @@ pub(super) struct ModelDoc {
     /// frame and kept until the model, the run, the shared fold state, or the
     /// manifest's modification time moves on.
     spine: Option<ModelSpine>,
+    /// What the window has read of the steps to say what each lost.
+    step_readings: crate::step_loss::StepReadings,
     /// Separate cached spine built while a `SpinePick` temporarily reveals
     /// candidate tables inside collapsed bands, kept apart from [`Self::spine`]
     /// so `sync_places` and `frame.rs` never evict each other within a frame
@@ -186,6 +188,25 @@ impl ModelDoc {
         }
     }
 
+    /// Take what the window has read of the steps, building the spine again
+    /// when it says something new.
+    pub(super) fn set_step_readings(&mut self, readings: &crate::step_loss::StepReadings) {
+        if self.step_readings == *readings {
+            return;
+        }
+        self.step_readings.clone_from(readings);
+        if let Some((_, model, _)) = &mut self.spine_model {
+            model.set_step_readings(readings);
+        }
+        self.spine = None;
+        self.reveal_spine = None;
+    }
+
+    /// The Protocol the pane's spine was last built from.
+    pub(super) fn spine_protocol(&self) -> Option<&ProtocolModel> {
+        self.spine_model.as_ref().map(|(_, model, _)| model)
+    }
+
     /// The spine of the Protocol the pane opened, built again whenever the
     /// model's generation, the last run's id, the manifest's modification time,
     /// the runs folder's modification time, or the shared
@@ -247,6 +268,7 @@ impl ModelDoc {
                     }
                     model.set_join_warnings(keyed);
                 }
+                model.set_step_readings(&self.step_readings);
                 self.spine_load_count = self.spine_load_count.saturating_add(1);
                 self.spine_model = Some((base_key.clone(), model, compact_fold));
                 self.spine = None;
@@ -1148,6 +1170,7 @@ impl MeridianApp {
             spine: None,
             reveal_spine: None,
             spine_model: None,
+            step_readings: crate::step_loss::StepReadings::default(),
             spine_load_count: 0,
             known_stages,
             known_groups,
@@ -2041,6 +2064,7 @@ impl MeridianApp {
             self.say_rows_before_run(&table, true, super::node_move::KeptOverOldRows::Edits);
             return;
         }
+        let asked = self.step_loss.take_ask();
         if !self.back_to_model() {
             self.protocol.doc.model.select_step(step.clone());
             self.canvas_holds = CanvasHolds::Step { step };
@@ -2062,6 +2086,7 @@ impl MeridianApp {
         }
         if matches!(wanted, CanvasHolds::View { .. }) {
             if let Some(node) = self.protocol.doc.model.table().cloned() {
+                self.step_loss.ask_again(asked, &node);
                 self.canvas_holds = CanvasHolds::View {
                     node,
                     view: crate::protocol::NodeView::Grid,

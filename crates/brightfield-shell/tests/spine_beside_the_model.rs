@@ -1692,8 +1692,8 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         .expect("collapsed plumbing drawer directly beneath orders");
     assert_eq!(
         orders_drawer.badge_text.as_deref(),
-        Some("12 failed"),
-        "collapsed ingest drawer must surface 12 failed quarantine badge: {orders_drawer:?}"
+        Some("12 values not converted"),
+        "collapsed ingest drawer must surface the 12-value quarantine badge: {orders_drawer:?}"
     );
 
     // Shared FoldState: clicking the drawer in Spine expands it in both Spine and Graph.
@@ -1701,11 +1701,11 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
         .unwrap_or_else(|| {
             panic!(
-                "orders plumbing drawer with 12 failed badge not drawn in {:?}",
+                "orders plumbing drawer with 12 values badge not drawn in {:?}",
                 win.app.spine_rows()
             )
         });
@@ -1876,7 +1876,7 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
         "Thin quarantine click fell through to unrelated sibling table customers"
     );
 
-    // The Model/Grid SpineOverride must carry the rolled-up `"12 failed"`
+    // The Model/Grid SpineOverride must carry the rolled-up `"12 values not converted"`
     // quarantine badge and row count for the `orders` anchor into Graph width.
     let spine_override = win
         .app
@@ -1896,8 +1896,8 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
             .warning_badges
             .get(&orders_node_id)
             .map(String::as_str),
-        Some("12 failed"),
-        "override Graph input must carry rolled-up '12 failed' quarantine badge on orders anchor: {:?}",
+        Some("12 values not converted"),
+        "override Graph input must carry rolled-up '12 values not converted' quarantine badge on orders anchor: {:?}",
         spine_override.warning_badges
     );
     assert_eq!(
@@ -1918,9 +1918,9 @@ fn thin_spine_keeps_quarantine_diamond_when_drawer_is_open() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
-        .expect("orders plumbing drawer with 12 failed badge drawn");
+        .expect("orders plumbing drawer with 12 values badge drawn");
     win.click(drawn_drawer.fold_rect.unwrap_or(drawn_drawer.rect).center());
     assert!(
         win.rows()
@@ -2172,7 +2172,8 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         .rows()
         .into_iter()
         .find(|r| {
-            r.role == SpineRole::PlumbingDrawer && r.badge_text.as_deref() == Some("12 failed")
+            r.role == SpineRole::PlumbingDrawer
+                && r.badge_text.as_deref() == Some("12 values not converted")
         })
         .and_then(|r| r.id)
         .expect("orders ingest plumbing drawer row");
@@ -2197,7 +2198,7 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
         .expect("quiet resting orders drawer drawn");
     assert_eq!(

@@ -269,13 +269,19 @@ pub fn previous_measures(
 /// secret-looking key's, and a dotenv value's in the published copy.
 const REDACTED: [&str; 2] = ["\"***REDACTED***\"", "\"[redacted]\""];
 
+/// Whether `recorded`, a parameter's value in a run's record as JSON text, is
+/// arc's stand-in for one it would not record.
+#[must_use]
+pub fn is_redacted(recorded: &str) -> bool {
+    REDACTED.contains(&recorded)
+}
+
 /// Whether two runs' parameters are the same keys with the same values, a
 /// redacted value matching any.
 fn params_match(a: &[(String, String)], b: &[(String, String)]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|((ka, va), (kb, vb))| {
-            ka == kb
-                && (va == vb || REDACTED.contains(&va.as_str()) || REDACTED.contains(&vb.as_str()))
+            ka == kb && (va == vb || is_redacted(va) || is_redacted(vb))
         })
 }
 

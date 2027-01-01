@@ -1134,6 +1134,14 @@ fn preload_step_files(
     Ok(mappings)
 }
 
+/// `sql` with each `getenv('ARC_PARAM_<NAME>')` that `params` holds a value
+/// for, by its name in capitals, written as that value: DuckDB has `getenv` in
+/// its command line only.
+#[must_use]
+pub fn with_run_params(sql: &str, params: &BTreeMap<String, String>) -> String {
+    substitute_sql(sql, &[], params)
+}
+
 /// Apply pre-loaded file-reader replacements and `getenv('ARC_PARAM_*')`
 /// substitutions to `sql`.
 fn substitute_sql(
