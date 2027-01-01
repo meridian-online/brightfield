@@ -126,8 +126,8 @@ fn density_lowerers_escape_quoted_column_names() {
     let y = yaml_str(HOSTILE_Y);
     let spec_yaml = format!(
         "{}plot:\n\
-         - mark: densityX\n  data: {{ from: t }}\n  x: {x}\n\
-         - mark: densityY\n  data: {{ from: t }}\n  y: {y}\n\
+         - mark: densityY\n  data: {{ from: t }}\n  x: {x}\n\
+         - mark: densityX\n  data: {{ from: t }}\n  y: {y}\n\
          - mark: density\n  data: {{ from: t }}\n  x: {x}\n  y: {y}\n\
          - mark: raster\n  data: {{ from: t }}\n  x: {x}\n  y: {y}\n\
          - mark: heatmap\n  data: {{ from: t }}\n  x: {x}\n  y: {y}\n\
@@ -338,7 +338,7 @@ fn cube_derivation_and_execution_preserve_quoted_column_names() {
         "{}plot:\n\
          - mark: barX\n  data: {{ from: t }}\n  x: {{ sum: {val} }}\n  y: {cat}\n  sort: {{ y: -x }}\n\
          - mark: regressionY\n  data: {{ from: t }}\n  x: {x}\n  y: {y}\n  stroke: {cat}\n\
-         - mark: densityX\n  data: {{ from: t }}\n  x: {x}\n\
+         - mark: densityY\n  data: {{ from: t }}\n  x: {x}\n\
          - mark: cell\n  data: {{ from: t }}\n  x: {cat}\n  y: {x}\n  fill: {{ avg: {val} }}\n\
          - mark: rectY\n  data: {{ from: t }}\n  x: {{ bin: {x} }}\n  y: {{ count: }}\n  fill: steelblue\n",
         numeric_data_yaml()
@@ -431,7 +431,7 @@ fn engine_executes_quoted_column_marks_on_built_in_session_without_side_effects(
          \x20   - {{ {x_y}: 1, {y_y}: 2, {cat_y}: 'a' }}\n\
          \x20   - {{ {x_y}: 3, {y_y}: 5, {cat_y}: 'b' }}\n\
          plot:\n\
-         - mark: densityX\n  data: {{ from: t }}\n  x: {x_y}\n\
+         - mark: densityY\n  data: {{ from: t }}\n  x: {x_y}\n\
          - mark: hexbin\n  data: {{ from: t }}\n  x: {x_y}\n  y: {y_y}\n  fill: {{ count: }}\n\
          - mark: regressionY\n  data: {{ from: t }}\n  x: {x_y}\n  y: {y_y}\n  stroke: {cat_y}\n\
          - mark: barX\n  data: {{ from: t }}\n  x: {{ sum: {y_y} }}\n  y: {cat_y}\n  sort: {{ y: -x }}\n"

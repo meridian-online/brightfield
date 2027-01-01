@@ -382,8 +382,8 @@ fn a_binned_raster_or_aggregated_mark_draws_no_count() {
             "  - mark: raster\n    data: { from: pts }\n    x: a\n    y: b\n",
         ),
         (
-            "a densityX",
-            "  - mark: densityX\n    data: { from: pts }\n    x: a\n",
+            "a densityY",
+            "  - mark: densityY\n    data: { from: pts }\n    x: a\n",
         ),
     ] {
         let composed = compose_str(&layered(layer));

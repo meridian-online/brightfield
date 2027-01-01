@@ -1824,7 +1824,7 @@ data:
     - { a: 2, b: 20 }
     - { a: 3, b: 30 }
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: t }
     x: a
 xLabel: X axis

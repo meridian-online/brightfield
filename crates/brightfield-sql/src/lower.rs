@@ -1176,10 +1176,10 @@ pub struct DensityLowerer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DensityLowerKind {
-    /// `densityX` — 1D density along x.
-    OneDX,
-    /// `densityY` — 1D density along y.
-    OneDY,
+    /// `densityY`: bins x, and the curve rises along y.
+    BinX,
+    /// `densityX`: bins y, and the curve rises along x.
+    BinY,
     /// `density` — 2D density on both axes.
     #[allow(clippy::upper_case_acronyms)]
     TwoD,
@@ -1286,17 +1286,17 @@ impl MarkLower for DensityLowerer {
             };
 
         match self.kind {
-            DensityLowerKind::OneDX => {
+            DensityLowerKind::BinX => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
-                    kind: "densityX (missing x)".to_string(),
+                    kind: "densityY (missing x: it takes its values from x, and densityX takes them from y)".to_string(),
                 })?;
                 let x_axis = GridAxis::of(ctx, &source, x);
                 let x_domain = usable_domain(x_axis, ctx.scales.x, &ctx.domains.x);
                 Ok(build_density_1d(&source, x, x_axis, x_domain, bin_count))
             }
-            DensityLowerKind::OneDY => {
+            DensityLowerKind::BinY => {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
-                    kind: "densityY (missing y)".to_string(),
+                    kind: "densityX (missing y: it takes its values from y, and densityY takes them from x)".to_string(),
                 })?;
                 let y_axis = GridAxis::of(ctx, &source, y);
                 let y_domain = usable_domain(y_axis, ctx.scales.y, &ctx.domains.y);
@@ -3233,13 +3233,13 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (
             MarkKind::DensityX,
             Box::new(DensityLowerer {
-                kind: DensityLowerKind::OneDX,
+                kind: DensityLowerKind::BinY,
             }),
         ),
         (
             MarkKind::DensityY,
             Box::new(DensityLowerer {
-                kind: DensityLowerKind::OneDY,
+                kind: DensityLowerKind::BinX,
             }),
         ),
         (
@@ -4548,12 +4548,12 @@ mod tests {
     #[test]
     fn density_lowerer_1d_x_uses_equiwidth_bucket() {
         let mark = make_mark_with_options(
-            MarkKind::DensityX,
+            MarkKind::DensityY,
             vec![("x", SpecValue::String("weight".to_string()))],
         );
         let ctx = make_ctx();
         let plan = DensityLowerer {
-            kind: DensityLowerKind::OneDX,
+            kind: DensityLowerKind::BinX,
         }
         .lower(&mark, &ctx)
         .expect("lowers");

@@ -2365,7 +2365,7 @@ mod query_tests {
     /// direct and cube-served queries cannot disagree.
     #[test]
     fn selection_filter_on_aggregate_mark_filters_base_rows() {
-        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1, y: 9 }, { x: 2, y: 1 }]\nplot:\n  - mark: densityX\n    data: { from: t, filterBy: $brush }\n    x: x\n";
+        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1, y: 9 }, { x: 2, y: 1 }]\nplot:\n  - mark: densityY\n    data: { from: t, filterBy: $brush }\n    x: x\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let selections: Vec<SelectionPredicate> = vec![(
             "brush".to_string(),
@@ -2411,14 +2411,14 @@ mod query_tests {
     /// `mark_selection_name` resolves the mark's filterBy binding.
     #[test]
     fn lower_mark_plan_and_selection_name_expose_the_preagg_seam() {
-        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1 }]\nplot:\n  - mark: densityX\n    data: { from: t, filterBy: $brush }\n    x: x\n";
+        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1 }]\nplot:\n  - mark: densityY\n    data: { from: t, filterBy: $brush }\n    x: x\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let (plan, path) = lower_mark_plan(&spec, 0).expect("lowers");
         assert!(
             matches!(plan, QueryPlan::Order { .. }),
             "density lowers to Order(Aggregation(..)) with no selection filter"
         );
-        assert_eq!(path, "root/plot[0]/mark[densityX]");
+        assert_eq!(path, "root/plot[0]/mark[densityY]");
         let (name, sel_path) = mark_selection_name(&spec, 0).expect("filterBy resolves");
         assert_eq!(name, "brush");
         assert_eq!(sel_path, path);
@@ -2635,7 +2635,7 @@ plot:
 data:
   athletes: { file: athletes.parquet }
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: athletes }
     x: weight
 "#;
@@ -2895,8 +2895,8 @@ plot:
                 "  - mark: heatmap\n    data: { from: t }\n    x: a\n    y: b\n",
             ),
             (
-                "a densityX",
-                "  - mark: densityX\n    data: { from: t }\n    x: a\n",
+                "a densityY",
+                "  - mark: densityY\n    data: { from: t }\n    x: a\n",
             ),
         ] {
             let p = plan(marks);

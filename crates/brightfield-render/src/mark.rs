@@ -2047,13 +2047,13 @@ pub fn default_renderers() -> Vec<(MarkKind, Box<dyn MarkRenderer + Send + Sync>
         (
             MarkKind::DensityX,
             Box::new(Density1DRenderer {
-                axis: DensityAxis::X,
+                axis: DensityAxis::Y,
             }),
         ),
         (
             MarkKind::DensityY,
             Box::new(Density1DRenderer {
-                axis: DensityAxis::Y,
+                axis: DensityAxis::X,
             }),
         ),
         (MarkKind::Density, Box::new(Density2DRenderer)),

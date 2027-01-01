@@ -2,7 +2,7 @@
 # as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: density-curves
-  missing: The marks densityX and densityY are not drawn.
+  missing: 'The marks densityX and densityY count into cells of a different size from Mosaic''s, are drawn to one height whatever they hold, and are not smoothed, measured, stacked or split as the spec asks.'
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options

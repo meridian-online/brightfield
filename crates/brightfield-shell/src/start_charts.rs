@@ -459,7 +459,7 @@ fn plot_path(spec: &Spec) -> Option<ComponentPath> {
 
 /// The table's columns on x and y as they stand, with nothing counted or
 /// binned: two measures, a measure over a date, a measure beside a category,
-/// and each of them alone. A mark such as `densityX` works its own figures out
+/// and each of them alone. A mark such as `densityY` works its own figures out
 /// from one column, which no chart of the list holds that way.
 fn plain_channels(
     [measure, second, date, category]: [Option<&str>; 4],

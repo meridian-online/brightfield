@@ -367,7 +367,7 @@ fn an_aggregating_plot_is_not_sampled_however_many_rows_it_summarises() {
       SELECT (i * 7919 % 1009) / 10.0 AS a
       FROM range({}) AS t(i)
 plot:
-  - mark: densityX
+  - mark: densityY
     data: {{ from: points }}
     x: a
 width: {W}

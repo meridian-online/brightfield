@@ -25,7 +25,7 @@ const SCATTER: &str = "params:\n  brush:\n    select: intersect\ndata:\n  t:\n  
 const SCATTER_PROJECTED: &str = "params:\n  k: 3\ndata:\n  t:\n    file: rows.parquet\nplot:\n  - mark: dot\n    data: { from: t }\n    x: xcol\n    y: $k\n";
 
 /// An aggregating mark over the same source.
-const BINNED: &str = "params:\n  brush:\n    select: intersect\ndata:\n  t:\n    file: rows.parquet\nplot:\n  - mark: densityX\n    data: { from: t, filterBy: $brush }\n    x: xcol\n";
+const BINNED: &str = "params:\n  brush:\n    select: intersect\ndata:\n  t:\n    file: rows.parquet\nplot:\n  - mark: densityY\n    data: { from: t, filterBy: $brush }\n    x: xcol\n";
 
 fn no_passes() -> Vec<Box<dyn brightfield_sql::passes::Pass>> {
     vec![]

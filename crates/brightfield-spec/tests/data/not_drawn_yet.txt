@@ -305,7 +305,6 @@ densityX: textOverflow
 densityX: tip
 densityX: title
 densityX: type
-densityX: y
 densityX: z
 densityY: bandwidth
 densityY: channels
@@ -349,7 +348,6 @@ densityY: textOverflow
 densityY: tip
 densityY: title
 densityY: type
-densityY: x
 densityY: z
 dot: clip
 dot: margin

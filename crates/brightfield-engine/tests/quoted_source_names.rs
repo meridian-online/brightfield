@@ -109,7 +109,7 @@ fn a_file_source_with_a_quote_in_its_name_is_one_view() {
 /// The marks whose lowering reads the source's extent in a subquery of its
 /// own, naming the source again there rather than through the plan's `FROM`.
 const EXTENT_MARKS: [&str; 4] = [
-    "- mark: densityX\n  data: { from: t }\n  x: x\n",
+    "- mark: densityY\n  data: { from: t }\n  x: x\n",
     "- mark: density\n  data: { from: t }\n  x: x\n  y: y\n",
     "- mark: hexbin\n  data: { from: t }\n  x: x\n  y: y\n  fill: { count: }\n",
     "- mark: rectY\n  data: { from: t }\n  x: { bin: x }\n  y: { count: }\n  fill: steelblue\n",

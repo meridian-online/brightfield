@@ -2340,13 +2340,13 @@ fn mark_reason_for_layer(
             }
             None
         }
-        MarkKind::DensityX => {
+        MarkKind::DensityY => {
             if !x.is_sql_numeric() {
                 return Some("needs a numeric x column".to_string());
             }
             None
         }
-        MarkKind::DensityY => {
+        MarkKind::DensityX => {
             if !y.is_sql_numeric() {
                 return Some("needs a numeric y column".to_string());
             }

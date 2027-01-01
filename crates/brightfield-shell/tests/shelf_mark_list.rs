@@ -276,7 +276,7 @@ plot:
         .unwrap()
         .contains("geometry"));
 
-    // 2. Categorical x, numeric y: dot, line, barY, cell, ruleY, densityY work;
+    // 2. Categorical x, numeric y: dot, line, barY, cell, ruleY, densityX work;
     //    areaY, hexbin, density, barX, regressionY are greyed out.
     let cat_num = parse_plot(
         r#"
@@ -295,7 +295,7 @@ plot:
         MarkKind::Line,
         MarkKind::Cell,
         MarkKind::RuleY,
-        MarkKind::DensityY,
+        MarkKind::DensityX,
     ] {
         assert!(
             find_mark(&marks, kind).available(),
@@ -307,7 +307,7 @@ plot:
         MarkKind::AreaY,
         MarkKind::Hexbin,
         MarkKind::Density,
-        MarkKind::DensityX,
+        MarkKind::DensityY,
         MarkKind::RegressionY,
         MarkKind::RuleX,
         MarkKind::RectY,

@@ -1192,8 +1192,8 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         "paintOrder" => PICTURES.contains(&mark),
         _ if key.starts_with("stroke") => PICTURES.contains(&mark),
         // Each bins the axis it is named for, and the counts make the other.
-        "x" => mark == "densityY",
-        "y" => mark == "densityX",
+        "x" => mark == "densityX",
+        "y" => mark == "densityY",
         _ => false,
     }
 }

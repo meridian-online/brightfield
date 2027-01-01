@@ -1,10 +1,40 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: densityY (missing y)'
+  at: plot 1, mark 1 (densityY), offset
+  mosaic: nothing
+  brightfield: not read
+  cause: density-curves
+- layer: 3
+  at: plot 1, mark 1 (densityY), x
+  mosaic: 3072 values, 13.1 to 21.5, sum 53145.6
+  brightfield: 80 values, 13.142 to 21.458, sum 1365.52 (#56efff5a)
+  cause: density-curves
+- layer: 3
+  at: plot 1, mark 1 (densityY), fill
+  mosaic: '3072 values, 3 different: Adelie x1024, Chinstrap x1024, Gentoo x1024'
+  brightfield: not read
+  cause: density-curves
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 13.1 to 21.5
+  brightfield: linear 11.1859 to 23.4141
+  cause: density-curves
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 52.8508
+  brightfield: linear 0 to 1
+  cause: density-curves
+- layer: 3
+  at: plot 1, color scale
+  mosaic: ordinal Adelie to Chinstrap to Gentoo
+  brightfield: none
   cause: density-curves
 - layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
+  at: input 1 (menu), choose, plot 1 mark 1 (densityY)
+  mosaic: changed
+  brightfield: as it opened
+  cause: density-curves
+- layer: 4
+  at: input 3 (menu), choose, plot 1 mark 1 (densityY)
+  mosaic: changed
+  brightfield: as it opened
   cause: density-curves

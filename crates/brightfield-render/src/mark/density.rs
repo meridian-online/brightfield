@@ -28,15 +28,14 @@ fn inks(channel_map: &ChannelMap, ink: ChartInk) -> (Option<Color>, Option<Color
     (fill, stroke)
 }
 
-/// Which axis carries the density curve.
-///
-/// `DensityX` plots density along x as a function of x; the curve fills
-/// downward from the density baseline. `DensityY` plots density along y.
+/// Which axis the values of a 1D density are measured along. The curve rises
+/// along the other, which is the one the mark is named for: `densityY` measures
+/// x, and `densityX` measures y.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DensityAxis {
-    /// Density on x — peak height encoded in y.
+    /// Values along x, the curve rising along y.
     X,
-    /// Density on y — peak height encoded in x.
+    /// Values along y, the curve rising along x.
     Y,
 }
 
@@ -565,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn density1d_x_renders_filled_path() {
+    fn density1d_over_x_renders_filled_path() {
         let batch = density_1d_batch();
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "x_bin".to_string());
@@ -633,8 +632,8 @@ mod tests {
     }
 
     #[test]
-    fn density1d_y_renders_filled_path() {
-        // For DensityY, y is the binned axis; x is density magnitude.
+    fn density1d_over_y_renders_filled_path() {
+        // y is the binned axis; x is density magnitude.
         let schema = Arc::new(Schema::new(vec![
             Field::new("y_bin", DataType::Float64, false),
             Field::new(DENSITY_COUNT_COL, DataType::Float64, false),

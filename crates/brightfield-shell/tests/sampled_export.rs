@@ -591,7 +591,7 @@ fn a_sampled_two_mark_plots_domain_does_not_depend_on_mark_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A sampled dot mark beside an aggregating `densityX` over the same rows.
+/// A sampled dot mark beside an aggregating `densityY` over the same rows.
 ///
 /// The rate never reaches the density mark — its rows are bins, and the emitter
 /// applies the sample clause only to non-aggregating plans — so it carries no
@@ -608,7 +608,7 @@ plot:
     data: { from: points }
     x: a
     y: b
-  - mark: densityX
+  - mark: densityY
     data: { from: points }
     x: a
 width: 400
@@ -1246,7 +1246,7 @@ const AGGREGATING_SPEC: &str = "data:
       SELECT (i * 7919 % 1009) / 10.0 AS a
       FROM range(4096) AS t(i)
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: points }
     x: a
 width: 400
@@ -1259,7 +1259,7 @@ height: 300
 /// non-aggregating plans — an aggregating mark's rows are bins, and sampling
 /// bins is not sampling data. The facts query did not know that: it fired for
 /// every mark whenever a rate was set, and since the mark was not actually
-/// sampled it reported `drawn == of`. Measured before the fix: a `densityX`
+/// sampled it reported `drawn == of`. Measured before the fix: a `densityY`
 /// plot under `--force-sample 32` composed with
 /// `SampleFact { drawn: 100, of: 100 }` and drew the notice band across a
 /// picture that had lost nothing.

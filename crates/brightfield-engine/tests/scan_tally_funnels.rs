@@ -79,7 +79,7 @@ hconcat:
     - select: intervalX
       as: $brush
   - plot:
-    - mark: densityX
+    - mark: densityY
       data: { from: t, filterBy: $brush }
       x: a
 "#;
