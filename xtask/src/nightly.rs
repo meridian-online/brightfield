@@ -598,13 +598,27 @@ fn report(
     if !trial {
         let log = log.display();
         if gate_posted {
+            // This commit was pushed with a copy of the verdict before this
+            // one, which would leave it red after it passed.
+            let copy = format!("Nightly on {sha7}: {}", gate.1);
+            let copy = copy.chars().take(DESCRIPTION_LIMIT).collect();
+            post(nightly_status::COPY_CONTEXT, &(gate.0, copy));
             if gate.0 == "success" {
                 flags::clear_with(kata, &MAIN_RED, sha, &format!("main is green at {sha7}"));
             } else {
                 let key = flags::main_red_key(&sha7);
+                let nights = nightly_status::ask_red_nights(
+                    gh,
+                    GATE_CONTEXT,
+                    flags::RED_NIGHTS_BEFORE_ASKING,
+                )
+                .unwrap_or_else(|e| {
+                    say(&format!("main's red nights could not be counted: {e}"));
+                    1
+                });
                 flags::raise_with(
                     kata,
-                    &MAIN_RED,
+                    flags::main_red(nights),
                     &key,
                     &format!("the {key}: {}; log {log}", gate.1),
                 );
@@ -926,6 +940,138 @@ mod tests {
                 "{label}: {asked}"
             );
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Report a red nightly on the newest of `nights`, given newest first as
+    /// the commit gated and the state posted, and say whether the `main-red`
+    /// issue was raised and whether it asked for a person.
+    fn raised_after(tag: &str, nights: &[(&str, &str)]) -> (bool, bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch(tag);
+        let mut commits: Vec<&str> = nights.iter().map(|(sha, _)| *sha).collect();
+        commits.dedup();
+        let mut nodes = Vec::new();
+        for sha in &commits {
+            let mut shown = None;
+            let mut posts = Vec::new();
+            for (night, (on, state)) in nights.iter().enumerate() {
+                if on == sha {
+                    shown.get_or_insert(state.to_uppercase());
+                    posts.push(format!(
+                        r#"{{"context":"nightly-gate","state":"{state}","created_at":"2026-11-{:02}T18:00:00Z"}}"#,
+                        28 - night
+                    ));
+                }
+            }
+            fs::write(dir.join(sha), format!("[{}]", posts.join(","))).unwrap();
+            nodes.push(format!(
+                r#"{{"oid":"{sha}","status":{{"contexts":[{{"context":"nightly-gate","state":"{}"}}]}}}}"#,
+                shown.unwrap()
+            ));
+        }
+        fs::write(
+            dir.join("graphql"),
+            format!(
+                r#"{{"data":{{"repository":{{"ref":{{"target":{{"history":{{"nodes":[{}]}}}}}}}}}}}}"#,
+                nodes.join(",")
+            ),
+        )
+        .unwrap();
+        let gh = dir.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\ncase \"$2\" in\n\
+                 graphql) cat graphql ;;\n\
+                 */commits/*) sha=${{2#*/commits/}}; cat \"${{sha%%/*}}\" ;;\nesac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        // A kata that lists an open issue, so a raise reaches its metadata.
+        let kata = dir.join("kata");
+        fs::write(
+            &kata,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '{{\"issues\":[{{\"short_id\":\"flag1\"}}]}}'\n",
+                dir.join("kata.calls").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&kata, fs::Permissions::from_mode(0o755)).unwrap();
+        report(
+            gh.as_os_str(),
+            kata.as_os_str(),
+            nights[0].0,
+            "20261128",
+            false,
+            &("failure", "failed at clippy after 3 steps".to_owned()),
+            None,
+            None,
+            None,
+            Path::new("nightly.log"),
+        );
+        let asked = calls(&dir, "kata");
+        fs::remove_dir_all(&dir).unwrap();
+        (
+            asked.contains("comment flag1 "),
+            asked.contains("work.attention needs-human"),
+        )
+    }
+
+    #[test]
+    fn a_red_main_asks_for_a_person_on_the_third_red_night_in_a_row() {
+        let (red, green) = ("failure", "success");
+        let after = |tag, nights: &[(&str, &str)]| raised_after(tag, nights);
+        assert_eq!(after("one", &[("c1", red)]), (true, false));
+        assert_eq!(after("two", &[("c2", red), ("c1", red)]), (true, false));
+        assert_eq!(
+            after("three", &[("c3", red), ("c2", red), ("c1", red)]),
+            (true, true)
+        );
+        assert_eq!(
+            after(
+                "green-between",
+                &[("c4", red), ("c3", red), ("c2", green), ("c1", red)]
+            ),
+            (true, false)
+        );
+        // Nothing merged for three nights, so each one ran on the same commit.
+        assert_eq!(
+            after("quiet", &[("c1", red), ("c1", red), ("c1", red)]),
+            (true, true)
+        );
+        assert_eq!(
+            after("quiet-green", &[("c1", red), ("c1", green), ("c1", red)]),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn the_nightlys_own_commit_drops_the_older_verdict_it_was_pushed_with() {
+        let dir = scratch("own-copy");
+        let (gh, kata) = (shim(&dir, "gh"), shim(&dir, "kata"));
+        report(
+            gh.as_os_str(),
+            kata.as_os_str(),
+            "0123456789abcdef0123456789abcdef01234567",
+            "20261118",
+            false,
+            &("success", "passed 30 steps in 50m 00s".to_owned()),
+            None,
+            None,
+            None,
+            Path::new("nightly.log"),
+        );
+        let posted = calls(&dir, "gh");
+        assert!(
+            posted.lines().any(|call| call.contains("state=success")
+                && call.contains("context=newest-nightly")
+                && call.contains("Nightly on 0123456: passed 30 steps")),
+            "{posted}"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
