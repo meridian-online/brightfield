@@ -510,17 +510,19 @@ dump_tables() {
 
 # run_and_capture COPY ARC CLI CAPTURE [EXPECTED_SKIPS]: one `arc run` of a
 # fresh copy of COPY by ARC on the command line CLI, captured into CAPTURE.
-# Every run uses the same paths.
+# Every run uses the same paths, and a HOME kept in PAR, where DuckDB's release
+# keeps the extensions it installs: a gate's own HOME is new each time, and the
+# release would download spatial in each one.
 run_and_capture() {
   local prepared="$1" arc="$2" cli="$3" capture="$4" expected_skips="${5:-}"
   local work="${PAR}/run"
   local copy
   copy="${work}/$(basename "$prepared")"
   rm -rf "$work" "$capture" "${capture}.skipped" "${capture}.stdout"
-  mkdir -p "${work}/db" "${work}/history" "$capture"
+  mkdir -p "${work}/db" "${work}/history" "$capture" "${PAR}/home"
   cp -R "$prepared" "$copy"
   local status=0
-  ( cd "$copy" && env ARCFORM_DB_DIR="${work}/db" ARCFORM_HISTORY_DIR="${work}/history" \
+  ( cd "$copy" && env HOME="${PAR}/home" ARCFORM_DB_DIR="${work}/db" ARCFORM_HISTORY_DIR="${work}/history" \
       ARC_DUCKDB_BIN="$cli" "$arc" run ) > "${capture}.stdout" 2> "${capture}/stderr.log" < /dev/null || status=$?
   echo "$status" > "${capture}/exit"
   # What arc printed is compared with its durations taken out; as printed, it

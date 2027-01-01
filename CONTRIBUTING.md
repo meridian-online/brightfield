@@ -91,6 +91,8 @@ scripts/fetch-duckdb-cli.sh "$(rustc -vV | sed -n 's/^host: //p')" target/duckdb
 cargo xtask ci
 ```
 
+If your branch changes the arcform revision in `Cargo.lock`, the run ends with the DuckDB parity check, which builds DuckDB from source the first time: 30 to 90 minutes, and it needs `cmake` and `ninja`. The run compares your branch with `origin/main`, so if `origin` is your fork, bring its `main` up to date first, or an arc that moved here since will read as your change.
+
 `cargo xtask ci --list` names each step, and `cargo xtask ci --step <name>` runs one again.
 
 Some tests compare pictures against images drawn on one particular Mac. If one fails on your machine and your change does not affect drawing, say so in the pull request. Please do not redraw the image.

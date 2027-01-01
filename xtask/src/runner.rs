@@ -22,7 +22,8 @@ pub struct Step {
     /// such a step without running it; `--step <name>` runs it.
     pub only_in_ci: Option<&'static str>,
     /// Set when the step is too slow or too heavy for a run on demand, with the
-    /// reason. Only a nightly run starts it; `--step <name>` runs it too.
+    /// reason. A nightly run starts it, and so does a run that moves arc when
+    /// [`WHEN_ARC_MOVES`] names it; `--step <name>` runs it too.
     pub only_at_night: Option<&'static str>,
     /// The step itself. `Err` carries the line the summary prints for it.
     pub run: fn(&Ctx) -> Result<(), String>,
