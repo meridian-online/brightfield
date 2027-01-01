@@ -21,8 +21,8 @@ pub const COMMITS_READ: u32 = 100;
 
 /// The commit status context that repeats the newest nightly verdict on a
 /// commit the nightly did not run on. `newest-nightly.yml` posts it on each
-/// push to main. It is never read as a verdict, as
-/// `a_copied_verdict_is_never_read_as_a_nightly` checks.
+/// push to main. The gate does not take it for a run of the nightly:
+/// `a_copied_verdict_is_never_read_as_a_nightly` holds that.
 pub const COPY_CONTEXT: &str = "newest-nightly";
 
 /// Verdicts posted closer together than this are one night's: a nightly run
@@ -445,7 +445,7 @@ mod tests {
     }
 
     /// Run the shell in `newest-nightly.yml` with a `gh` that answers its query
-    /// with `answer` (or fails every call, for `None`), and give back whether
+    /// with `answer` (or answers with an error, for `None`), and give back whether
     /// it passed and the arguments of the status it posted, if it posted one.
     fn run_the_copy(tag: &str, answer: Option<&str>) -> (bool, Option<String>) {
         use std::os::unix::fs::PermissionsExt;
