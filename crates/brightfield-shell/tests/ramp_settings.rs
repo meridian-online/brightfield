@@ -360,6 +360,10 @@ fn a_logarithm_names_the_numbers_it_has_no_place_for() {
             "colorScale: diverging-log\ncolorDomain: [1, 100]\n",
         ),
         (outlined, "colorScale: log\ncolorDomain: [0, 100]\n"),
+        (
+            outlined,
+            "colorScale: log\ncolorDomain: [0, 100]\ncolorNice: true\n",
+        ),
         (bars, "colorScale: log\n"),
     ] {
         let set = chart(items, settings);

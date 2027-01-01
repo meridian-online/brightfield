@@ -215,8 +215,12 @@ impl Why<'_> {
                                 !(written.categorical_only && *channel == Channel::Fill)
                             })
                             .filter_map(|channel| scales.get(channel))
-                            .any(|scale| {
-                                matches!(scale, Scale::Sequential { .. } | Scale::Quantized { .. })
+                            .any(|scale| match scale {
+                                Scale::Sequential { .. } | Scale::Quantized { .. } => true,
+                                Scale::Ramp(ramp) => {
+                                    ramp.curve.kind != ScaleType::Log && ramp.curve.pivot.is_none()
+                                }
+                                _ => false,
                             });
                     return [(off, pivot), (reaches_zero && !taken, domain)]
                         .into_iter()
