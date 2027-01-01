@@ -519,10 +519,11 @@ fn preview_worker_loop(
     }
 }
 
-/// Wait until no run or other write holds the database at `db` and none of
-/// the window's readers does, and say whether that came before `stop` was
-/// signalled. It waits out a run too: a rename, or dropping a table left out
-/// of a model, holds the run's gate and asks for no preview when it ends
+/// Wait for the database at `db` to be free of a run, another write and the
+/// window's other readers, and say whether that came before `stop` was
+/// signalled (`a_preview_waits_for_another_reader_and_for_a_run`). A run is
+/// waited out because a rename, or dropping a table left out of a model, holds
+/// the run's gate too and asks for no preview when it ends
 /// (`a_preview_refused_by_a_write_that_is_no_run_comes_once_the_write_ends`
 /// in `tests/step_pane.rs`).
 fn database_frees(db: &Path, stop: &PreviewStop) -> bool {
