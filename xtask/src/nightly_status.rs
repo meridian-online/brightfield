@@ -14,9 +14,20 @@ use serde_json::Value;
 
 use crate::gate::{output_within, CALL_TIMEOUT, REPO};
 
-/// How many of main's newest commits are searched for a verdict. A nightly
-/// runs once a day, so a verdict older than this many merges is stale anyway.
-pub const COMMITS_READ: u32 = 50;
+/// How many of main's newest commits are searched for verdicts, the most
+/// GitHub gives in one answer. A nightly runs once a day, and main can take
+/// over 20 merges in one, so this holds the last few nights' verdicts.
+pub const COMMITS_READ: u32 = 100;
+
+/// The commit status context that repeats the newest nightly verdict on a
+/// commit the nightly did not run on. `newest-nightly.yml` posts it on each
+/// push to main. The gate does not take it for a run of the nightly:
+/// `a_copied_verdict_is_never_read_as_a_nightly` holds that.
+pub const COPY_CONTEXT: &str = "newest-nightly";
+
+/// Verdicts posted closer together than this are one night's: a nightly run
+/// again by hand is not a second red night.
+const SAME_NIGHT: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// How long main may go without a nightly verdict before the nightly counts as
 /// missing: a day and a half, so one late or skipped night is not flagged but
@@ -97,6 +108,107 @@ pub fn read_newest_verdict(graphql_json: &str, context: &str) -> Result<Seen, St
         }
     }
     Ok(Seen::None)
+}
+
+/// How many nightlies in a row, back from the newest, were red, counting no
+/// further than `enough`. `graphql_json` is the answer to [`query`], which
+/// names the commits that carry a verdict; GitHub shows one status per context
+/// there, so each commit's full list of statuses is then read through `gh`,
+/// since a quiet main is gated on the same commit night after night.
+pub fn red_nights(
+    gh: &OsStr,
+    graphql_json: &str,
+    context: &str,
+    enough: u32,
+) -> Result<u32, String> {
+    let mut posts = Vec::new();
+    for sha in commits_with_a_verdict(graphql_json, context)? {
+        let endpoint = format!("repos/{REPO}/commits/{sha}/statuses?per_page=100");
+        let json = output_within(gh, &["api", &endpoint, "--paginate"], CALL_TIMEOUT)?;
+        posts.extend(read_posts(&json, context)?);
+        let ended = posts
+            .iter()
+            .any(|(state, _)| *state == VerdictState::Success);
+        if ended || count_red_nights(&posts) >= enough {
+            break;
+        }
+    }
+    Ok(count_red_nights(&posts).min(enough))
+}
+
+/// [`red_nights`] for a caller that has not yet asked GitHub for main's
+/// statuses.
+pub fn ask_red_nights(gh: &OsStr, context: &str, enough: u32) -> Result<u32, String> {
+    let query = format!("query={}", query(context));
+    let json = output_within(gh, &["api", "graphql", "-f", &query], CALL_TIMEOUT)?;
+    red_nights(gh, &json, context, enough)
+}
+
+/// The commits in the answer to [`query`] that carry a verdict, newest first.
+fn commits_with_a_verdict(graphql_json: &str, context: &str) -> Result<Vec<String>, String> {
+    let doc: Value = serde_json::from_str(graphql_json)
+        .map_err(|e| format!("the GraphQL answer is not JSON: {e}"))?;
+    let nodes = doc
+        .pointer("/data/repository/ref/target/history/nodes")
+        .and_then(Value::as_array)
+        .ok_or("the GraphQL answer has no history of main")?;
+    Ok(nodes
+        .iter()
+        .filter(|node| {
+            node.pointer("/status/contexts")
+                .and_then(Value::as_array)
+                .is_some_and(|contexts| {
+                    contexts.iter().any(|status| {
+                        status.get("context").and_then(Value::as_str) == Some(context)
+                            && matches!(
+                                status.get("state").and_then(Value::as_str),
+                                Some("SUCCESS" | "FAILURE")
+                            )
+                    })
+                })
+        })
+        .filter_map(|node| node.get("oid").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Every verdict in a commit's list of statuses, newest first as GitHub gives
+/// them, with the unix second each was posted.
+fn read_posts(json: &str, context: &str) -> Result<Vec<(VerdictState, u64)>, String> {
+    let doc: Value = serde_json::from_str(json)
+        .map_err(|e| format!("a commit's list of statuses is not JSON: {e}"))?;
+    let statuses = doc.as_array().ok_or("a commit's statuses are not a list")?;
+    let mut posts = Vec::new();
+    for status in statuses {
+        let text = |key: &str| status.get(key).and_then(Value::as_str);
+        if text("context") != Some(context) {
+            continue;
+        }
+        let state = match text("state") {
+            Some("success") => VerdictState::Success,
+            Some("failure") => VerdictState::Failure,
+            _ => continue,
+        };
+        posts.push((state, unix_seconds(text("created_at").unwrap_or_default())?));
+    }
+    Ok(posts)
+}
+
+/// How many nights the red verdicts at the head of `posts`, newest first, span
+/// before the first green one.
+fn count_red_nights(posts: &[(VerdictState, u64)]) -> u32 {
+    let mut nights = 0;
+    let mut night = None;
+    for (state, at) in posts {
+        if *state == VerdictState::Success {
+            break;
+        }
+        if night.is_none_or(|newest: u64| newest.saturating_sub(*at) >= SAME_NIGHT.as_secs()) {
+            nights += 1;
+            night = Some(*at);
+        }
+    }
+    nights
 }
 
 /// Whether the nightly is missing at `now_unix`: no verdict, a verdict whose
@@ -332,6 +444,176 @@ mod tests {
         assert!(read_newest_verdict(r#"{"data":null}"#, "nightly-gate").is_err());
     }
 
+    /// Run the shell in `newest-nightly.yml`, for a push that brought the
+    /// commits `pushed`, with a `gh` whose first `fails` calls print an error's
+    /// body and fail and which then answers the query with `answer`. Gives back
+    /// the arguments of the statuses it posted, if it posted any, and fails the
+    /// test when the shell does not pass. It needs `jq`, as the workflow does.
+    fn run_the_copy(tag: &str, pushed: &str, fails: u32, answer: &str) -> Option<String> {
+        use std::os::unix::fs::PermissionsExt;
+        // Without this the shell would take a missing `jq` for a bad answer,
+        // warn and pass.
+        let jq = std::process::Command::new("jq").arg("--version").output();
+        assert!(
+            jq.is_ok_and(|out| out.status.success()),
+            "`jq` is not on PATH; install it with `brew install jq`"
+        );
+        let workflow =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/newest-nightly.yml");
+        let workflow = fs::read_to_string(workflow).unwrap();
+        // Its pauses between tries are left out.
+        let mut script = String::from("sleep() { :; }\n");
+        for (_, line) in crate::workflows::run_lines(&workflow) {
+            script.push_str(&line);
+            script.push('\n');
+        }
+        let dir = scratch(tag);
+        let posted = dir.join("posted");
+        let gh = dir.join("gh");
+        fs::write(dir.join("answer"), answer).unwrap();
+        fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncd '{}' || exit 1\necho x >> calls\n\
+                 if [ \"$(wc -l < calls)\" -le {fails} ]; then echo '{{\"message\":\"Bad Gateway\"}}'; exit 1; fi\n\
+                 case \"$2\" in graphql) cat answer ;; *) printf '%s\\n' \"$@\" >> posted ;; esac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env("PATH", format!("{}:{path}", dir.display()))
+            .env("REPO", REPO)
+            .env("SHA", "feedface")
+            .env("PUSHED", pushed)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "the job failed: {out:?}");
+        let args = fs::read_to_string(&posted).ok();
+        fs::remove_dir_all(&dir).unwrap();
+        args
+    }
+
+    /// The answer the copy's query gets: the history of one commit rather than
+    /// of main's ref.
+    fn copy_answer(commits: &[(&str, &[(&str, &str)])]) -> String {
+        let of_main: Value = serde_json::from_str(&answer(commits)).unwrap();
+        let commit = of_main.pointer("/data/repository/ref/target").unwrap();
+        serde_json::json!({"data": {"repository": {"object": commit}}}).to_string()
+    }
+
+    #[test]
+    fn a_new_commit_repeats_the_newest_verdict_and_names_its_commit() {
+        for (state, posted_state) in [("FAILURE", "failure"), ("SUCCESS", "success")] {
+            let json = copy_answer(&[
+                ("newcommit", &[("newest-nightly", "FAILURE")]),
+                ("pendingone", &[("nightly-gate", "PENDING")]),
+                ("0123456789", &[("nightly-gate", state)]),
+                ("olderstill", &[("nightly-gate", "FAILURE")]),
+            ]);
+            // The first answer fails with a body, which the retry leaves out.
+            let args = run_the_copy(&format!("copy-{posted_state}"), "feedface", 1, &json)
+                .expect("a status is posted");
+            let has = |want: &str| args.lines().any(|line| line == want);
+            assert!(
+                has("repos/meridian-online/brightfield/statuses/feedface"),
+                "{args}"
+            );
+            assert!(has(&format!("state={posted_state}")), "{args}");
+            assert!(has(&format!("context={COPY_CONTEXT}")), "{args}");
+            assert!(
+                has(&format!(
+                    "description=Nightly on 0123456, 2026-11-18: nightly-gate {state}"
+                )),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_made_posts_nothing_and_passes() {
+        let none = copy_answer(&[("only", &[("local-gate", "SUCCESS")])]);
+        assert_eq!(run_the_copy("copy-none", "feedface", 0, &none), None);
+        assert_eq!(run_the_copy("copy-down", "feedface", 9, &none), None);
+        let no_commit = r#"{"data":{"repository":{"object":null}}}"#;
+        assert_eq!(run_the_copy("copy-null", "feedface", 0, no_commit), None);
+    }
+
+    #[test]
+    fn each_commit_a_push_brings_carries_the_copy() {
+        let json = copy_answer(&[("0123456789", &[("nightly-gate", "FAILURE")])]);
+        let marked = |tag: &str, pushed: &str| -> Vec<String> {
+            run_the_copy(tag, pushed, 0, &json)
+                .expect("statuses are posted")
+                .lines()
+                .filter_map(|line| line.rsplit_once("/statuses/"))
+                .map(|(_, sha)| sha.to_owned())
+                .collect()
+        };
+        assert_eq!(marked("copy-two", "beef feedface"), ["beef", "feedface"]);
+        assert_eq!(marked("copy-bare", ""), ["feedface"]);
+    }
+
+    #[test]
+    fn a_copied_verdict_is_never_read_as_a_nightly() {
+        let json = answer(&[
+            ("copied", &[(COPY_CONTEXT, "SUCCESS")]),
+            (
+                "ran",
+                &[("nightly-gate", "FAILURE"), (COPY_CONTEXT, "SUCCESS")],
+            ),
+        ]);
+        assert!(matches!(
+            read_newest_verdict(&json, "nightly-gate"),
+            Ok(Seen::Verdict { sha, state: VerdictState::Failure, .. }) if sha == "ran"
+        ));
+        assert_eq!(
+            commits_with_a_verdict(&json, "nightly-gate"),
+            Ok(vec!["ran".to_owned()])
+        );
+        let only_copies = answer(&[("copied", &[(COPY_CONTEXT, "FAILURE")])]);
+        let seen = read_newest_verdict(&only_copies, "nightly-gate").unwrap();
+        assert_eq!(seen, Seen::None);
+        assert!(
+            is_missing(&seen, 0),
+            "a copy does not hide a missing nightly"
+        );
+        let posts = r#"[{"context":"newest-nightly","state":"failure","created_at":"2026-11-18T02:30:00Z"}]"#;
+        assert_eq!(read_posts(posts, "nightly-gate"), Ok(vec![]));
+    }
+
+    #[test]
+    fn red_nights_are_counted_back_to_the_last_green() {
+        use VerdictState::{Failure, Success};
+        const HOUR: u64 = 60 * 60;
+        let now = 1_000 * HOUR;
+        let ago = |hours: u64| now - hours * HOUR;
+        assert_eq!(count_red_nights(&[]), 0);
+        assert_eq!(count_red_nights(&[(Success, now), (Failure, ago(24))]), 0);
+        assert_eq!(count_red_nights(&[(Failure, now), (Success, ago(24))]), 1);
+        assert_eq!(
+            count_red_nights(&[(Failure, now), (Failure, ago(23)), (Failure, ago(49))]),
+            3
+        );
+        assert_eq!(
+            count_red_nights(&[
+                (Failure, now),
+                (Failure, ago(24)),
+                (Success, ago(48)),
+                (Failure, ago(72)),
+            ]),
+            2
+        );
+        // A nightly run again by hand the same morning is one night.
+        assert_eq!(
+            count_red_nights(&[(Failure, now), (Failure, ago(3)), (Failure, ago(24))]),
+            2
+        );
+    }
+
     #[test]
     fn iso_times_read_to_unix_seconds() {
         assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Ok(0));
@@ -374,7 +656,7 @@ mod tests {
         assert!(text.contains("nightly-gate"), "{text}");
         assert!(text.contains(r#"repository(owner: "meridian-online", name: "brightfield")"#));
         assert!(text.contains(r#"ref(qualifiedName: "refs/heads/main")"#));
-        assert!(text.contains("history(first: 50)"), "{text}");
+        assert!(text.contains("history(first: 100)"), "{text}");
         assert!(text.contains("contexts { context state description createdAt }"));
     }
 

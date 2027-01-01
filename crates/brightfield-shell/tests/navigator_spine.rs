@@ -2718,7 +2718,7 @@ fn the_caret_reopens_the_inspector_on_the_clicked_column() {
 fn the_pane_header_reads_the_step_and_the_node() {
     // Wide enough that the hero pane's header has room for the node's crumbs
     // beside the chart's own title; narrower, it keeps the title alone.
-    let mut win = Live::at(housing_boot(), (1662.0, 916.0));
+    let mut win = Live::at(housing_boot(), (1900.0, 916.0));
     win.settle();
     win.expand_spine();
     win.show_dashboard();
