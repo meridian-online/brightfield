@@ -322,6 +322,7 @@ fn checks_words(checks: ChecksSummary) -> Option<String> {
     Some(match (total, checks.passed) {
         (0, _) => return None,
         (1, 1) => "Its check passed.".to_string(),
+        (1, _) => "Its check did not pass.".to_string(),
         (total, passed) if total == passed => format!("All {total} checks passed."),
         (total, passed) => format!("{passed} of {total} checks passed."),
     })
@@ -796,6 +797,7 @@ mod tests {
         };
         assert_eq!(checks(0, 0), None);
         assert_eq!(checks(1, 0).as_deref(), Some("Its check passed."));
+        assert_eq!(checks(0, 1).as_deref(), Some("Its check did not pass."));
         assert_eq!(checks(3, 0).as_deref(), Some("All 3 checks passed."));
         assert_eq!(checks(2, 1).as_deref(), Some("2 of 3 checks passed."));
     }

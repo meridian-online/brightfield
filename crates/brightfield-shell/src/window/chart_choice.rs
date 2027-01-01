@@ -511,10 +511,10 @@ impl MeridianApp {
     /// Protocol was laid out afresh, which holds the page of its table: the
     /// chart read from a file of the Protocol's `charts/` or `dashboards/`
     /// folder is still the one the canvas shows while its node is in the
-    /// graph and reads the held table.
-    pub(super) fn hold_the_saved_chart_shown(&mut self) {
+    /// graph and reads the held table. Returns whether it is.
+    pub(super) fn hold_the_saved_chart_shown(&mut self) -> bool {
         let Some(file) = self.charts.doc.spec_path.as_deref() else {
-            return;
+            return false;
         };
         let (Some(stem), Some(folder)) = (
             file.file_stem().and_then(|s| s.to_str()),
@@ -522,14 +522,14 @@ impl MeridianApp {
                 .and_then(std::path::Path::file_name)
                 .and_then(|f| f.to_str()),
         ) else {
-            return;
+            return false;
         };
         let model = &self.protocol.doc.model;
         let proto = &model.protocol;
         let node = match folder {
             CHARTS_DIR => brightfield_protocol::chart_file::chart_node_id(proto, stem),
             DASHBOARDS_DIR => brightfield_protocol::chart_file::saved_dashboard_id(proto, stem),
-            _ => return,
+            _ => return false,
         };
         let reads_held = model.table().is_some_and(|table| {
             let read = model.tables_read_by(&node);
@@ -558,6 +558,7 @@ impl MeridianApp {
         if model.held_chart() != Some(&node) && reads_held {
             self.protocol.doc.model.set_held_chart(Some(node));
         }
+        reads_held
     }
 
     /// **Read the saved chart the canvas shows again** after its file was

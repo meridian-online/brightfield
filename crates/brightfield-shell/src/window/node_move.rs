@@ -166,6 +166,39 @@ fn figures_of(opened: &crate::one_step::OneStepProtocol) -> crate::protocol::Hel
     }
 }
 
+/// Each of `columns` with its DuckDB type.
+fn column_types(
+    columns: &[crate::one_step::ColumnFacts],
+) -> std::collections::BTreeMap<String, String> {
+    columns
+        .iter()
+        .map(|c| (c.column.clone(), c.storage.clone()))
+        .collect()
+}
+
+/// Let go of the part of `filter` on each column of `before` that `after` does not have, or has
+/// as another type: the condition was written for the earlier one. Returns their names.
+fn let_go_of_changed_columns(
+    filter: &mut crate::explorer_filter::ExplorerFilterState,
+    before: &std::collections::BTreeMap<String, String>,
+    after: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let changed: Vec<String> = filter
+        .columns()
+        .into_iter()
+        .filter(|name| {
+            let path = filter.sql_path_of(name);
+            let column = path.first().map_or(*name, String::as_str);
+            before.contains_key(column) && before.get(column) != after.get(column)
+        })
+        .map(str::to_string)
+        .collect();
+    for name in &changed {
+        filter.clear_column(name);
+    }
+    changed
+}
+
 /// Prepared boot state for reopening the opening file's page on return.
 struct ReopenedPage {
     boot: Boot,
@@ -432,14 +465,17 @@ impl MeridianApp {
     /// ([`Self::settle_canvas_behind_step`]).
     ///
     /// What the reader has on the page stays: the saved chart shown and the column explorer's
-    /// filter go over the new rows. Unsaved edits, a draft, an operation being made and rows
+    /// filter go over the new rows, less the filter on a column the run changed or removed, which a
+    /// banner names. Unsaved edits, a draft, an operation being made and rows
     /// selected on a chart are kept over the rows from before the run instead, and a banner says
     /// so.
-    pub(super) fn read_own_rows_again(&mut self, dir: &std::path::Path) {
+    ///
+    /// Returns whether the rows from before the run stand, kept or not read.
+    pub(super) fn read_own_rows_again(&mut self, dir: &std::path::Path) -> bool {
         use brightfield_render::model_scene::Selection;
         let held = self.protocol.doc.model.source();
         if self.tiles.is_some() || !held.is_some_and(|s| !s.through_arc && s.dir == dir) {
-            return;
+            return false;
         }
         let behind_a_step = matches!(self.canvas_holds, CanvasHolds::Step { .. });
         let kept = if self.moved.is_some() {
@@ -456,25 +492,25 @@ impl MeridianApp {
         };
         let (table, copied) = if let Some(model) = self.model.as_ref() {
             let Some(table) = self.model_grid_table().map(str::to_string) else {
-                return;
+                return false;
             };
             if behind_a_step {
-                return;
+                return false;
             }
             if let Some(kept) = kept {
                 self.say_rows_before_run(&table, true, kept);
-                return;
+                return true;
             }
             let copied = model.doc.grid_snapshot(&Selection::Dataset(table.clone()));
             (table, copied)
         } else {
             let Some(source) = held else {
-                return;
+                return false;
             };
             let (table, file) = (source.name.clone(), source.data.clone());
             if let Some(kept) = kept {
                 self.say_rows_before_run(&table, false, kept);
-                return;
+                return true;
             }
             // A file opened flat is what its page reads, so there is no copy to write.
             let copied = match self
@@ -492,12 +528,13 @@ impl MeridianApp {
                 return Ok(());
             }
             // The Protocol was laid out afresh, which holds its table's own page.
-            self.hold_the_saved_chart_shown();
+            let chart_stands = self.hold_the_saved_chart_shown();
             let model = &self.protocol.doc.model;
-            let saved = (self.charts.doc.drawn_over.is_some())
+            let saved = (chart_stands && self.charts.doc.drawn_over.is_some())
                 .then(|| model.held_chart().cloned().zip(model.table().cloned()))
                 .flatten();
-            let filter = self.charts.doc.explorer_filter().clone();
+            let mut filter = self.charts.doc.explorer_filter().clone();
+            let types_before = column_types(model.columns());
             match saved {
                 Some((chart, table)) => {
                     let figures = figures_of(&self.open_the_held_file()?.protocol);
@@ -510,7 +547,10 @@ impl MeridianApp {
                 }
                 None => self.restore_opened_table_page()?,
             }
+            let types = column_types(self.protocol.doc.model.columns());
+            let gone = let_go_of_changed_columns(&mut filter, &types_before, &types);
             self.charts.doc.carry_explorer_filter(filter);
+            self.say_filters_let_go(&gone);
             Ok(())
         });
         let banner = NotificationId::new(super::model_pane::GRID_BEFORE_RUN);
@@ -520,6 +560,7 @@ impl MeridianApp {
                 if let Some(model) = self.model.as_mut() {
                     model.grid_before_run = false;
                 }
+                false
             }
             Err(e) => {
                 eprintln!("the rows of {table} could not be read again: {e}");
@@ -534,6 +575,7 @@ impl MeridianApp {
                         crate::app::banner_error(&e)
                     )),
                 );
+                true
             }
         }
     }
@@ -1335,6 +1377,23 @@ impl MeridianApp {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Say that the filters on `columns` were let go as a run landed, or take the last such
+    /// banner down where none was.
+    fn say_filters_let_go(&mut self, columns: &[String]) {
+        let banner = NotificationId::new("filters-let-go-by-run");
+        if columns.is_empty() {
+            self.notifications.dismiss(banner);
+            return;
+        }
+        let names = columns.join(", ");
+        self.notifications.raise(
+            Notification::new(banner, Severity::Warning, "A filter was cleared").body(format!(
+                "The last run changed or removed what the filter on {names} reads. Choose it \
+                 again in the Columns tab."
+            )),
+        );
     }
 
     /// The file of the table the window opened as, read and profiled again.

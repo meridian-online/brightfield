@@ -512,18 +512,63 @@ fn a_saved_chart_shown_stays_over_the_rows_the_run_made() {
     assert!(!said.contains("Could not read"), "{said}");
 }
 
+/// Write the same CSV as [`write_csv`] with `mag` under the name `size`.
+fn write_csv_without_mag(dir: &Path, rows: usize) {
+    let path = write_csv(dir, rows);
+    let text = std::fs::read_to_string(&path).expect("the CSV");
+    std::fs::write(&path, text.replacen("mag", "size", 1)).expect("the CSV writes");
+}
+
 /// Where the chart cannot be read again the earlier rows stay, and so do their figures.
 #[test]
 fn a_chart_that_cannot_be_read_again_keeps_the_figures_of_the_rows_it_draws() {
     let dir = tempfile::tempdir().expect("a folder");
     let mut win = window_with_its_chart_shown(dir.path());
-    let folder = win.app.protocol_model().source().expect("its file");
-    std::fs::write(folder.dir.join("charts/mags.yaml"), "plot: [").expect("the chart");
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::write(
+        chart,
+        "data:\n  gone: { file: gone.csv }\nplot:\n  - mark: dot\n    data: { from: quakes }\n    \
+         x: id\n    y: mag\n  - mark: dot\n    data: { from: gone }\n    x: id\n    y: mag\n",
+    )
+    .expect("the chart");
     write_csv(dir.path(), 65);
     run(&mut win);
     let said = win.said();
     assert!(said.contains("Could not read the rows of quakes"), "{said}");
     assert_eq!(id_figures(&win), [40, 40], "{said}");
+}
+
+/// Where the chart's file has gone, the table's own page is shown over the new rows.
+#[test]
+fn a_chart_whose_file_has_gone_gives_way_to_the_tables_own_page() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_with_its_chart_shown(dir.path());
+    let chart = win.app.chart_doc().spec_path.clone().expect("its file");
+    std::fs::remove_file(chart).expect("the chart goes");
+    write_csv(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(!said.contains("Could not read"), "{said}");
+    assert_eq!(id_figures(&win), [65, 65], "{said}");
+}
+
+/// A filter on a column the new rows do not have is let go, and the window says so.
+#[test]
+fn a_filter_on_a_column_the_run_dropped_is_let_go() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut win = window_over(&write_csv(dir.path(), 40));
+    run(&mut win);
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .toggle_explorer_value("mag", Some("1.5".to_string())));
+    win.settle();
+    write_csv_without_mag(dir.path(), 65);
+    run(&mut win);
+    let said = win.said();
+    assert!(win.app.chart_doc().explorer_filter().is_empty(), "{said}");
+    assert_eq!(grid_rows(&win), 65, "{said}");
+    assert!(said.contains("filter on mag"), "{said}");
 }
 
 /// So it is over a Protocol of several tables, for the table the run was started from.

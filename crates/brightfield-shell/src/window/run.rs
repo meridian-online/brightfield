@@ -1191,7 +1191,7 @@ impl MeridianApp {
                         .filter(|_| run_succeeded && asked_for)
                         .and_then(|record| crate::run_changes::RunChanges::read(&run_dir, record));
                     let ran = pending.protocol.clone();
-                    self.land_run(ctx, pending, finished);
+                    let earlier_rows_stand = self.land_run(ctx, pending, finished);
                     if self.heads_with_changes_of(&run_dir, &ran) {
                         if changes.is_some() && self.holds_protocol(&run_dir, &ran) {
                             self.put_the_log_away();
@@ -1224,8 +1224,9 @@ impl MeridianApp {
                         // run's database rows and drops its temporary snapshot
                         // handle. An edited chart keeps its edits on screen and
                         // keeps its `kept_step_dirs` handle alive, and so does
-                        // one with rows selected on it.
+                        // one with rows selected on it or kept as the run landed.
                         if !pruned_steps.is_empty()
+                            && !earlier_rows_stand
                             && !self.has_unsaved_work()
                             && self.charts.doc.chart_brush_sql().is_none()
                             && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
@@ -1257,13 +1258,15 @@ impl MeridianApp {
 
     /// Land one finished run, of whichever Protocol it was: on the document
     /// open now when it is that Protocol, and otherwise on nothing, settled
-    /// when it was a shipped start's.
+    /// when it was a shipped start's. Returns what [`Self::read_own_rows_again`]
+    /// does.
     fn land_run(
         &mut self,
         ctx: &egui::Context,
         pending: PendingRun,
         finished: crate::run::Finished,
-    ) {
+    ) -> bool {
+        let mut earlier_rows_stand = false;
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
         // A run may have written or updated inputs that operator bounds count.
@@ -1308,7 +1311,7 @@ impl MeridianApp {
             if shipped && !(finished.succeeded && finished.record.is_some()) {
                 let _ = crate::starts::settle_run(&dir, &finished);
             }
-            return;
+            return false;
         }
         if let Some(landing) = landing {
             self.land_shipped_run(ctx, landing, &finished);
@@ -1323,7 +1326,7 @@ impl MeridianApp {
                 self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
             }
             ctx.request_repaint();
-            return;
+            return false;
         }
         let mode = self.mode;
         let on_panel_chart = matches!(self.canvas_holds, super::CanvasHolds::Chart);
@@ -1367,7 +1370,7 @@ impl MeridianApp {
                     self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
                 }
                 ctx.request_repaint();
-                return;
+                return false;
             }
         }
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
@@ -1381,7 +1384,7 @@ impl MeridianApp {
                 self.charts.doc.typed_steps(),
             )
         } else {
-            return;
+            return false;
         };
         match reloaded {
             Ok(inputs) => {
@@ -1422,7 +1425,7 @@ impl MeridianApp {
                     })
                     .flatten();
                 if finished.succeeded {
-                    self.read_own_rows_again(&dir);
+                    earlier_rows_stand = self.read_own_rows_again(&dir);
                 }
                 self.hold_moved_node(true);
                 if let Some(node) = hold_for_unsaved {
@@ -1483,6 +1486,7 @@ impl MeridianApp {
             self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
         }
         ctx.request_repaint();
+        earlier_rows_stand
     }
 
     /// Put a finished run's live step lines ahead of its captured output on
