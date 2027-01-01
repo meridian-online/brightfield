@@ -756,10 +756,10 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             if matches!(mark, "dot" | "dotX" | "dotY") && key == "rotate" {
                 with.push(("symbol", "triangle"));
             }
-            // An axis's ticks are at an interval where no row places them, and are
-            // put in order and in series for `select` to pick from.
+            // An axis's ticks are counted, spaced or at an interval where no row
+            // places them, and are put in order and in series for `select` to pick from.
             let axis_or_grid = mark.starts_with("axis") || mark.starts_with("grid");
-            if axis_or_grid && key == "interval" {
+            if axis_or_grid && matches!(key, "interval" | "ticks" | "tickSpacing") {
                 with.retain(|(name, _)| !matches!(*name, "x" | "y"));
                 with.push(("dataless", "true"));
             }

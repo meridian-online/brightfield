@@ -329,6 +329,8 @@ fn a_facet_setting_with_nothing_to_act_on_is_named() {
         "facetGrid: true\nfacetMargin: 40\nfxPadding: 0.2\nfxInset: 5\nfxDomain: [south]",
         "fyLabel: null\nfyGrid: false",
         "padding: 0.3\nalign: 0",
+        // Panels held on the chart, and as many as fit, are the setting at work.
+        "fxInset: -20\nfxPaddingOuter: 1",
     ] {
         let lines = said(&dots("fx: g", attrs));
         assert!(lines.is_empty(), "`{attrs}`: {lines:?}");
@@ -379,12 +381,152 @@ fn a_facet_setting_with_nothing_to_act_on_is_named() {
             "fxTickSize",
             "where an `axisFx` mark draws the axis",
         ),
+        (
+            names,
+            "fxTickFormat: '.2f'",
+            "fxTickFormat",
+            "where an `axisFx` mark draws the axis",
+        ),
+        (
+            names,
+            "fxTicks: 2",
+            "fxTicks",
+            "where an `axisFx` mark draws the axis",
+        ),
+        (
+            names,
+            "fxTickSpacing: 300",
+            "fxTickSpacing",
+            "where an `axisFx` mark draws the axis",
+        ),
     ] {
         let lines = said(&dots(&format!("fx: g{marks}"), attrs));
         assert!(
             lines.len() == 1
                 && lines[0].contains(&format!("`{key}`"))
                 && lines[0].contains(because),
+            "`{attrs}`: {lines:?}"
+        );
+    }
+    // The gridlines of `fxGrid` still follow the ticks the mark's names do not.
+    for ticks in ["fxTicks: 2", "fxTickSpacing: 300"] {
+        let lines = said(&dots(
+            &format!("fx: g{names}"),
+            &format!("fxGrid: true\n{ticks}"),
+        ));
+        assert!(lines.is_empty(), "`{ticks}`: {lines:?}");
+    }
+}
+
+/// **An option of an axis or grid mark that another of its options, its rows or
+/// its axis leaves with nothing to do is named**, and one that acts is not.
+#[test]
+fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
+    let over = "data: { from: pts }";
+    for (split, mark) in [
+        ("fx: g", "axisX, interval: 20".to_string()),
+        ("fx: g", "axisX, ticks: 3".to_string()),
+        ("fx: g", "axisX, ticks: [20, 60], text: [p, q]".to_string()),
+        ("fx: g", format!("axisX, {over}, x: a, text: g")),
+        ("fx: a", "axisFx, interval: 25".to_string()),
+    ] {
+        let lines = said(&dots(&format!("{split}\n  - {{ mark: {mark} }}"), ""));
+        assert!(lines.is_empty(), "`{mark}`: {lines:?}");
+    }
+    let steps = "where the axis has no such steps";
+    let rows = "on an axis or grid mark with `data`";
+    for (split, mark, key, because) in [
+        (
+            "fx: g",
+            "axisX, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "gridX, interval: 0.0001".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fillOpacity: 0.5",
+            "axisY, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "axisFx, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "axisX, interval: 5, ticks: [20]".to_string(),
+            "interval",
+            "beside `ticks`",
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: a, ticks: 3"),
+            "ticks",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: a, tickSpacing: 90"),
+            "tickSpacing",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisFx, {over}, fx: g, ticks: [north]"),
+            "ticks",
+            rows,
+        ),
+        (
+            "fx: g",
+            "axisX, text: km".to_string(),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, text: g"),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
+    ] {
+        let lines = said(&dots(&format!("{split}\n  - {{ mark: {mark} }}"), ""));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains(because),
+            "`{mark}`: {lines:?}"
+        );
+    }
+}
+
+/// **A spacing, an inset or a range that would leave no room for a small chart is
+/// named**, since the chart is drawn without it.
+#[test]
+fn a_spacing_too_wide_for_the_chart_is_named() {
+    for (split, attrs, key) in [
+        ("fx: g", "fxPaddingInner: 1", "fxPaddingInner"),
+        ("fx: g", "fxPaddingOuter: 100", "fxPaddingOuter"),
+        ("fx: g", "fxPadding: 900", "fxPadding"),
+        ("fx: g", "padding: 900", "padding"),
+        ("fx: g", "fxInset: 5000", "fxInset"),
+        ("fx: g", "fxInsetRight: 5000", "fxInsetRight"),
+        ("fx: g", "fxRange: [0, 5]", "fxRange"),
+        ("fy: g", "fyPaddingInner: 1", "fyPaddingInner"),
+        ("fy: g", "fyInsetTop: 5000", "fyInsetTop"),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains("where the small charts would not fit"),
             "`{attrs}`: {lines:?}"
         );
     }

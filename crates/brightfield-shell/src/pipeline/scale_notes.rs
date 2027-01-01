@@ -3,14 +3,16 @@
 
 use brightfield_render::axis::{axis_scale_word, tick_count_applies};
 use brightfield_render::channel::Channel;
+use brightfield_render::facet::{FacetGrid, Refused};
+use brightfield_render::mark::{interval_cuts_axis, interval_cuts_names};
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_keys_apply, height_over_width, sphere_clip_applies};
-use brightfield_spec::ast::{Component, MarkData, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{Component, Mark, MarkData, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
     is_facet_setting, literal_attribute, plot_is_split, plot_setting_needs, read_axes_settings,
     read_facet_settings, read_scale_settings, refused_setting_warning, resolve_mark_facets,
-    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, MarkFacets, PlotClip,
-    ScaleReading, ScaleType,
+    resolve_plot_clip_in, scale_setting_needs, AxisSide, LabelArrow, MarkFacets, MarkStyle,
+    PlotClip, ScaleReading, ScaleType,
 };
 use brightfield_spec::support::{mark_option_support, plot_attribute_support, Support};
 use brightfield_spec::vocab::MarkKind;
@@ -257,13 +259,16 @@ fn has_mark(node: &PlotNode, kind: MarkKind) -> bool {
 /// those of names an `axisFx` or `axisFy` mark draws, and the place of a title
 /// that is not written. A setting written as `null` or `false` is passed by.
 ///
-/// A mark's `facetAnchor` on a chart that is not split is named as well, and so
-/// is what an axis or grid mark without a table says of its rows, or one with a
-/// table of an interval.
+/// `grid` is where the panels stand, on a chart split and drawn at its own size:
+/// an inset, a range or a padding it was laid out without is named. A mark's
+/// `facetAnchor` on a chart that is not split is named as well, and so are the
+/// options [`inert_axis_mark_options`] finds.
 pub(super) fn inert_facet_settings(
     plot: Option<&str>,
     node: &PlotNode,
     spec: &Spec,
+    scales: &ScaleSet,
+    grid: Option<&FacetGrid>,
 ) -> Vec<ParseWarning> {
     let unused = |attribute: &str, because: String| ParseWarning::FrameSettingUnused {
         attribute: attribute.to_string(),
@@ -310,10 +315,13 @@ pub(super) fn inert_facet_settings(
             out.push(unused(key, because));
             continue;
         }
-        let placing = matches!(
-            &key[2..],
-            "TickSize" | "TickPadding" | "TickRotate" | "Label" | "LabelAnchor" | "LabelOffset"
-        );
+        let placing = match &key[2..] {
+            "TickSize" | "TickPadding" | "TickRotate" | "TickFormat" | "Label" | "LabelAnchor"
+            | "LabelOffset" => true,
+            // The gridlines follow the plot's own ticks, whoever draws the names.
+            "Ticks" | "TickSpacing" => !side.draws_grid(),
+            _ => false,
+        };
         if placing && side.axis.side.is_none() && has_mark(node, mark) {
             let because = format!("where an `{}` mark draws the axis", mark.wire_name());
             out.push(unused(key, because));
@@ -322,39 +330,124 @@ pub(super) fn inert_facet_settings(
             out.push(unused(key, label));
         }
     }
+    if let Some(grid) = grid {
+        let (columns, rows) = grid.refused();
+        let columns = ("fx", ["InsetLeft", "InsetRight"], columns);
+        let rows = ("fy", ["InsetTop", "InsetBottom"], rows);
+        for (prefix, [before, after], Refused { ends, spacing }) in [columns, rows] {
+            let own = |ending: &str| format!("{prefix}{ending}");
+            let ranged = asks(&own("Range"));
+            let insets = [own("Inset"), own(before), own(after)];
+            let paddings = [own("Padding"), own("PaddingInner"), own("PaddingOuter")];
+            let shared = (!asks(&paddings[0])).then(|| "padding".to_string());
+            let written = [(ends && ranged, vec![own("Range")])]
+                .into_iter()
+                .chain([(ends && !ranged, insets.to_vec())])
+                .chain([(spacing, paddings.into_iter().chain(shared).collect())])
+                .filter(|(refused, _)| *refused)
+                .flat_map(|(_, keys)| keys)
+                .filter(|key| asks(key));
+            out.extend(
+                written.map(|key| unused(&key, "where the small charts would not fit".to_string())),
+            );
+        }
+    }
+    if !across && !down {
+        let anchored = |item: &Component| matches!(item, Component::Mark(mark) if option_is_read(mark, "facetAnchor"));
+        let anchors = node.items.iter().filter(|item| anchored(item));
+        out.extend(
+            anchors.map(|_| unused("facetAnchor", "on a chart with no small charts".to_string())),
+        );
+    }
+    out.extend(inert_axis_mark_options(plot, node, spec, scales, grid));
+    out
+}
+
+/// Whether `mark` writes the option `key`, and Brightfield reads it there.
+fn option_is_read(mark: &Mark, key: &str) -> bool {
+    mark.options.get(key).is_some_and(|value| {
+        !matches!(value, ValueOrParamRef::Value(SpecValue::Null))
+            && mark_option_support(mark.kind.wire_name(), key) == Support::Read
+    })
+}
+
+/// The notes for the options of a plot's axis and grid marks that leave its ticks
+/// as they are: a pick among rows a mark has none of, ticks and an interval where
+/// its rows place them, an interval beside `ticks` or with no steps on the axis,
+/// and a column of texts where the rows place none.
+fn inert_axis_mark_options(
+    plot: Option<&str>,
+    node: &PlotNode,
+    spec: &Spec,
+    scales: &ScaleSet,
+    grid: Option<&FacetGrid>,
+) -> Vec<ParseWarning> {
+    let mut out = Vec::new();
     for item in &node.items {
         let Component::Mark(mark) = item else {
             continue;
         };
-        let written = |key: &str| {
-            mark.options.get(key).is_some_and(|value| {
-                !matches!(value, ValueOrParamRef::Value(SpecValue::Null))
-                    && mark_option_support(mark.kind.wire_name(), key) == Support::Read
-            })
-        };
-        let mut idle = |key: &str, because: &str| out.push(unused(key, because.to_string()));
-        if !across && !down && written("facetAnchor") {
-            idle("facetAnchor", "on a chart with no small charts");
-        }
         if !DRAWN_ALONG_AN_AXIS.contains(&mark.kind) {
             continue;
         }
-        // An interval places the ticks of a mark whose rows do not, and the rest
-        // say which of its rows are ticks.
-        let rows_place = matches!(mark.data, Some(MarkData::Inline(_)))
-            || ["x", "y", "fx", "fy"].iter().any(|&key| {
-                mark.options.contains_key(key)
-                    && mark.kind.wire_name()[4..].eq_ignore_ascii_case(key)
+        let written = |key: &str| option_is_read(mark, key);
+        let mut idle = |key: &str, because: &str| {
+            out.push(ParseWarning::FrameSettingUnused {
+                attribute: key.to_string(),
+                plot: plot.map(str::to_string),
+                because: because.to_string(),
             });
-        if mark.data.is_none() {
-            for key in ["select", "sort", "reverse", "z"]
-                .into_iter()
-                .filter(|key| written(key))
-            {
-                idle(key, "on an axis or grid mark with no `data`");
+        };
+        let (listed, over_rows) = match &mark.data {
+            None => (false, false),
+            Some(MarkData::Inline(items)) => {
+                let is_row = |item: &SpecValue| matches!(item, SpecValue::Object(_));
+                let rows = items.iter().any(is_row);
+                (!items.is_empty() && !rows, rows)
             }
-        } else if rows_place && written("interval") {
-            idle("interval", "on an axis or grid mark with `data`");
+            Some(_) => (false, true),
+        };
+        // The column that places a mark's ticks is named for its axis.
+        let along = mark.kind.wire_name()[4..].to_ascii_lowercase();
+        let placed_by_rows = over_rows && mark.options.contains_key(&along);
+        if !listed && !over_rows {
+            for key in ["select", "sort", "reverse", "z"] {
+                if written(key) {
+                    idle(key, "on an axis or grid mark with no `data`");
+                }
+            }
+        }
+        if listed || placed_by_rows {
+            for key in ["ticks", "tickSpacing", "interval"] {
+                if written(key) {
+                    idle(key, "on an axis or grid mark with `data`");
+                }
+            }
+        } else if let Some(interval) = MarkStyle::of(mark, &spec.params).interval {
+            let cuts = match along.as_str() {
+                "x" => scales
+                    .get(Channel::X)
+                    .map(|s| interval_cuts_axis(s, &interval)),
+                "y" => scales
+                    .get(Channel::Y)
+                    .map(|s| interval_cuts_axis(s, &interval)),
+                "fx" => grid.map(|g| interval_cuts_names(g.column_names(), &interval)),
+                _ => grid.map(|g| interval_cuts_names(g.row_names(), &interval)),
+            };
+            if written("ticks") {
+                idle("interval", "beside `ticks`");
+            } else if cuts == Some(false) {
+                idle("interval", "where the axis has no such steps");
+            }
+        }
+        let texts = match mark.options.get("text") {
+            Some(ValueOrParamRef::Value(value)) => {
+                matches!(value, SpecValue::String(_) | SpecValue::Transform(_))
+            }
+            _ => false,
+        };
+        if texts && written("text") && !placed_by_rows {
+            idle("text", "on an axis mark whose rows place no ticks");
         }
     }
     out

@@ -306,23 +306,28 @@ files.facets = Object.fromEntries([
   {fxPadding: 0.1, fxTickRotate: -45}, {fxPadding: 0.1, fxTickRotate: 90, fxTickSize: 6},
   {fyPadding: 0.1, fyTickSize: 8}, {fyPadding: 0.1, fyTickRotate: 90},
   {fxPadding: 0.1, fxTickSize: 6, fxTickPadding: 2, fxAxis: 'top'},
-  {fyPadding: 0.1, fyTickPadding: 12, fyAxis: 'right'}
+  {fyPadding: 0.1, fyTickPadding: 12, fyAxis: 'right'},
+  {fxPadding: 0.2, fxInsetLeft: 17}, {fxPadding: 0.2, fxInsetLeft: -30}, {fyPadding: 0.2, fyInset: 8},
+  {fyPadding: 0.2, fyInset: 8, fyInsetBottom: 20}, {fyPadding: 0.2, fyRound: true},
+  {fyPadding: 0.2, fyDomain: ['c', 'a']}, {fyPaddingOuter: 0.3, fyAlign: 0}
 ].map((written) => [JSON.stringify(written), facetCase(written)]));
 
-// Which of three panels by two, with rows in four, a frame and an x axis are
+// Which of three panels by two, with rows in four, a frame, an x axis and a dot
+// split as the rows are, are
 // drawn in for each facetAnchor. A panel is its column, then its row.
 const anchorCase = (facetAnchor) => {
   const rows = [['a', 'p'], ['b', 'p'], ['b', 'q'], ['c', 'q']].map(([i, j], x) => ({i, j, x, y: x}));
   const marks = {
     frame: Plot.frame({facetAnchor, ariaLabel: 'probe'}),
-    axisX: Plot.axisX({facetAnchor, tickSize: 0, label: null, ariaLabel: 'probe'})
+    axisX: Plot.axisX({facetAnchor, tickSize: 0, label: null, ariaLabel: 'probe'}),
+    dot: Plot.dot(rows, {x: 'x', y: 'y', fx: 'i', fy: 'j', facetAnchor, stroke: 'red'})
   };
   return Object.fromEntries(Object.entries(marks).map(([name, mark]) => {
     const svg = Plot.plot({
       ...FRAME, axis: null, marks: [Plot.dot(rows, {x: 'x', y: 'y', fx: 'i', fy: 'j'}), mark]
     });
     const [fx, fy] = [svg.scale('fx'), svg.scale('fy')];
-    const places = [...svg.querySelectorAll('[aria-label^="probe"]')]
+    const places = [...svg.querySelectorAll('[aria-label^="probe"], [stroke="red"]')]
       .flatMap((g) => [g, ...g.querySelectorAll('[transform]')])
       .map((at) => /^translate\(([-\d.]+),([-\d.]+)\)$/.exec(at.getAttribute('transform') ?? ''))
       .filter(Boolean).map((found) => [Number(found[1]), Number(found[2])]);
@@ -330,7 +335,8 @@ const anchorCase = (facetAnchor) => {
     for (const [row, j] of fy.domain.entries()) {
       for (const [column, i] of fx.domain.entries()) {
         const at = [fx.apply(i) - FRAME.marginLeft, fy.apply(j) - FRAME.marginTop];
-        if (places.some(([x, y]) => Math.abs(x - at[0]) < 0.1 && Math.abs(y - at[1]) < 0.1)) {
+        // A dot is drawn half a pixel off its place.
+        if (places.some(([x, y]) => Math.abs(x - at[0]) < 0.6 && Math.abs(y - at[1]) < 0.6)) {
           panels.push([column, row]);
         }
       }

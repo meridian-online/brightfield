@@ -31,6 +31,15 @@ impl MarkFacets {
         self.fx.is_none() && self.fy.is_none()
     }
 
+    /// Whether they are values a `frame` writes, each returned as a column of its
+    /// one row, and not columns of a table.
+    #[must_use]
+    pub fn are_written(&self) -> bool {
+        [("fx", &self.fx), ("fy", &self.fy)]
+            .iter()
+            .any(|(key, column)| column.as_deref() == Some(written_panel_column(key).as_str()))
+    }
+
     /// The columns named, `fx` first, each once.
     #[must_use]
     pub fn columns(&self) -> Vec<&str> {
@@ -225,7 +234,7 @@ pub(crate) fn named_mark_facets(mark: &Mark) -> MarkFacets {
     let column = |key: &str| match mark.options.get(key) {
         // A frame names a value, which its query returns as a column.
         Some(ValueOrParamRef::Value(value)) if mark.kind == MarkKind::Frame => {
-            names_a_panel(value).then(|| crate::transform::computed_column(key))
+            names_a_panel(value).then(|| written_panel_column(key))
         }
         Some(ValueOrParamRef::Value(SpecValue::String(c))) if !c.is_empty() => Some(c.clone()),
         Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates() => {
@@ -237,6 +246,12 @@ pub(crate) fn named_mark_facets(mark: &Mark) -> MarkFacets {
         fx: column("fx"),
         fy: column("fy"),
     }
+}
+
+/// The column a `frame`'s `fx` or `fy` value is returned under, apart from a
+/// transform's, which is of the rows of a table.
+fn written_panel_column(key: &str) -> String {
+    format!("{}_panel", crate::transform::computed_column(key))
 }
 
 /// Whether `value`, the `fx` or `fy` of a `frame`, is a value a panel can be of.

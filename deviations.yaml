@@ -505,7 +505,7 @@ deviations:
 
       Panels run in ascending order of the value, or in the order `fxDomain` lists. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows. The column's own name is not drawn; `fxLabel`, `fyLabel` and `facetLabel` write a title. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
 
-      A plot that sets no padding, `Align` or `Round` for its panels has gaps of a tenth of a panel, no less than 8 pixels and no more than 24. One that sets any has them where Plot puts them, unrounded unless `fxRound` is `true`. Panels too small to read are left out and a note counts them. A range is kept on the chart.
+      A plot that sets no padding, `Align` or `Round` for its panels has gaps of a tenth of a panel, no less than 8 pixels and no more than 24. One that sets any has them where Plot puts them, unrounded unless `fxRound` is `true`. Panels too small to read are left out and a note counts them. A range or an inset is kept on the chart, and one that leaves no room for a panel to be read, or a padding that does, is not used and is named in a note. A `frame` whose `fx` or `fy` is a number is drawn in the panel of the same name when the rows hold text, where Plot makes a second panel.
 
       Names stand clear of the plot's own axis on the same side, and a name too long for its place is cut short. `facetMargin` settings are the least room the panels leave round them. A number in `fxTicks`, and `fxTickSpacing`, thin the names as they do an `axisFx` mark's.
 

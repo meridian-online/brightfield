@@ -24,6 +24,7 @@ use crate::layout::{ChartLayout, Margins};
 use crate::mark::format_band_tick_label;
 
 pub(crate) use names::{as_drawn, name_room, NameLine, NamePlaces};
+pub use spacing::Refused;
 
 /// The least width and height a panel is drawn at, in pixels. Below it a panel
 /// has no room for two tick labels or a mark's shape, so the panels past the
@@ -72,6 +73,17 @@ impl FacetKey {
 
 /// The values on one side of the split, in the order their panels are drawn.
 type FacetSide = Vec<(FacetKey, String)>;
+
+/// The value among `side` that is spelt `name`, for one written in a file: a
+/// number written for a column of text, or text for one of numbers.
+fn spelt<'a>(
+    side: impl IntoIterator<Item = (&'a FacetKey, &'a String)>,
+    name: &str,
+) -> Option<&'a FacetKey> {
+    side.into_iter()
+        .find(|(key, held)| **key != FacetKey::Missing && *held == name)
+        .map(|(key, _)| key)
+}
 
 /// Each row's value of `column`, or `None` for a batch with no such column.
 fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>> {
@@ -229,7 +241,12 @@ impl FacetValues {
         held: &HeldPanels,
     ) -> Option<Self> {
         let (mut fx, mut fy) = (None, None);
+        let mut written = Vec::new();
         for (batch, facets) in layers {
+            if facets.are_written() {
+                written.push((batch, facets));
+                continue;
+            }
             for (column, side) in [(&facets.fx, &mut fx), (&facets.fy, &mut fy)] {
                 let Some(keys) = column.as_deref().and_then(|c| row_keys(batch, c)) else {
                     continue;
@@ -249,6 +266,21 @@ impl FacetValues {
                 };
                 for (key, label) in row_keys(batch, column.name()).unwrap_or_default() {
                     side.entry(key).or_insert(label);
+                }
+            }
+        }
+        // A frame's value is the one of that name the rows hold, or a panel of
+        // its own where none does.
+        for (batch, facets) in written {
+            for (column, side) in [(&facets.fx, &mut fx), (&facets.fy, &mut fy)] {
+                let Some(keys) = column.as_deref().and_then(|c| row_keys(batch, c)) else {
+                    continue;
+                };
+                let side = side.get_or_insert_with(BTreeMap::new);
+                for (key, label) in keys {
+                    if !side.contains_key(&key) && spelt(&*side, &label).is_none() {
+                        side.insert(key, label);
+                    }
                 }
             }
         }
@@ -296,7 +328,9 @@ impl FacetValues {
                 side.axis = AxisSettings {
                     side: None,
                     grid: side.axis.grid,
+                    // The gridlines follow the plot's own ticks.
                     ticks: side.axis.ticks.clone(),
+                    tick_spacing: side.axis.tick_spacing,
                     ..AxisSettings::default()
                 };
             }
@@ -385,6 +419,7 @@ pub struct FacetGrid {
     drawn: (usize, usize),
     size: (f64, f64),
     gap: (f64, f64),
+    refused: (Refused, Refused),
 }
 
 impl FacetGrid {
@@ -418,6 +453,7 @@ impl FacetGrid {
             drawn: (x.drawn, y.drawn),
             size: (x.size, y.size),
             gap: (x.gap, y.gap),
+            refused: (x.refused, y.refused),
         }
     }
 
@@ -449,6 +485,12 @@ impl FacetGrid {
         let (across, down) = self.values.counts();
         let (total, drawn) = (across * down, self.drawn.0 * self.drawn.1);
         (drawn < total).then_some((drawn, total))
+    }
+
+    /// The settings the columns and the rows were placed without.
+    #[must_use]
+    pub fn refused(&self) -> (Refused, Refused) {
+        self.refused
     }
 
     /// The gap between two panels, across and down.
@@ -526,11 +568,15 @@ impl FacetGrid {
                 .map(|(key, _)| key)
                 .zip(0..drawn)
                 .collect();
-            Some(
-                keys.iter()
-                    .map(|(key, _)| at.get(key).copied())
-                    .collect::<Vec<_>>(),
-            )
+            let held = |key: &FacetKey, name: &str| {
+                if !facets.are_written() || side.iter().flatten().any(|(k, _)| k == key) {
+                    return at.get(key).copied();
+                }
+                let side = side.iter().flatten().map(|(key, name)| (key, name));
+                at.get(spelt(side, name)?).copied()
+            };
+            let of_rows = keys.iter().map(|(key, name)| held(key, name));
+            Some(of_rows.collect::<Vec<_>>())
         };
         let xs = places(&facets.fx, &self.values.fx, self.drawn.0);
         let ys = places(&facets.fy, &self.values.fy, self.drawn.1);
@@ -603,11 +649,6 @@ fn listed_side(listed: &[FacetValue], measured: &FacetSide) -> FacetSide {
         .iter()
         .map(|(k, name)| (k, name.as_str()))
         .collect();
-    let by_name: BTreeMap<&str, &FacetKey> = measured
-        .iter()
-        .filter(|(key, _)| *key != FacetKey::Missing)
-        .map(|(key, name)| (name.as_str(), key))
-        .collect();
     let mut seen = std::collections::BTreeSet::new();
     listed
         .iter()
@@ -623,9 +664,9 @@ fn listed_side(listed: &[FacetValue], measured: &FacetSide) -> FacetSide {
             if let Some(name) = at.get(&key) {
                 return (key, (*name).to_string());
             }
-            // A number listed for a column of text, and text for one of numbers.
-            match by_name.get(name.as_str()) {
-                Some(held) if key != FacetKey::Missing => ((*held).clone(), name),
+            let rows = measured.iter().map(|(key, name)| (key, name));
+            match spelt(rows, &name) {
+                Some(held) if key != FacetKey::Missing => (held.clone(), name),
                 _ => (key, name),
             }
         })

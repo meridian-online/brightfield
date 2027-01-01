@@ -21,9 +21,10 @@ use brightfield_render::scene::{
 };
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::ast::PlotNode;
+use brightfield_spec::axis_vocabulary::READ_AXIS_ATTRIBUTES;
 use brightfield_spec::layout::{
-    collect_plot_nodes, read_axes_settings, read_facet_settings, resolve_fixed_domains, AxisEnds,
-    AxisReverse, FixedDomains,
+    collect_plot_nodes, is_facet_setting, read_axes_settings, read_facet_settings,
+    resolve_fixed_domains, AxisEnds, AxisReverse, FixedDomains,
 };
 use brightfield_spec::{parse_spec, Format, Spec};
 use serde_json::Value;
@@ -73,6 +74,8 @@ struct Drawn {
     runs: Vec<Run>,
     /// Every point of every path.
     points: Vec<(f64, f64)>,
+    /// How many glyphs are drawn.
+    letters: usize,
     values: FacetValues,
 }
 
@@ -185,6 +188,7 @@ fn draw(marks: &str, attrs: &str, keys: &[&str], held: &HeldPanels) -> Drawn {
         grid,
         runs,
         points,
+        letters: encoding.resources.glyphs.len(),
         values,
     }
 }
@@ -347,6 +351,36 @@ fn a_mark_is_drawn_in_the_panels_its_anchor_takes() {
         }
         drawn.sort_by_key(|&(column, row)| (row, column));
         assert_eq!(drawn, panels("axisX"), "axisX: {word}");
+
+        // A dot split as the first mark's are, larger so its points are its own.
+        // The points are drawn a panel at a time, in the order of the rows.
+        let marked = |anchor: &str| {
+            let drawn = with(&format!(
+                "{{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: k, fy: j, r: 9{anchor} }}"
+            ));
+            let mut plain = with("{ mark: frame, facetAnchor: empty, strokeOpacity: 0 }").points;
+            let mut own = drawn.points;
+            own.retain(|point| match plain.iter().position(|p| p == point) {
+                Some(at) => {
+                    plain.swap_remove(at);
+                    false
+                }
+                None => true,
+            });
+            own
+        };
+        let every = marked("");
+        let each = every.len() / 4;
+        assert!(each > 0 && every.len() == 4 * each);
+        let filled = [(0, 0), (1, 0), (1, 1), (2, 1)];
+        let expected: Vec<(f64, f64)> = filled
+            .iter()
+            .zip(every.chunks(each))
+            .filter(|(at, _)| panels("dot").contains(at))
+            .flat_map(|(_, points)| points.to_vec())
+            .collect();
+        let anchored = marked(&format!(", facetAnchor: {word}"));
+        assert_eq!(anchored, expected, "dot: {word}");
         checked += 1;
     }
     assert_eq!(checked, 14);
@@ -640,4 +674,322 @@ fn a_listed_domain_gives_the_panels() {
     );
     assert_eq!(numbers.grid.column_names(), ["3", "1"]);
     assert_eq!(numbers.grid.drawn(), (2, 1));
+}
+
+/// **A spacing, an inset or a range that leaves the panels too small to read is
+/// not used, and none puts a panel past the chart's edge.**
+#[test]
+fn no_spacing_puts_a_panel_off_the_chart_or_makes_it_too_small() {
+    for (marks, prefix, length, least) in [(ACROSS, "fx", 400.0, 40.0), (DOWN, "fy", 300.0, 30.0)] {
+        let ends = |attrs: &str| {
+            let drawn = split(marks, attrs);
+            let (columns, rows) = drawn.grid.drawn();
+            let end = |i| {
+                let (at, last) = if prefix == "fx" {
+                    ((i, 0), columns)
+                } else {
+                    ((0, i), rows)
+                };
+                let rect = drawn.grid.panel_rect(at.0, at.1);
+                let span = if prefix == "fx" {
+                    (rect.x0, rect.x1)
+                } else {
+                    (rect.y0, rect.y1)
+                };
+                (i < last).then_some(span)
+            };
+            (0..).map_while(end).collect::<Vec<_>>()
+        };
+        let plain = ends("");
+        assert_eq!(plain.len(), 3);
+        for unused in [
+            "PaddingOuter: 100",
+            "PaddingInner: 1",
+            "Padding: 400",
+            "Inset: 5000",
+            "Inset: 1.0e+308",
+            "Range: [0, 5]",
+        ] {
+            assert_eq!(
+                ends(&format!("{prefix}{unused}\n")),
+                plain,
+                "{prefix}{unused}"
+            );
+        }
+        for held in [
+            "Inset: -500",
+            "Inset: -1.0e+308",
+            "PaddingOuter: -1",
+            "PaddingOuter: -100",
+            "PaddingInner: -5",
+            "PaddingOuter: 2.5",
+        ] {
+            let spans = ends(&format!("{prefix}{held}\n"));
+            let fits =
+                |&(a, b): &(f64, f64)| a >= -0.01 && b <= length + 0.01 && b - a >= least - 0.01;
+            assert!(
+                !spans.is_empty() && spans.iter().all(fits),
+                "{prefix}{held}: {spans:?}"
+            );
+        }
+    }
+}
+
+/// **Each setting of small charts moves what it names, by what it says**, on the
+/// columns and on the rows. A setting read with no case here fails the test.
+#[test]
+fn each_setting_moves_what_it_names() {
+    // Two pictures, before the setting is written and after, and the side.
+    type Check = fn(&Drawn, &Drawn, bool) -> bool;
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.01
+    }
+    fn panels(d: &Drawn, across: bool) -> Vec<(f64, f64)> {
+        let (columns, rows) = d.grid.drawn();
+        if across {
+            let rects = (0..columns).map(|i| d.grid.panel_rect(i, 0));
+            rects.map(|r| (r.x0, r.x1)).collect()
+        } else {
+            let rects = (0..rows).map(|i| d.grid.panel_rect(0, i));
+            rects.map(|r| (r.y0, r.y1)).collect()
+        }
+    }
+    /// The names and any title: how far out each is, and its place along.
+    fn outside(d: &Drawn, across: bool) -> Vec<(f64, f64, f64)> {
+        let first = d.grid.panel_rect(0, 0);
+        let mut out: Vec<_> = if across {
+            let above = d.runs.iter().filter(|r| r.1 < first.y0);
+            above.map(|r| (first.y0 - r.1, r.0, r.2)).collect()
+        } else {
+            let right = d.runs.iter().filter(|r| r.0 > first.x1);
+            right.map(|r| (r.0 - first.x1, r.1, r.2)).collect()
+        };
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+    fn ends(d: &Drawn, across: bool) -> (f64, f64) {
+        let panels = panels(d, across);
+        (panels[0].0, panels[panels.len() - 1].1)
+    }
+    /// The share of a step that is the gap between two panels.
+    fn gap(d: &Drawn, across: bool) -> f64 {
+        let panels = panels(d, across);
+        (panels[1].0 - panels[0].1) / (panels[1].0 - panels[0].0)
+    }
+    fn names(d: &Drawn, across: bool) -> Vec<&str> {
+        if across {
+            d.grid.column_names()
+        } else {
+            d.grid.row_names()
+        }
+    }
+    /// How many panels have a line along the middle, from end to end.
+    fn lines(d: &Drawn, across: bool) -> usize {
+        let (columns, rows) = d.grid.drawn();
+        let whole = d
+            .grid
+            .panel_rect(0, 0)
+            .union(d.grid.panel_rect(columns - 1, rows - 1));
+        let through = |&(a, b): &(f64, f64)| {
+            let middle = (a + b) / 2.0;
+            d.points.windows(2).any(|p| {
+                let (along, from, to, span) = if across {
+                    ((p[0].0, p[1].0), p[0].1, p[1].1, (whole.y0, whole.y1))
+                } else {
+                    ((p[0].1, p[1].1), p[0].0, p[1].0, (whole.x0, whole.x1))
+                };
+                near(along.0, middle)
+                    && near(along.1, middle)
+                    && near(from.min(to), span.0)
+                    && near(from.max(to), span.1)
+            })
+        };
+        panels(d, across).iter().filter(|p| through(p)).count()
+    }
+    fn edges(d: &Drawn) -> [f64; 4] {
+        let (columns, rows) = d.grid.drawn();
+        let whole = d
+            .grid
+            .panel_rect(0, 0)
+            .union(d.grid.panel_rect(columns - 1, rows - 1));
+        [whole.y0, 400.0 - whole.x1, 300.0 - whole.y1, whole.x0]
+    }
+    /// The margins that move, by side from the top round: to 80, and no other.
+    fn margins(a: &Drawn, b: &Drawn, moved: [bool; 4]) -> bool {
+        let (before, after) = (edges(a), edges(b));
+        (0..4).all(|i| near(after[i], if moved[i] { 80.0 } else { before[i] }))
+    }
+    const LABEL: Check = |a, b, s| outside(a, s).len() == 3 && outside(b, s).len() == 4;
+    const GRID: Check = |a, b, s| lines(a, s) == 0 && lines(b, s) == 3;
+    const BEFORE: Check = |a, b, s| {
+        let (a, b) = (ends(a, s), ends(b, s));
+        near(b.0 - a.0, 15.0) && near(b.1, a.1)
+    };
+    const AFTER: Check = |a, b, s| {
+        let (a, b) = (ends(a, s), ends(b, s));
+        near(a.1 - b.1, 15.0) && near(b.0, a.0)
+    };
+    // The ending of a setting, what is written before it, its value, and what it
+    // does.
+    let sided: [(&str, &str, &str, Check); 24] = [
+        ("Align", "@PaddingOuter: 1", "0", |a, b, s| {
+            let plain = split(if s { ACROSS } else { DOWN }, "");
+            near(ends(b, s).0, ends(&plain, s).0) && ends(a, s).0 > ends(b, s).0 + 10.0
+        }),
+        ("Axis", "", "SIDE", |a, b, s| {
+            (outside(a, s).len(), outside(b, s).len()) == (3, 0) && a.runs.len() == b.runs.len()
+        }),
+        ("Domain", "", "[3, 1]", |_, b, s| names(b, s) == ["3", "1"]),
+        ("Grid", "", "true", GRID),
+        ("Inset", "", "15", |a, b, s| {
+            let (a, b) = (ends(a, s), ends(b, s));
+            near(b.0 - a.0, 15.0) && near(a.1 - b.1, 15.0)
+        }),
+        ("InsetLeft", "", "15", BEFORE),
+        ("InsetTop", "", "15", BEFORE),
+        ("InsetRight", "", "15", AFTER),
+        ("InsetBottom", "", "15", AFTER),
+        ("Label", "", "Region", LABEL),
+        ("LabelAnchor", "@Label: Region", "START", |a, b, _| {
+            // The title is the one run that moves, by more than its own height.
+            let only = |d: &Drawn, other: &Drawn| {
+                let held = |run: &&(f64, f64, f64)| !other.runs.contains(run);
+                d.runs.iter().filter(held).copied().collect::<Vec<_>>()
+            };
+            match (only(a, b).as_slice(), only(b, a).as_slice()) {
+                ([from], [to]) => (from.0 - to.0).hypot(from.1 - to.1) > 40.0,
+                _ => false,
+            }
+        }),
+        (
+            "LabelOffset",
+            "@Label: Region\n@LabelOffset: 40",
+            "60",
+            |a, b, s| near(outside(b, s)[3].0 - outside(a, s)[3].0, 20.0),
+        ),
+        ("Padding", "", "0.3", |_, b, s| near(gap(b, s), 0.3)),
+        ("PaddingInner", "", "0.3", |_, b, s| near(gap(b, s), 0.3)),
+        ("PaddingOuter", "@PaddingInner: 0.1", "0.5", |a, b, s| {
+            let step = panels(b, s)[1].0 - panels(b, s)[0].0;
+            near(ends(b, s).0 - ends(a, s).0, step * 0.5)
+        }),
+        ("Range", "", "[100, 250]", |_, b, s| {
+            near(ends(b, s).0, 100.0) && near(ends(b, s).1, 250.0)
+        }),
+        ("Reverse", "", "true", |_, b, s| {
+            names(b, s) == ["3", "2", "1"]
+        }),
+        ("Round", "@Padding: 0.13", "true", |a, b, s| {
+            let whole = |d| {
+                panels(d, s)
+                    .iter()
+                    .all(|p| near(p.0.fract(), 0.0) && near(p.1.fract(), 0.0))
+            };
+            !whole(a) && whole(b)
+        }),
+        // `1` becomes `1.000`, on each of three names.
+        ("TickFormat", "", "'.3f'", |a, b, _| {
+            b.letters == a.letters + 12
+        }),
+        ("TickPadding", "@TickPadding: 10", "30", |a, b, s| {
+            let depths = outside(a, s).into_iter().zip(outside(b, s));
+            depths.count() == 3 && near(outside(b, s)[0].0 - outside(a, s)[0].0, 20.0)
+        }),
+        ("TickRotate", "", "90", |_, b, s| {
+            outside(b, s).len() == 3 && outside(b, s).iter().all(|r| near(r.2.abs(), 90.0))
+        }),
+        (
+            "TickSize",
+            "@TickPadding: 3\n@TickSize: 4",
+            "12",
+            |a, b, s| near(outside(b, s)[0].0 - outside(a, s)[0].0, 8.0),
+        ),
+        ("TickSpacing", "", "400", |_, b, s| outside(b, s).len() == 1),
+        ("Ticks", "", "[2]", |a, b, s| {
+            outside(b, s).len() == 1 && outside(a, s).contains(&outside(b, s)[0])
+        }),
+    ];
+    let shared: [(&str, &str, &str, Check); 7] = [
+        ("facetGrid", "", "true", GRID),
+        ("facetLabel", "", "Region", LABEL),
+        ("facetMargin", "", "80", |a, b, _| margins(a, b, [true; 4])),
+        ("facetMarginTop", "", "80", |a, b, _| {
+            margins(a, b, [true, false, false, false])
+        }),
+        ("facetMarginRight", "", "80", |a, b, _| {
+            margins(a, b, [false, true, false, false])
+        }),
+        ("facetMarginBottom", "", "80", |a, b, _| {
+            margins(a, b, [false, false, true, false])
+        }),
+        ("facetMarginLeft", "", "80", |a, b, _| {
+            margins(a, b, [false, false, false, true])
+        }),
+    ];
+    let mut left: Vec<&str> = READ_AXIS_ATTRIBUTES
+        .iter()
+        .copied()
+        .chain(shared.iter().map(|case| case.0))
+        .filter(|key| is_facet_setting(key))
+        .collect();
+    for (prefix, marks, across) in [("fx", ACROSS, true), ("fy", DOWN, false)] {
+        let of_side = sided
+            .iter()
+            .map(|&(ending, base, value, check)| (format!("{prefix}{ending}"), base, value, check));
+        let of_both = shared
+            .iter()
+            .map(|&(key, base, value, check)| (key.to_string(), base, value, check));
+        for (key, base, value, check) in of_side.chain(of_both) {
+            let known = READ_AXIS_ATTRIBUTES.contains(&key.as_str()) || key.starts_with("facet");
+            if !known {
+                continue; // `fxInsetTop` and the like are no settings.
+            }
+            left.retain(|name| *name != key);
+            let value = match (value, across) {
+                ("SIDE", true) => "bottom",
+                ("SIDE", false) => "left",
+                ("START", true) => "left",
+                ("START", false) => "top",
+                (value, _) => value,
+            };
+            let base = format!(
+                "xGrid: false\nyGrid: false\n{}\n",
+                base.replace('@', prefix)
+            );
+            // A setting written twice is its last value.
+            let kept: String = base
+                .lines()
+                .filter(|line| !line.starts_with(&format!("{key}:")))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let with = |attrs: &str| draw(marks, attrs, &["1", "2", "3"], &HeldPanels::default());
+            let (before, after) = (with(&base), with(&format!("{kept}{key}: {value}\n")));
+            assert!(
+                check(&before, &after, across),
+                "{key}: {value}, panels {:?} then {:?}, names {:?} then {:?}",
+                panels(&before, across),
+                panels(&after, across),
+                outside(&before, across),
+                outside(&after, across)
+            );
+        }
+    }
+    assert!(left.is_empty(), "read, and drawn by no case: {left:?}");
+}
+
+/// **`fxGrid` keeps the plot's own `fxTickSpacing` and `fxTicks` where an
+/// `axisFx` mark draws the names.**
+#[test]
+fn gridlines_are_thinned_beside_a_facet_axis_mark() {
+    let marks = format!("{ACROSS}- {{ mark: axisFx }}\n");
+    let lines = |attrs: &str| {
+        let drawn = split(&marks, &format!("xGrid: false\nfxGrid: true\n{attrs}"));
+        let panel = drawn.grid.panel_rect(0, 0);
+        let whole = |l: &(f64, f64)| l.0 <= panel.y0 + 0.01 && l.1 >= panel.y1 - 0.01;
+        let through = |&column: &usize| drawn.uprights(drawn.middle(column)).iter().any(whole);
+        (0..3).filter(through).count()
+    };
+    assert_eq!(lines(""), 3);
+    assert_eq!(lines("fxTicks: 1\n"), 1);
+    assert_eq!(lines("fxTickSpacing: 400\n"), 1);
 }

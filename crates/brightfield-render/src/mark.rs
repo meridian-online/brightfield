@@ -65,7 +65,7 @@ pub(crate) use axis_mark::{
     render_facet_grid_mark, resolve_axis_anchor, titled_with_arrow, AxisDrawing, AxisLook,
     AxisOwner, AxisPlace, LabelBoxes, MarkTitle, PanelChoice,
 };
-pub use axis_mark::{AxisMarkRenderer, ExplicitAxisKind};
+pub use axis_mark::{interval_cuts_axis, interval_cuts_names, AxisMarkRenderer, ExplicitAxisKind};
 pub(crate) use bar::stacked_extent;
 pub use bar::{plan_bar_x_labels, BarAxis, BarRenderer, PlacedBarXLabel, BAR_LABEL_SIZE};
 pub use brightfield_spec::vocab::is_picture_address;

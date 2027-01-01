@@ -1548,7 +1548,13 @@ pub(super) fn compose_from_results(
                     draws_bands,
                 ));
                 found.extend(inert_frame_settings(chart.as_deref(), node, spec, &scales));
-                found.extend(inert_facet_settings(chart.as_deref(), node, spec));
+                found.extend(inert_facet_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    panels.as_ref().filter(|_| !is_mini),
+                ));
                 for warning in found {
                     if !composed_warnings.contains(&warning) {
                         composed_warnings.push(warning);

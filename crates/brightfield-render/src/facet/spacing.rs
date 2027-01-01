@@ -18,6 +18,18 @@ pub(super) struct Line {
     pub size: f64,
     /// The gap between two; less than 0 where they overlap.
     pub gap: f64,
+    /// Which settings it was placed without.
+    pub refused: Refused,
+}
+
+/// The settings of a line of panels that would leave a panel off the chart, or
+/// too little room for one, and so are not used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refused {
+    /// Where the line runs: its range, or its insets.
+    pub ends: bool,
+    /// How its panels are spaced: its paddings.
+    pub spacing: bool,
 }
 
 /// `count` panels over the plot area from `area.0` to `area.1`, on a chart
@@ -26,7 +38,8 @@ pub(super) struct Line {
 ///
 /// A plot that writes a padding, an `Align` or a `Round` has its panels spaced
 /// as Observable Plot spaces them; one that writes none keeps the gaps
-/// Brightfield draws.
+/// Brightfield draws. A range or an inset is held on the chart, and one that
+/// leaves no room for a panel is not used, nor is such a spacing.
 pub(super) fn line(
     settings: &FacetSideSettings,
     count: usize,
@@ -34,27 +47,32 @@ pub(super) fn line(
     extent: f64,
     least: f64,
 ) -> Line {
-    let (from, to) = match settings.range {
-        // The chart ends where its tile does, so panels do too.
-        Some((a, b)) => {
-            let at = |share: f64| (share * extent).clamp(0.0, extent.max(0.0));
-            (at(a.min(b)), at(a.max(b)))
+    let on_chart = |at: f64| at.clamp(0.0, extent.max(0.0));
+    let asked = match settings.range {
+        Some((a, b)) => (on_chart(a.min(b) * extent), on_chart(a.max(b) * extent)),
+        None => {
+            let moved = |at: f64, by: f64| if by == 0.0 { at } else { on_chart(at + by) };
+            let (before, after) = settings.inset;
+            (moved(area.0, before), moved(area.1, -after))
         }
-        None => (area.0 + settings.inset.0, area.1 - settings.inset.1),
     };
+    let has_room = |(from, to): (f64, f64)| to - from >= least;
+    let ends = has_room(area) && !has_room(asked);
+    let (from, to) = if ends { area } else { asked };
     let length = (to - from).max(0.0);
-    let evenly = || {
+    let evenly = |spacing| {
         let (drawn, size, gap) = divide(length, count, least);
         Line {
             drawn,
             start: from,
             size,
             gap,
+            refused: Refused { ends, spacing },
         }
     };
     let scale = &settings.scale;
     if !scale.spaces_bands() {
-        return evenly();
+        return evenly(false);
     }
     let padding = scale.padding.unwrap_or(0.1);
     let spacing = BandSpacing {
@@ -63,19 +81,28 @@ pub(super) fn line(
         align: scale.align.unwrap_or(0.5).clamp(0.0, 1.0),
         round: scale.round,
     };
-    // A panel is `length * (1 - inner) / (n - inner + 2 * outer)` long.
+    // A panel is `length * (1 - inner) / (n - inner + 2 * outer)` long, which says
+    // how many of the least length fit.
     let fit = length * (1.0 - spacing.inner) / least + spacing.inner - 2.0 * spacing.outer;
-    let drawn = count.min((fit.floor() as usize).max(1));
-    let (start, step, size) = spacing.placed(drawn, from, to);
-    let usable = [start, step, size].iter().all(|n| n.is_finite()) && size >= 1.0;
-    if !usable {
-        return evenly();
+    let drawn = count.min(fit.floor() as usize);
+    let (start, step, size) = spacing.placed(drawn.max(1), from, to);
+    let end = start + step * (drawn.max(1) - 1) as f64 + size;
+    // Whole pixels may stand past the end, or fall short of the least, by part of
+    // one.
+    let held = size + 1.0 >= least && start >= -1.0 && end <= extent + 1.0;
+    if drawn == 0 || !held {
+        // A chart with no room for one panel is not the spacing's doing.
+        return evenly(length >= least);
     }
     Line {
         drawn,
         start,
         size,
         gap: if drawn == 1 { 0.0 } else { step - size },
+        refused: Refused {
+            ends,
+            spacing: false,
+        },
     }
 }
 
@@ -121,7 +148,12 @@ mod tests {
                 ..ScaleSettings::default()
             },
         ] {
-            assert_eq!(line(&spaced(scale), 3, (0.0, 600.0), 600.0, 40.0), plain);
+            let held = line(&spaced(scale), 3, (0.0, 600.0), 600.0, 40.0);
+            let refused = Refused {
+                ends: false,
+                spacing: true,
+            };
+            assert_eq!(held, Line { refused, ..plain });
         }
     }
 
@@ -140,6 +172,23 @@ mod tests {
             let one_more = held.drawn as f64 + 1.0;
             assert!(600.0 * 0.8 / (one_more - 0.2 + 2.0 * outer) < 40.0);
         }
+    }
+
+    /// A chart too small for one panel has it whole, and no setting is blamed.
+    #[test]
+    fn a_chart_with_no_room_for_a_panel_blames_no_setting() {
+        let settings = FacetSideSettings {
+            inset: (5.0, 5.0),
+            ..spaced(ScaleSettings {
+                padding: Some(0.5),
+                ..ScaleSettings::default()
+            })
+        };
+        let held = line(&settings, 3, (0.0, 30.0), 30.0, 40.0);
+        assert_eq!(
+            (held.drawn, held.size, held.refused),
+            (1, 20.0, Refused::default())
+        );
     }
 
     #[test]

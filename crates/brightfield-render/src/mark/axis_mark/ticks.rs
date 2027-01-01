@@ -19,7 +19,7 @@ use crate::scale::Scale;
 /// The texts a mark's `text:` gives its ticks in place of their values.
 struct TickTexts {
     texts: Vec<Option<String>>,
-    /// Whether they are a column's, so that a tick from no row has none.
+    /// Whether they are a column's, so that they are for ticks its rows place.
     of_rows: bool,
 }
 
@@ -31,8 +31,9 @@ impl TickTexts {
                 of_rows: false,
             });
         }
-        channel_map.get(Channel::Text).map(|column| Self {
-            texts: column_as_labels(batch, column).unwrap_or_default(),
+        let column = channel_map.get(Channel::Text)?;
+        Some(Self {
+            texts: column_as_labels(batch, column)?,
             of_rows: true,
         })
     }
@@ -41,19 +42,13 @@ impl TickTexts {
         self.texts.get(row).cloned().flatten().unwrap_or_default()
     }
 
-    /// The text of the `at`th tick of a list, which is no row of a column's.
-    fn of_a_listed_tick(&self, at: usize) -> String {
-        if self.of_rows {
-            String::new()
-        } else {
-            self.at(at)
-        }
-    }
-
-    /// Give `ticks`, which are of no row, the texts of a list in its order.
+    /// Give `ticks`, which no row places, the texts of a list in its order. A
+    /// column's leave them the labels they have.
     fn in_order(&self, mut ticks: Vec<Tick>) -> Vec<Tick> {
-        for (i, tick) in ticks.iter_mut().enumerate() {
-            tick.label = self.of_a_listed_tick(i);
+        if !self.of_rows {
+            for (i, tick) in ticks.iter_mut().enumerate() {
+                tick.label = self.at(i);
+            }
         }
         ticks
     }
@@ -68,24 +63,76 @@ fn whole(value: f64) -> f64 {
     }
 }
 
-/// Whether the category `name`, a number or a day, is one of `interval`'s steps.
-fn is_a_step(name: &str, interval: &Interval) -> bool {
-    let (value, is_time) = match interval {
-        Interval::Number(_) => (name.parse().ok(), false),
-        Interval::Time { .. } => (iso_date_micros(name).map(|us| us as f64), true),
-    };
-    match (value, interval) {
-        (Some(value), Interval::Number(step)) => whole(value / step).fract() == 0.0,
-        (Some(value), _) => {
-            snap_interval(value, is_time, interval).is_some_and(|(lo, _)| lo == value)
-        }
-        (None, _) => false,
+/// The category `name` as `interval` measures it: a number, or a day in
+/// microseconds. `None` for a name that is not one.
+fn measured(name: &str, interval: &Interval) -> Option<f64> {
+    match interval {
+        Interval::Number(_) => name.parse().ok().filter(|value: &f64| value.is_finite()),
+        Interval::Time { .. } => iso_date_micros(name).map(|us| us as f64),
     }
 }
 
-/// A tick at each step of `interval` along `scale`. `None` where the interval is
-/// not one of this scale's kind, or has more steps on it than an axis draws.
+/// Whether the category `name`, a number or a day, is one of `interval`'s steps.
+fn is_a_step(name: &str, interval: &Interval) -> bool {
+    let is_time = matches!(interval, Interval::Time { .. });
+    measured(name, interval).is_some_and(|value| match interval {
+        Interval::Number(step) => whole(value / step).fract() == 0.0,
+        Interval::Time { .. } => {
+            snap_interval(value, is_time, interval).is_some_and(|(lo, _)| lo == value)
+        }
+    })
+}
+
+/// Whether `interval` can pick from `names`: one of them is a value of its kind,
+/// a number for a number and a day for a calendar step.
+#[must_use]
+pub fn interval_cuts_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    interval: &Interval,
+) -> bool {
+    names
+        .into_iter()
+        .any(|name| measured(name, interval).is_some())
+}
+
+/// Whether an axis mark's `interval` places ticks along `scale`: it is of the
+/// scale's kind, and has no more steps on it than an axis draws.
+#[must_use]
+pub fn interval_cuts_axis(scale: &Scale, interval: &Interval) -> bool {
+    match scale {
+        Scale::Band { categories, .. } => {
+            interval_cuts_names(categories.iter().map(String::as_str), interval)
+        }
+        _ => steps_along(scale, interval).is_some(),
+    }
+}
+
+/// The steps of `interval` along a scale of numbers or times.
+struct Steps {
+    /// The ends of the axis, the lower first.
+    ends: (f64, f64),
+    /// The step at or before the lower end, and the one after it.
+    first: (f64, f64),
+    /// How many lengths of a step the axis is.
+    count: f64,
+}
+
+/// `None` where `interval` is not of `scale`'s kind, or has more steps on it than
+/// an axis draws.
+fn steps_along(scale: &Scale, interval: &Interval) -> Option<Steps> {
+    let (a, b) = (scale.domain_min()?, scale.domain_max()?);
+    let ends = (a.min(b), a.max(b));
+    let first = snap_interval(ends.0, matches!(scale, Scale::Time { .. }), interval)?;
+    let count = (ends.1 - ends.0) / (first.1 - first.0);
+    (count.is_finite() && count <= MAX_TICK_COUNT as f64).then_some(Steps { ends, first, count })
+}
+
+/// A tick at each step of `interval` along `scale`, or `None` where
+/// [`interval_cuts_axis`] is false.
 fn interval_ticks(scale: &Scale, interval: &Interval, axis: &AxisSettings) -> Option<Vec<Tick>> {
+    if !interval_cuts_axis(scale, interval) {
+        return None;
+    }
     if let Scale::Band { categories, .. } = scale {
         let mut ticks =
             compute_ticks_formatted(scale, DEFAULT_TICK_COUNT, axis.tick_format.as_ref());
@@ -96,14 +143,12 @@ fn interval_ticks(scale: &Scale, interval: &Interval, axis: &AxisSettings) -> Op
         });
         return Some(ticks);
     }
-    let (a, b) = (scale.domain_min()?, scale.domain_max()?);
-    let (lo, hi) = (a.min(b), a.max(b));
     let is_time = matches!(scale, Scale::Time { .. });
-    let (first, second) = snap_interval(lo, is_time, interval)?;
-    let steps = (hi - lo) / (second - first);
-    if !steps.is_finite() || steps > MAX_TICK_COUNT as f64 {
-        return None;
-    }
+    let Steps {
+        ends: (lo, hi),
+        first: (first, second),
+        count: steps,
+    } = steps_along(scale, interval)?;
     let mut values = Vec::new();
     match interval {
         Interval::Number(step) => {
@@ -137,8 +182,8 @@ fn interval_ticks(scale: &Scale, interval: &Interval, axis: &AxisSettings) -> Op
     Some(ticks.collect())
 }
 
-/// Filter and format facet panel ticks according to `ticks`, `data:`,
-/// `interval`, `tickSpacing`, and `tickFormat`, matching the band formatter used
+/// Filter and format facet panel ticks according to the mark's rows or its
+/// `data:` list, `ticks`, `interval`, `tickSpacing`, and `tickFormat`, matching the band formatter used
 /// by `compute_band_ticks`. `column` is the one a mark reads its names from, and
 /// `channel_map` the mark's own; the names a plot draws itself come with neither.
 ///
@@ -177,9 +222,7 @@ pub(super) fn filter_and_format_facet_ticks(
         Some(AxisTicks::Values(values)) => Some(values.as_slice()),
         _ => None,
     };
-    let data_values: Option<Vec<TickValue>> = if listed.is_some() {
-        None
-    } else {
+    let data_values: Option<Vec<TickValue>> =
         batch.column_by_name(RULE_VALUE_COL).and_then(|col| {
             if matches!(
                 col.data_type(),
@@ -196,13 +239,8 @@ pub(super) fn filter_and_format_facet_ticks(
                 column_as_labels(batch, RULE_VALUE_COL)
                     .map(|vals| vals.into_iter().flatten().map(TickValue::Text).collect())
             }
-        })
-    };
-    let from_rows = listed
-        .is_none()
-        .then(|| crate::facet::row_names(batch, column?))
-        .flatten();
-    if let Some(rows) = from_rows {
+        });
+    if let Some(rows) = column.and_then(|column| crate::facet::row_names(batch, column)) {
         return all
             .into_iter()
             .filter_map(|(raw, mut tick)| {
@@ -214,7 +252,7 @@ pub(super) fn filter_and_format_facet_ticks(
             })
             .collect();
     }
-    if let Some(values) = listed.or(data_values.as_deref()) {
+    if let Some(values) = data_values.as_deref().or(listed) {
         return all
             .into_iter()
             .filter_map(|(raw, mut tick)| {
@@ -226,14 +264,15 @@ pub(super) fn filter_and_format_facet_ticks(
                             || n.to_string() == raw
                     }
                 })?;
-                if let Some(texts) = &texts {
-                    tick.label = texts.of_a_listed_tick(matched);
+                if let Some(texts) = texts.as_ref().filter(|texts| !texts.of_rows) {
+                    tick.label = texts.at(matched);
                 }
                 Some(tick)
             })
             .collect();
     }
-    if let Some(interval) = interval.filter(|_| axis.ticks.is_none()) {
+    let cuts = |interval: &&Interval| interval_cuts_names(raw_names.iter().copied(), interval);
+    if let Some(interval) = interval.filter(|_| axis.ticks.is_none()).filter(cuts) {
         let steps = all.into_iter().filter(|(raw, _)| is_a_step(raw, interval));
         return in_order(steps.map(|(_, tick)| tick).collect());
     }
@@ -388,17 +427,24 @@ pub(super) fn resolve_ticks(
         Some(texts) => texts.in_order(ticks),
         None => ticks,
     };
-    if let Some(AxisTicks::Values(values)) = &axis.ticks {
-        return in_order(ticks_at(scale, values, axis));
-    }
     // Inline scalar `data: [10, 50, 90]` explicitly names tick positions.
     let position = channel_map.get(pos_channel);
     if position == Some(RULE_VALUE_COL) {
         return ticks_from_column(batch, RULE_VALUE_COL, scale, axis, texts.as_ref());
     }
-    let of_rows = position.is_some_and(|column| batch.column_by_name(column).is_some());
+    // The rows of a mark that names a column are its ticks, as Observable Plot has
+    // it, whatever else the mark says of ticks.
+    if let Some(column) = position {
+        let from_rows = ticks_from_column(batch, column, scale, axis, texts.as_ref());
+        if !from_rows.is_empty() {
+            return from_rows;
+        }
+    }
+    if let Some(AxisTicks::Values(values)) = &axis.ticks {
+        return in_order(ticks_at(scale, values, axis));
+    }
     let interval = channel_map.style().interval.as_ref();
-    if let Some(interval) = interval.filter(|_| axis.ticks.is_none() && !of_rows) {
+    if let Some(interval) = interval.filter(|_| axis.ticks.is_none()) {
         if let Some(ticks) = interval_ticks(scale, interval, axis) {
             return in_order(ticks);
         }
@@ -412,12 +458,6 @@ pub(super) fn resolve_ticks(
             target,
             axis.tick_format.as_ref(),
         ));
-    }
-    if let Some(col) = position {
-        let from_data = ticks_from_column(batch, col, scale, axis, texts.as_ref());
-        if !from_data.is_empty() {
-            return from_data;
-        }
     }
     in_order(compute_ticks_formatted(
         scale,

@@ -40,6 +40,7 @@ use ticks::{filter_and_format_facet_ticks, resolve_ticks};
 pub(crate) use geometry::{render_axis_geometry, AxisDrawing, AxisLook, AxisOwner, LabelBoxes};
 pub(crate) use placed::{titled_with_arrow, AxisPlace};
 pub(crate) use ticks::{format_band_tick_label, plot_axis_ticks};
+pub use ticks::{interval_cuts_axis, interval_cuts_names};
 
 /// Default stroke width for explicit gridlines (matches `grid.rs`).
 const GRID_STROKE_WIDTH: f64 = 0.5;

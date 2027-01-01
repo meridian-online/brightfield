@@ -1583,8 +1583,28 @@ fn an_axis_marks_rows_are_filtered_picked_and_named() {
         let one = over(", text: l, filter: { sql: x = 7 }");
         let listed = labels(&format!("{{ mark: {mark}, ticks: [7], text: [s] }}"));
         assert_eq!(one, listed, "{mark}: the text of the row that is kept");
-        let unmatched = over(", text: l, ticks: [1, 5]");
-        assert_eq!(unmatched.len() + 5, plain.len(), "{mark}: ticks of no row");
+        // The rows place the ticks, so nothing else that would is used.
+        for count in [
+            "ticks: 2",
+            "ticks: [1, 5]",
+            "tickSpacing: 300",
+            "interval: 4",
+        ] {
+            assert_eq!(over(&format!(", {count}")), plain, "{mark}, {count}");
+            assert_eq!(
+                over(&format!(", text: l, {count}")),
+                named,
+                "{mark}, {count}"
+            );
+        }
+        // A column's words are for rows that place ticks: other ticks keep theirs.
+        for ticks in ["", ", ticks: [1, 5]", ", tickSpacing: 300"] {
+            let bare = labels(&format!("{{ mark: {mark}{ticks} }}"));
+            let worded = labels(&format!("{{ mark: {mark}, text: km{ticks} }}"));
+            assert_eq!(worded, bare, "{mark}{ticks}");
+            let over = format!("{{ mark: {mark}, data: {{ from: t }}, text: l{ticks} }}");
+            assert_eq!(labels(&over), bare, "{mark}{ticks}, over rows");
+        }
         let bare = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: null }}"));
         assert_eq!(bare.len() + 5, plain.len(), "{mark}: no labels");
         let short = labels(&format!("{{ mark: {mark}, ticks: [1, 5], text: [p] }}"));
@@ -1719,4 +1739,48 @@ fn a_regression_fits_each_panel() {
     let one = half("g = 'a'") - none.len();
     assert_eq!(split.2.len() - none.len(), 2 * one);
     assert_eq!(lines(", fx: g, facet: null"), whole);
+}
+
+/// **An axis mark's `filter` leaves a panel's rows counted**, as Observable Plot
+/// counts them, so no more panels are empty for it. A dot's is the same.
+#[test]
+fn a_filtered_mark_still_fills_its_panels() {
+    let empties = |mark: &str| {
+        let ink = |marks: &str| {
+            over_rows(", fx: s, fy: h", marks)
+                .encoding()
+                .draw_tags
+                .len()
+        };
+        let framed = ink(&format!(
+            "{mark}\n  - {{ mark: frame, facetAnchor: empty }}"
+        ));
+        framed - ink(mark)
+    };
+    let own = empties("{ mark: gridFx, ticks: 0 }");
+    assert!(own > 0, "the dots leave some of ten panels empty");
+    for kept in ["", ", filter: { sql: x < 0 }", ", select: last"] {
+        let axis = format!("{{ mark: axisX, data: {{ from: t }}, x: x, fx: s{kept} }}");
+        assert_eq!(empties(&axis), 0, "axisX{kept}");
+        let dot = format!("{{ mark: dot, data: {{ from: t }}, x: x, y: y, fx: s{kept} }}");
+        if !kept.contains("select") {
+            assert_eq!(empties(&dot), 0, "dot{kept}");
+        }
+    }
+}
+
+/// **A frame's `fx` finds its panel by name across text and numbers**, as a
+/// value `fxDomain` lists does, and makes no second panel of the same name.
+#[test]
+fn a_frames_number_and_text_name_one_panel() {
+    for split in [", fx: s", ", fx: x"] {
+        let drawn = |fx: &str| {
+            let mark = format!("{{ mark: frame, fx: {fx}, inset: 3 }}");
+            scene_fingerprint(&over_rows(split, &mark))
+        };
+        assert_eq!(drawn("5"), drawn("'5'"), "{split}");
+        assert_ne!(drawn("5"), drawn("'7'"), "{split}");
+        // A name no row has is still a panel of its own.
+        assert_ne!(drawn("11").1, drawn("5").1, "{split}");
+    }
 }
