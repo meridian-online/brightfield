@@ -253,6 +253,21 @@ pub(crate) fn stacked_extent(
     let spans = if stack.whole {
         bar_spans(&bands, &values, true)
     } else {
+        // The bands are named by panel here, so the order of the series is asked
+        // for over the plain ones, as the small charts are drawn in it.
+        let axis = match stack.band {
+            Channel::Y => BarAxis::X,
+            _ => BarAxis::Y,
+        };
+        let rank = (!channel_map.facets().is_empty())
+            .then(|| BarRenderer { axis }.plot_stack_series_rank(batch, channel_map))
+            .flatten();
+        let held = rank.map(|rank| {
+            let mut held = channel_map.clone();
+            held.set_stack_series_rank(rank);
+            held
+        });
+        let channel_map = held.as_ref().unwrap_or(channel_map);
         bar_spans_or_interval(batch, channel_map, &bands, value_col, &values, true)
     };
     spans
@@ -976,6 +991,86 @@ mod tests {
         bar_label, label_sits_on_deemphasised_fill, place_bar_label, BarAxis, BarRenderer,
         MarkRenderer,
     };
+
+    /// The axis of a bar split into small charts is fitted to the stacks the small
+    /// charts draw, with one order of the series in all of them. The peak of `C` is
+    /// in the second small chart, over the category `B` peaks past in the first.
+    #[test]
+    fn a_split_stream_of_bars_is_fitted_in_the_order_it_is_drawn_in() {
+        use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
+        use crate::layout::ChartLayout;
+        use crate::mark::{default_renderers, find_renderer};
+        use brightfield_spec::vocab::MarkKind;
+
+        let words = |values: Vec<&str>| Arc::new(StringArray::from(values)) as _;
+        let batch = RecordBatch::try_from_iter([
+            (
+                "panel",
+                words([["P1"; 6], ["P2"; 6]].concat()) as arrow::array::ArrayRef,
+            ),
+            ("cat", words([["K1"; 3], ["K2"; 3]].concat().repeat(2))),
+            ("s", words(["A", "B", "C"].repeat(4))),
+            (
+                "v",
+                Arc::new(Float64Array::from(vec![
+                    20.0, 1.0, 1.0, 1.0, 10.0, 1.0, 1.0, 1.0, 12.0, 1.0, 1.0, 1.0,
+                ])),
+            ),
+        ])
+        .expect("the rows");
+        let registry = default_renderers();
+        for (kind, band, value) in [
+            (MarkKind::BarY, Channel::X, Channel::Y),
+            (MarkKind::BarX, Channel::Y, Channel::X),
+        ] {
+            for options in ["offset: wiggle", "offset: wiggle, order: appearance"] {
+                let text = format!(
+                    "plot:\n- {{ mark: {kind}, data: {{ from: t }}, {}: cat, {}: v, fill: s, fx: panel, {options} }}\n",
+                    band.wire_name(),
+                    value.wire_name(),
+                );
+                let spec = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+                    .expect("parses")
+                    .spec;
+                let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+                    panic!("a plot");
+                };
+                let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                    panic!("a mark");
+                };
+                let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+                let scales = infer_scales(&batch, &map, (0.0, 100.0), (100.0, 0.0));
+                let fitted = super::stacked_extent(&batch, &map, &scales).expect("the axis");
+
+                let mut held = map.clone();
+                let rank = find_renderer(&registry, kind)
+                    .expect("a renderer")
+                    .plot_stack_series_rank(&batch, &map)
+                    .expect("an order");
+                held.set_stack_series_rank(rank);
+                let values = FacetValues::of([(&batch, map.facets())], &MeasuredFacets::default())
+                    .expect("split");
+                let grid = FacetGrid::new(values, ChartLayout::new(640.0, 320.0));
+                let panels = grid.split(&batch, map.facets());
+                assert_eq!(panels.len(), 2);
+                let drawn = panels
+                    .iter()
+                    .flat_map(|panel| {
+                        let bands = super::column_as_labels(&panel.batch, "cat").expect("bands");
+                        let sizes = super::column_as_f64(&panel.batch, "v").expect("sizes");
+                        super::bar_spans_for_mark(&panel.batch, &held, &bands, &sizes, true)
+                    })
+                    .flatten()
+                    .map(|span| (span.from.min(span.to), span.from.max(span.to)))
+                    .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                    .expect("bars");
+                assert!(
+                    (fitted.0 - drawn.0).abs() < 1e-9 && (fitted.1 - drawn.1).abs() < 1e-9,
+                    "{kind} {options}: fitted {fitted:?}, drawn {drawn:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn bar_renderer_rects() {
