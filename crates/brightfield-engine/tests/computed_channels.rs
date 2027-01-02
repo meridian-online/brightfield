@@ -1699,3 +1699,20 @@ fn times_with_a_zone_are_cut_in_utc_with_nothing_fetched() {
     // Days since 1970: the first of January and of February 2012.
     assert_eq!(drawn("{ dateMonth: at }", "__bf_ch_x"), [15_340, 15_371]);
 }
+
+/// A grouped mark is drawn without a column its `channels` name and its table
+/// does not hold, and as it is where a parameter holds the map, which is not read.
+#[test]
+fn a_grouped_mark_draws_without_a_readout_column_its_table_lacks() {
+    for channels in ["{ Name: nowhere }", "$extra"] {
+        let mut session = session(&format!(
+            "params:\n  extra: {{ Name: nowhere }}\nplot:\n  - mark: barX\n    \
+             data: {{ from: t }}\n    x: {{ sum: v }}\n    y: kind\n    channels: {channels}\n"
+        ));
+        let rows = session
+            .execute_mark(0)
+            .unwrap_or_else(|e| panic!("{channels}: {e}"));
+        let bars: usize = rows.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(bars, 3, "{channels}");
+    }
+}

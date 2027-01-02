@@ -60,7 +60,8 @@ pub struct MarkReadout {
 }
 
 impl MarkReadout {
-    /// What `mark` says, each `$param` read through its value in `params`.
+    /// What `mark` says, a `title` or a `tip` given as a `$param` read through its
+    /// value in `params`.
     #[must_use]
     pub fn of(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Self {
         let reads = |key: &str| mark_kind_reads_out(mark.kind, key);
@@ -81,8 +82,10 @@ impl MarkReadout {
             title: title.filter(|title| !title.is_empty()),
             tip: tip.and_then(|tip| read_tip(mark, tip)),
             silent: matches!(tip, Some(SpecValue::Bool(false) | SpecValue::Null)),
-            channels: match value("channels") {
-                Some(SpecValue::Object(map)) => named_columns(map),
+            // Mosaic's format takes a map written on the mark. The parser names
+            // one a param holds.
+            channels: match mark.options.get("channels").filter(|_| reads("channels")) {
+                Some(ValueOrParamRef::Value(SpecValue::Object(map))) => named_columns(map),
                 _ => Vec::new(),
             },
         }
@@ -282,7 +285,7 @@ mod tests {
 
     fn read(mark: &str, options: &str) -> (MarkReadout, Vec<String>) {
         let text = format!(
-            "params: {{ who: name }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    y: b\n    {options}\n"
+            "params: {{ who: name, extra: {{ Name: who }} }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    y: b\n    {options}\n"
         );
         let out = parse_spec(&text, Format::Yaml).expect("the spec parses");
         let Some(Component::Plot(plot)) = &out.spec.root else {
@@ -336,6 +339,16 @@ mod tests {
             Some("__bf_ch_title")
         );
         assert_eq!(title("title: null"), None);
+    }
+
+    #[test]
+    fn channels_are_a_map_on_the_mark_and_a_params_is_named() {
+        let (written, said) = read("dot", "channels: { Name: who }");
+        assert_eq!(written.channels, [("Name".to_string(), "who".to_string())]);
+        assert!(said.is_empty(), "{said:?}");
+        let (held, said) = read("dot", "channels: $extra");
+        assert!(held.channels.is_empty(), "{:?}", held.channels);
+        assert_eq!(said, ["channels"]);
     }
 
     #[test]

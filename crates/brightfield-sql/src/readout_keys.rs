@@ -379,7 +379,7 @@ mod tests {
     use brightfield_spec::{parse_spec, Format};
 
     fn sql(mark: &str, options: &str) -> String {
-        let text = format!("params: {{ named: who }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    {options}\n");
+        let text = format!("params: {{ named: who, extra: {{ Name: who }} }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    {options}\n");
         let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
         let (plan, _) = crate::emit::lower_mark_plan(&spec, 0).expect("lowers");
         crate::render::render_query(&plan, &mut Vec::new())
@@ -402,6 +402,19 @@ mod tests {
                 let (returned, _) = named.split_once("GROUP BY").expect("a grouping");
                 assert!(returned.contains("\"who\""), "{mark} {readout}: {named}");
             }
+        }
+    }
+
+    /// The format takes `channels` as a map written on the mark and not through a
+    /// parameter, so one held there splits no groups.
+    #[test]
+    fn channels_held_by_a_param_split_nothing() {
+        for (mark, options) in [
+            ("barX", "x: { sum: gold }\n    y: nation"),
+            ("dot", "x: day\n    y: { avg: wind }"),
+        ] {
+            let held = sql(mark, &format!("{options}\n    channels: $extra"));
+            assert!(!held.contains("\"who\""), "{mark}: {held}");
         }
     }
 
