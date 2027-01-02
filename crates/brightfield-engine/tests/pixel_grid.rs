@@ -605,6 +605,41 @@ fn a_curves_cells_hold_every_row_and_are_even_on_its_axis() {
     }
 }
 
+/// A curve is not split by the column it is over, whichever option names it, so
+/// its rows are counted into cells and not one value at a time.
+#[test]
+fn a_curve_over_the_column_its_colour_names_is_still_counted_into_cells() {
+    let conn = Connection::open_in_memory().expect("DuckDB opens");
+    conn.execute_batch("CREATE TABLE t AS SELECT i / 7.0 AS v FROM range(5000) AS r(i)")
+        .expect("the table is made");
+    for (mark, along) in [("densityY", "x"), ("densityX", "y")] {
+        for (option, most) in [
+            ("fill", 100),
+            ("stroke", 100),
+            ("z", 1024),
+            ("filter", 1024),
+        ] {
+            let text = format!(
+                "data:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\nplot:\n\
+                 - {{ mark: {mark}, data: {{ from: t }}, {along}: v, {option}: v }}\n"
+            );
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let query = emit_query(&spec, 0, None, None).expect("the mark lowers");
+            let cells = conn
+                .prepare(&query.sql)
+                .expect("the query is sound")
+                .query_arrow([])
+                .expect("the query runs")
+                .collect::<Vec<_>>();
+            let schema = cells[0].schema();
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            assert_eq!(names, ["v", "__bf_count"], "{mark} {option}");
+            let rows: usize = cells.iter().map(|cells| cells.num_rows()).sum();
+            assert_eq!(rows, most, "{mark} {option}");
+        }
+    }
+}
+
 /// A raster whose cells are named, and not measured, returns each cell's name in
 /// the column's own type.
 #[test]

@@ -726,7 +726,7 @@ deviations:
     mosaic_behaviour: |
       Mosaic draws a picture or a curve for each value, however many there are.
     brightfield_behaviour: |
-      A density draws up to a hundred values apart, or fewer where its cells are so many that a hundred grids of them would not fit in memory. The values past that are added together and drawn as the last one. A `denseLine` and a `rasterTile` have the limit on memory alone. A note says how many values were drawn on their own.
+      A density draws up to a hundred values apart, or fewer where its cells are so many that a hundred grids of them would not fit in memory. The values past that are added together and drawn as the last one. A `denseLine` and a `rasterTile` have the limit on memory alone. A note says how many values were drawn on their own. A `densityX` or a `densityY` is not split by the column it takes its values from, where Mosaic draws a curve for each of them.
     rationale: |
       A column with that many values holds measurements and not kinds, and a grid for each of them could fill the machine's memory. No row is left out.
     affected_specs: []

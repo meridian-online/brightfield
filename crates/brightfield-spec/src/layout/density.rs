@@ -121,7 +121,9 @@ fn is_curve(kind: MarkKind) -> bool {
 /// The columns that split a density mark into groups, each with a grid or a
 /// curve of its own: what its `fill` and its `stroke` name, its `z`, which is a
 /// column even where it spells a colour, its `filter`, and what sizes, turns and
-/// shapes the dots of a two-way density.
+/// shapes the dots of a two-way density. The column a curve is over splits it into
+/// nothing that could be smoothed, so it is no group of one
+/// (`a_curve_is_not_split_by_the_column_it_is_over`).
 #[must_use]
 pub fn density_groups(mark: &Mark) -> Vec<&str> {
     let channels: &[&str] = match mark.kind {
@@ -132,6 +134,15 @@ pub fn density_groups(mark: &Mark) -> Vec<&str> {
         MarkKind::DensityX | MarkKind::DensityY => &["fill", "stroke", "z", "filter"],
         _ => &[],
     };
+    let along = match mark.kind {
+        MarkKind::DensityX => mark.options.get("y"),
+        MarkKind::DensityY => mark.options.get("x"),
+        _ => None,
+    };
+    let over = |name: &String| {
+        matches!(along,
+            Some(ValueOrParamRef::Value(SpecValue::String(column))) if column == name)
+    };
     let mut groups = Vec::new();
     for key in channels {
         if let Some(ValueOrParamRef::Value(SpecValue::String(name))) = mark.options.get(*key) {
@@ -140,7 +151,7 @@ pub fn density_groups(mark: &Mark) -> Vec<&str> {
                 "r" | "rotate" | "symbol" => name == DENSITY_WORD || !names_a_column(key, name),
                 _ => name == DENSITY_WORD || is_colour_literal(name),
             };
-            if !name.is_empty() && !constant && !groups.contains(&name.as_str()) {
+            if !name.is_empty() && !constant && !over(name) && !groups.contains(&name.as_str()) {
                 groups.push(name.as_str());
             }
         }
@@ -248,6 +259,22 @@ mod tests {
         let named_as_a_colour = mark("mark: densityY, fill: gold, z: gold");
         assert_eq!(density_groups(&named_as_a_colour), ["gold"]);
         assert!(density_groups(&mark("mark: densityY, fill: gold")).is_empty());
+    }
+
+    /// The column a curve is over is no group of it, and one on its other axis is.
+    #[test]
+    fn a_curve_is_not_split_by_the_column_it_is_over() {
+        for option in ["fill", "stroke", "z", "filter"] {
+            for (kind, along, other) in [("densityY", "a", "b"), ("densityX", "b", "a")] {
+                let groups = |column: &str| {
+                    let mark = mark(&format!("mark: {kind}, {option}: {column}"));
+                    density_groups(&mark).len()
+                };
+                assert_eq!((groups(along), groups(other)), (0, 1), "{kind} {option}");
+            }
+        }
+        assert!(!density_in_pixels(&mark("mark: densityY, fill: a")));
+        assert_eq!(density_groups(&mark("mark: density, fill: a")), ["a"]);
     }
 
     /// A count the mark does not take leaves the other one written to be read.

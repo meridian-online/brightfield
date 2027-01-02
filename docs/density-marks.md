@@ -51,7 +51,7 @@ The values past a limit are added together and drawn as the last one, so no row 
 
 ## Shapes
 
-The curve is split by what its `fill`, its `stroke` and its `z` name, and a `z` adds no colour. It takes the options of the shape its `type` names: `curve` and `tension` on an area or a line, `marker` and its three places on a line, `symbol`, `r` and `rotate` on dots, each one value for them all, and `order` on areas that stack, by a column that splits them. One the shape passes over is named in a note (`idle_density_options`).
+The curve is split by what its `fill`, its `stroke` and its `z` name, and a `z` adds no colour. The column the curve is over does not split it: each of its values would be a curve of its own. It takes the options of the shape its `type` names: `curve` and `tension` on an area or a line, `marker` and its three places on a line, `symbol`, `r` and `rotate` on dots, each one value for them all, and `order` on areas that stack, by a column that splits them. One the shape passes over is named in a note (`idle_density_options`).
 
 `type` is `dot`, `circle`, `hexagon` or `cell` on a `density`, `dot`, `circle` or `hexagon` on a `hexbin`, and an area, a line or dots on a `densityX` or `densityY`. Mosaic also takes `text` there. No label is drawn for it here, and the file's author is told the option was not used.
 
