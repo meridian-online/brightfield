@@ -1440,11 +1440,13 @@ impl Walker {
             let named = val.get("sql").is_none()
                 && (RENDERED_CHANNEL_FIELDS.contains(&key)
                     || AGGREGATE_CHANNEL_FIELDS.contains(&key));
-            if (paints && summarised) || (ungrouped && !named) {
-                self.warnings.push(ParseWarning::UnconsumedMarkOption {
-                    mark: mark_name.to_string(),
-                    key: key.to_string(),
-                });
+            if (paints && summarised) || ungrouped {
+                if !named {
+                    self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                        mark: mark_name.to_string(),
+                        key: key.to_string(),
+                    });
+                }
                 continue;
             }
             // `mark` is the discriminator and `data` is lifted into MarkData;

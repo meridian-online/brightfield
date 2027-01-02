@@ -177,6 +177,30 @@ fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     );
 }
 
+/// A summary on a density's `r` is not drawn, and is not named twice over. A
+/// count is named as a map is, by the option and by the part inside it.
+#[test]
+fn a_summary_that_sizes_a_density_is_not_named_twice_over() {
+    for (size, count) in [
+        ("{ avg: a }", 1),
+        ("{ count: }", 2),
+        ("{ sql: avg(a) }", 1),
+        ("{ sql: a + 1 }", 0),
+        ("{ param: by }", 0),
+    ] {
+        let source = format!(
+            "params: {{ by: density }}\nplot:\n  - mark: density\n    data: {{ from: t }}\n    x: a\n    y: b\n    type: dot\n    r: {size}\n"
+        );
+        let parsed = parse_spec(&source, Format::Yaml).expect("parses");
+        assert_eq!(
+            parsed.warnings.len(),
+            count,
+            "{size}: {:?}",
+            parsed.warnings
+        );
+    }
+}
+
 /// A curve is split by a column its query is told of by name, so a param on its
 /// `z` splits nothing and is reported.
 #[test]
