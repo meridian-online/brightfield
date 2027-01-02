@@ -4,7 +4,9 @@
 
 use crate::ast::{AggregateFunc, BinOperand, SpecValue};
 use crate::layout::NumberOrColumn;
-use crate::transform::{names_a_column, FIELD_CHANNELS, PLACING_CHANNELS};
+use crate::transform::{
+    names_a_column, text_aggregates, TransformKind, TransformName, FIELD_CHANNELS, PLACING_CHANNELS,
+};
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -713,6 +715,26 @@ fn names_a_transform(val: &serde_yaml::Value) -> bool {
     }))
 }
 
+/// Whether `val` is a transform that makes one value of many rows.
+fn names_a_summary(val: &serde_yaml::Value) -> bool {
+    let serde_yaml::Value::Mapping(map) = val else {
+        return false;
+    };
+    // Over a window each row keeps a value of its own.
+    if ["orderby", "partitionby", "rows", "range", "groups"]
+        .iter()
+        .any(|key| map.contains_key(key))
+    {
+        return false;
+    }
+    map.iter().any(|(key, value)| match key.as_str() {
+        Some("sql") => value.as_str().is_some_and(text_aggregates),
+        Some(key) => TransformName::from_wire(key)
+            .is_some_and(|name| name.kind() == TransformKind::Aggregate),
+        None => false,
+    })
+}
+
 /// Whether `val` asks a mark for what it draws without being asked: a raster
 /// or a heatmap filled by how many rows are in each cell. A summary of another
 /// kind has a diagnostic of its own, and is not named here either.
@@ -801,7 +823,7 @@ pub(super) fn consumed_option_shape_is_readable(
         return false;
     }
     // A density draws its own dots, and no summary of rows sizes one.
-    if mark_name == "density" && key == "r" && !val.is_string() && maybe_lift(val).is_some() {
+    if mark_name == "density" && key == "r" && names_a_summary(val) {
         return false;
     }
     if maybe_lift(val).is_some() {

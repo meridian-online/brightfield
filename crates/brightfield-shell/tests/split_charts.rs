@@ -657,19 +657,26 @@ fn small_charts_that_do_not_fit_are_counted_in_a_note() {
 /// the chart is drawn whole.
 #[test]
 fn a_split_that_is_not_drawn_is_named() {
-    let kde = DOTS
-        .replace("mark: dot", "mark: heatmap")
-        .replace("fill: red\n    r: 6\n    SPLIT", "fx: g")
-        .replace("ATTRS", "");
-    let composed = compose(&kde);
-    assert!(!composed.plots[0].scales.is_split());
-    let lines = said(&composed);
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("`fx`") && l.contains("`heatmap`")),
-        "{lines:?}"
-    );
+    // A heatmap is one picture with no rows to split, and a contour could be split
+    // but is not yet, so the second note names the mark.
+    for (mark, words) in [
+        ("heatmap", ["`fx`", "not used"]),
+        ("contour", ["`fx`", "`contour`"]),
+    ] {
+        let kde = DOTS
+            .replace("mark: dot", &format!("mark: {mark}"))
+            .replace("fill: red\n    r: 6\n    SPLIT", "fx: g")
+            .replace("ATTRS", "");
+        let composed = compose(&kde);
+        assert!(!composed.plots[0].scales.is_split());
+        let lines = said(&composed);
+        assert!(
+            lines
+                .iter()
+                .any(|line| words.iter().all(|word| line.contains(word))),
+            "{mark}: {lines:?}"
+        );
+    }
 }
 
 /// A layer split by a column its data lacks draws nothing and is named, both

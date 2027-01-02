@@ -1392,7 +1392,7 @@ const AGGREGATE_FUNCTIONS: &[&str] = &[
 /// Whether SQL text holds an aggregate of the rows it is over. A function
 /// inside quotes, a comment or a subquery is not one, and neither is an
 /// aggregate written over a window.
-fn text_aggregates(text: &str) -> bool {
+pub(crate) fn text_aggregates(text: &str) -> bool {
     calls(text)
         .iter()
         .any(|call| !call.windowed && AGGREGATE_FUNCTIONS.contains(&call.name.as_str()))

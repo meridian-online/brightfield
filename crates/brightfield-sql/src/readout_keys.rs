@@ -5,7 +5,7 @@
 //! group of rows returns the keys it groups by, so a column its readout shows is
 //! made one of them, as Mosaic makes each channel that is not an aggregate: two
 //! titles at one place are two marks there. A mark with a computed
-//! channel is grouped this way in [`crate::computed`].
+//! channel is grouped this way in `crate::computed`.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;

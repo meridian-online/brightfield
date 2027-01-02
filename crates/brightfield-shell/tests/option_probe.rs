@@ -808,6 +808,13 @@ fn an_option_that_cannot_act_is_named() {
     named(&format!("params: {{ by: c }}\n{sized}"), "r");
     let by_density = format!("params: {{ by: density }}\n{sized}");
     assert_eq!(notes(&by_density), Vec::<String>::new());
+    let written_out = by_density.replace("r: $by", "r: { param: by }");
+    assert_ne!(written_out, by_density);
+    assert_eq!(notes(&written_out), Vec::<String>::new());
+    named(&of("density", "type: dot, r: { count: }"), "r");
+    named(&of("density", "type: dot, r: { sql: avg(a) }"), "r");
+    let worked_out = of("density", "type: dot, r: { sql: a + 1 }");
+    assert_eq!(notes(&worked_out), Vec::<String>::new());
     named(&of("contour", "select: minX"), "select");
     named(&of("contour", "sort: { channel: x }"), "sort");
     named(&of("line", "stroke: red, fillOpacity: 0.5"), "fillOpacity");
