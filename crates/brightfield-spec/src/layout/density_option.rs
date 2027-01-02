@@ -20,7 +20,7 @@ pub const FILLING_WORDS: [&str; 3] = ["nearest", "barycentric", "random-walk"];
 /// Whether a mark of `kind` takes `value` for its option `key`. `None` for an
 /// option that is not judged here, and for a `$param`, whose own value is.
 ///
-/// A `denseLine` and a `rasterTile` take the odd values they always have, such as
+/// A `denseLine` and a `rasterTile` take odd values the densities do not, such as
 /// a `pixelSize` of 0, which is one cell.
 #[must_use]
 pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Option<bool> {
@@ -96,17 +96,29 @@ fn tile_takes_held(kind: MarkKind, key: &str, value: &SpecValue) -> Option<bool>
             SpecValue::String(word) => {
                 const SWITCHES: [&str; 10] =
                     ["true", "false", "t", "f", "yes", "no", "y", "n", "1", "0"];
-                Some(SWITCHES.contains(&word.to_ascii_lowercase().as_str()))
+                Some(number(word) || SWITCHES.contains(&word.to_ascii_lowercase().as_str()))
             }
             _ => own(),
         },
         (MarkKind::RasterTile, "origin") => match value {
-            SpecValue::Array(ends) => Some(ends.iter().take(2).any(|end| match end {
-                SpecValue::Integer(_) | SpecValue::Bool(_) => true,
-                SpecValue::Float(n) => n.is_finite(),
-                SpecValue::String(word) => number(word),
-                _ => false,
-            })),
+            SpecValue::Array(ends) => {
+                let plain = |end: &SpecValue| match end {
+                    SpecValue::Integer(_) | SpecValue::Bool(_) => true,
+                    SpecValue::Float(n) => n.is_finite(),
+                    _ => false,
+                };
+                let spelled =
+                    |end: &SpecValue| matches!(end, SpecValue::String(word) if number(word));
+                // DuckDB makes no list of a number and a word that spells none.
+                let word = |end: &SpecValue| match end {
+                    SpecValue::String(_) => !spelled(end),
+                    SpecValue::Float(n) => !n.is_finite(),
+                    _ => false,
+                };
+                let listed = !(ends.iter().any(plain) && ends.iter().any(word));
+                let read = ends.iter().take(2).any(|end| plain(end) || spelled(end));
+                Some(listed && read)
+            }
             _ => own(),
         },
         _ => None,

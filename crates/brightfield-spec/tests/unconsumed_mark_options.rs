@@ -578,12 +578,17 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
     for mark in ["densityY", "raster", "contour"] {
         assert!(named(mark, "bins", "200", true), "{mark}");
     }
+    // DuckDB reads no list that holds a number and a word that spells none.
+    for held in ["[5, x]", "[.inf]", "[3, .inf]"] {
+        assert!(named("rasterTile", "origin", held, true), "{held}");
+    }
     // A word is no number in the file, and is one where a param holds it.
     for (mark, key, value) in [
         ("rasterTile", "origin", "['3', '4']"),
         ("rasterTile", "height", "'3'"),
         ("denseLine", "pad", "'3'"),
         ("denseLine", "normalize", "'false'"),
+        ("denseLine", "normalize", "'0.0'"),
     ] {
         assert!(named(mark, key, value, false), "{mark} {key}");
         assert!(!named(mark, key, value, true), "{mark} {key}");

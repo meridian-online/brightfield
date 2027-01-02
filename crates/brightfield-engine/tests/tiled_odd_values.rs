@@ -96,6 +96,8 @@ fn a_param_that_cannot_be_read_leaves_the_default() {
             }
         }
     }
+    let tile = |options: &str, held: &str| cells(&conn, "rasterTile", options, held);
+    assert_eq!(tile("origin: $p", "[.inf]"), tile("dx: 0", "1"));
     let plain = cells(&conn, "denseLine", "dx: 0", "1");
     for held in ["max", "[0]"] {
         let now = cells(&conn, "denseLine", "normalize: $p", held);
