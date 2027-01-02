@@ -99,7 +99,7 @@ pub fn elements(
         MarkKind::Text => labels(TextAxis::Xy, batch, channel_map, scales),
         MarkKind::TextX => labels(TextAxis::X, batch, channel_map, scales),
         MarkKind::TextY => labels(TextAxis::Y, batch, channel_map, scales),
-        MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
+        MarkKind::Geo => Some(GeoFeatures::placed(batch, channel_map, scales).into_elements()),
         MarkKind::WaffleX => waffle_shapes(BarAxis::X, batch, channel_map, scales).map(filled),
         MarkKind::WaffleY => waffle_shapes(BarAxis::Y, batch, channel_map, scales).map(filled),
         MarkKind::Hexagon => Some(filled(hexagons(batch, channel_map, scales))),

@@ -1008,17 +1008,27 @@ pub struct GeoFeatures {
 }
 
 impl GeoFeatures {
-    /// The features of `batch` as `channel_map` and `scales` draw them. Empty
+    /// The features of `batch` as `channel_map` and `scales` draw them: those its
+    /// `filter` and `select` leave, in the order its `sort` and `reverse` ask for
+    /// (`the_shapes_hit_are_the_ones_drawn_in_the_order_they_are_drawn`). Empty
     /// when the plot has no positional scales or the batch no geometry.
     #[must_use]
     pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
-        let filter_mask = match channel_map.filter_column() {
-            Some(col) => match super::row_filter_mask(batch, col) {
-                Some(mask) => Some(mask),
-                None => return Self::default(),
-            },
-            None => None,
-        };
+        match super::filter_rows_for_mark(batch, channel_map) {
+            super::MarkFilterRows::Unfiltered => Self::placed(batch, channel_map, scales),
+            super::MarkFilterRows::MissingColumn(_) => Self::default(),
+            super::MarkFilterRows::Filtered { batch, rows } => {
+                let mut kept = Self::placed(&batch, channel_map, scales);
+                for (row, _) in &mut kept.paths {
+                    *row = rows[*row];
+                }
+                kept
+            }
+        }
+    }
+
+    /// The features of a `batch` that holds the rows drawn already, in their order.
+    pub(super) fn placed(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
         let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
             return Self::default();
@@ -1033,9 +1043,6 @@ impl GeoFeatures {
             .order(geoms.len(), channel_map)
             .into_iter()
             .filter_map(|row| {
-                if filter_mask.as_ref().is_some_and(|m| !m[row]) {
-                    return None;
-                }
                 let text = geoms[row].as_deref()?;
                 Some((
                     row,
@@ -1241,7 +1248,9 @@ mod tests {
     use arrow::array::{Array, Float64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
+    use brightfield_spec::ast::Component;
     use brightfield_spec::vocab::MarkKind;
+    use brightfield_spec::{parse_spec, Format};
     use peniko::Color;
     use vello::Scene;
 
@@ -1301,6 +1310,49 @@ mod tests {
         let features = GeoFeatures::of(&batch, &moved, &scales);
         assert_eq!(features.geo_feature_at(px(5.0, 5.0)), None);
         assert_eq!(features.geo_feature_at(px(15.0, 5.0)), Some(0));
+    }
+
+    /// A shape that `select` leaves out is under no pointer, and where two overlap
+    /// the one `sort` and `reverse` draw on top is hit. Both readers of a map's
+    /// shapes find the same rows in the same order.
+    #[test]
+    fn the_shapes_hit_are_the_ones_drawn_in_the_order_they_are_drawn() {
+        const OVER: &str =
+            r#"{"type":"Polygon","coordinates":[[[5,0],[15,0],[15,10],[5,10],[5,0]]]}"#;
+        let batch = geo_batch(vec![SQUARE, OVER, SQUARE], Some(vec![2.0, 3.0, 1.0]));
+        for (options, drawn, over) in [
+            ("", vec![0, 1, 2], Some(2)),
+            ("reverse: true,", vec![2, 1, 0], Some(0)),
+            ("sort: rate,", vec![2, 0, 1], Some(1)),
+            ("sort: rate, reverse: true,", vec![1, 0, 2], Some(2)),
+            ("select: first,", vec![0], Some(0)),
+            ("select: last,", vec![2], Some(2)),
+            ("select: first, reverse: true,", vec![2], Some(2)),
+        ] {
+            let text = format!("plot:\n- {{ mark: geo, {options} data: {{ from: t }} }}\n");
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+            let (x_range, y_range) = ((0.0, 600.0), (400.0, 0.0));
+            let mut scales = infer_scales(&batch, &map, x_range, y_range);
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &map, x_range, y_range);
+            let at = kurbo::Point::new(
+                scales.get(Channel::X).expect("x").map_f64(7.0),
+                scales.get(Channel::Y).expect("y").map_f64(5.0),
+            );
+            let found = GeoFeatures::of(&batch, &map, &scales);
+            let rows: Vec<usize> = found.paths.iter().map(|(row, _)| *row).collect();
+            assert_eq!(rows, drawn, "{options}");
+            assert_eq!(found.geo_feature_at(at), over, "{options}");
+            let listed = super::super::elements(MarkKind::Geo, &batch, &map, &scales);
+            let listed: Vec<usize> = listed.iter().map(|element| element.row).collect();
+            assert_eq!(listed, drawn, "{options}");
+        }
     }
 
     #[test]
