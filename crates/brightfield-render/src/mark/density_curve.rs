@@ -71,7 +71,9 @@ pub(super) struct Curves {
     /// are each drawn at their own height.
     stacks: bool,
     /// The height of the highest curve, hidden or not: the axis is made over them
-    /// all, as Observable Plot filters a mark after its scales are made.
+    /// all where they do not stack, as Observable Plot makes it. It filters and
+    /// picks before it stacks, so a stack's axis is that of what is left
+    /// (`a_hidden_curve_sets_the_axis_unless_the_curves_stack`).
     top: f64,
 }
 
@@ -834,6 +836,39 @@ mod tests {
             let drawn = top(&format!("{base}, stack: true, type: {kind}"));
             assert!((drawn - apart).abs() < 1e-9, "{kind}: {drawn}, not {apart}");
         }
+    }
+
+    /// A hidden group still sets the axis of curves that stand apart, and is out of
+    /// a stack before it is made. Observable Plot 0.6.17 gives the same two domains
+    /// to an `areaY` with a `filter`: over each row written as `y2`, and over the
+    /// rows left where `y` stacks.
+    #[test]
+    fn a_hidden_curve_sets_the_axis_unless_the_curves_stack() {
+        let top = |options: &str| {
+            let mut columns = vec![(
+                "low",
+                Arc::new(Float64Array::from(vec![0.0, 0.0, 1.0, 1.0])) as ArrayRef,
+            )];
+            let cells = cells();
+            let schema = cells.schema();
+            let names = schema.fields().iter().map(|field| field.name().as_str());
+            columns.extend(names.zip(cells.columns().iter().cloned()));
+            let batch = RecordBatch::try_from_iter(columns).expect("the cells");
+            let map = channels_of(&format!("fill: c, bandwidth: 10, {options}"));
+            let layout = ChartLayout::new(560.0, 250.0);
+            let mut scales = infer_scales(&batch, &map, layout.x_range(), layout.y_range());
+            fit_height(DensityAxis::X, &mut scales, &batch, &map, layout.y_range());
+            let axis = scales.get(Channel::Y).and_then(Scale::domain_max);
+            axis.expect("a height")
+        };
+        // The curve of `q` is a third as high as the hidden one of `p`.
+        let (both, apart) = (top("stack: false"), top("filter: low"));
+        assert!((both - apart).abs() < 1e-9, "{apart} is not {both}");
+        let stacked = top("stack: true, filter: low");
+        assert!(
+            (stacked - both / 3.0).abs() < 1e-3 * both,
+            "{stacked}, {both}"
+        );
     }
 
     /// Curves split by a number take their colours from the ramp over it.
