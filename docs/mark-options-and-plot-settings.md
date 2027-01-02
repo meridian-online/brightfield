@@ -81,7 +81,7 @@ Notes about a setting with nothing to act on are made where the plot's scales ar
 
 - **Mosaic stands over Observable Plot where the two differ.** A mark's own `margin` keys do nothing, and a note says so, because Mosaic writes four margins on every plot and those stand over a mark's (DEV-0034).
 - **A chart that sets nothing draws as it did.** Brightfield's gridlines, palette and margins stay, because a file that is silent has not asked for Mosaic's. There are two deliberate exceptions. `densityX` and `densityY` were turned round to Mosaic's axes, so that a file means the same in both, and an older file with `densityX` and only an `x` is refused with a message that names the other mark. `select: highlight` dims the rows a selection leaves out, which it had always been meant to do.
-- **Nothing is dropped silently.** A setting that cannot act, such as a base on an axis that is not a log one, or that holds a value it does not take, raises a note, because an author who sees no change cannot tell a typing mistake from a gap.
+- **A new reader drops nothing silently.** A setting that cannot act, such as a base on an axis that is not a log one, or that holds a value it does not take, raises a note, because an author who sees no change cannot tell a typing mistake from a gap. New work is held to this, and three known cases fall short of it, with no note: a setting that places an axis, such as `xTickSize`, where `xAxis: null` hides it; `rScale: log` with a descending `rDomain` that reaches zero; and a colour given through a parameter or as `rgb(...)`, for a `stroke` on any mark and a `fill` on any but a line or a link.
 - **`rule` is not a name in Mosaic's schema.** Brightfield has always known it, and it was outside this work, which follows the schema.
 
 **What is left out on purpose**
@@ -90,6 +90,7 @@ Notes about a setting with nothing to act on are made where the plot's scales ar
 - **CSS and hints to a browser.** `style`, `imageFilter`, `shapeRendering` and `imageRendering` need a browser's style engine or its rasteriser (DEV-0027). `imageRendering` is read on the marks that are pictures.
 - **Typefaces.** `fontFamily` and `fontVariant` are left out because Brightfield draws in the faces it ships, so a chart looks the same on each machine. `monospace`, size, weight and style are drawn where a shipped face has them (DEV-0028).
 - **Options with no rows to act on.** A raster is one picture and a fitted line one shape, so there is nothing to sort, pick or name (DEV-0040).
+- **Settings that change nothing in Mosaic either.** `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, `frameAnchor` on a density or a `hexbin`, and a mark's own margins (DEV-0034). `crossOrigin` is left out with the names for web pages (DEV-0026).
 
 **How values are read**
 

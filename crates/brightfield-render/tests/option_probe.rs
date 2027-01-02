@@ -1069,7 +1069,8 @@ fn a_line_that_fills_no_shape_wears_one_colour() {
 }
 
 /// A note says a line's `fill` is not used just where the chart is the same
-/// without it, however its `stroke` is written.
+/// without it, however its `stroke` is written. One with no opacity asks for no
+/// ink, so it draws what `none` does and has no note either.
 #[test]
 fn a_fill_is_said_to_be_unused_where_a_line_is_the_same_without_it() {
     let strokes = [
@@ -1109,16 +1110,26 @@ fn a_fill_is_said_to_be_unused_where_a_line_is_the_same_without_it() {
                         .replacen("params:\n", "params:\n  ink: orange\n", 1)
                         .replace("\n    insetTop: 0", &set)
                 };
-                let without = drawn(&spec(""), false).expect("it draws");
-                for fill in fills {
+                let read = |fill: &str| {
                     let spec = spec(fill);
                     let parsed = parse_spec(&spec, Format::Yaml).expect("parses").spec;
                     let marks = collect_marks(&parsed);
                     let said = idle_density_options(marks[0], &parsed.params)
                         .iter()
                         .any(|(key, _)| *key == "fill");
-                    let same = drawn(&spec, false).expect("it draws") == without;
+                    (said, drawn(&spec, false).expect("it draws"))
+                };
+                let (_, without) = read("");
+                for fill in fills {
+                    let (said, drawing) = read(fill);
+                    let same = drawing == without;
                     assert_eq!(said, same, "{mark} {stroke} {opacity} {fill}");
+                }
+                let none = read("none");
+                assert!(!none.0, "{mark} {stroke} {opacity}");
+                for clear in ["'#0000'", "'#ff000000'"] {
+                    let found = read(clear);
+                    assert!(found == none, "{mark} {stroke} {opacity} {clear}");
                 }
             }
         }

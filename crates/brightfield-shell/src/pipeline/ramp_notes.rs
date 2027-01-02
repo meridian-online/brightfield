@@ -54,7 +54,8 @@ pub(super) fn inert_ramp_settings(
         };
         for ending in BENDS.into_iter().chain(["Percent", "TickFormat", "Label"]) {
             // The reversal and the title of a colour scale have rules of their
-            // own, and a plot's `rLabel` names itself as one not read.
+            // own. `rLabel` names the radius in a tip, and the tip's notes name it
+            // where none shows it.
             if matches!((prefix, ending), ("color" | "r", "Label" | "Reverse")) {
                 continue;
             }

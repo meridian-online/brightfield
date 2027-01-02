@@ -39,7 +39,7 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 
 ## What a resting pointer reads out
 
-Most charts have a readout with nothing written for it. A mark's `title`, `tip` and `channels` say what it holds, and are read for every mark but the specialist ones, a `raster`, a `heatmap` and the small charts' axes. `spec/src/layout/tip.rs` reads them, `render/src/mark/tip_rows.rs` keeps the rows and places a mark drew, and `shell/src/pipeline/tips.rs` finds the row and words its lines. No query runs.
+Most charts have a readout with nothing written for it. A mark's `title`, `tip` and `channels` say what it holds, and are read for every mark but the specialist ones, a `raster` and a `heatmap`. `spec/src/layout/tip.rs` reads them, `render/src/mark/tip_rows.rs` keeps the rows and places a mark drew, and `shell/src/pipeline/tips.rs` finds the row and words its lines. No query runs.
 
 - **`tip`** reads out the row nearest the pointer, within 40 pixels or the tip's own `maxRadius`. `x` and `y` count the other direction at a hundredth. A rule, a tick, a bar and an area take the direction Observable Plot gives them when `tip: true` is written. An area is measured to the middle of its band and a bar to the middle of its box. Of several marks with tips, the nearest row's is shown. `tip: false` turns a mark's own readout off.
 - **`title`** is shown by itself, with no other line. With a `tip` it is the nearest row's. Without one it is that of the shape the pointer is over, and a line or an area is one shape, named by its first row. It names a column, except on a `frame`, where it is the words themselves. A frame's tip is at its middle.

@@ -121,6 +121,20 @@ const LEFT_OVER: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// The settings of a length scale that are not drawn. `lengthScale` is, so it is
+/// not one of them.
+const LENGTH_SETTINGS: &[&str] = &[
+    "lengthBase",
+    "lengthClamp",
+    "lengthConstant",
+    "lengthDomain",
+    "lengthExponent",
+    "lengthNice",
+    "lengthPercent",
+    "lengthRange",
+    "lengthZero",
+];
+
 /// A name on the list is there for a reason given above, so an option of a
 /// common mark or a plot setting that stops being read fails here until someone
 /// writes down why. A reason that no listed name has fails too.
@@ -140,7 +154,7 @@ fn a_name_not_drawn_yet_is_on_the_list_for_a_stated_reason() {
         let (mark, name) = line.split_once(": ").expect("a mark and a name");
         SPECIALIST_MARKS.contains(&mark)
             // A length scale sizes vectors, which are specialist marks.
-            || (mark == "plot" && name.starts_with("length"))
+            || (mark == "plot" && LENGTH_SETTINGS.contains(&name))
             || left_over.contains(line)
     };
     let without_reason: Vec<_> = listed.iter().filter(|line| !stated(line)).collect();

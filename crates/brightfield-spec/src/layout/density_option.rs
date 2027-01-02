@@ -337,7 +337,15 @@ enum WrittenInk {
     Column,
 }
 
-/// What `mark` has for a colour under `key`, where `none` is no ink.
+/// Whether `word` is a colour in hex digits with no opacity at all.
+fn is_clear_hex(word: &str) -> bool {
+    word.strip_prefix('#').is_some_and(|hex| {
+        (hex.len() == 4 && hex.ends_with('0')) || (hex.len() == 8 && hex.ends_with("00"))
+    })
+}
+
+/// What `mark` has for a colour under `key`, where `none`, or a `fill` with no
+/// opacity, is no ink.
 fn written_ink(mark: &Mark, key: &str) -> WrittenInk {
     let value = match mark.options.get(key) {
         None | Some(ValueOrParamRef::Value(SpecValue::Null)) => return WrittenInk::Unset,
@@ -352,6 +360,8 @@ fn written_ink(mark: &Mark, key: &str) -> WrittenInk {
             let word = written.trim().to_ascii_lowercase();
             match word.as_str() {
                 "none" | "transparent" => WrittenInk::Unset,
+                // A clear `stroke` still outranks the `fill`, and draws no line.
+                word if key == "fill" && is_clear_hex(word) => WrittenInk::Unset,
                 "currentcolor" => WrittenInk::Inherited,
                 word if !is_colour_literal(word) => WrittenInk::Column,
                 word if word.starts_with('#') || page || css_colour_keyword_rgb(word).is_some() => {
@@ -562,6 +572,8 @@ mod tests {
                 "fill: orange, stroke: currentColor",
                 "fill: orange, stroke: 'rgb(1, 2, 3)'",
                 "fill: none, stroke: black",
+                "fill: '#0000', stroke: black",
+                "fill: '#ff000000', stroke: c",
                 "fill: null, stroke: black",
                 "fill: orange, stroke: black, fillOpacity: 0.4",
                 "fill: c, fillOpacity: 0.4",

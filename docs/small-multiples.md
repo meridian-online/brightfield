@@ -24,7 +24,7 @@ A plot's own settings place and name its small charts. `read_facet_settings` (`l
 
 `MarkFacets` holds the columns one mark is split by, and `resolve_mark_facets` is the one reading of them: the SQL, the drawing and the notes all ask it.
 
-- Dot, line, area, bar, cell, rect, rule, text and regression marks are split, a regression with a fit for each panel. The density family, raster and contour marks compute over all their rows at once, so they are drawn whole and their `fx` or `fy` is named as not supported yet.
+- Dot, line, area, bar, cell, rect, rule, tick, link, arrow, error bar, text, waffle, hexagon, vector, spike, Voronoi, Delaunay, hull and regression marks are split, a regression with a fit for each panel. `mark_kind_splits` is the list. The density family, `contour`, `denseLine` and `rasterTile` compute over all their rows at once, so they are drawn whole, as an `image` is, and their `fx` or `fy` is named as not supported yet. A `raster` or a `heatmap` is drawn whole too, and its note says the setting acts on rows the mark does not draw (DEV-0040).
 - A mark split by a column its data does not have draws nothing, and a note names the column. Drawn whole, a misspelt name would read as a mark left out of the split. The hover readout and the named regions skip it too.
 - A plot with a map projection, or a `geo`, `hexbin` or `hexgrid` mark, is not split, and the keys are named.
 
