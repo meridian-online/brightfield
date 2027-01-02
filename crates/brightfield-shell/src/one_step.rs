@@ -436,6 +436,7 @@ impl OneStepProtocol {
         let protocol = inputs.protocol.clone();
         inputs.adopt_newest_run(&self.dir, &protocol);
         inputs.mark_stale_edits(&disk_sql);
+        inputs.step_files = disk_sql;
         Ok(inputs)
     }
 
@@ -575,9 +576,9 @@ impl OneStepProtocol {
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());
         inputs.generated = generated;
-        // No model's text is compared with the run's: this route marks no step edited, with a
-        // table held or without one.
-        Ok((inputs, BTreeMap::new()))
+        // Each step's file is compared with what the run ran, as it is with no table held.
+        let sources = brightfield_protocol::graph::load_model_sources(&manifest, &self.dir);
+        Ok((inputs, brightfield_protocol::cte::manifest_sql(&sources)))
     }
 
     /// The manifest the folder declares for this file, its models' text by
@@ -1063,6 +1064,11 @@ pub(crate) fn table_name(path: &Path) -> String {
     let stem = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    stem_name(&stem)
+}
+
+/// The name [`table_name`] gives a file whose stem is `stem`.
+pub(crate) fn stem_name(stem: &str) -> String {
     let mut out: String = stem
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })

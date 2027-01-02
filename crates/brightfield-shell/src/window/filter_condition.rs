@@ -1,21 +1,32 @@
-//! **A saved filter's condition, edited in the Inspector's Step section.**
+//! **A saved filter's condition, or a saved sort's order, edited in the Details
+//! tab's Step section**, as SQL and in plain words.
 //!
-//! The field and `StepPane`'s SQL editor write one buffer
+//! The words, the field and `StepPane`'s SQL editor write one buffer
 //! ([`super::step_pane::StepSqlBuffer`]): the field shows the text between
-//! arc's `WHERE` and the closing `;` of the step's model, and an edit puts the
-//! typed text back between them. So the unsaved mark, Save, a Run's save
-//! first, the check for a change on disk and the close question are the
-//! buffer's own, and `arc sql rewrite` writes the step in place.
+//! arc's `WHERE` or `ORDER BY` and the closing `;` of the step's model, and an
+//! edit puts the typed text back between them. The words are read from that
+//! text and written back to it, so changing either changes the other. So the
+//! unsaved mark, Save, a Run's save first, the check for a change on disk and
+//! the close question are the buffer's own. arc writes the step in place: a
+//! filter through `arc sql rewrite`, a sort through `arc operation update`.
 
 use super::{CanvasHolds, MeridianApp};
+use crate::column_header::ColumnBandFacts;
+use crate::column_mark::ColumnMark;
 use crate::generated::{parse_generated, GeneratedStep, KnownOperation, StepEffect};
-use crate::protocol::{ConditionEdit, FilterCondition};
+use crate::operation::StepRequest;
+use crate::protocol::{order_words, ClauseColumn, ConditionEdit, FilterCondition, PlainClause};
+use brightfield_protocol::graph::SeamKind;
 
-/// The condition of the filter the Step section describes, read once for each
-/// text its buffer holds.
+/// The condition of the filter, or the order of the sort, the Step section
+/// describes, read once for each text its buffer holds.
 #[derive(Clone, Debug)]
 pub(super) struct ConditionRead {
     step: String,
+    /// Which of the two the step is, or `None` where it is neither.
+    operation: Option<KnownOperation>,
+    /// Which of the two its saved text is, kept with `around`.
+    saved_as: Option<KnownOperation>,
     /// The buffer's saved and current text this was read from, or `None`
     /// where the step's SQL could not be read.
     from: Option<(String, String)>,
@@ -28,24 +39,38 @@ pub(super) struct ConditionRead {
     /// The condition as it stands, or `None` where the step is not a filter
     /// arc wrote, or its SQL has been edited outside the condition.
     text: Option<String>,
-    /// Whether the text as it stands is one filter condition.
+    /// Whether the text as it stands is one condition, or one order.
     reads: bool,
+    /// The text as the parts plain words can say, where they can say it whole.
+    plain: Option<PlainClause>,
 }
 
-/// `model` read as the filter arc generated for `step`.
-fn filter_of(step: &str, model: &str) -> Option<GeneratedStep> {
-    parse_generated(step, model)
-        .ok()
-        .filter(|read| read.effect == StepEffect::Operation(KnownOperation::FilterRows))
+/// `model` read as the filter or the sort arc generated for `step`.
+fn clause_of(step: &str, model: &str) -> Option<(KnownOperation, GeneratedStep)> {
+    let read = parse_generated(step, model).ok()?;
+    match read.effect {
+        StepEffect::Operation(operation) => Some((operation, read)),
+        _ => None,
+    }
 }
 
-/// How many bytes stand before and after the condition in `saved`, the model
-/// arc wrote for the filter `step`.
-fn around_condition(step: &str, saved: &str) -> Option<(usize, usize)> {
-    let condition = filter_of(step, saved)?.argument;
+/// `text`, a clause of `operation`, as the parts plain words can say.
+fn plain_clause(operation: KnownOperation, text: &str) -> Option<PlainClause> {
+    match operation {
+        KnownOperation::FilterRows => {
+            brightfield_engine::plain_condition(text).map(PlainClause::Keeps)
+        }
+        KnownOperation::SortRows => brightfield_engine::plain_order(text).map(PlainClause::Sorts),
+    }
+}
+
+/// What `saved`, the model arc wrote for `step`, does, and how many bytes stand
+/// before and after its condition or order.
+fn around_condition(step: &str, saved: &str) -> Option<(KnownOperation, (usize, usize))> {
+    let (operation, read) = clause_of(step, saved)?;
     let statement = saved.trim_end().strip_suffix(';')?;
-    let before = statement.strip_suffix(condition.as_str())?;
-    Some((before.len(), saved.len() - statement.len()))
+    let before = statement.strip_suffix(read.argument.as_str())?;
+    Some((operation, (before.len(), saved.len() - statement.len())))
 }
 
 /// The condition `current` holds, when it differs from `saved` in nothing but
@@ -57,8 +82,26 @@ fn condition_in<'a>(around: (usize, usize), saved: &str, current: &'a str) -> Op
         .strip_suffix(&saved[saved.len() - after..])
 }
 
+/// `current` as the change to arc's sort of `step` it is, where it differs from
+/// `saved`, the model as the buffer last loaded or saved it, in nothing but
+/// the order.
+pub(super) fn edited_sort(step: &str, saved: &str, current: &str) -> Option<StepRequest> {
+    let order = condition_in(around_condition(step, saved)?.1, saved, current)?;
+    let (operation, read) = clause_of(step, current)?;
+    if operation != KnownOperation::SortRows {
+        return None;
+    }
+    let argument = (operation.argument_key().to_owned(), order.to_owned());
+    Some(StepRequest {
+        long_name: operation.long_name().to_owned(),
+        on: Some(read.on),
+        reads: Vec::new(),
+        args: vec![argument],
+    })
+}
+
 impl MeridianApp {
-    /// Read the condition of the saved filter the Step section describes, when
+    /// Read the condition or order of the step the Step section describes, when
     /// the step or its buffer changed since it was last read. Runs before the
     /// grid's preview is asked for, which follows the edited condition.
     pub(super) fn sync_filter_condition(&mut self) {
@@ -94,23 +137,36 @@ impl MeridianApp {
         // The lengths worked out for this saved text still hold.
         let known = held.and_then(|c| {
             let was = &c.from.as_ref()?.0;
-            (*was == from.as_ref()?.0).then_some(c.around)
+            (*was == from.as_ref()?.0).then_some(c.saved_as.zip(c.around))
         });
         self.step_pane.condition = Some(match &from {
             None => ConditionRead {
                 step,
+                operation: None,
+                saved_as: None,
                 from,
                 around: None,
                 revision,
                 text: None,
                 reads: false,
+                plain: None,
             },
             Some((saved, current)) => {
-                let around = known.unwrap_or_else(|| around_condition(&step, saved));
+                let (saved_as, around) = known
+                    .unwrap_or_else(|| around_condition(&step, saved))
+                    .unzip();
                 let text = around
                     .and_then(|around| condition_in(around, saved, current))
                     .map(str::to_owned);
-                let reads = text.is_some() && filter_of(&step, current).is_some();
+                let operation = saved_as.filter(|_| text.is_some());
+                // One operation's clause does not read as the other's.
+                let reads = operation.is_some()
+                    && (saved == current
+                        || clause_of(&step, current).map(|(operation, _)| operation) == operation);
+                let plain = operation
+                    .filter(|_| reads)
+                    .zip(text.as_deref())
+                    .and_then(|(operation, text)| plain_clause(operation, text));
                 let edited = &mut self.step_pane.edited_conditions;
                 match &text {
                     Some(text) if reads => {
@@ -124,29 +180,162 @@ impl MeridianApp {
                 }
                 ConditionRead {
                     step,
+                    operation,
+                    saved_as,
                     from,
                     around,
                     revision,
                     text,
                     reads,
+                    plain,
                 }
             }
         });
     }
 
     /// The condition field the Step section draws this frame: `None` where the
-    /// step it describes is not a saved filter arc wrote, or its SQL has been
-    /// edited outside the condition.
+    /// step it describes is not a saved filter or sort arc wrote, or its SQL has
+    /// been edited outside the condition or order.
     pub(super) fn filter_condition(&self) -> Option<FilterCondition> {
         let read = self.step_pane.condition.as_ref()?;
         let (saved, current) = read.from.as_ref()?;
         Some(FilterCondition {
             step: read.step.clone(),
+            operation: read.operation?,
             text: read.text.clone()?,
+            plain: read.plain.clone(),
+            columns: self.clause_columns(&read.step),
             edited: saved != current,
             reads: read.reads,
             refusal: self.step_sql_refusal(&read.step),
         })
+    }
+
+    /// The clause of `step` as its SQL stands, where the Step section describes
+    /// it and it reads as the filter or sort arc wrote.
+    pub(super) fn step_clause(&self, step: &str) -> Option<&ConditionRead> {
+        self.step_pane
+            .condition
+            .as_ref()
+            .filter(|read| read.step == step && read.reads)
+    }
+
+    /// Whether `sql`, just previewed for `step`, is the filter or sort arc wrote
+    /// with at most its clause changed. What the Step section read of the same
+    /// text answers where it can, so the text is not parsed again.
+    pub(super) fn reads_as_clause(&self, step: &str, sql: &str) -> bool {
+        let read = self.step_pane.condition.as_ref().filter(|read| {
+            let current = read.from.as_ref().map(|(_, current)| current.as_str());
+            read.step == step && current == Some(sql)
+        });
+        read.map_or_else(|| clause_of(step, sql).is_some(), |read| read.reads)
+    }
+
+    /// How many rows the filter `step` read, where the run or the open data
+    /// file says. Only a filter's rows are some of the rows it read.
+    pub(super) fn step_source_rows(&self, step: &str) -> Option<u64> {
+        let read = self.step_clause(step)?;
+        if read.operation != Some(KnownOperation::FilterRows) {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        let facts = model.step_facts(&step.to_owned())?;
+        let [(asset, _)] = facts.reads.as_slice() else {
+            return None;
+        };
+        model.row_count_of(asset, self.charts.doc.composed.rows.map(|rows| rows.total))
+    }
+
+    /// What `step` does in a few words, for beside its name: `filters
+    /// earthquakes_2024`.
+    pub(super) fn step_phrase(&self, step: &str) -> Option<String> {
+        let model = &self.protocol.doc.model;
+        let kind = model.step_seam_kind(step);
+        let facts = model.step_facts(&step.to_owned());
+        let reads = facts.as_ref().map_or_else(String::new, |facts| {
+            let names: Vec<&str> = facts.reads.iter().map(|(_, name)| name.as_str()).collect();
+            match names.as_slice() {
+                [first, second, _, ..] => format!("{first}, {second} and {} more", names.len() - 2),
+                names => names.join(" and "),
+            }
+        });
+        if let Some(read) = self.step_clause(step) {
+            let way = match &read.plain {
+                Some(PlainClause::Sorts(order)) => {
+                    let words = self
+                        .clause_columns(step)
+                        .iter()
+                        .find(|c| c.mark.column.eq_ignore_ascii_case(&order.column))
+                        .map(|c| order_words(Some(&c.storage))[usize::from(order.descending)]);
+                    words.map_or_else(
+                        || format!(" by {}", order.column),
+                        |words| format!(" by {}, {words}", order.column),
+                    )
+                }
+                _ => String::new(),
+            };
+            let verb = match read.operation {
+                Some(KnownOperation::SortRows) => "sorts",
+                _ => "filters",
+            };
+            return Some(format!("{verb} {reads}{way}"));
+        }
+        let from = |verb: &str| {
+            if reads.is_empty() {
+                None
+            } else {
+                Some(format!("{verb} {reads}"))
+            }
+        };
+        match kind? {
+            SeamKind::Sql { .. } => from("SQL over").or_else(|| Some("made with SQL".to_owned())),
+            SeamKind::Check { .. } => from("checks"),
+            SeamKind::Measure { .. } => from("measures"),
+            SeamKind::Op { name, .. } => from(&format!("{name} on")).or(Some(name)),
+            SeamKind::Command => Some("runs a command".to_owned()),
+            SeamKind::Opaque => None,
+        }
+    }
+
+    /// The columns a condition or order of `step` can name: those of the rows
+    /// last previewed for it, in its pane or in the grid, or of its table where
+    /// a run made that and the grid holds it, since a filter and a sort keep
+    /// every column.
+    fn clause_columns(&self, step: &str) -> Vec<ClauseColumn> {
+        let known = |facts: &ColumnBandFacts| -> Vec<ClauseColumn> {
+            facts
+                .columns()
+                .map(|facts| ClauseColumn {
+                    mark: ColumnMark::from_facts_bare(facts),
+                    storage: facts.storage.clone(),
+                })
+                .collect()
+        };
+        // Rows previewed from SQL that chose its columns are not what the
+        // step's own clause can name.
+        if let Some(facts) = self.step_pane.kept_facts(step) {
+            return known(facts);
+        }
+        let preview = self.charts.doc.grid_preview();
+        let page = preview.filter(|p| p.step() == step).and_then(|p| p.page());
+        if page.is_none() {
+            let model = &self.protocol.doc.model;
+            let made = model.step_tabular_outputs(step);
+            if model.table().is_some_and(|held| made.contains(held)) {
+                return known(&self.charts.doc.column_facts());
+            }
+        }
+        page.map(|page| {
+            let named = page.columns.iter().filter_map(|column| {
+                let storage = column.storage.clone()?;
+                Some(ClauseColumn {
+                    mark: ColumnMark::from_storage(&column.name, &storage),
+                    storage,
+                })
+            });
+            named.collect()
+        })
+        .unwrap_or_default()
     }
 
     /// The condition the grid previews `step` with while an edit of it is
@@ -228,7 +417,7 @@ mod tests {
         CREATE OR REPLACE TABLE \"big\" AS\nSELECT *\nFROM orders\nWHERE amount > 5;\n";
 
     fn read_in<'a>(saved: &str, current: &'a str) -> Option<&'a str> {
-        condition_in(around_condition("big", saved)?, saved, current)
+        condition_in(around_condition("big", saved)?.1, saved, current)
     }
 
     #[test]
@@ -245,13 +434,41 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_is_not_arcs_filter_has_no_condition() {
+    fn a_step_arc_did_not_write_has_no_condition_and_a_sort_has_its_order() {
         let own = "CREATE OR REPLACE TABLE big AS\nSELECT *\nFROM orders\nWHERE amount > 5;\n";
         assert_eq!(read_in(own, own), None);
         let sort = SAVED
             .replace("filter-rows", "sort-rows")
             .replace("WHERE amount > 5;", "ORDER BY amount;");
         assert!(parse_generated("big", &sort).is_ok(), "the sort reads");
-        assert_eq!(read_in(&sort, &sort), None);
+        assert_eq!(read_in(&sort, &sort), Some("amount"));
+    }
+
+    #[test]
+    fn a_sort_whose_order_alone_changed_is_saved_as_a_sort() {
+        let sort = SAVED
+            .replace("filter-rows", "sort-rows")
+            .replace("WHERE amount > 5;", "ORDER BY amount;");
+        let edited = sort.replace("ORDER BY amount;", "ORDER BY amount DESC;");
+        let asked = edited_sort("big", &sort, &edited).expect("the order changed");
+        assert_eq!(asked.long_name, "sort-rows");
+        assert_eq!(asked.on.as_deref(), Some("orders"));
+        let order = ("order_by".to_owned(), "amount DESC".to_owned());
+        assert_eq!(asked.args, vec![order]);
+
+        let columns = edited.replace("SELECT *", "SELECT id");
+        assert_eq!(edited_sort("big", &sort, &columns), None);
+        let filter = SAVED.replace("WHERE amount > 5;", "WHERE amount > 6;");
+        assert_eq!(edited_sort("big", SAVED, &filter), None);
+    }
+
+    #[test]
+    fn a_clause_in_plain_words_is_read_as_its_own_operation() {
+        let keeps = plain_clause(KnownOperation::FilterRows, "amount > 5");
+        assert!(matches!(keeps, Some(PlainClause::Keeps(c)) if c.value == "5"));
+        let sorts = plain_clause(KnownOperation::SortRows, "amount DESC");
+        assert!(matches!(sorts, Some(PlainClause::Sorts(o)) if o.descending));
+        let two = plain_clause(KnownOperation::FilterRows, "amount > 5 OR id = 1");
+        assert_eq!(two, None);
     }
 }

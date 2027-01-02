@@ -602,6 +602,24 @@ impl OpWindow {
         self.wait_for_preview();
     }
 
+    /// Save with Cmd+S, and draw frames until the step being made is kept and
+    /// its form closes. arc writes the step's model in a process of its own,
+    /// which can answer many seconds late on a busy machine.
+    pub fn save_open_step(&mut self) {
+        self.key_with(egui::Key::S, egui::Modifiers::COMMAND);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.making().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "Cmd+S never saved the open step: {:?}",
+                self.said()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            self.settle();
+        }
+        self.settle();
+    }
+
     /// Draw frames until the preview the grid shows is no longer being read.
     pub fn wait_for_preview(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -756,6 +774,20 @@ impl OpWindow {
             .rev()
             .find(|(drawn, _)| drawn.contains(text))
             .unwrap_or_else(|| panic!("no text holding {text:?} was drawn: {:?}", self.texts))
+            .1
+            .center();
+        self.click(at);
+    }
+
+    /// Click the text drawn as exactly `text`, such as the heading "Step" beside
+    /// a "Step back" button.
+    pub fn click_heading(&mut self, text: &str) {
+        let at = self
+            .text_rects
+            .iter()
+            .rev()
+            .find(|(drawn, _)| drawn == text)
+            .unwrap_or_else(|| panic!("no text reading {text:?} was drawn: {:?}", self.texts))
             .1
             .center();
         self.click(at);

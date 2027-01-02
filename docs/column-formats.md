@@ -21,7 +21,7 @@ The principle behind it: make the most of the frameworks Brightfield has chosen,
 
 - **No currency symbol other than `$` on axis ticks.** A Mosaic spec carries a d3-format string and no locale, and Observable Plot handles locale only through a format function, which a declarative spec cannot hold. Until Plot and Mosaic carry a locale, a sterling axis names its currency in its title.
 - **No `B` for billions on ticks.** d3's `s` prints SI prefixes, so a billion is `G`. Brightfield scales in the query and names the unit in the title instead.
-- **No control yet to accept a label.** The record holds an accepted label and every open honours it; the control that writes one is separate work. A column's preferred format is set in the inspector (below).
+- **No general control to accept a label.** The record holds an accepted label and every open honours it. One thing in the window writes one: in a Protocol of one table, **Keep this change** on a repair in the Step section records the type it read the column as (`docs/inspector.md`), and Reload, and adding a second file, type the column from it. A column's preferred format is set in the inspector (below).
 - **No change to chart furniture.** Gridlines, tick marks, tick labels and axis lines are drawn as they were; the dashboard snapshots were reviewed and they stand.
 - **No change to FineType's taxonomy from this side.** The display formats and the percentage cast are FineType's, and Brightfield vendors FineType's release.
 
@@ -47,7 +47,7 @@ The rule uses FineType rather than rebuilding it, so it splits by who knows what
 A source's `datapackage.json` is the record of what the source taught Brightfield, in properties Frictionless and FineType already define (`crates/brightfield-shell/src/column_record.rs`).
 
 - **Inferred**: a field carries FineType's label as `x-finetype-label`.
-- **Accepted**: a field may also carry `x-finetype-nominated: true`, the marker FineType's own datapackage emitter writes for a nomination. A nominated label is taken as given: the next open does not ask FineType's classifier about that column and uses the recorded label.
+- **Accepted**: a field may also carry `x-finetype-nominated: true`, the marker FineType's own datapackage emitter writes for a nomination. A nominated label is taken as given: the next open does not ask FineType's classifier about that column and uses the recorded label. In a Protocol of one table the silver step casts the column by it as well.
 - **Brightfield's own property.** Everything Brightfield adds to a field sits in one object, `x-brightfield`, so its additions stay in one namespace beside FineType's `x-finetype-*`:
 
   ```json

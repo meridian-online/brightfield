@@ -69,6 +69,13 @@ use crate::regions::{ink_regions, KnownColumn, RegionJob, RegionsWorker};
 /// specific egui event loop is the chrome layer's concern, not this seam's.
 pub struct LiveDashboard {
     coordinator: Coordinator,
+    /// Whether the reader has used a control of the page, or cleared one:
+    /// what loading the page again would undo. A value the page set itself is
+    /// not theirs.
+    controls_used: bool,
+    /// Whether a banner has since told the reader that a run kept the page for
+    /// that, and that the next one will not.
+    controls_told: bool,
     spec: Spec,
     diagnostics: LoadDiagnostics,
     /// **The directory this dashboard's relative `file:` sources were resolved
@@ -230,7 +237,7 @@ pub enum PlotPlacement {
 
 /// Placements that compose a generated dashboard's first plot alone, when
 /// `has_hero`, and skip each of its column tiles, whatever the table's width:
-/// `a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`
+/// `a_wide_table_composes_its_hero_alone_in_the_grid_the_chart_and_the_split`
 /// reads the count composed. The first plot is the hero, or the sole tile of
 /// a table that earned one, which is the whole picture.
 #[must_use]
@@ -379,6 +386,8 @@ impl LiveDashboard {
         Ok(Self::sampled_by_policy(Self::keyed_by_model(
             Self::raw_hidden(Self {
                 coordinator,
+                controls_used: false,
+                controls_told: false,
                 spec,
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
@@ -523,6 +532,8 @@ impl LiveDashboard {
         Ok(UnsampledDashboard(Self::keyed_by_model(Self::raw_hidden(
             Self {
                 coordinator,
+                controls_used: false,
+                controls_told: false,
                 spec,
                 diagnostics,
                 base_dir: spec_dir.map(Path::to_path_buf),
@@ -2320,6 +2331,64 @@ impl LiveDashboard {
                 .iter()
                 .any(|(name, _)| *name == by)
         })
+    }
+
+    /// Whether the reader has used a control of the page since it loaded.
+    #[must_use]
+    pub const fn controls_used(&self) -> bool {
+        self.controls_used
+    }
+
+    /// Record that the reader used a control of the page.
+    pub(crate) const fn note_control_used(&mut self) {
+        self.controls_used = true;
+        self.controls_told = false;
+    }
+
+    /// Record that a banner told the reader a run kept the page for a control.
+    pub(crate) const fn note_control_told(&mut self) {
+        self.controls_told = true;
+    }
+
+    /// Let go of a control the reader has been told of, as the next run lands.
+    pub(crate) const fn let_told_control_go(&mut self) {
+        if self.controls_told {
+            self.controls_used = false;
+            self.controls_told = false;
+        }
+    }
+
+    /// Whether a gesture on a chart narrows what any plot of the page draws:
+    /// the rows of [`Self::rows_selected_on_a_chart`], or those of another
+    /// mark. A selection that only highlights narrows none. The clauses of the
+    /// page's inputs are left out: what the reader chose there is
+    /// [`Self::controls_used`], and a page sets a menu's own default, and a
+    /// table's row under a resting pointer, by itself.
+    #[must_use]
+    pub fn gesture_narrows_a_plot(&self) -> bool {
+        let inputs: Vec<String> = brightfield_spec::layout::collect_input_nodes(&self.spec)
+            .iter()
+            .flat_map(|(path, _)| {
+                ["menu", "search", "slider", "table"].map(|kind| format!("{path}/input[{kind}]"))
+            })
+            .collect();
+        let mut skip: Vec<&str> = inputs.iter().map(String::as_str).collect();
+        skip.push(crate::app::GRID_CONTRIBUTOR);
+        skip.push(crate::explorer_filter::EXPLORER_CONTRIBUTOR);
+        let pz = self.pan_zoom_contributor_paths();
+        skip.extend(pz.iter().map(String::as_str));
+        let of_the_rows = self.rows_selection();
+        let marks = collect_marks(&self.spec);
+        let filters = |name: &str| {
+            of_the_rows.as_deref() == Some(name)
+                || marks.iter().any(|mark| {
+                    matches!(&mark.data, Some(MarkData::From { filter_by: Some(by), .. })
+                        if by.0 == name)
+                })
+        };
+        self.clauses_apart_from(&skip)
+            .iter()
+            .any(|(name, _)| filters(name))
     }
 
     /// The selection the rows read at [`Self::rows_mark`] are filtered by,

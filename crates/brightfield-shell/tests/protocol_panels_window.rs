@@ -350,18 +350,18 @@ fn a_tile_shows_the_notes_the_export_prints_once_each() {
     std::fs::write(
         ran.dir.join("panels/labelled.yaml"),
         "plot:\n\
-         - mark: denseLine\n  data: { from: clean_co2_per_capita }\n  \
-         x: year\n  y: co2_t_per_person\n  z: country\n  strokeWidth: 2\n\
-         - mark: denseLine\n  data: { from: clean_co2_per_capita }\n  \
-         x: year\n  y: co2_t_per_person\n  z: iso_code\n  strokeWidth: 3\n",
+         - mark: text\n  data: { from: co2_per_capita_change }\n  \
+         x: change_pct\n  y: country\n  text: country\n  length: 10\n\
+         - mark: text\n  data: { from: co2_per_capita_change }\n  \
+         x: change_pct\n  y: country\n  text: change_pct\n  length: 20\n",
     )
     .expect("the panel writes");
     let win = Window::over(open(&ran.dir));
-    let note = "The `strokeWidth` option on `denseLine` is not supported yet, so it had no effect.";
+    let note = "The `length` option on `text` is not supported yet, so it had no effect.";
     assert_eq!(
         win.texts.iter().filter(|t| t.as_str() == note).count(),
         1,
-        "the tile says the note once though two marks set `strokeWidth`: {:?}",
+        "the tile says the note once though two marks set `length`: {:?}",
         win.texts
     );
     let drawn = win.app.panel_tiles().expect("tiles").drawn();
@@ -408,18 +408,17 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
     std::fs::write(
         ran.dir.join("panels/busy.yaml"),
         "plot:\n\
-         - mark: denseLine\n  data: { from: clean_co2_per_capita }\n  \
-         x: year\n  y: co2_t_per_person\n  z: country\n  \
-         strokeWidth: 2\n  strokeOpacity: 0.5\n  strokeDasharray: 4\n  \
-         strokeDashoffset: 1\n  strokeLinecap: round\n  strokeLinejoin: round\n  \
-         strokeMiterlimit: 2\n",
+         - mark: text\n  data: { from: co2_per_capita_change }\n  \
+         x: change_pct\n  y: country\n  text: country\n  \
+         length: 10\n  symbol: star\n  r: 3\n  tension: 0.5\n  \
+         bandwidth: 20\n  padding: 2\n  bend: true\n",
     )
     .expect("the panel writes");
     let win = Window::over(open(&ran.dir));
     let unread = win
         .texts
         .iter()
-        .filter(|t| t.contains("option on `denseLine` is not supported yet"))
+        .filter(|t| t.contains("option on `text` is not supported yet"))
         .count();
     assert_eq!(unread, MAX_NOTE_LINES - 1, "{:?}", win.texts);
     assert!(
@@ -1050,6 +1049,28 @@ fn a_reload_waits_for_the_way_back_from_an_open_tile() {
     win.settle();
     assert_ne!(win.panels().run_id, first_run);
     assert_eq!(bar_categories(win.panels()).len(), 3);
+}
+
+/// A run this window made says that an open panel still shows the rows from before it, until the
+/// way back to the gallery.
+#[test]
+fn a_run_under_an_open_panel_says_its_rows_are_from_before_it() {
+    let ran = copied_fixture_in(CO2, CO2);
+    run_protocol(&ran.dir);
+    let mut win = Window::over(open(&ran.dir));
+    let at = win.tile_index(CHANGE);
+    assert!(win.app.open_panel_with_grid(at));
+    win.settle();
+    assert!(win.app.run_protocol(&win.ctx), "the run started");
+    frames_until(&mut win, "the run never landed", &|w| {
+        !w.app.run_outstanding()
+    });
+    let title = "co2_per_capita_change_pct shows rows from before the last run";
+    let said = |win: &Window| win.app.notifications().iter().any(|n| n.title == title);
+    assert!(said(&win), "nothing says the panel is old");
+    assert!(win.app.back_to_panel_tiles());
+    win.settle();
+    assert!(!said(&win), "the banner stayed in the gallery");
 }
 
 /// A tile's header names its panel without `.yaml`; its tooltip says where the

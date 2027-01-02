@@ -853,7 +853,7 @@ impl MeridianApp {
                 Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
                 _ => None,
             },
-            filled: false,
+            filled: self.filled_button() == Filled::Share,
         });
         // The band tells of a run or a download while one is under way, where Run stands. At
         // rest it says nothing of the last run, which is the status band's to tell.

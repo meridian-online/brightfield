@@ -191,14 +191,14 @@ impl Window {
         self.app
             .set_right_rail_tab(brightfield_shell::window::RightRailTab::Inspector);
         self.settle();
-        if !self.last_text.iter().any(|(_, t)| t == "STEP") {
+        if !self.last_text.iter().any(|(_, t)| t == "Step") {
             self.app.open_queue().ask_verb("toggle-inspector-rail");
             self.settle();
         }
-        if !self.last_text.iter().any(|(_, t)| t == "ADDRESS")
-            && self.last_text.iter().any(|(_, t)| t == "STEP")
+        if !self.last_text.iter().any(|(_, t)| t == "Address")
+            && self.last_text.iter().any(|(_, t)| t == "Step")
         {
-            self.click_text("STEP");
+            self.click_text("Step");
         }
         let start = Instant::now();
         loop {

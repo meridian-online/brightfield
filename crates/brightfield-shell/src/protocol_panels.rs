@@ -2208,7 +2208,7 @@ const NOT_CALLS: [&str; 12] = [
 /// after `DISTINCT` (`a IS DISTINCT FROM b`) names no table, nor does a
 /// function call or a subquery standing after it. A name the query defines
 /// itself with `WITH … AS` is its own, and is left out.
-fn query_tables(sql: &str) -> Vec<String> {
+pub(crate) fn query_tables(sql: &str) -> Vec<String> {
     let tokens = tokens(sql);
     // Whether each parenthesis open around a token is a function call's.
     let mut calls: Vec<bool> = Vec::new();

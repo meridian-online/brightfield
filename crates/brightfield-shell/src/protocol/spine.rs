@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use brightfield_protocol::checks::CheckOutcome;
-use brightfield_protocol::collapse::{fold_graph, FoldState, FoldedGraph, GroupBand, StageBand};
+use brightfield_protocol::collapse::{
+    fold_graph, FoldState, FoldedGraph, GroupBand, StageBand, AUTO_FOLD_STEP_THRESHOLD,
+};
 use brightfield_protocol::contract::StepKind;
 use brightfield_protocol::contract_graph::{SeamStatus, StepView};
-use brightfield_protocol::filter::FilterSignals;
+use brightfield_protocol::filter::{evaluate_filter, FilterMatches, FilterSignals};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, SeamKind, StepId};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{kind_label, outline_rows, OutlineRow};
@@ -188,6 +190,10 @@ impl ModelJoins {
 pub struct Spine {
     /// The rows, in the order the pane lists them.
     pub rows: Vec<SpineRow>,
+    /// Whether this is the list of a short Protocol, which carries no stage or
+    /// group headings and joins its rows across stages
+    /// ([`ProtocolModel::lists_plainly`]).
+    pub plain: bool,
 }
 
 /// One row of the Protocol pane's spine, before anything has drawn it.
@@ -225,7 +231,8 @@ pub struct SpineRow {
     pub step: Option<StepId>,
     /// Resolved analytical stage for this row.
     pub stage: Option<ResolvedStage>,
-    /// Trailing amber warning or quarantine badge (for example `"12 failed"` or `"1 warn"`).
+    /// Trailing amber warning or quarantine badge (for example
+    /// `"12 values not converted"` or `"1 warn"`).
     pub badge_text: Option<String>,
     /// Short kind badge label (for example `"Parquet"`, `"CSV"`, `"Splink"`, `"SQL"`).
     pub kind_badge: Option<String>,
@@ -246,6 +253,10 @@ pub struct SpineRow {
     /// summary): a table's row count, or how many tables a multi-output step
     /// made. `None` when unmeasured.
     pub output: Option<String>,
+    /// What the step lost, in the words that follow its row count
+    /// ([`crate::step_loss::Loss::row_words`]), or what the steps of a closed
+    /// drawer lost. `None` when there is no loss to say.
+    pub lost: Option<String>,
     /// Measured row count on an asset or quarantine row when known.
     pub row_count: Option<u64>,
     /// On a collapsed [`SpineRole::PlumbingDrawer`] or an expanded
@@ -351,6 +362,7 @@ impl SpineRow {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: None,
             lanes: Lanes::default(),
@@ -380,6 +392,14 @@ fn file_row_shown(label: &str, written: &BTreeMap<String, PathBuf>, home: &Path)
     }
     let plain = label.trim_start_matches("./");
     (!plain.is_empty() && plain.len() < label.len()).then(|| plain.to_string())
+}
+
+/// A step's row count with what it lost beside it: `507 rows, 105 left out`.
+fn with_loss(rows: u64, lost: Option<&str>) -> String {
+    match lost {
+        Some(lost) => format!("{}, {lost}", rows_output(rows)),
+        None => rows_output(rows),
+    }
 }
 
 /// `n` rows, written as a spine row's output: `1 row`, `19,028 rows`.
@@ -815,9 +835,37 @@ struct SpineEmitCtx<'a> {
     reveal_targets: &'a [&'a str],
     timings: &'a BTreeMap<String, Timing>,
     filter_signals: FilterSignals<'a>,
+    /// What the filter keeps, counted on `folded`.
+    matches: &'a FilterMatches,
+    /// How deep a row inside a group stands: one level under its group's
+    /// heading, or level with the rest on a plain list, which has none.
+    grouped_depth: u8,
     emitted_nodes: BTreeSet<AssetId>,
     emitted_steps: BTreeSet<StepId>,
     rows: Vec<SpineRow>,
+}
+
+/// The assets among `visible_nodes` each step makes, looked up in `folded` as
+/// it draws them, then in the full graph.
+fn visible_outputs_by_step(
+    folded: &FoldedGraph,
+    graph_full: &AssetGraph,
+    visible_nodes: &[AssetId],
+) -> BTreeMap<StepId, Vec<AssetId>> {
+    let mut by_step: BTreeMap<StepId, Vec<AssetId>> = BTreeMap::new();
+    for nid in visible_nodes {
+        let node = folded.graph.nodes.get(nid);
+        let Some(node) = node.or_else(|| graph_full.nodes.get(nid)) else {
+            continue;
+        };
+        if node.kind == AssetKind::Source {
+            continue;
+        }
+        if let Some(step) = &node.step {
+            by_step.entry(step.clone()).or_default().push(nid.clone());
+        }
+    }
+    by_step
 }
 
 /// The owned maps behind a [`FilterSignals`].
@@ -875,13 +923,11 @@ impl<'a> Warning<'a> {
     }
 }
 
-/// A trailing badge's words: the failed rows, or else how many warnings.
+/// A trailing badge's words: the values that did not convert, or else how many
+/// warnings.
 fn warning_badge(failed_rows: u64, warnings: &BTreeSet<Warning<'_>>) -> Option<String> {
     if failed_rows > 0 {
-        return Some(format!(
-            "{} failed",
-            crate::column_header::thousands(failed_rows)
-        ));
+        return Some(crate::step_loss::values_not_converted(failed_rows));
     }
     (!warnings.is_empty()).then(|| format!("{} warn", warnings.len()))
 }
@@ -951,12 +997,21 @@ impl ProtocolModel {
         out
     }
 
-    /// **The spine**: uniform left stage headers in topological band order,
+    /// **The spine**: a plain list of rows for a short Protocol
+    /// ([`Self::lists_plainly`]), and otherwise left stage headers in band order,
     /// authored group headers, merged 1:1 `(Step, Asset)` rows, multi-output
     /// parent step + child assets, and collapsible plumbing drawers.
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
+    }
+
+    /// The rows with their stage and group headings, as a longer Protocol lists
+    /// them, for tests of the headings over a few steps.
+    #[cfg(test)]
+    fn headed_spine(&self) -> Vec<SpineRow> {
+        self.spine_listing(&self.fold_state, &self.folded, &[], false)
+            .rows
     }
 
     /// Build the folded spine from [`Self::folded`] with gutter lanes mapped
@@ -980,14 +1035,14 @@ impl ProtocolModel {
     pub fn spine_for_thin(&self) -> Spine {
         let expand = FoldState::expand_all(&self.folded);
         let mut spine = if expand == self.fold_state {
-            self.spine_with_joins()
+            self.spine_listing(&self.fold_state, &self.folded, &[], false)
         } else {
             let input = ClassificationInput {
                 sql_sources: &self.sql_sources,
                 source_steps: &self.source_steps,
             };
             let expanded = fold_graph(&self.graph_full, &input, &expand);
-            self.spine_with_joins_for(&expand, &expanded, &[])
+            self.spine_listing(&expand, &expanded, &[], false)
         };
         let top_level_steps: BTreeSet<String> = spine
             .rows
@@ -1093,11 +1148,53 @@ impl ProtocolModel {
         }
     }
 
+    /// Whether the open list draws this Protocol as a plain list: its steps
+    /// joined by a line, without stage or group headings, where the steps that
+    /// are not plumbing number at most [`AUTO_FOLD_STEP_THRESHOLD`]. It is the count
+    /// past which a Protocol opens folded.
+    #[must_use]
+    pub fn lists_plainly(&self) -> bool {
+        self.folded.non_plumbing_step_count <= AUTO_FOLD_STEP_THRESHOLD
+    }
+
+    /// [`Self::spine_listing`] as the open list draws it. A plain list has no
+    /// heading to unfold a stage from, so it is built with its stages and
+    /// groups open, whatever the graph has folded.
     fn spine_with_joins_for(
         &self,
         fold_state: &FoldState,
         folded: &FoldedGraph,
         reveal_targets: &[&str],
+    ) -> Spine {
+        if !self.lists_plainly() {
+            return self.spine_listing(fold_state, folded, reveal_targets, false);
+        }
+        let mut open = fold_state.clone();
+        for band in &folded.bands {
+            open.open_stages.insert(band.id.clone());
+            for group in &band.groups {
+                open.open_groups.insert(group.id.clone());
+            }
+        }
+        if open == *fold_state {
+            return self.spine_listing(fold_state, folded, reveal_targets, true);
+        }
+        let input = ClassificationInput {
+            sql_sources: &self.sql_sources,
+            source_steps: &self.source_steps,
+        };
+        let opened = fold_graph(&self.graph_full, &input, &open);
+        self.spine_listing(&open, &opened, reveal_targets, true)
+    }
+
+    /// The spine's rows under `fold_state`, with the stage and group headings
+    /// left out where `plain`.
+    fn spine_listing(
+        &self,
+        fold_state: &FoldState,
+        folded: &FoldedGraph,
+        reveal_targets: &[&str],
+        plain: bool,
     ) -> Spine {
         let timings = self.spine_timings();
 
@@ -1118,6 +1215,11 @@ impl ProtocolModel {
             FilterSignalMaps::default()
         };
         let filter_signals = signal_maps.signals(&self.statuses);
+        // The matches held are counted on the graph's own tiles. A plain list
+        // opened past the graph's folds has other rows, so it counts its own.
+        let reopened = plain && self.filter_matches.active && !std::ptr::eq(folded, &self.folded);
+        let own_matches = reopened
+            .then(|| evaluate_filter(&self.graph_full, folded, &filter_signals, &self.filter));
 
         let mut ctx = SpineEmitCtx {
             fold_state,
@@ -1126,6 +1228,8 @@ impl ProtocolModel {
             reveal_targets,
             timings: &timings,
             filter_signals,
+            matches: own_matches.as_ref().unwrap_or(&self.filter_matches),
+            grouped_depth: if plain { 1 } else { 2 },
             emitted_nodes: BTreeSet::new(),
             emitted_steps: BTreeSet::new(),
             rows: Vec::new(),
@@ -1216,10 +1320,8 @@ impl ProtocolModel {
             header.stage = Some(stage.clone());
             header.state = Some(state);
             header.count_badge = Some(step_ids.len());
-            header.dimmed = self.filter_matches.active
-                && !step_ids
-                    .iter()
-                    .any(|s| self.step_matches_filter(s, &ctx.filter_signals));
+            header.dimmed =
+                ctx.matches.active && !step_ids.iter().any(|s| self.step_matches_filter(s, &ctx));
             ctx.rows.push(header);
             for step_id in step_ids {
                 ctx.emitted_steps.insert(step_id.clone());
@@ -1249,8 +1351,23 @@ impl ProtocolModel {
             }
         }
 
+        if plain {
+            ctx.rows
+                .retain(|row| !matches!(row.role, SpineRole::StageHeader | SpineRole::GroupHeader));
+            // The count stands alone at the row's end; its hover says of what.
+            for row in &mut ctx.rows {
+                if let Some(n) = row.row_count {
+                    if row.output.as_deref() == Some(rows_output(n).as_str()) {
+                        row.output = Some(crate::column_header::thousands(n));
+                    }
+                }
+            }
+        }
         fill_lanes(&self.graph_full, folded, &mut ctx.rows);
-        Spine { rows: ctx.rows }
+        Spine {
+            rows: ctx.rows,
+            plain,
+        }
     }
 
     fn model_matches_filter(&self) -> bool {
@@ -1311,15 +1428,15 @@ impl ProtocolModel {
         let hidden_matches = if band_open {
             0
         } else {
-            self.filter_matches
+            ctx.matches
                 .hidden_match_counts
                 .get(&band.id)
                 .copied()
                 .unwrap_or(0)
         };
         // An open header is set below, from the rows under it.
-        let dimmed = self.filter_matches.active
-            && !self.filter_matches.visible_matches.contains(&band.id)
+        let dimmed = ctx.matches.active
+            && !ctx.matches.visible_matches.contains(&band.id)
             && hidden_matches == 0
             && !(attach_model && self.model_matches_filter());
 
@@ -1384,7 +1501,8 @@ impl ProtocolModel {
         // Count visible non-source outputs per producing step within this band
         // so multi-output steps (>= 2 assets, e.g. `load.sql`) render as parent
         // step + child assets, while 1:1 pairs merge into one row.
-        let step_outputs = self.visible_outputs_by_step(&visible_band_nodes);
+        let step_outputs =
+            visible_outputs_by_step(ctx.folded, &self.graph_full, &visible_band_nodes);
 
         let mut emitted_groups: BTreeSet<usize> = BTreeSet::new();
 
@@ -1426,7 +1544,7 @@ impl ProtocolModel {
         if attach_model {
             if let Some(model_joins) = &self.model_joins {
                 let mut model_row = model_step_row(model_joins.joins.len());
-                model_row.dimmed = self.filter_matches.active && !self.model_matches_filter();
+                model_row.dimmed = ctx.matches.active && !self.model_matches_filter();
                 ctx.rows.push(model_row);
             }
         }
@@ -1449,15 +1567,15 @@ impl ProtocolModel {
         let hidden_matches = if group_open {
             0
         } else {
-            self.filter_matches
+            ctx.matches
                 .hidden_match_counts
                 .get(&group.id)
                 .copied()
                 .unwrap_or(0)
         };
         // An open header is set below, from the rows under it.
-        let dimmed = self.filter_matches.active
-            && !self.filter_matches.visible_matches.contains(&group.id)
+        let dimmed = ctx.matches.active
+            && !ctx.matches.visible_matches.contains(&group.id)
             && hidden_matches == 0;
 
         let mut header = SpineRow::plain(PlainSpineRow {
@@ -1500,7 +1618,7 @@ impl ProtocolModel {
             if ctx.open_drawer_hidden.contains(nid) || ctx.emitted_nodes.contains(nid) {
                 continue;
             }
-            self.emit_node_unit(nid, &band.stage, 2, step_outputs, ctx);
+            self.emit_node_unit(nid, &band.stage, ctx.grouped_depth, step_outputs, ctx);
         }
 
         for step_id in &group.step_ids {
@@ -1516,7 +1634,7 @@ impl ProtocolModel {
                 continue;
             }
             ctx.emitted_steps.insert(step_id.clone());
-            let row = self.build_standalone_step_row(step_id, &band.stage, 2, ctx);
+            let row = self.build_standalone_step_row(step_id, &band.stage, ctx.grouped_depth, ctx);
             ctx.rows.push(row);
         }
         self.dim_open_header(header_at, ctx);
@@ -1526,7 +1644,7 @@ impl ProtocolModel {
     /// no lit row under it.
     fn dim_open_header(&self, header_at: usize, ctx: &mut SpineEmitCtx<'_>) {
         let all_dimmed = ctx.rows[header_at + 1..].iter().all(|row| row.dimmed);
-        ctx.rows[header_at].dimmed = self.filter_matches.active && all_dimmed;
+        ctx.rows[header_at].dimmed = ctx.matches.active && all_dimmed;
     }
 
     fn emit_node_unit(
@@ -1586,7 +1704,7 @@ impl ProtocolModel {
                     let mut parent = self.build_standalone_step_row(step, stage, base_depth, ctx);
                     let any_child_match = outputs
                         .iter()
-                        .any(|oid| self.filter_matches.visible_matches.contains(oid));
+                        .any(|oid| ctx.matches.visible_matches.contains(oid));
                     // The step's own warning may be about a table another
                     // step makes, which no child row here shows.
                     parent.dimmed &= !any_child_match;
@@ -1643,17 +1761,17 @@ impl ProtocolModel {
         let hidden_matches = if drawer_open {
             0
         } else {
-            self.filter_matches
+            ctx.matches
                 .hidden_match_counts
                 .get(anchor)
                 .copied()
                 .unwrap_or(0)
         };
-        let dimmed = if self.filter_matches.active {
+        let dimmed = if ctx.matches.active {
             if drawer_open {
-                !self.drawer_has_match(drawer, &ctx.filter_signals)
+                !self.drawer_has_match(drawer, ctx)
             } else {
-                !self.filter_matches.visible_matches.contains(anchor) && hidden_matches == 0
+                !ctx.matches.visible_matches.contains(anchor) && hidden_matches == 0
             }
         } else {
             false
@@ -1673,6 +1791,11 @@ impl ProtocolModel {
         drawer_row.state = Some(drawer_state);
         drawer_row.kind_badge = kinds_str;
         drawer_row.badge_text = drawer_badge;
+        // Open, each step says its own on its row
+        // (`a_closed_drawer_says_what_the_steps_in_it_lost`).
+        drawer_row.lost = (!drawer_open)
+            .then(|| self.losses_together(&drawer.steps))
+            .flatten();
         drawer_row.hidden_matches = hidden_matches;
         drawer_row.dimmed = dimmed;
         drawer_row.fold = Some(SpineFold {
@@ -1757,8 +1880,8 @@ impl ProtocolModel {
             }
             let mut step_row =
                 self.build_drawer_step_row(step_id, drawer, stage, depth + 1, ctx.timings);
-            if self.filter_matches.active {
-                let matched = self.step_matches_filter(step_id, &ctx.filter_signals);
+            if ctx.matches.active {
+                let matched = self.step_matches_filter(step_id, ctx);
                 step_row.dimmed = !matched;
             }
             ctx.rows.push(step_row);
@@ -1848,10 +1971,7 @@ impl ProtocolModel {
             }
             row.row_count = Some(quarantine_rows);
             row.output = Some(rows_output(quarantine_rows));
-            row.badge_text = Some(format!(
-                "{} failed",
-                crate::column_header::thousands(quarantine_rows)
-            ));
+            row.badge_text = Some(crate::step_loss::values_not_converted(quarantine_rows));
         } else {
             row.badge_text = self.rolled_up_badge(std::slice::from_ref(step_id), &[]);
         }
@@ -1890,8 +2010,8 @@ impl ProtocolModel {
             .and_then(|ks| ks.first())
             .map(|k| k.label().to_string());
         row.badge_text = self.rolled_up_badge(std::slice::from_ref(step_id), &[]);
-        if self.filter_matches.active {
-            row.dimmed = !self.step_matches_filter(step_id, &ctx.filter_signals);
+        if ctx.matches.active {
+            row.dimmed = !self.step_matches_filter(step_id, ctx);
         }
         row
     }
@@ -2033,7 +2153,8 @@ impl ProtocolModel {
             row.output = if typed.is_some() && (merged_step.is_some() || rows_measured.is_none()) {
                 Some(NOT_RECORDED.to_string())
             } else {
-                rows_measured.map(rows_output)
+                row.lost = producer.and_then(|step| self.loss_words(step));
+                rows_measured.map(|rows| with_loss(rows, row.lost.as_deref()))
             };
         }
 
@@ -2060,8 +2181,8 @@ impl ProtocolModel {
             row.count_badge = Some(count);
             row.state = Some(self.rolled_up_state(&node.tile_steps, &[]));
             row.badge_text = self.rolled_up_badge(&node.tile_steps, &[]);
-            row.hidden_matches = self
-                .filter_matches
+            row.hidden_matches = ctx
+                .matches
                 .hidden_match_counts
                 .get(node_id)
                 .copied()
@@ -2078,35 +2199,13 @@ impl ProtocolModel {
             row.badge_text = warning_badge(failed, &warnings);
         }
 
-        if self.filter_matches.active {
-            row.dimmed = !self.filter_matches.visible_matches.contains(node_id)
-                && !self.filter_matches.matched_full_nodes.contains(node_id)
+        if ctx.matches.active {
+            row.dimmed = !ctx.matches.visible_matches.contains(node_id)
+                && !ctx.matches.matched_full_nodes.contains(node_id)
                 && row.hidden_matches == 0;
         }
 
         Some(row)
-    }
-
-    fn visible_outputs_by_step(&self, visible_nodes: &[AssetId]) -> BTreeMap<StepId, Vec<AssetId>> {
-        let mut by_step: BTreeMap<StepId, Vec<AssetId>> = BTreeMap::new();
-        for nid in visible_nodes {
-            let Some(node) = self
-                .folded
-                .graph
-                .nodes
-                .get(nid)
-                .or_else(|| self.graph_full.nodes.get(nid))
-            else {
-                continue;
-            };
-            if node.kind == AssetKind::Source {
-                continue;
-            }
-            if let Some(step) = &node.step {
-                by_step.entry(step.clone()).or_default().push(nid.clone());
-            }
-        }
-        by_step
     }
 
     fn step_spine_state(
@@ -2436,25 +2535,25 @@ impl ProtocolModel {
         kinds.into_iter().collect()
     }
 
-    fn drawer_has_match(&self, drawer: &PlumbingDrawer, signals: &FilterSignals<'_>) -> bool {
-        self.filter_matches.visible_matches.contains(&drawer.anchor)
+    fn drawer_has_match(&self, drawer: &PlumbingDrawer, ctx: &SpineEmitCtx<'_>) -> bool {
+        ctx.matches.visible_matches.contains(&drawer.anchor)
             || drawer
                 .hidden_nodes
                 .iter()
-                .any(|nid| self.filter_matches.matched_full_nodes.contains(nid))
+                .any(|nid| ctx.matches.matched_full_nodes.contains(nid))
             || drawer
                 .steps
                 .iter()
-                .any(|s| self.step_matches_filter(s, signals))
+                .any(|s| self.step_matches_filter(s, ctx))
     }
 
-    fn step_matches_filter(&self, step_id: &str, signals: &FilterSignals<'_>) -> bool {
+    fn step_matches_filter(&self, step_id: &str, ctx: &SpineEmitCtx<'_>) -> bool {
         brightfield_protocol::filter::step_matches_filter(
             &self.graph_full,
-            &self.folded,
-            signals,
+            ctx.folded,
+            &ctx.filter_signals,
             &self.filter,
-            &self.filter_matches,
+            ctx.matches,
             step_id,
         )
     }
@@ -2580,7 +2679,14 @@ impl ProtocolModel {
         {
             Some(counted(measure.values.len(), "measure"))
         } else {
-            (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
+            let rows = self
+                .table_made_by(step)
+                .and_then(|table| self.node_row_count(table));
+            step_row.lost = self.loss_words(step).filter(|_| rows.is_some());
+            match (rows, &step_row.lost) {
+                (Some(rows), Some(lost)) => Some(with_loss(rows, Some(lost))),
+                _ => (state == SpineState::Ok && made > 0).then(|| counted(made, "table")),
+            }
         };
         step_row.timing = timings.get(step).cloned();
         step_row
@@ -2816,6 +2922,7 @@ steps:
         table_b.lanes.from_above = vec![0];
         let spine = Spine {
             rows: vec![table_a, table_b],
+            plain: false,
         };
         let pending = PendingSpineStep {
             kind: PendingStepKind::Filter,
@@ -2905,7 +3012,7 @@ steps:
             ..FilterState::default()
         };
         model.recompute_filter_matches();
-        let rows = model.spine();
+        let rows = model.headed_spine();
         let check_row = rows
             .iter()
             .find(|r| r.role == SpineRole::Step && r.label == "check_amount")
@@ -3056,7 +3163,7 @@ steps:
                 .dimmed
         };
         let model_header_dimmed = |m: &ProtocolModel| {
-            m.spine()
+            m.headed_spine()
                 .into_iter()
                 .find(|r| r.role == SpineRole::StageHeader && r.label == "Model")
                 .expect("synthetic Model stage header")
@@ -3256,7 +3363,7 @@ steps:
         }
         let tile = model.graph_warning_badges().get(&band).cloned();
         let header = model
-            .spine()
+            .headed_spine()
             .into_iter()
             .find(|r| r.role == SpineRole::StageHeader)
             .expect("stage header");
@@ -3268,7 +3375,7 @@ steps:
             .map(|(id, badge)| (model.folded.graph.nodes[&id].label.clone(), badge))
             .collect();
         let spine = model
-            .spine()
+            .headed_spine()
             .into_iter()
             .filter(|r| r.role != SpineRole::StageHeader)
             .filter_map(|r| r.badge_text.map(|badge| (r.label, badge)))
@@ -3393,7 +3500,7 @@ steps:
         }
         model.rebuild_folded();
         let mut lit: Vec<String> = model
-            .spine()
+            .headed_spine()
             .into_iter()
             .filter(|r| !r.dimmed)
             .map(|r| r.label)
@@ -3492,7 +3599,7 @@ steps:
             cards.sort_unstable();
             assert_eq!(lit_cards(&model), cards);
             let tile = model
-                .spine()
+                .headed_spine()
                 .into_iter()
                 .find(|r| r.label == holder)
                 .expect("the collapsed header");
@@ -3743,7 +3850,11 @@ steps:
         };
         // The operator, the issue beside it and the join; then, once the
         // table holds rows, those.
-        for (rows, badge) in [(None, "3 warn"), (Some(0), "3 warn"), (Some(7), "7 failed")] {
+        for (rows, badge) in [
+            (None, "3 warn"),
+            (Some(0), "3 warn"),
+            (Some(7), "7 values not converted"),
+        ] {
             if let Some(rows) = rows {
                 model.assets.insert(id.clone(), failed(rows));
             }
@@ -3850,7 +3961,172 @@ steps:
 mod tests {
     use brightfield_protocol::layout::Flow;
 
-    use super::{ProtocolModel, SpineRole, SpineRow};
+    use super::{ProtocolModel, Spine, SpineRole, SpineRow, AUTO_FOLD_STEP_THRESHOLD};
+    use crate::protocol::load_protocol_str;
+
+    /// A Protocol of `steps` steps, each reading the table before it.
+    fn chain(steps: usize) -> ProtocolModel {
+        let mut yaml = String::from("name: chain\nsteps:\n");
+        let mut models = Vec::new();
+        for n in 0..steps {
+            yaml.push_str(&format!("  - name: make_t{n}\n    sql: models/t{n}.sql\n"));
+            let from = match n {
+                0 => "read_csv('./items.csv')".to_owned(),
+                n => format!("t{}", n - 1),
+            };
+            models.push((
+                format!("models/t{n}.sql"),
+                format!("CREATE TABLE t{n} AS SELECT * FROM {from};"),
+            ));
+        }
+        let models: Vec<(&str, &str)> = models
+            .iter()
+            .map(|(path, sql)| (path.as_str(), sql.as_str()))
+            .collect();
+        let inputs = load_protocol_str(&yaml, &models).expect("parse the chain");
+        ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    fn headings(spine: &Spine) -> usize {
+        spine
+            .rows
+            .iter()
+            .filter(|r| matches!(r.role, SpineRole::StageHeader | SpineRole::GroupHeader))
+            .count()
+    }
+
+    #[test]
+    fn stage_headings_start_one_step_past_the_threshold() {
+        let short = chain(AUTO_FOLD_STEP_THRESHOLD).spine_with_joins();
+        assert!(short.plain);
+        assert_eq!(headings(&short), 0);
+
+        let long = chain(AUTO_FOLD_STEP_THRESHOLD + 1).spine_with_joins();
+        assert!(!long.plain);
+        assert!(headings(&long) > 0, "a longer list has no stage headings");
+    }
+
+    #[test]
+    fn a_plain_list_joins_every_row_and_keeps_the_graphs_folds_out_of_it() {
+        let mut model = chain(4);
+        // Every stage folded, as the graph can leave them.
+        model.fold_state.open_stages.clear();
+        let spine = model.spine_with_joins();
+        let tables: Vec<&SpineRow> = spine
+            .rows
+            .iter()
+            .filter(|r| r.role == SpineRole::Asset)
+            .collect();
+        for n in 0..4 {
+            assert!(
+                tables.iter().any(|r| r.label == format!("t{n}")),
+                "t{n} is folded out of the plain list"
+            );
+        }
+        for pair in tables.windows(2) {
+            assert!(
+                !pair[0].lanes.to_below.is_empty() && !pair[1].lanes.from_above.is_empty(),
+                "no line from {:?} to {:?}",
+                pair[0].label,
+                pair[1].label
+            );
+        }
+    }
+
+    /// A short Protocol whose `Join` stage the graph has folded: a plumbing step
+    /// in a drawer, and a table made through the CTE `cleaned`.
+    fn folded_join() -> ProtocolModel {
+        let yaml = "name: short\nsteps:\n  - name: orders_clean_keys\n    stage: join\n    group: join/join_orders\n    tags: [plumbing, pre-join]\n    sql: models/keys.sql\n  - name: join_orders\n    stage: join\n    group: join/join_orders\n    sql: models/join.sql\n";
+        let models = [
+            (
+                "models/keys.sql",
+                "CREATE TABLE orders_clean_keys AS SELECT 1 AS id;",
+            ),
+            (
+                "models/join.sql",
+                "CREATE TABLE joined_orders AS WITH cleaned AS (SELECT id FROM orders_clean_keys) SELECT id FROM cleaned;",
+            ),
+        ];
+        let inputs = load_protocol_str(yaml, &models).expect("parse the short Protocol");
+        let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+        model.fold_state.open_drawers.clear();
+        model.fold_state.open_stages.clear();
+        model.rebuild_folded();
+        model
+    }
+
+    #[test]
+    fn a_plain_list_counts_a_filters_matches_in_a_drawer_the_graph_has_folded_away() {
+        let mut model = folded_join();
+        model.filter.query = "orders_clean_keys".to_owned();
+        model.rebuild_folded();
+        let spine = model.spine_with_joins();
+        assert!(spine.plain);
+        let drawer = spine
+            .rows
+            .iter()
+            .find(|r| r.role == SpineRole::PlumbingDrawer)
+            .expect("the drawer's row");
+        assert!(!drawer.dimmed, "the drawer holding the match is dimmed");
+        assert!(drawer.hidden_matches > 0, "the drawer counts no match");
+    }
+
+    #[test]
+    fn a_cte_on_a_plain_list_can_be_inspected_while_the_graph_folds_its_stage() {
+        let mut model = folded_join();
+        model
+            .fold_state
+            .cte_expanded
+            .insert("join_orders".to_owned());
+        model.rebuild_folded();
+        let spine = model.spine_with_joins();
+        let cte = spine
+            .rows
+            .iter()
+            .find(|r| r.label.contains("cleaned"))
+            .and_then(|r| r.id.clone())
+            .expect("the CTE's row");
+        assert!(
+            !model.displayed_graph().nodes.contains_key(&cte),
+            "the graph draws the CTE, so its stage is not folded"
+        );
+        model.select_id(cte.clone());
+        assert!(model.has_selection(None));
+        assert_eq!(
+            model.selected_step().map(String::as_str),
+            Some("join_orders")
+        );
+        assert_eq!(model.node_step(&cte), Some("join_orders"));
+        assert!(model.label_of(&cte).is_some());
+        assert_eq!(model.inspected_step(None), Some("join_orders"));
+        assert!(model.inspector(None).present);
+    }
+
+    #[test]
+    fn a_grouped_row_on_a_plain_list_stands_level_with_the_rest() {
+        let yaml = "name: grouped\nsteps:\n  - name: load\n    sql: models/load.sql\n    stage: shape\n  - name: tidy\n    sql: models/tidy.sql\n    stage: shape\n    group: prep\n";
+        let models = [
+            (
+                "models/load.sql",
+                "CREATE TABLE a AS SELECT 1 AS n; CREATE TABLE b AS SELECT 2 AS n;",
+            ),
+            ("models/tidy.sql", "CREATE TABLE c AS SELECT * FROM a;"),
+        ];
+        let depth = |spine: &Spine, name: &str| {
+            spine
+                .rows
+                .iter()
+                .find(|r| r.label == name)
+                .unwrap_or_else(|| panic!("no row {name:?}"))
+                .depth
+        };
+        let inputs = load_protocol_str(yaml, &models).expect("parse the grouped Protocol");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let plain = model.spine_with_joins();
+        assert!(plain.plain);
+        assert_eq!(depth(&plain, "c"), depth(&plain, "load"));
+        assert_eq!(depth(&plain, "a"), depth(&plain, "load") + 1);
+    }
 
     #[test]
     fn stage_header_leaves_no_dangling_vertical_lane() {
@@ -3994,7 +4270,7 @@ steps:
         };
         let mut group_exit_model = ProtocolModel::new(group_exit_inputs, Flow::Vertical);
         group_exit_model.expand_all_folds();
-        let exit_rows = group_exit_model.spine();
+        let exit_rows = group_exit_model.headed_spine();
         assert_clean_headers("group_exit", &exit_rows);
         let grouped_idx = exit_rows
             .iter()
@@ -4027,7 +4303,7 @@ steps:
 
     #[test]
     fn with_pending_step_connects_parent_through_intervening_plumbing_drawer() {
-        use super::{with_pending_step, PlainSpineRow, Spine, SpineMarker};
+        use super::{with_pending_step, PlainSpineRow, SpineMarker};
         use crate::spine::{PendingSpineStep, PendingStepKind};
 
         let mut parent = SpineRow::plain(PlainSpineRow {
@@ -4053,6 +4329,7 @@ steps:
         });
         let spine = Spine {
             rows: vec![parent, drawer],
+            plain: false,
         };
         let pending = PendingSpineStep {
             kind: PendingStepKind::Filter,

@@ -31,24 +31,12 @@ fn start_from_palette(win: &mut OpWindow, query: &str) {
     panic!("destination modal never opened for {query}");
 }
 
-fn cmd_s(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    win.settle();
-}
-
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
-    if win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "STEP") {
+    if win.texts.iter().any(|t| t == "Details") && !win.texts.iter().any(|t| t == "Step") {
         win.click_text("Details");
         win.settle();
     }
@@ -129,6 +117,12 @@ fn write_file_previews_switches_format_saves_runs_and_edits_in_place() {
     assert!(!reopened.dir().join("exports").exists());
 
     reopened.run_to_end();
+    // Looking at a step's preview is not unsaved work, so the run is not said to have left rows.
+    assert!(
+        !reopened.banners().contains("from before the last run"),
+        "{}",
+        reopened.banners()
+    );
     let parquet_path = reopened.dir().join("exports/orders.parquet");
     assert!(
         parquet_path.is_file(),
@@ -181,7 +175,7 @@ fn write_file_previews_switches_format_saves_runs_and_edits_in_place() {
     reopened.settle_reads();
     reopened.click_text("TSV");
     reopened.settle_reads();
-    cmd_s(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.making().is_none(), "{:?}", reopened.said());
     assert_eq!(
         reopened

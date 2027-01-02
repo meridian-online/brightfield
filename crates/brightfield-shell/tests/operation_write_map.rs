@@ -5,7 +5,7 @@
 //! post-Run output summary, then edit in place to GeoPackage (`.gpkg`) and
 //! re-run.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brightfield_shell::protocol::{SinkOutputTarget, EDIT_STEP, REVEAL_IN_FINDER};
 use brightfield_workbench::RunState;
@@ -58,7 +58,7 @@ fn open_edit_step(win: &mut OpWindow) {
 }
 
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
@@ -66,21 +66,6 @@ fn show_inspector(win: &mut OpWindow) {
         win.click_text("Details");
         win.settle();
     }
-}
-
-fn cmd_s_close_form(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    let started = Instant::now();
-    while win.making().is_some() {
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "Cmd+S never closed form: {:?}",
-            win.said()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        win.settle();
-    }
-    win.settle();
 }
 
 fn read_map_names(path: &std::path::Path) -> Vec<String> {
@@ -253,7 +238,7 @@ fn write_map_palette_preview_keep_save_run_and_edit_formats() {
         reopened.making().expect("edit draft").value("path"),
         Some("exports/sites_geo.gpkg")
     );
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.model_of("sites_geo_map").contains("DRIVER 'GPKG'"));
     reopened.show_grid_of("sites_geo_map");
     show_inspector(&mut reopened);

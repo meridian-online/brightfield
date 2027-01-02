@@ -674,6 +674,16 @@ impl EmptyState {
 // Subject
 // ---------------------------------------------------------------------------
 
+/// A claim and the line under it, both written by the author of what the pane
+/// shows. Nothing in the app composes either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    /// The claim, drawn as the pane's title.
+    pub title: String,
+    /// The line under it, when the author wrote one.
+    pub line: Option<String>,
+}
+
 /// Everything the shell needs in order to draw chrome for one pane.
 ///
 /// Returned once per frame from [`crate::Item::subject`], which takes `&self`
@@ -701,6 +711,10 @@ pub struct Subject {
     /// Spine state words drawn beside the table name when the node's run
     /// state warrants a warning (for example, stale after an upstream edit).
     pub state_note: Option<(String, Tone)>,
+    /// The sentence the pane exists to show, in its author's words. A header
+    /// with one draws it in place of the breadcrumb, the title and the size
+    /// note, and grows to hold it.
+    pub claim: Option<Claim>,
     /// Whether the pane has unsaved edits.
     pub dirty: Dirty,
     /// Which keyboard context this pane resolves bindings in. The keyboard
@@ -740,6 +754,7 @@ impl Subject {
             activities: None,
             size_note: None,
             state_note: None,
+            claim: None,
             dirty: Dirty::Clean,
             key_context,
             toolbar: Vec::new(),

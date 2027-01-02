@@ -48,6 +48,7 @@ mod console_panes;
 mod filter_bar;
 mod inspector_pane;
 mod load;
+mod loss;
 mod nav;
 mod outline_pane;
 mod queries;
@@ -61,7 +62,7 @@ use brightfield_protocol::contract::SkipReason;
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::cte_measure::CteMeasurement;
 use brightfield_protocol::filter::{FilterMatches, FilterState};
-use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, StepId};
+use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig};
 use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::path::GraphPath;
@@ -90,10 +91,13 @@ pub(crate) use filter_bar::{
     spine_filter_search_id,
 };
 pub use filter_bar::{graph_filter_header_boot_height, FilterBarDrawn, SpineFilterDrawn};
+pub(crate) use inspector_pane::order_words;
 pub use inspector_pane::{
-    condition_field_id, ConditionEdit, FilterCondition, SinkOutputSummary, SinkOutputTarget,
-    ASKING_STEP_VALUES, CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI,
-    EDIT_STEP, MEASURES_LABEL, NOT_RUN_GLOSS, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    comparison_words, condition_field_id, condition_value_id, ClauseColumn, ConditionEdit,
+    FilterCondition, PlainClause, SinkOutputSummary, SinkOutputTarget, ASKING_STEP_VALUES,
+    CHECKS_LABEL, COMMAND_GLOSS, COMMAND_LABEL, CONDITION_LABEL, COPY_URI, EDIT_STEP, KEEPS_LABEL,
+    MEASURES_LABEL, NOT_RUN_GLOSS, ORDER_LABEL, REASON_LABEL, REVEAL_IN_FINDER, REVERT_CONDITION,
+    SORTS_LABEL,
 };
 #[cfg(test)]
 pub(crate) use load::load_manifest;
@@ -103,6 +107,11 @@ pub use load::{
     run_less_manifest_refusal, ProtocolInputs, NOT_RECORDED, NOT_RUN, OFFLINE_VAR,
 };
 pub(crate) use load::{embedded_sources, load_manifest_with_typed};
+pub(crate) use loss::LossAsk;
+pub use loss::{
+    repair_label, LossOffer, Repair, Showing, BACK_TO_TABLE, KEEP_REPAIR, LOSS_LABEL,
+    LOSS_NEEDS_RUN, LOST_ROWS_MAY_DIFFER, SHOW_ROWS_LEFT_OUT, SHOW_VALUES_NOT_CONVERTED,
+};
 pub use nav::{
     put_column_channel, FIT_GRAPH, OPEN_SOURCES_BROWSER, ORGANISE_JOINS, PICK_STEP,
     PUT_COLUMN_VERBS, REMOVE_STEP,
@@ -111,8 +120,9 @@ pub(crate) use outline_pane::{
     apply_fold_to_state, caption_font, row_ask, spine_list_ui, step_target_table,
 };
 pub use outline_pane::{
-    places_ui, spine_state_mark, spine_thin_ui, PlaceAsk, PlaceDrawn, PlaceTab, SpineListDrawn,
-    SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, GRAPH_CHIP_HINT, NO_TABLES, PLACES_MAX_SHARE,
+    places_ui, spine_state_mark, spine_thin_ui, ListFilter, PlaceAsk, PlaceDrawn, PlaceTab,
+    SpineListDrawn, SpineListStyle, COMPACT_CHIP, EXPAND_ALL_CHIP, FILTER_STEPS, GRAPH_CHIP_HINT,
+    LIST_MENU, NO_TABLES, PLACES_MAX_SHARE,
 };
 pub(crate) use queries::{has_chart_reading_in, tables_read_by_in};
 pub use queries::{
@@ -174,6 +184,15 @@ pub enum Pick {
     Step(StepId),
 }
 
+/// What a data file's table was measured as when it was read: its columns, its dashboard's tiles,
+/// the engine's profiles, and the casts it is read through.
+pub(crate) struct HeldFigures {
+    pub(crate) columns: Vec<crate::one_step::ColumnFacts>,
+    pub(crate) tiles: Vec<crate::one_step::ColumnFacts>,
+    pub(crate) profiles: Vec<brightfield_engine::ColumnProfile>,
+    pub(crate) casts: Vec<(String, String)>,
+}
+
 /// The Protocol panel's pure state: the single full graph, the unified fold and
 /// filter state, the nav/sheet cores, the selection, and the view toggles. No
 /// GPU, no egui rendering — just the model the panes render and the key grammar
@@ -184,6 +203,8 @@ pub struct ProtocolModel {
     graph_full: AssetGraph,
     /// SQL source text keyed by step id, kept ready for [`ClassificationInput`].
     sql_sources: BTreeMap<StepId, String>,
+    /// The text of each step file, where `sql_sources` may hold a stand-in.
+    step_files: BTreeMap<StepId, String>,
     /// Own-files source ingest step ids, kept ready for [`ClassificationInput`].
     source_steps: BTreeSet<StepId>,
     /// Unified user-controlled fold state shared across Spine and Graph.
@@ -202,6 +223,8 @@ pub struct ProtocolModel {
     /// Measured CTE schemas (`DESCRIBE`) and estimated row counts (`EXPLAIN`)
     /// keyed by CTE node id (`cte.<protocol>.<relation>#<name>`).
     cte_measurements: BTreeMap<AssetId, CteMeasurement>,
+    /// What the window has read of the steps to say what each lost.
+    step_readings: crate::step_loss::StepReadings,
     statuses: BTreeMap<StepId, SeamStatus>,
     assets: BTreeMap<AssetId, AssetMeta>,
     steps: BTreeMap<StepId, StepView>,
@@ -424,6 +447,7 @@ impl ProtocolModel {
             protocol: inputs.protocol,
             graph_full: inputs.graph_full,
             sql_sources: inputs.sql_sources,
+            step_files: inputs.step_files,
             source_steps,
             fold_state,
             folded,
@@ -432,6 +456,7 @@ impl ProtocolModel {
             filter_search_focused: false,
             spine_filter_open: false,
             cte_measurements: BTreeMap::new(),
+            step_readings: crate::step_loss::StepReadings::default(),
             statuses: inputs.statuses,
             assets: inputs.assets,
             steps: inputs.steps,
@@ -620,14 +645,29 @@ impl ProtocolModel {
     #[must_use]
     pub fn has_selection(&self, canvas_node: Option<&AssetId>) -> bool {
         match self.pick.as_ref() {
-            Some(Pick::Asset(id)) => {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }
+            Some(Pick::Asset(id)) => self.graph_holding(id).is_some(),
             Some(Pick::Step(step)) => self.knows_step(step),
-            None => canvas_node.is_some_and(|id| {
-                self.folded.graph.nodes.contains_key(id) || self.graph_full.nodes.contains_key(id)
-            }),
+            None => canvas_node.is_some_and(|id| self.graph_holding(id).is_some()),
         }
+    }
+
+    /// The graph `id` is a node of: the one drawn, the full one, or the one
+    /// with expanded CTEs, whose nodes a plain list shows inside a stage the
+    /// graph has folded.
+    fn graph_holding(&self, id: &AssetId) -> Option<&AssetGraph> {
+        [
+            Some(&self.folded.graph),
+            Some(&self.graph_full),
+            self.folded.cte_working_graph(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|graph| graph.nodes.contains_key(id))
+    }
+
+    /// The node `id` names, in the graph [`Self::graph_holding`] finds it in.
+    fn node_held(&self, id: &AssetId) -> Option<&AssetNode> {
+        self.graph_holding(id)?.nodes.get(id)
     }
 
     /// Whether `step` is known to this Protocol's full graph or typed unsaved
@@ -869,6 +909,8 @@ pub struct ProtocolDoc {
     /// and a test that asked [`ProtocolModel::spine`] again would be comparing
     /// the derivation with itself.
     pub spine_drawn: Vec<SpineRowDrawn>,
+    /// Where a plain list's menu button was drawn on the last frame.
+    pub list_menu: Option<egui::Rect>,
     /// Where the Spine header's `Compact` chip was drawn on the last frame.
     pub compact_chip: Option<egui::Rect>,
     /// Where the Spine header's `Expand all` chip was drawn on the last frame.
@@ -888,6 +930,11 @@ pub struct ProtocolDoc {
     /// An asset pill clicked in the Step Inspector (`Reads`/`Writes`), drained
     /// by the window to open Grid for tabular assets or select non-tabular ones.
     asset_jump_ask: Option<AssetId>,
+    /// What a reader asked of the Step section's account of what a step lost,
+    /// taken by the window as [`Self::asset_jump_ask`] is.
+    loss_ask: Option<LossAsk>,
+    /// What the Step section offers beside that account this frame.
+    pub loss_offer: LossOffer,
     /// Whether a reader clicked the graph chip in the spine's head this frame.
     /// Taken by the window for the same reason [`ProtocolDoc::canvas_pick`] is.
     graph_pick: bool,
@@ -1779,12 +1826,15 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1855,12 +1905,15 @@ impl ProtocolDoc {
             viewport: None,
             canvas_holds: crate::window::CanvasHolds::Graph,
             spine_drawn: Vec::new(),
+            list_menu: None,
             compact_chip: None,
             expand_all_chip: None,
             spine_body: None,
             canvas_pick: None,
             step_pick: None,
             asset_jump_ask: None,
+            loss_ask: None,
+            loss_offer: LossOffer::default(),
             graph_pick: false,
             new_chart_offer: None,
             new_chart_chip: None,
@@ -1943,6 +1996,11 @@ impl ProtocolDoc {
     /// Take the step clicked in the spine this frame, if one was clicked.
     pub fn take_step_pick(&mut self) -> Option<StepId> {
         self.step_pick.take()
+    }
+
+    /// Take what was asked of the Step section's account of what a step lost.
+    pub(crate) fn take_loss_ask(&mut self) -> Option<LossAsk> {
+        self.loss_ask.take()
     }
 
     /// Record an asset pill clicked in the Step Inspector for the window to jump to.
@@ -2048,11 +2106,11 @@ impl ProtocolDoc {
         {
             // Carry forward in-memory edit markers that `mark_stale_edits` does
             // not re-derive from disk SQL (saved operator steps whose adopted
-            // record has no `sql_text`, and `through_arc` or non-data-file
-            // reloads that bypass `mark_stale_edits`). Applied before
+            // record has no `sql_text`, and reloads of a run's record alone).
+            // Applied before
             // `ProtocolModel::new` so `overtake_up_to_date` updates the Steps
             // sheet as well as the Spine and Inspector.
-            let recomputes_sql = inputs.source.as_ref().is_some_and(|s| !s.through_arc);
+            let recomputes_sql = inputs.source.is_some() || inputs.reading.is_some();
             for step in prev_edited {
                 let recorded = inputs.steps.get(&step).is_some_and(|view| {
                     run_state_recorded(Some(view.state), view.skip_reason_kind())
@@ -2482,6 +2540,7 @@ impl ProtocolDoc {
         let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, pending, mode);
         self.thin_marks = marks;
         self.spine_drawn.clear();
+        self.list_menu = None;
         self.compact_chip = None;
         self.expand_all_chip = None;
         self.new_chart_chip = None;
@@ -3349,8 +3408,8 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 2. Reload on a `through_arc` Protocol preserves SQL + operator edits and updates StepsSheet.
-        doc.open_for_reload(load(Some(true)), false);
+        // 2. Reload from a run's record alone preserves SQL + operator edits and updates StepsSheet.
+        doc.open_for_reload(load(None), false);
         assert_eq!(
             doc.model.step_run_state("build_orders"),
             brightfield_workbench::RunState::StaleOwnEdit
@@ -3362,21 +3421,24 @@ mod tests {
         assert_eq!(row_status(&doc, "build_orders"), Some("skipped"));
         assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
 
-        // 3. Reload on a data-file Protocol (`through_arc: false`) drops SQL edits
+        // 3. Reload with a table held, through arc's reading or not, drops SQL edits
         //    (deferring to `mark_stale_edits`) while keeping operator edits and StepsSheet sync.
-        doc.open_for_reload(load(Some(false)), false);
-        assert_eq!(
-            doc.model.step_run_state("build_orders"),
-            brightfield_workbench::RunState::Fresh
-        );
-        assert_eq!(
-            doc.model.step_run_state("export_stata"),
-            brightfield_workbench::RunState::StaleOwnEdit
-        );
-        assert_eq!(
-            row_status(&doc, "build_orders"),
-            Some(brightfield_protocol::sheet::UP_TO_DATE)
-        );
-        assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        for through_arc in [true, false] {
+            doc.model.mark_steps_edited(&["build_orders".to_string()]);
+            doc.open_for_reload(load(Some(through_arc)), false);
+            assert_eq!(
+                doc.model.step_run_state("build_orders"),
+                brightfield_workbench::RunState::Fresh
+            );
+            assert_eq!(
+                doc.model.step_run_state("export_stata"),
+                brightfield_workbench::RunState::StaleOwnEdit
+            );
+            assert_eq!(
+                row_status(&doc, "build_orders"),
+                Some(brightfield_protocol::sheet::UP_TO_DATE)
+            );
+            assert_eq!(row_status(&doc, "export_stata"), Some("skipped"));
+        }
     }
 }

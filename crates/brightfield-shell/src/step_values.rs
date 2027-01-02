@@ -203,11 +203,11 @@ pub fn draw_step_values(ui: &mut egui::Ui, values: &StepValues, mode: Mode) {
     }
 }
 
-/// A muted uppercase subheading matching the inspector's other sections.
+/// A muted subheading matching the inspector's other sections.
 fn subheading(ui: &mut egui::Ui, text: &str, mode: Mode) {
     let sem = semantic(mode.is_dark());
     ui.label(
-        egui::RichText::new(text.to_uppercase())
+        egui::RichText::new(text)
             .font(ui_font())
             .color(chrome::colour(sem.text.muted)),
     );

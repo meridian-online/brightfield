@@ -262,8 +262,8 @@ pub(super) struct InspectorDocs<'a> {
 }
 
 /// Draw the one inspector into `body`: each of `sections`, stacked, with the
-/// design system's section header over the body of the pane that describes
-/// it.
+/// rail's folding header ([`crate::rail_section`]) over the body of the pane
+/// that describes it.
 ///
 /// A section's body is the pane that drew it when the rail held three panes,
 /// drawn without its frame: Operation is the operation panel, Column, Reads
@@ -320,9 +320,8 @@ pub(super) fn draw_inspector_sections(
             .iter()
             .map(|(_, open)| header_step + if *open { body_inset } else { 0.0 })
             .sum();
-        let header = meridian_egui::Section::new(section.title(), *open);
         charts.inspector_sections.drawing(Some(*section));
-        let drawn = meridian_egui::section(&mut column, header, |ui| {
+        let drawn = crate::rail_section::rail_section(&mut column, section.title(), *open, |ui| {
             // The body scrolls within the room the headers below leave
             // it, so a tall body cannot push them out of the rail.
             let mut room =
@@ -490,18 +489,6 @@ impl MeridianApp {
                 .is_some_and(|tiles| tiles.selected().is_some())
     }
 
-    /// Whether the document this window holds opens with the canvas split open
-    /// by default.
-    ///
-    /// Standalone charts, bundled gallery starts, open panel tiles, authored
-    /// dashboards (`dashboards/*.yaml`), and saved charts (`charts/*.yaml`)
-    /// open full-width (`false`) so visual artefacts claim the full centre
-    /// canvas until Split (`⌘\`) is asked for. Raw single-file drops keep
-    /// `true` so switching to the generated auto-chart pairs it with rows.
-    pub(super) fn default_split_open(&self) -> bool {
-        !self.is_standalone_chart() && !self.opens_as_authored_dashboard()
-    }
-
     /// Put the navigator, ledger, and inspector rails at the defaults for the
     /// document this window is now holding, and reset the inspector's sections.
     pub(super) fn apply_rail_defaults(&mut self) {
@@ -529,6 +516,7 @@ impl MeridianApp {
         let within_doc = mode == RailDefaultsMode::WithinDocument;
         let never_reopen_ledger = within_doc || self.ledger_closed_by_user;
         self.inspector_open.clear();
+        self.rail_shut_for_dashboard = false;
         // **A Protocol's panel tiles overview takes the window's width.** The
         // ledger and inspector have nothing to say about the tile gallery, and
         // the navigator starts thin so two tiles stand side by side at the
@@ -566,16 +554,21 @@ impl MeridianApp {
             if !within_doc {
                 self.collapsed.insert(arrangement::LEDGER_RAIL);
             }
-            if matches!(
-                self.canvas_holds,
-                super::CanvasHolds::View {
-                    view: crate::protocol::NodeView::Grid,
-                    ..
-                }
-            ) {
+            // A chart drawn over its rows opens beside their columns, as a
+            // grid does; a dashboard of several charts takes the width.
+            if self.rows_beneath()
+                || matches!(
+                    self.canvas_holds,
+                    super::CanvasHolds::View {
+                        view: crate::protocol::NodeView::Grid,
+                        ..
+                    }
+                )
+            {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
             } else {
                 self.collapsed.insert(arrangement::INSPECTOR_RAIL);
+                self.rail_shut_for_dashboard = true;
             }
             if reset_spine && self.rails_shut_for_tiles {
                 self.set_spine_width(self.spine_open_width);
@@ -687,6 +680,9 @@ impl MeridianApp {
     /// Toggle a rail's collapsed state, keeping the navigator's `SpineWidth` in
     /// sync when the rail is the navigator.
     pub(super) fn toggle_rail_collapsed(&mut self, id: RegionId) {
+        if id == arrangement::INSPECTOR_RAIL {
+            self.rail_shut_for_dashboard = false;
+        }
         if id == arrangement::NAVIGATOR_RAIL {
             self.rails_shut_for_tiles = false;
             if self.spine_width == crate::spine::SpineWidth::Thin {
@@ -698,9 +694,11 @@ impl MeridianApp {
             self.collapsed.insert(id);
             if id == arrangement::LEDGER_RAIL {
                 self.ledger_closed_by_user = true;
+                self.ledger_opened_by_user = false;
             }
         } else if id == arrangement::LEDGER_RAIL {
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
     }
 
@@ -836,6 +834,20 @@ impl MeridianApp {
             .and_then(|(_, strip)| strip.stub_dot)
     }
 
+    /// Put the console away once a run has finished well, where it stands on the Run log only
+    /// because the document opened with it: what the run changed is on the canvas, and the log is
+    /// a click away on the run status. A console the user opened, or one on another tab, stays.
+    pub(super) fn put_the_log_away(&mut self) {
+        let on_the_log = region_panes(
+            arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL),
+        )
+        .get(self.ledger_panel)
+            == Some(&crate::protocol::LOG);
+        if on_the_log && !self.ledger_opened_by_user {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+        }
+    }
+
     /// Open the ledger rail on `pane`, one of the panes the arrangement declares in it.
     pub(super) fn open_ledger_on(&mut self, pane: ItemId) {
         if let Some(index) =
@@ -846,6 +858,7 @@ impl MeridianApp {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
     }
 
@@ -1004,6 +1017,13 @@ impl MeridianApp {
         self.charts.inspector_sections.reads()
     }
 
+    /// The table the inspector's Reads line drew as a link on the last frame,
+    /// and where.
+    #[must_use]
+    pub fn inspector_reads_link(&self) -> Option<(String, egui::Rect)> {
+        self.charts.inspector_sections.reads_link()
+    }
+
     /// Hand the operation panel the state of arc's description of the
     /// operation in hand, asking for it on the first frame that has one in
     /// hand. A window with no runner has none to ask, and the panel says so.
@@ -1153,8 +1173,10 @@ impl MeridianApp {
         if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
             self.ledger_closed_by_user = true;
+            self.ledger_opened_by_user = false;
         } else {
             self.ledger_closed_by_user = false;
+            self.ledger_opened_by_user = true;
         }
         ctx.request_repaint();
         true
@@ -1186,6 +1208,7 @@ impl MeridianApp {
         ) {
             return false;
         }
+        self.rail_shut_for_dashboard = false;
         if !self.collapsed.remove(&arrangement::INSPECTOR_RAIL) {
             self.collapsed.insert(arrangement::INSPECTOR_RAIL);
         }

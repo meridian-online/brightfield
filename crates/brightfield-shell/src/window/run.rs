@@ -569,6 +569,9 @@ impl MeridianApp {
             }
             self.protocol.doc.model.begin_run_log();
         }
+        if self.heads_with_changes_of(&dir, &protocol) {
+            self.run_changes = None;
+        }
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
@@ -1022,6 +1025,36 @@ impl MeridianApp {
         self.describe_run_at(at)
     }
 
+    /// What the last run of this Protocol changed in the data, while the canvas is headed by it:
+    /// from a run this window took landing well until its sheet is closed, the Protocol runs
+    /// again, a preview makes its tables again, or another document opens. `None` over the front
+    /// door and the model pane, which draw no such sheet.
+    #[must_use]
+    pub fn run_changes(&self) -> Option<&crate::run_changes::RunChanges> {
+        self.run_changes
+            .as_ref()
+            .filter(|_| self.draws_the_rails())
+            .filter(|changes| self.held_protocol_dir().as_ref() == Some(&changes.dir))
+            .filter(|_| {
+                let (dir, previews) = &self.run_changes_as_of;
+                crate::preview_writes::started_in(dir) == *previews
+            })
+    }
+
+    /// Where the last frame drew the sheet that says it.
+    #[must_use]
+    pub const fn run_changes_drawn(&self) -> Option<&crate::run_changes::RunChangesDrawn> {
+        self.run_changes_drawn.as_ref()
+    }
+
+    /// The quiet line beside that sheet's title, worded from the window's clock.
+    pub(super) fn run_changes_note(&self, changes: &crate::run_changes::RunChanges) -> String {
+        match &self.run_clock {
+            Some(clock) => changes.note(clock),
+            None => changes.note(&chrono::Local::now()),
+        }
+    }
+
     /// When the Protocol this window holds last ran, and how that run went; `None` when it has
     /// no run to report.
     ///
@@ -1074,17 +1107,16 @@ impl MeridianApp {
     }
 
     /// Whether the document open now is the Protocol named `protocol` whose
-    /// spec lives in `dir`.
+    /// spec lives in `dir`. A table opened from a model carries its own name,
+    /// so there the folder alone says so: moving from one of its tables to
+    /// another during a run leaves the run the window's.
     fn holds_protocol(&self, dir: &std::path::Path, protocol: &str) -> bool {
-        self.protocol
-            .doc
-            .model
-            .source()
-            .is_some_and(|source| source.dir == dir && source.name == protocol)
-            || self
-                .tiles
-                .as_ref()
-                .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
+        self.protocol.doc.model.source().is_some_and(|source| {
+            source.dir == dir && (source.name == protocol || self.model_behind_grid())
+        }) || self
+            .tiles
+            .as_ref()
+            .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
             || (!self.front_door_is_live()
                 && self.tiles.is_none()
                 && self.model.is_none()
@@ -1092,6 +1124,17 @@ impl MeridianApp {
                 && self.protocol.doc.model.reading().is_some()
                 && self.protocol.doc.model.manifest_dir() == Some(dir)
                 && self.protocol.doc.model.protocol == protocol)
+    }
+
+    /// Whether what a run of the Protocol `protocol` in `dir` changed is this
+    /// window's to say: it holds that Protocol, or its Model screen, which
+    /// draws no sheet and whose tables do once opened.
+    fn heads_with_changes_of(&self, dir: &std::path::Path, protocol: &str) -> bool {
+        self.holds_protocol(dir, protocol)
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.doc.protocol.dir == dir)
     }
 
     /// Land each run that has finished.
@@ -1139,7 +1182,25 @@ impl MeridianApp {
                     follow_stream(&mut pending);
                     let run_dir = pending.run.dir().to_path_buf();
                     let run_succeeded = finished.succeeded && finished.record.is_some();
-                    self.land_run(ctx, pending, finished);
+                    // A shipped start's own run opens its first panel, and was not asked for.
+                    let asked_for =
+                        !pending.shipped && self.landing.as_ref().is_none_or(|l| l.dir != run_dir);
+                    let changes = finished
+                        .record
+                        .as_deref()
+                        .filter(|_| run_succeeded && asked_for)
+                        .and_then(|record| crate::run_changes::RunChanges::read(&run_dir, record));
+                    let ran = pending.protocol.clone();
+                    let earlier_rows_stand = self.land_run(ctx, pending, finished);
+                    if self.heads_with_changes_of(&run_dir, &ran) {
+                        if changes.is_some() && self.holds_protocol(&run_dir, &ran) {
+                            self.put_the_log_away();
+                        }
+                        self.run_changes = changes;
+                        let dir = run_dir.canonicalize().unwrap_or_else(|_| run_dir.clone());
+                        let previews = crate::preview_writes::started_in(&dir);
+                        self.run_changes_as_of = (dir, previews);
+                    }
                     if run_succeeded {
                         let mut pruned_steps = Vec::new();
                         self.recorded_step_parquets.retain(|e| {
@@ -1162,9 +1223,12 @@ impl MeridianApp {
                         // from a freshly materialised step so it reads the
                         // run's database rows and drops its temporary snapshot
                         // handle. An edited chart keeps its edits on screen and
-                        // keeps its `kept_step_dirs` handle alive.
+                        // keeps its `kept_step_dirs` handle alive, and so does
+                        // one whose page was kept as the run landed.
                         if !pruned_steps.is_empty()
+                            && !earlier_rows_stand
                             && !self.has_unsaved_work()
+                            && self.kept_over_old_rows().is_none()
                             && self.charts.doc.drawn_over.as_ref().is_some_and(|d| {
                                 d.rows.iter().any(|(name, _)| {
                                     pruned_steps.iter().any(|p| p.eq_ignore_ascii_case(name))
@@ -1175,7 +1239,10 @@ impl MeridianApp {
                                 self.protocol.doc.model.held_chart().cloned(),
                                 self.protocol.doc.model.table().cloned(),
                             ) {
-                                let _ = self.open_chart_file(&chart, &table);
+                                let filter = self.charts.doc.explorer_filter().clone();
+                                if self.open_chart_file(&chart, &table).is_ok() {
+                                    self.charts.doc.carry_explorer_filter(filter);
+                                }
                             }
                         }
                     }
@@ -1191,13 +1258,15 @@ impl MeridianApp {
 
     /// Land one finished run, of whichever Protocol it was: on the document
     /// open now when it is that Protocol, and otherwise on nothing, settled
-    /// when it was a shipped start's.
+    /// when it was a shipped start's. Returns what [`Self::read_own_rows_again`]
+    /// does.
     fn land_run(
         &mut self,
         ctx: &egui::Context,
         pending: PendingRun,
         finished: crate::run::Finished,
-    ) {
+    ) -> bool {
+        let mut earlier_rows_stand = false;
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
         // A run may have written or updated inputs that operator bounds count.
@@ -1217,10 +1286,20 @@ impl MeridianApp {
         let landing = self.landing.take_if(|landing| landing.dir == dir);
         // Whichever document is open: the failure is the folder's.
         self.note_run_landed(&dir, finished.record.is_some());
+        // The banner over a page kept for a control says to run again for the new rows.
+        let source = self.protocol.doc.model.source();
+        if finished.succeeded && source.is_some_and(|source| source.dir == dir) {
+            self.charts.doc.let_told_control_go();
+        }
+        // A run that failed has no new rows to tell of over a page that is kept.
+        let reread = finished.succeeded || self.kept_over_old_rows().is_none();
         // Whichever of the model's tables the run was started from, the one in the grid was read
         // before it landed, as were any moved-to rows whose reread does not replace them below.
         if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
-            model.grid_before_run = model.in_grid.is_some();
+            if reread {
+                model.grid_before_run = model.in_grid.is_some();
+            }
+            model.invalidate_spine();
         }
         if self
             .protocol
@@ -1229,7 +1308,9 @@ impl MeridianApp {
             .source()
             .is_some_and(|source| source.dir == dir)
         {
-            if let Some(moved) = self.moved.as_mut() {
+            // A run that failed may have made this table before the step that did not finish.
+            self.opened_before_run = true;
+            if let Some(moved) = self.moved.as_mut().filter(|_| reread) {
                 moved.before_run = true;
             }
         }
@@ -1241,7 +1322,7 @@ impl MeridianApp {
             if shipped && !(finished.succeeded && finished.record.is_some()) {
                 let _ = crate::starts::settle_run(&dir, &finished);
             }
-            return;
+            return false;
         }
         if let Some(landing) = landing {
             self.land_shipped_run(ctx, landing, &finished);
@@ -1252,11 +1333,9 @@ impl MeridianApp {
             // banners of the document it left, or read the start's models again.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
-            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-            }
+            self.refresh_step_preview_after_run(ctx);
             ctx.request_repaint();
-            return;
+            return false;
         }
         let mode = self.mode;
         let on_panel_chart = matches!(self.canvas_holds, super::CanvasHolds::Chart);
@@ -1275,6 +1354,12 @@ impl MeridianApp {
                 if on_panel_chart && tiles.selected().is_none() {
                     let wake = ctx.clone();
                     tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+                }
+                // An open panel keeps its rows until the way back, which reloads them all.
+                let open = (tiles.selected()).and_then(|at| tiles.panels()?.tiles.get(at));
+                let open = open.map(|tile| crate::panel_tiles::panel_name(&tile.file));
+                if let Some(panel) = open.filter(|_| finished.succeeded) {
+                    self.say_panel_before_run(&panel);
                 }
                 // A run landed, so the run records the rails read have moved.
                 self.refresh_agent_protocol();
@@ -1296,11 +1381,9 @@ impl MeridianApp {
                     );
                 }
                 self.refresh_share_dialog(&dir);
-                if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                    self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-                }
+                self.refresh_step_preview_after_run(ctx);
                 ctx.request_repaint();
-                return;
+                return false;
             }
         }
         let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
@@ -1314,7 +1397,7 @@ impl MeridianApp {
                 self.charts.doc.typed_steps(),
             )
         } else {
-            return;
+            return false;
         };
         match reloaded {
             Ok(inputs) => {
@@ -1354,11 +1437,16 @@ impl MeridianApp {
                         (parked.as_ref() == Some(&wanted)).then_some(wanted)
                     })
                     .flatten();
-                self.hold_moved_node(true);
+                if finished.succeeded {
+                    earlier_rows_stand = self.read_own_rows_again(&dir);
+                }
+                self.hold_moved_node(reread);
                 if let Some(node) = hold_for_unsaved {
                     self.put_the_canvas_back(&node);
                 }
-                self.read_run_table_again();
+                if reread {
+                    self.read_run_table_again();
+                }
                 self.say_folder_refused();
                 self.say_reading_refused();
                 self.say_refused(Ask::Now);
@@ -1409,10 +1497,9 @@ impl MeridianApp {
         self.note_run_refusal(&finished);
         self.settle_console_log(pending.step_lines, &finished);
         self.refresh_share_dialog(&dir);
-        if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-            self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-        }
+        self.refresh_step_preview_after_run(ctx);
         ctx.request_repaint();
+        earlier_rows_stand
     }
 
     /// Put a finished run's live step lines ahead of its captured output on
@@ -1484,11 +1571,12 @@ impl MeridianApp {
         if self.charts.doc.has_unsaved_work() {
             self.notifications.raise(
                 Notification::new(
-                    NotificationId::new("panel-unsaved"),
+                    NotificationId::new(super::panel_tiles::PANEL_UNSAVED),
                     Severity::Warning,
                     "Save or undo your chart edits first",
                 )
-                .body("Then open the chart you want from the gallery."),
+                .body("Then open the chart you want from the gallery.")
+                .actions(super::closing::unsaved_actions()),
             );
             return;
         }

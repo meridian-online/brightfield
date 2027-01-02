@@ -166,10 +166,9 @@ fn the_model_pane_holds_its_protocols_spine_model_first(win: &Window) {
             "no row for {table} in {rows:?}"
         );
     }
-    // Uniform left stage headers place Acquire tables before the Model stage band.
+    // The tables stand above the model that joins them.
     let at = |label: &str| rows.iter().position(|r| r.label == label).unwrap();
-    assert!(at("Acquire") < at("customers") && at("customers") < at("Model"));
-    assert!(at("Model") < at(MODEL_STEP));
+    assert!(at("customers") < at(MODEL_STEP));
 }
 
 #[test]
@@ -349,6 +348,26 @@ fn run_is_filled_over_the_model_pane_while_its_spine_owes_a_run() {
 }
 
 impl Window {
+    /// Click the last text drawn that reads `words`, such as a menu's item.
+    fn click_text(&mut self, words: &str) {
+        fn find(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == words => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                egui::Shape::Vec(all) => all.iter().rev().find_map(|s| find(s, words)),
+                _ => None,
+            }
+        }
+        let shapes = self.frame_output(Vec::new()).shapes;
+        let at = shapes
+            .iter()
+            .rev()
+            .find_map(|clipped| find(&clipped.shape, words))
+            .unwrap_or_else(|| panic!("nothing drawn reads {words:?}"));
+        self.click(at);
+    }
+
     fn click(&mut self, at: egui::Pos2) {
         // One frame for the whole click: the frame clock moves a second a frame, and a press
         // held across a second is no click.
@@ -385,23 +404,14 @@ fn a_protocol_of_several_sources_draws_its_spine_beside_the_model(win: &Window) 
     let model = &drawn[at(MODEL_STEP)];
     assert_eq!(model.role, SpineRole::Model);
     assert!(model.washed, "the model's row is not the selected one");
-    // Uniform left stage headers replace the retired NO JOIN heading:
-    // `customer_segments` appears in the Acquire stage alongside the other tables.
+    // `customer_segments` has no join, and is listed with the other tables.
     assert!(
         drawn.iter().all(|r| !r.label.starts_with("NO JOIN")),
         "retired NO JOIN heading must not draw: {drawn:?}"
     );
     assert!(
-        drawn
-            .iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
-        "Acquire stage header must draw: {drawn:?}"
-    );
-    assert!(
-        drawn
-            .iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
-        "Model stage header must draw: {drawn:?}"
+        drawn.iter().all(|r| r.role != SpineRole::StageHeader),
+        "a short Protocol's list has no stage headings: {drawn:?}"
     );
     assert!(at(PROPOSED_TABLE) < at(MODEL_STEP));
     let canvas = win
@@ -1631,29 +1641,15 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
     win.frame(Vec::new());
 
     let rows = win.rows();
-    // Uniform left stage headers: Acquire + Model.
+    // A short Protocol's list has no stage headings.
     assert!(
-        rows.iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Acquire"),
-        "expected Acquire stage header in {rows:?}"
+        rows.iter().all(|r| r.role != SpineRole::StageHeader),
+        "expected no stage headings in {rows:?}"
     );
     assert!(
         rows.iter()
-            .any(|r| r.role == SpineRole::StageHeader && r.label == "Model"),
-        "expected Model stage header in {rows:?}"
-    );
-    // `model` sits inside the Model stage band.
-    let model_header = rows
-        .iter()
-        .position(|r| r.role == SpineRole::StageHeader && r.label == "Model")
-        .expect("Model stage header");
-    let model_row = rows
-        .iter()
-        .position(|r| r.role == SpineRole::Model && r.label == MODEL_STEP)
-        .expect("model row");
-    assert!(
-        model_row > model_header,
-        "model row must sit under the Model stage header"
+            .any(|r| r.role == SpineRole::Model && r.label == MODEL_STEP),
+        "expected the model row in {rows:?}"
     );
 
     // Plumbing steps/nodes (`load_*`, `raw_*`, `silver_*`, `failed_*`) stay hidden
@@ -1692,8 +1688,8 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         .expect("collapsed plumbing drawer directly beneath orders");
     assert_eq!(
         orders_drawer.badge_text.as_deref(),
-        Some("12 failed"),
-        "collapsed ingest drawer must surface 12 failed quarantine badge: {orders_drawer:?}"
+        Some("12 values not converted"),
+        "collapsed ingest drawer must surface the 12-value quarantine badge: {orders_drawer:?}"
     );
 
     // Shared FoldState: clicking the drawer in Spine expands it in both Spine and Graph.
@@ -1701,11 +1697,11 @@ fn multi_table_csv_drop_stays_folded_in_model_view() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
         .unwrap_or_else(|| {
             panic!(
-                "orders plumbing drawer with 12 failed badge not drawn in {:?}",
+                "orders plumbing drawer with 12 values badge not drawn in {:?}",
                 win.app.spine_rows()
             )
         });
@@ -1876,7 +1872,7 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
         "Thin quarantine click fell through to unrelated sibling table customers"
     );
 
-    // The Model/Grid SpineOverride must carry the rolled-up `"12 failed"`
+    // The Model/Grid SpineOverride must carry the rolled-up `"12 values not converted"`
     // quarantine badge and row count for the `orders` anchor into Graph width.
     let spine_override = win
         .app
@@ -1896,8 +1892,8 @@ fn thin_spine_quarantine_diamond_opens_orders_never_sibling_customers() {
             .warning_badges
             .get(&orders_node_id)
             .map(String::as_str),
-        Some("12 failed"),
-        "override Graph input must carry rolled-up '12 failed' quarantine badge on orders anchor: {:?}",
+        Some("12 values not converted"),
+        "override Graph input must carry rolled-up '12 values not converted' quarantine badge on orders anchor: {:?}",
         spine_override.warning_badges
     );
     assert_eq!(
@@ -1918,9 +1914,9 @@ fn thin_spine_keeps_quarantine_diamond_when_drawer_is_open() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
-        .expect("orders plumbing drawer with 12 failed badge drawn");
+        .expect("orders plumbing drawer with 12 values badge drawn");
     win.click(drawn_drawer.fold_rect.unwrap_or(drawn_drawer.rect).center());
     assert!(
         win.rows()
@@ -2072,43 +2068,14 @@ fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
     while win.app.spine_width() != SpineWidth::List {
         cycle_spine_width(&mut win);
     }
-    let acquire_band_id = win
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
-        .and_then(|r| r.id)
-        .expect("Acquire stage header id in single-file Protocol");
-    assert!(
-        win.app
-            .protocol_model()
-            .fold_state
-            .open_stages
-            .contains(&acquire_band_id),
-        "Acquire starts open at rest"
-    );
-    let drawn_acquire = win
-        .app
-        .spine_rows()
+    let folds = &mut win.app.protocol_model_mut().fold_state;
+    let acquire_band_id = folds
+        .open_stages
         .iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
+        .find(|id| id.to_lowercase().contains("acquire"))
         .cloned()
-        .expect("Acquire stage header drawn");
-    win.click(
-        drawn_acquire
-            .fold_rect
-            .unwrap_or(drawn_acquire.rect)
-            .center(),
-    );
-    assert!(
-        !win.app
-            .protocol_model()
-            .fold_state
-            .open_stages
-            .contains(&acquire_band_id),
-        "Acquire stage band manually closed in Protocol view"
-    );
+        .expect("Acquire starts open at rest");
+    folds.toggle_stage(&acquire_band_id);
 
     // 3. Drop the second CSV onto the open Protocol so `add_sources` calls
     // `open_model_pane_with` for the same directory while `self.model` was `None`.
@@ -2146,14 +2113,13 @@ fn closing_stage_band_stays_closed_when_opening_model_for_same_dir() {
         "adding second source opened Model view"
     );
 
-    let model_rows = win.rows();
-    let acquire_header = model_rows
-        .iter()
-        .find(|r| r.role == SpineRole::StageHeader && r.label == "Acquire")
-        .expect("Acquire header in Model view");
     assert!(
-        acquire_header.fold.as_ref().is_some_and(|f| f.folded),
-        "manually closed Acquire stage band must stay closed when opening Model view for the same directory: {acquire_header:?}"
+        !win.app
+            .protocol_model()
+            .fold_state
+            .open_stages
+            .contains(&acquire_band_id),
+        "a stage folded in the Protocol view opened again with the Model view"
     );
 }
 
@@ -2172,7 +2138,8 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         .rows()
         .into_iter()
         .find(|r| {
-            r.role == SpineRole::PlumbingDrawer && r.badge_text.as_deref() == Some("12 failed")
+            r.role == SpineRole::PlumbingDrawer
+                && r.badge_text.as_deref() == Some("12 values not converted")
         })
         .and_then(|r| r.id)
         .expect("orders ingest plumbing drawer row");
@@ -2197,7 +2164,7 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         .app
         .spine_rows()
         .iter()
-        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 failed")
+        .find(|r| r.role == SpineRole::PlumbingDrawer && r.kind == "12 values not converted")
         .cloned()
         .expect("quiet resting orders drawer drawn");
     assert_eq!(
@@ -2289,7 +2256,7 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
         "collapsed plumbing drawer enclosing a failed step must paint and report Failed mark"
     );
 
-    // Re-open the drawer and click `Compact` in the Model Spine header: even
+    // Re-open the drawer and choose `Compact` in the list's menu: even
     // after a failed run, `Compact` must restore the resting compact fold
     // (closing the drawer) rather than keeping it open.
     win.click(
@@ -2306,11 +2273,10 @@ fn failed_ingest_step_run_from_model_pane_auto_expands_its_plumbing_drawer() {
             .contains(&orders_drawer_anchor),
         "drawer reopened before clicking Compact"
     );
-    let compact_rect = win
-        .app
-        .compact_chip()
-        .expect("Compact chip drawn in Model Spine header");
-    win.click(compact_rect.center());
+    let menu = win.app.list_menu().expect("a short list has a menu");
+    win.click(menu.center());
+    win.frame(Vec::new());
+    win.click_text("Compact");
     win.frame(Vec::new());
     assert!(
         !win.app
@@ -2405,6 +2371,7 @@ fn folding_stage_in_model_spine_keeps_derived_table_open_place() {
         "clicking derived table opens its Grid"
     );
 
+    lengthen(&mut win, &proto_dir);
     // Fold the Shape stage while `order_totals` is still on the canvas:
     // `orders` must stay unmarked (not falsely shown as on-canvas) and stay
     // clickable to switch back.
@@ -2919,6 +2886,8 @@ fn a_derived_tables_mark_opens_its_step_and_its_name_opens_its_rows() {
     let ctx = win.ctx.clone();
     win.app
         .set_step_sql_text(&ctx, "sales_named", &format!("-- by hand\n{saved}"));
+    let dir = win.pane().protocol.dir.clone();
+    lengthen(&mut win, &dir);
     let shape = win
         .app
         .spine_rows()
@@ -3017,6 +2986,53 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
     let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
     assert_eq!(drawn.rows, rows * 3, "{:?}", said(&win));
 
+    // A filter from the Columns tab goes over the new rows.
+    let one = Some("1".to_string());
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .toggle_explorer_value("id", one.clone()));
+    win.frame(Vec::new());
+    let filter = win.app.chart_doc().explorer_filter().clone();
+    open_step(&mut win);
+    win.app.set_step_sql_text(&ctx, "sales_named", &doubled(5));
+    run_and_land(&mut win);
+    grid_key(&mut win);
+    assert_eq!(
+        win.app.chart_doc().explorer_filter(),
+        &filter,
+        "{:?}",
+        said(&win)
+    );
+    assert!(win.app.chart_doc_mut().toggle_explorer_value("id", one));
+    win.frame(Vec::new());
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
+    assert_eq!(drawn.rows, rows * 5, "{:?}", said(&win));
+
+    // A run that fails has no new rows to tell of over a selection.
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win.app.chart_doc_mut().apply_interaction(
+        brightfield_engine::coordinator::Interaction::Select {
+            name,
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
+        }
+    ));
+    win.frame(Vec::new());
+    open_step(&mut win);
+    let broken = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM no_such_table;\n";
+    win.app.set_step_sql_text(&ctx, "sales_named", broken);
+    run_and_land(&mut win);
+    assert_ne!(win.app.protocol_model().last_run_word(), "success");
+    grid_key(&mut win);
+    assert_eq!(step_on_canvas(&win), None, "Grid left the step up");
+    let after = said(&win);
+    assert!(
+        !after.iter().any(|t| t.contains("from before the last run")),
+        "{after:?}"
+    );
+
     // Run saves the edits it finds, so these are made once it has landed.
     open_step(&mut win);
     win.app.set_step_sql_text(&ctx, "sales_named", &doubled(4));
@@ -3029,7 +3045,7 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
         });
     win.frame(Vec::new());
     assert!(win.app.chart_doc().has_unsaved_work(), "nothing is unsaved");
-    assert_eq!(open_rows(&mut win), rows * 3);
+    assert_eq!(open_rows(&mut win), rows * 5);
     assert!(win.app.chart_doc().has_unsaved_work(), "the edits went");
     assert_eq!(
         said(&win),
@@ -3058,6 +3074,99 @@ fn going_back_from_a_step_after_a_run_shows_the_new_rows() {
         "the before-run banner survived opening another document: {:?}",
         said(&win)
     );
+}
+
+/// A table of several kept over its earlier rows as a run landed shows the run's on the way back
+/// from another the grid moved to, and a banner where they cannot be read.
+#[test]
+fn a_kept_table_of_several_shows_the_runs_rows_on_the_way_back() {
+    use brightfield_shell::node_activity::NodeActivity;
+    // The files are copied, since this one is written to.
+    scratch();
+    let files = tempfile::tempdir().expect("a folder");
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../brightfield-engine/tests/data/own_files");
+    for entry in std::fs::read_dir(from).expect("the files") {
+        let entry = entry.expect("a file");
+        std::fs::copy(entry.path(), files.path().join(entry.file_name())).expect("its copy");
+    }
+    let sales = files.path().join("sales.csv");
+    let write_sales = |rows: usize| {
+        let lines =
+            (1..=rows).map(|i| format!("{i},{},{}.5\n", ["a", "b", "c"][i % 3], i * i % 17));
+        let text = std::iter::once("id,name,mag\n".to_string()).chain(lines);
+        std::fs::write(&sales, text.collect::<String>()).expect("the CSV writes");
+    };
+    write_sales(20);
+    let mut win = Window::open(files.path(), false);
+    let dir = win.pane().protocol.dir.clone();
+    let ctx = win.ctx.clone();
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    let recorded = "CREATE OR REPLACE TABLE sales_named AS SELECT id, name FROM sales";
+    let args = ["sql", "record", "--name", "sales_named", recorded];
+    let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &args);
+    assert!(out.succeeded, "{}\n{}", out.stdout, out.stderr);
+    run_and_land(&mut win);
+    let drawn_rows = |win: &Window| {
+        let drawn = win.app.chart_doc().grid_drawn();
+        drawn.expect("the grid drew").rows
+    };
+    let before = drawn_rows(&win);
+
+    let select = |win: &mut Window| {
+        let live = win.app.chart_doc().live_dashboard().expect("a live page");
+        let name = live.rows_selection().expect("the rows' selection");
+        assert!(win.app.chart_doc_mut().apply_interaction(
+            brightfield_engine::coordinator::Interaction::Select {
+                name,
+                contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+                predicate: brightfield_engine::SqlPredicate::Expr("id IS NOT NULL".to_string()),
+            }
+        ));
+        win.frame(Vec::new());
+    };
+    select(&mut win);
+    write_sales(21);
+    run_and_land(&mut win);
+    assert_eq!(drawn_rows(&win), before, "{:?}", said(&win));
+
+    let nodes = win.app.protocol_model().tables();
+    let node = |name: &str| {
+        let found = nodes.iter().find(|(_, label, _)| label == name);
+        found.expect("it is in the graph").0.clone()
+    };
+    let (sales, named) = (node("sales"), node("sales_named"));
+    let go = |win: &mut Window, to: &String| {
+        let moved = win.app.move_to_node(&ctx, to, NodeActivity::Grid);
+        assert!(moved, "{to}: {:?}", said(win));
+        win.frame(Vec::new());
+    };
+    go(&mut win, &named);
+    go(&mut win, &sales);
+    assert_eq!(drawn_rows(&win), 21, "{:?}", said(&win));
+
+    // Those are the run's rows, so leaving a step over them says nothing of an earlier run.
+    select(&mut win);
+    let step = win.drawn_row("sales_named").step_rect.expect("its mark");
+    win.click(step.center());
+    assert!(step_on_canvas(&win).is_some(), "no step opened");
+    click_row(&mut win, "sales");
+    win.frame(Vec::new());
+    assert_eq!(step_on_canvas(&win), None, "the row left the step up");
+    assert_eq!(win.app.model_grid_table(), Some("sales"));
+    assert_eq!(said(&win), Vec::<String>::new());
+
+    write_sales(22);
+    run_and_land(&mut win);
+    assert_eq!(drawn_rows(&win), 21, "{:?}", said(&win));
+    go(&mut win, &named);
+    let database = arc::spec::protocol_db_path(&dir).expect("the database's path");
+    let conn = duckdb::Connection::open(database).expect("the database");
+    conn.execute_batch("DROP TABLE sales").expect("it goes");
+    drop(conn);
+    go(&mut win, &sales);
+    assert_eq!(said(&win), ["Could not read the rows of sales"]);
 }
 
 /// **A moved grid judges staleness by its own rows**, not by the originally opened model table:
@@ -3405,6 +3514,41 @@ fn a_step_removed_from_the_manifest_loses_its_unsaved_sql_when_a_run_lands() {
     assert!(
         !win.app.has_dirty_step_sql(),
         "a step the Protocol no longer has kept its unsaved SQL"
+    );
+}
+
+/// Add join steps to the Protocol until the open list is past the length that
+/// draws stage headings, and let the window read them.
+fn lengthen(win: &mut Window, dir: &Path) {
+    let path = dir.join("arcform.yaml");
+    let manifest = std::fs::read_to_string(&path).expect("the manifest reads");
+    let first = manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("- "))
+        .expect("the manifest lists a step");
+    let indent = &first[..first.len() - first.trim_start().len()];
+    let mut steps = String::from("steps:\n");
+    for n in 0..9 {
+        steps.push_str(&format!(
+            "{indent}- name: extra_{n}\n{indent}  stage: join\n{indent}  sql: models/extra_{n}.sql\n"
+        ));
+        std::fs::write(
+            dir.join(format!("models/extra_{n}.sql")),
+            format!("CREATE OR REPLACE TABLE extra_{n} AS SELECT {n} AS n;\n"),
+        )
+        .expect("the extra step's SQL writes");
+    }
+    std::fs::write(&path, manifest.replacen("steps:\n", &steps, 1)).expect("the manifest writes");
+    touch_manifest(dir);
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert!(
+        win.app
+            .spine_rows()
+            .iter()
+            .any(|r| r.role == SpineRole::StageHeader),
+        "the longer list has no stage headings: {:?}",
+        win.app.spine_rows()
     );
 }
 

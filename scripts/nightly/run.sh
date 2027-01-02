@@ -117,6 +117,15 @@ in_tree() {
   mark "build xtask with cargo +${channel}"
   cargo "+${channel}" build --locked --quiet --package xtask
   mark "xtask"
+  # launchd starts an agent with a soft limit of 256 open files, which the
+  # steps below would inherit. Brightfield raises its own to 10240
+  # (crates/brightfield-shell/src/open_files.rs), so the tests, which run its
+  # code in processes of their own, get the same. A higher limit is kept.
+  local open_files
+  open_files=$(ulimit -Sn)
+  if [ "$open_files" != unlimited ] && [ "$open_files" -lt 10240 ]; then
+    ulimit -Sn 10240 || echo "nightly: could not raise the limit of ${open_files} open files" >&2
+  fi
   # ${trial:+...} so no empty argument reaches xtask when this is main's run.
   cargo "+${channel}" xtask nightly --sha "$sha" ${trial:+"$trial"}
 }

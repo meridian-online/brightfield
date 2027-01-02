@@ -891,12 +891,25 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             ms,
             written: _,
         } = done;
-        let dashboard = with_countries(
-            dashboard_for(&path, &columns)?
-                .with_casts(stood)
-                .with_records(fields, options.already_cast),
-            options,
-        );
+        let plain = dashboard_for(&path, &columns)?
+            .with_casts(stood)
+            .with_records(fields, options.already_cast);
+        // The session holding the copy was loaded before the dashboard was chosen, and swapping
+        // the spec in makes no views, so the countries' is made here.
+        let dashboard = match countries_behind(&plain, options) {
+            None => plain,
+            Some(file) => match live
+                .coordinator()
+                .session_mut()
+                .add_parquet_source(crate::boundaries::COUNTRIES, &file)
+            {
+                Ok(()) => plain.with_countries(file),
+                Err(e) => {
+                    warn_no_countries(&path, &e.to_string());
+                    plain
+                }
+            },
+        };
         let spec = dashboard.to_spec();
         live.reload_str(&spec)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -917,15 +930,28 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         cast = tally;
         (live, columns, dashboard, spec)
     } else {
-        let dashboard = with_countries(
-            dashboard_for(&path, &columns)?.with_records(fields, options.already_cast),
-            options,
-        );
-        let spec = dashboard.to_spec();
-        // Loaded unsampled: the count that decides a sample reads the source, so it waits for
-        // the copy below and reads that.
-        let mut loaded = LiveDashboard::load_str_unsampled(&spec, None)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let load = |dashboard: Dashboard| {
+            let spec = dashboard.to_spec();
+            // Loaded unsampled: the count that decides a sample reads the source, so it waits for
+            // the copy below and reads that.
+            LiveDashboard::load_str_unsampled(&spec, None)
+                .map(|loaded| (dashboard, spec, loaded))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let plain = dashboard_for(&path, &columns)?.with_records(fields, options.already_cast);
+        let (dashboard, spec, mut loaded) = match countries_behind(&plain, options) {
+            None => load(plain)?,
+            // A load fails whole when any source does. One that succeeds without the countries
+            // failed for them alone; otherwise the file's own error is the one to give.
+            Some(file) => match load(plain.clone().with_countries(file)) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    let loaded = load(plain)?;
+                    warn_no_countries(&path, &e);
+                    loaded
+                }
+            },
+        };
         // The one read. What the composition issues after this scans a table,
         // so the tile count stops multiplying the cost of a read — see the
         // module header for the measurement that decided it.
@@ -1017,16 +1043,23 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     ))
 }
 
-/// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
-/// as it is without them.
-fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
-    if !dashboard.has_point_map() {
-        return dashboard;
-    }
-    match options.countries.resolve() {
-        Some(file) => dashboard.with_countries(file),
-        None => dashboard,
-    }
+/// The file of the countries [`OpenOptions::countries`] names, to draw behind `dashboard`'s point
+/// map, or `None` when it has no such map or the file is not to be had.
+fn countries_behind(dashboard: &Dashboard, options: &OpenOptions) -> Option<PathBuf> {
+    dashboard
+        .has_point_map()
+        .then(|| options.countries.resolve())
+        .flatten()
+}
+
+/// Log that the map of `path` is drawn without the countries behind its points, and `why`. The
+/// window raises no notice for it, since the file's own rows loaded.
+fn warn_no_countries(path: &Path, why: &str) {
+    eprintln!(
+        "warning: {}: drawing the map without the countries behind it, because they could not be \
+         loaded: {why}",
+        path.display()
+    );
 }
 
 /// The dashboard [`Dashboard::of`] chooses for `columns`.
@@ -1363,6 +1396,11 @@ pub fn record_location(path: &Path) -> Result<(PathBuf, String), String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    protocol_record(&protocol, &resource)
+}
+
+/// The package of the Protocol in `protocol` that records the table `resource`, and the resource.
+fn protocol_record(protocol: &Path, resource: &str) -> Result<(PathBuf, String), String> {
     let mut packages: Vec<PathBuf> = std::fs::read_dir(protocol.join("packages"))
         .map_err(|e| format!("{}: {e}", protocol.join("packages").display()))?
         .flatten()
@@ -1371,13 +1409,13 @@ pub fn record_location(path: &Path) -> Result<(PathBuf, String), String> {
         .collect();
     packages.sort();
     for package in packages {
-        if crate::column_record::read_record(&package, &resource)?.is_some() {
-            return Ok((package, resource));
+        if crate::column_record::read_record(&package, resource)?.is_some() {
+            return Ok((package, resource.to_string()));
         }
     }
     Err(format!(
-        "{}: no package of its Protocol records the table {resource}",
-        path.display()
+        "{}: no package of the Protocol records the table {resource}",
+        protocol.display()
     ))
 }
 
@@ -1844,12 +1882,78 @@ pub(crate) fn reload_one_table_in_mode(
     use crate::own_files as own;
     let protocol = own::reload_one_source(dir, runner)?;
     own::write_packages(&protocol)?;
-    let model = crate::discovery::sample_pass(&crate::discovery::StandIn, &protocol)?;
+    let model = one_table_model(&protocol)?;
     own::write_silver(&protocol, &model)?;
     own::drop_unmade_silver(&protocol, &model)?;
     own::add_countries_for_a_map(&protocol, runner);
     own::run_loads(&protocol, runner)?;
     open_one_table_in_mode(&protocol, mode).map(|opened| (opened, protocol))
+}
+
+/// The model the silver step of `protocol`, an own-files Protocol of one table, is written from:
+/// each column typed as it was profiled, or as the type an analyst chose for it, which its data
+/// package keeps ([`retype_one_table`]). No file holds this model.
+///
+/// # Errors
+///
+/// The reason when a model file beside the Protocol cannot be read.
+pub(crate) fn one_table_model(
+    protocol: &crate::own_files::OwnProtocol,
+) -> Result<brightfield_ossie::Model, String> {
+    let mut model = crate::discovery::sample_pass(&crate::discovery::StandIn, protocol)?;
+    keep_chosen_types(&protocol.dir, &mut model);
+    Ok(model)
+}
+
+/// Type each column of `model` an analyst chose a type for as the data packages of the Protocol
+/// in `dir` record it.
+pub(crate) fn keep_chosen_types(dir: &Path, model: &mut brightfield_ossie::Model) {
+    for dataset in &mut model.datasets {
+        let recorded = protocol_fields(dir, &dataset.name);
+        for field in &mut dataset.fields {
+            let chosen = recorded.get(&field.name).filter(|record| record.nominated);
+            if let Some(label) = chosen.and_then(|record| record.label.clone()) {
+                field.meta.finetype = Some(label);
+                field.meta.decided_by = brightfield_ossie::DecidedBy::Analyst;
+            }
+        }
+    }
+}
+
+/// Read `column` of the one table of `protocol` as `finetype` from now on: the choice is kept in
+/// the table's data package, where Reload finds it, and the silver steps are written again with
+/// it. Run the Protocol afterwards to make the table. When a file cannot be written, the folder is
+/// put back as it was, and otherwise the files as they were are given back, for a run that fails.
+///
+/// # Errors
+///
+/// The reason when a silver step's file has been edited by hand, no package records the table, or a file cannot be read or written.
+pub(crate) fn retype_one_table(
+    protocol: &crate::own_files::OwnProtocol,
+    column: &str,
+    finetype: &str,
+) -> Result<crate::own_files::FilesBefore, String> {
+    let [table] = protocol.sources.tables.as_slice() else {
+        return Err(format!(
+            "{}: does not hold one table",
+            protocol.dir.display()
+        ));
+    };
+    if crate::own_files::silver_edited(protocol, &one_table_model(protocol)?, &table.name) {
+        return Err("the step's SQL has been edited, so change the type there.".to_string());
+    }
+    let (package, resource) = protocol_record(&protocol.dir, &table.name)?;
+    let mut record = crate::column_record::read_record(&package, &resource)?.unwrap_or_default();
+    let field = record.fields.entry(column.to_string()).or_default();
+    field.label = Some(finetype.to_string());
+    field.nominated = true;
+    crate::own_files::put_back_on_failure(&protocol.dir, || {
+        crate::column_record::write_record(&package, &resource, &record)?;
+        let model = one_table_model(protocol)?;
+        crate::own_files::write_silver(protocol, &model)?;
+        // How the column was written, its currency sign say, is read again for its new type.
+        crate::own_files::write_packages(protocol).map(|_| ())
+    })
 }
 
 /// The grid and dashboard of the one table of `protocol`, an own-files Protocol that has been

@@ -422,11 +422,11 @@ impl MeridianApp {
         if job.sample.is_none() && holds_folder {
             self.protocol.doc.model.adopt_newest_run(&job.dir);
             self.say_possible_copies();
+            // It may have made the opened table again, whether or not it finished.
+            self.opened_before_run = true;
         }
         if holds_folder {
-            if let super::CanvasHolds::Step { step } = self.canvas_holds.clone() {
-                self.schedule_preview_ask(ctx, &step, std::time::Duration::ZERO, None);
-            }
+            self.refresh_step_preview_after_run(ctx);
         }
         let wanted = self
             .node_the_canvas_wants()

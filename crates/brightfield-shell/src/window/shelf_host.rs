@@ -2,6 +2,11 @@
 //! page, its keys, its list and the card it hangs as, what the list decides, and the Outline's
 //! chips.
 
+use std::collections::BTreeSet;
+
+use brightfield_engine::nearest::bin_source_column;
+use brightfield_spec::ast::{BinOperand, SpecValue, ValueOrParamRef};
+use brightfield_spec::transform::ChannelExpr;
 use brightfield_workbench::channel::{ShelfChannel, BAND_HEIGHT};
 use brightfield_workbench::PaneKey;
 use meridian_egui::{ModalChrome, ModalLayer};
@@ -302,6 +307,91 @@ pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
 
 pub(super) fn hero_shelf_channels_for_layer(doc: &ChartDoc, layer: usize) -> Option<ShelfChannels> {
     page_shelf_channels_for_layer(doc.live_dashboard()?, &doc.composed, layer)
+}
+
+/// Add the column `value` puts on its axis to `on`, in lower case: the column
+/// itself, the one a bin cuts or a summary reads, or the one a transform or a
+/// SQL expression is of. A transform of several columns adds none of them,
+/// since its axis pictures none, and a bin of several adds its own text.
+/// `param` gives the column a parameter names now.
+fn axis_columns(
+    value: &SpecValue,
+    param: &dyn Fn(&str) -> Option<String>,
+    on: &mut BTreeSet<String>,
+) {
+    match value {
+        SpecValue::String(column)
+        | SpecValue::Aggregate {
+            column: Some(column),
+            ..
+        } => {
+            on.insert(column.to_ascii_lowercase());
+        }
+        SpecValue::Bin { operand, .. } => {
+            let operand = match operand {
+                BinOperand::Expression(sql) => {
+                    BinOperand::Expression(with_param_columns(sql, param))
+                }
+                BinOperand::Column(_) => operand.clone(),
+            };
+            on.insert(bin_source_column(&operand).to_ascii_lowercase());
+        }
+        SpecValue::Transform(computed) => {
+            let mut read = BTreeSet::new();
+            computed_columns(&computed.expr, param, &mut read);
+            if read.len() == 1 {
+                on.append(&mut read);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The columns a computed channel is of, in lower case, through the transforms
+/// it nests, with a SQL expression of several columns as its own text.
+/// The columns a window is ordered or split by are not on the axis.
+fn computed_columns(
+    expr: &ChannelExpr,
+    param: &dyn Fn(&str) -> Option<String>,
+    on: &mut BTreeSet<String>,
+) {
+    match expr {
+        ChannelExpr::Column(column) => {
+            on.insert(column.to_ascii_lowercase());
+        }
+        ChannelExpr::Sql(sql) => {
+            let operand = BinOperand::Expression(with_param_columns(&sql.text, param));
+            on.insert(bin_source_column(&operand).to_ascii_lowercase());
+        }
+        ChannelExpr::Call(call) => {
+            for arg in &call.args {
+                computed_columns(arg, param, on);
+            }
+        }
+        ChannelExpr::ColumnParam(name) => {
+            on.extend(param(&name.0).map(|column| column.to_ascii_lowercase()));
+        }
+        ChannelExpr::Literal(_) | ChannelExpr::Param(_) => {}
+    }
+}
+
+/// `sql` with each `$$name` that `param` gives a column for written as that
+/// column, quoted.
+fn with_param_columns(sql: &str, param: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut pieces = sql.split("$$");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let end = piece
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(piece.len());
+        let (name, rest) = piece.split_at(end);
+        match param(name) {
+            Some(column) => out.push_str(&format!("\"{}\"", column.replace('"', "\"\""))),
+            None => out.push_str(&format!("$${name}")),
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 /// Whether `table`, as a mark's `from:` holds it, is a name the page made for
@@ -745,6 +835,115 @@ impl MeridianApp {
     /// which keeps every column.
     fn holds_held_columns(&self, table: Option<&str>) -> bool {
         self.reads_held_table(table) || is_countries_join_table(table, self.held_label())
+    }
+
+    /// Whether a mark that reads `table` draws the held table's rows: it has
+    /// their columns, or reads them through a step waiting to be saved.
+    fn draws_held_table(&self, table: Option<&str>) -> bool {
+        self.holds_held_columns(table)
+            || table
+                .zip(self.held_label())
+                .is_some_and(|(t, held)| self.charts.doc.waiting_step_reads_table(t, held))
+    }
+
+    /// **Whether the chart's rows are another table's than the held one**: its
+    /// rows are those of the mark `LiveDashboard::rows_mark` names, which may
+    /// read another table of the Protocol, or read something else while a
+    /// later mark draws the held table
+    /// (`a_chart_whose_rows_are_another_tables_lists_none_beneath` in
+    /// `tests/chart_screen.rs`).
+    ///
+    /// A name the chart file gives a query of its own is judged by the tables
+    /// that query reads. Rows written on the mark itself are no table's, so they
+    /// count as another's too. A chart that reads neither the held table nor
+    /// another of the Protocol's is not judged: it may read the held table under
+    /// a name this cannot match.
+    pub(super) fn lists_another_tables_rows(&self) -> bool {
+        use brightfield_spec::ast::{declared_table, DataSourceKind, Mark, MarkData};
+        let Some(live) = self.charts.doc.live_dashboard() else {
+            return false;
+        };
+        let spec = live.spec();
+        let marks = brightfield_sql::collect_marks(spec);
+        let table_of = |mark: &Mark| match mark.data.as_ref() {
+            Some(MarkData::From { source, .. }) => {
+                Some(declared_table(source, &spec.params).to_string())
+            }
+            _ => None,
+        };
+        let Some(rows_mark) = marks.get(live.rows_mark()) else {
+            return false;
+        };
+        let Some(listed) = table_of(rows_mark) else {
+            return matches!(rows_mark.data, Some(MarkData::Inline(_)));
+        };
+        let mut reads = match spec.data.get(&listed).map(|entry| &entry.kind) {
+            Some(DataSourceKind::Shorthand(sql) | DataSourceKind::Query(sql)) => {
+                crate::protocol_panels::query_tables(sql)
+            }
+            _ => Vec::new(),
+        };
+        reads.push(listed);
+        if reads.iter().any(|t| self.draws_held_table(Some(t))) {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        model.tables().into_iter().any(|(id, label, _)| {
+            model.table() != Some(&id) && reads.iter().any(|t| label.eq_ignore_ascii_case(t))
+        }) || marks
+            .iter()
+            .filter_map(|mark| table_of(mark))
+            .any(|table| self.draws_held_table(Some(&table)))
+    }
+
+    /// The columns of the held table the hero's plot puts on x or y, in lower
+    /// case, in any of its marks that read that table: a plot of two marks has
+    /// two layers, each with columns of its own
+    /// (`a_column_any_mark_puts_on_an_axis_is_not_a_linked_chart` in
+    /// `tests/chart_screen.rs`). A chart whose marks name the table some other
+    /// way answers for the table its first layer reads. Read from the plot, so
+    /// one a dashboard names from a chart file, which the shelf does not edit,
+    /// is answered for too.
+    pub(super) fn held_axis_columns(&self) -> BTreeSet<String> {
+        let mut on = BTreeSet::new();
+        let doc = &self.charts.doc;
+        let (Some(live), Some(hero)) = (doc.live_dashboard(), doc.composed.plots.get(HERO_PLOT))
+        else {
+            return on;
+        };
+        let spec = live.spec();
+        let Some(plot) = brightfield_spec::edit::plot_at_path(spec, &hero.path) else {
+            return on;
+        };
+        let mut layers = shelf_layers(plot);
+        for layer in &mut layers {
+            layer.table = layer
+                .table
+                .take()
+                .map(|t| brightfield_spec::ast::declared_table(&t, &spec.params).to_string());
+        }
+        let reads_held = |layer: &ShelfLayer| self.draws_held_table(layer.table.as_deref());
+        let named = layers.iter().any(reads_held);
+        let lower = |layer: &ShelfLayer| layer.table.as_deref().map(str::to_ascii_lowercase);
+        let first = layers.first().and_then(lower);
+        let marks = crate::shelf_edit::marks_of(plot);
+        let param = |name: &str| match live.param_value(name) {
+            Some(SpecValue::String(column)) => Some(column.clone()),
+            _ => None,
+        };
+        for layer in &layers {
+            if !(reads_held(layer) || !named && lower(layer) == first) {
+                continue;
+            }
+            for mark in layer.mark_ordinals.iter().filter_map(|&at| marks.get(at)) {
+                for channel in ["x", "x1", "x2", "y", "y1", "y2"] {
+                    if let Some(ValueOrParamRef::Value(value)) = mark.options.get(channel) {
+                        axis_columns(value, &param, &mut on);
+                    }
+                }
+            }
+        }
+        on
     }
 
     /// The name the hero plot's marks read the table `label` by, or `None` where
@@ -1656,7 +1855,7 @@ impl MeridianApp {
                 parts.push("on this chart".to_string());
             }
             if let Some(rows) = model.node_row_count(&id) {
-                parts.push(format!("{rows} rows"));
+                parts.push(format!("{} rows", crate::column_header::thousands(rows)));
             } else if !is_held && !on_chart && !model.node_has_run(&id) {
                 parts.push("not run yet".to_string());
             }
@@ -2035,6 +2234,51 @@ mod tests {
             example: None,
             struct_path: Vec::new(),
             struct_fields: Vec::new(),
+        }
+    }
+
+    /// The columns `axis_columns` reads off a mark whose x is `x`.
+    fn columns_on_x(x: &str) -> Vec<String> {
+        let text = format!(
+            "plot:\n  - mark: barY\n    data: {{ from: t }}\n    x: {x}\n    y: {{ count: }}\n"
+        );
+        let spec = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+            .expect("the chart parses")
+            .spec;
+        let plot = brightfield_spec::edit::plot_at_path(&spec, "root").expect("a plot");
+        let mark = crate::shelf_edit::marks_of(plot)[0];
+        let Some(super::ValueOrParamRef::Value(value)) = mark.options.get("x") else {
+            panic!("no x in {text}");
+        };
+        let mut on = std::collections::BTreeSet::new();
+        super::axis_columns(value, &|_| None, &mut on);
+        on.into_iter().collect()
+    }
+
+    #[test]
+    fn an_axis_puts_the_column_its_transform_is_of_on_the_chart() {
+        for (x, column) in [
+            ("Sold", "sold"),
+            ("{ dateMonth: sold }", "sold"),
+            ("{ bin: sold, interval: month }", "sold"),
+            ("{ median: price }", "price"),
+            ("{ sql: '\"price\" / 1e3' }", "price"),
+            ("{ sum: price, orderby: sold }", "price"),
+            ("{ quantile: [price, 0.9] }", "price"),
+            ("{ sql: 'price / $scale' }", "price"),
+        ] {
+            assert_eq!(columns_on_x(x), [column], "{x}");
+        }
+        for x in [
+            "{ sql: 'price / beds' }",
+            "{ covariance: [price, beds] }",
+            "{ argmax: [price, beds] }",
+        ] {
+            let on = columns_on_x(x);
+            assert!(
+                !on.iter().any(|c| c == "price" || c == "beds"),
+                "{x} pictures neither column: {on:?}"
+            );
         }
     }
 

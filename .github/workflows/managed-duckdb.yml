@@ -9,7 +9,10 @@
 # nine extensions compiled in, which Brightfield links and DuckDB's own shell
 # loads. scripts/build-duckdb.sh builds it from source; a cold build is 30 to 90
 # minutes, most of it the C libraries spatial needs, so the local pull-request
-# gate lists these three steps without running them:
+# gate runs duckdb-managed and duckdb-parity only for a pull request that moves
+# the arcform revision in Cargo.lock ("When the parity check runs" in
+# docs/pull-request-gate.md), and lists them without running them for any other.
+# It does not run managed-duckdb-test. The three steps:
 #
 #   1. duckdb-managed builds the library and the shell and runs
 #      scripts/build-duckdb-selftest.sh over them: the version arc reads, the

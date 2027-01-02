@@ -30,19 +30,6 @@ use crate::support::sink::{self, WRITE_DELIMITED_FORM};
 
 const ORDERS_CSV: &str = "id,region,amount\n1,north,10\n2,south,25\n3,north,15\n";
 
-/// Cmd+S and wait until the open form closes.
-fn cmd_s(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    win.settle();
-}
-
 /// Run the open Protocol through `arc run` and wait for the run to land.
 fn run_protocol(win: &mut OpWindow) {
     assert!(win.app.run_protocol(&win.ctx), "{}", win.banners());
@@ -60,7 +47,7 @@ fn run_protocol(win: &mut OpWindow) {
 
 /// Ensure the right rail is open and switched to the Inspector tab.
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
@@ -104,7 +91,7 @@ fn sink_step_lifecycle_preview_not_run_then_run_green_then_stale_on_edit() {
     );
 
     // Save records the generated `COPY orders TO 'exports/orders.csv'` step.
-    cmd_s(&mut win);
+    win.save_open_step();
     let step = win
         .manifest_steps()
         .into_iter()
@@ -299,7 +286,7 @@ fn sink_step_lifecycle_preview_not_run_then_run_green_then_stale_on_edit() {
         .expect("Edit step opens")
         .draft
         .set("path", "exports/orders_v2.csv".to_string());
-    cmd_s(&mut win);
+    win.save_open_step();
     win.show_grid_of(&step);
     show_inspector(&mut win);
     assert_eq!(

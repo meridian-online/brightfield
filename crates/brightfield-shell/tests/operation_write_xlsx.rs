@@ -3,7 +3,7 @@
 //! header row, keep, save, reopen, run, read the workbook back with `calamine`,
 //! inspect the post-Run output summary, and edit the saved step in place.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brightfield_shell::operation_ui::write_xlsx::SHEET_FIELD;
 use brightfield_shell::protocol::{SinkOutputTarget, EDIT_STEP, REVEAL_IN_FINDER};
@@ -57,7 +57,7 @@ fn leave(win: &mut OpWindow, id: &str) {
 }
 
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
@@ -79,21 +79,6 @@ fn open_edit_step(win: &mut OpWindow) {
         win.run(Vec::new());
     }
     panic!("arc's description never arrived for Edit step");
-}
-
-fn cmd_s_close_form(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    let started = Instant::now();
-    while win.making().is_some() {
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "Cmd+S never closed form: {:?}",
-            win.said()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        win.settle();
-    }
-    win.settle();
 }
 
 #[test]
@@ -192,7 +177,7 @@ fn write_xlsx_palette_preview_keep_save_run_summary_and_edit() {
         reopened.making().expect("edit draft").value("header"),
         Some("false")
     );
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.model_of("orders_xlsx").contains("HEADER false"));
     reopened.show_grid_of("orders_xlsx");
     show_inspector(&mut reopened);
@@ -213,7 +198,7 @@ fn write_xlsx_palette_preview_keep_save_run_summary_and_edit() {
         .value("header")
         .unwrap_or_default()
         .is_empty());
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     reopened.show_grid_of("orders_xlsx");
     show_inspector(&mut reopened);
     assert_eq!(

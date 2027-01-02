@@ -28,18 +28,6 @@ fn start_from_palette(win: &mut OpWindow) {
     panic!("destination modal never opened for write-json");
 }
 
-fn cmd_s(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.making().is_none() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    win.settle();
-}
-
 fn click_exact(win: &mut OpWindow, label: &str) {
     let at = win
         .text_rects
@@ -103,7 +91,7 @@ fn write_json_array_and_edit_to_lines_end_to_end() {
             .set("path", "exports/orders.ndjson".to_string());
     }
     win.settle_reads();
-    cmd_s(&mut win);
+    win.save_open_step();
     assert!(win.making().is_none(), "{:?}", win.said());
     assert!(win.model_of("orders_json").contains("ARRAY false"));
 

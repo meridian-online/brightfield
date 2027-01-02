@@ -96,6 +96,13 @@ impl ChartDoc {
         self.change_explorer_filter(ExplorerFilterState::clear)
     }
 
+    /// Put `filter`, held over this table's earlier rows, over the ones this document holds now.
+    /// One the rows no longer take is let go, and the document keeps the fault for the window's
+    /// banner. Returns whether the filter changed.
+    pub(crate) fn carry_explorer_filter(&mut self, filter: ExplorerFilterState) -> bool {
+        self.change_explorer_filter(|held| *held = filter)
+    }
+
     fn change_explorer_filter(&mut self, change: impl FnOnce(&mut ExplorerFilterState)) -> bool {
         if self.explorer_filter_refusal().is_some() {
             return false;

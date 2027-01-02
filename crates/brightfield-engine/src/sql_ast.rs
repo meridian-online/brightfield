@@ -216,6 +216,9 @@ impl SqlCompletionItem {
 /// Leading `CREATE ... TABLE|VIEW` header metadata extracted from tokens.
 struct CreateHeader {
     target_table: String,
+    /// What is written before the table's name: its schema, or its database
+    /// and schema.
+    within: Vec<String>,
     is_table: bool,
     is_temp: bool,
     is_if_not_exists: bool,
@@ -1038,7 +1041,8 @@ pub(crate) fn unquote_ident(sql: &str, tok: &SqlToken) -> String {
     }
 }
 
-fn quote_ident_if_needed(name: &str) -> String {
+/// `name` as SQL spells it: bare where DuckDB reads it bare, and quoted otherwise.
+pub(crate) fn quote_ident_if_needed(name: &str) -> String {
     let mut chars = name.chars();
     let plain = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
@@ -1104,6 +1108,45 @@ fn statement_to_preview(
         .iter()
         .position(|range| !prepares_session(range))
         .map_or(at, |further| at + further)
+}
+
+/// The names of the views the statements of `sql` make and leave in the
+/// database, each with the schema it is written with, except `main`. A view's
+/// rows are read from its tables each time it is.
+#[must_use]
+pub fn views_made(sql: &str) -> Vec<String> {
+    let tokens = lex_sql(sql);
+    let statements = split_statements(sql);
+    let made = statements.iter().filter_map(|range| {
+        let statement = slice_code_tokens(&tokens, range);
+        parse_create_header(sql, &statement).filter(|header| !header.is_table && !header.is_temp)
+    });
+    made.map(|header| {
+        let mut path = header.within;
+        path.retain(|part| !part.eq_ignore_ascii_case("main"));
+        path.push(header.target_table);
+        path.join(".")
+    })
+    .collect()
+}
+
+/// Whether the table a statement of `sql` makes may not be the one a run's
+/// record counts by its bare name: `CREATE ... IF NOT EXISTS` leaves one it
+/// finds in place, and a temporary one or one in a schema other than `main` is
+/// not counted.
+pub(crate) fn makes_a_table_not_counted(sql: &str) -> bool {
+    let tokens = lex_sql(sql);
+    split_statements(sql).iter().any(|range| {
+        let statement = slice_code_tokens(&tokens, range);
+        parse_create_header(sql, &statement).is_some_and(|header| {
+            let in_main = match header.within.as_slice() {
+                [] => true,
+                [schema] => schema.eq_ignore_ascii_case("main"),
+                _ => false,
+            };
+            header.is_if_not_exists || header.is_temp || !in_main
+        })
+    })
 }
 
 fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {
@@ -1182,6 +1225,7 @@ fn parse_create_header(sql: &str, tokens: &[SqlToken]) -> Option<CreateHeader> {
 
     Some(CreateHeader {
         target_table,
+        within: parts,
         is_table,
         is_temp,
         is_if_not_exists,
@@ -1902,6 +1946,14 @@ mod tests {
             .into_iter()
             .map(|t| (t.kind, &sql[t.span]))
             .collect()
+    }
+
+    #[test]
+    fn a_view_is_named_with_its_schema_and_a_temporary_one_is_not_named() {
+        let sql = "CREATE VIEW recent AS SELECT 1; CREATE OR REPLACE VIEW main.late AS SELECT 2; \
+                   CREATE VIEW sales.recent AS SELECT 3; CREATE TEMP VIEW held AS SELECT 4; \
+                   CREATE TABLE kept AS SELECT 5";
+        assert_eq!(super::views_made(sql), ["recent", "late", "sales.recent"]);
     }
 
     /// Taking a name leaves a statement DuckDB parses, though the name is a

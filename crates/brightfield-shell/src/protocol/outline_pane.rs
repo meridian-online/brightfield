@@ -74,6 +74,7 @@ impl Item<ProtocolDoc> for OutlinePane {
             doc.spine_drawn.clear();
             doc.new_chart_chip = None;
             doc.compact_chip = None;
+            doc.list_menu = None;
             doc.expand_all_chip = None;
             doc.spine_filter_drawn = None;
             doc.thin_marks.clear();
@@ -367,6 +368,10 @@ impl Item<ProtocolDoc> for OutlinePane {
             holds_graph,
             chip_live,
             new_chart: new_chart_offer.as_deref(),
+            filter: show_spine_filter.then(|| ListFilter {
+                open: doc.model.spine_filter_open,
+                active: doc.model.has_active_filter(),
+            }),
             shows: &|row| match &overridden {
                 Some(o) => on_canvas(o, row),
                 None => holds.shows(row),
@@ -419,6 +424,7 @@ impl Item<ProtocolDoc> for OutlinePane {
         let graph_picked = listed.graph_picked;
         let compact_picked = listed.compact_picked;
         let expand_all_picked = listed.expand_all_picked;
+        let (list_menu, filter_picked) = (listed.list_menu, listed.filter_picked);
         let compact_chip = listed.compact_chip;
         let expand_all_chip = listed.expand_all_chip;
         let menu_asked = listed.menu_asked.and_then(|(i, ask)| {
@@ -492,6 +498,11 @@ impl Item<ProtocolDoc> for OutlinePane {
             cx.request_repaint();
         }
         doc.spine_drawn = drawn;
+        doc.list_menu = list_menu;
+        if filter_picked {
+            doc.model.spine_filter_open = !doc.model.spine_filter_open;
+            cx.request_repaint();
+        }
         doc.compact_chip = compact_chip;
         doc.expand_all_chip = expand_all_chip;
         if row_clicked {
@@ -720,6 +731,20 @@ pub struct SpineListDrawn {
     pub new_chart_chip: Option<egui::Rect>,
     /// The head row's New chart chip was clicked.
     pub new_chart_picked: bool,
+    /// Where a plain list's [`LIST_MENU`] button was drawn, when it was.
+    pub list_menu: Option<egui::Rect>,
+    /// **Filter steps** was chosen from a plain list's menu.
+    pub filter_picked: bool,
+}
+
+/// How a list's filter stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListFilter {
+    /// Its controls are open, which **Filter steps** opens and shuts.
+    pub open: bool,
+    /// It holds something, so a plain list keeps its `Filter · on` and `Clear`
+    /// chips in view while the controls are shut.
+    pub active: bool,
 }
 
 /// How one spine list is dressed: its caption and chip, and which rows carry
@@ -732,6 +757,8 @@ pub struct SpineListStyle<'a> {
     /// What hovering the head row's New chart chip says, when the chip is
     /// drawn: only where `new-chart` can act.
     pub new_chart: Option<&'a str>,
+    /// How the list's filter stands; absent on a list without a filter.
+    pub filter: Option<ListFilter>,
     /// The on-canvas bar, per row.
     pub shows: &'a dyn Fn(&SpineRow) -> bool,
     /// Which rows are controls: a click on one is answered, and a click on
@@ -851,18 +878,36 @@ fn spine_list_ui_with_filter(
             SpineRole::Step | SpineRole::Model | SpineRole::Asset
         ) && row.timing.is_some()
     });
-    let (record, graph_picked) =
-        spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
-    rows.push(record);
-    let (compact_chip, expand_all_chip, compact_picked, expand_all_picked) = if style.folds {
-        fold_controls_row(ui, mode)
+    let mut chosen = None;
+    let mut list_menu = None;
+    let (record, graph_picked) = if spine.plain {
+        let head = plain_head_row(ui, style, mode);
+        chosen = head.chosen;
+        list_menu = head.menu;
+        (head.record, head.graph_picked)
     } else {
-        (None, None, false, false)
+        spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode)
     };
-    draw_filter(ui);
-    let (new_chart_chip, new_chart_picked) = style
-        .new_chart
-        .map_or((None, false), |hint| new_chart_row(ui, hint, mode));
+    rows.push(record);
+    let (compact_chip, expand_all_chip, compact_picked, expand_all_picked) =
+        if style.folds && !spine.plain {
+            fold_controls_row(ui, mode)
+        } else {
+            let picked = |choice| chosen == Some(choice);
+            (
+                None,
+                None,
+                picked(ListChoice::Compact),
+                picked(ListChoice::ExpandAll),
+            )
+        };
+    if !spine.plain || style.filter.is_some_and(|f| f.open || f.active) {
+        draw_filter(ui);
+    }
+    let (new_chart_chip, new_chart_picked) = match style.new_chart {
+        Some(hint) if !spine.plain => new_chart_row(ui, hint, mode),
+        _ => (None, chosen == Some(ListChoice::NewChart)),
+    };
 
     let mut in_group = false;
     let mut open_drawer_depth: Option<u8> = None;
@@ -1041,6 +1086,214 @@ fn spine_list_ui_with_filter(
         menu_asked,
         new_chart_chip,
         new_chart_picked,
+        list_menu,
+        filter_picked: chosen == Some(ListChoice::Filter),
+    }
+}
+
+/// What the button at the end of a plain list's head row is called.
+pub const LIST_MENU: &str = "List options";
+
+/// **Filter steps**, in a plain list's menu.
+pub const FILTER_STEPS: &str = "Filter steps";
+
+/// **New chart**, in a plain list's menu.
+const NEW_CHART_ITEM: &str = "New chart";
+
+/// How wide a plain list's menu is.
+const LIST_MENU_WIDTH: f32 = 160.0;
+
+/// What a plain list's menu offers: what a longer list has a chip for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListChoice {
+    Filter,
+    Compact,
+    ExpandAll,
+    NewChart,
+}
+
+/// A plain list's head row as it was drawn.
+struct PlainHead {
+    record: SpineRowDrawn,
+    graph_picked: bool,
+    menu: Option<egui::Rect>,
+    chosen: Option<ListChoice>,
+}
+
+/// The head row of a plain list: how many steps it holds, **Graph**, and the
+/// menu of what a longer list shows as chips, all in the quiet ink.
+fn plain_head_row(ui: &mut egui::Ui, style: &SpineListStyle<'_>, mode: Mode) -> PlainHead {
+    let sem = semantic(mode.is_dark());
+    let row = control::binding(spacing::ROW_DENSE).row;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), row), egui::Sense::hover());
+    let font = egui::FontId::proportional(meridian_design::typography::UI_SIZE);
+    let muted = chrome::colour(sem.text.muted);
+
+    // The menu button at the row's end.
+    let side = control::HEIGHT_XS;
+    let offers_menu = style.folds || style.filter.is_some() || style.new_chart.is_some();
+    let menu_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - spacing::SPACE_2 - side / 2.0,
+            rect.center().y,
+        ),
+        egui::Vec2::splat(side),
+    );
+    let mut chosen = None;
+    // Scrolled out of view, the button is neither pressed nor named.
+    let menu = (offers_menu && ui.clip_rect().contains_rect(menu_rect)).then_some(menu_rect);
+    if menu.is_some() {
+        let button = ui
+            .interact(menu_rect, ui.id().with("list-menu"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(LIST_MENU);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, LIST_MENU));
+        let ink = if button.hovered() || button.has_focus() {
+            chrome::colour(sem.text.primary)
+        } else {
+            muted
+        };
+        for step in [-1.0_f32, 0.0, 1.0] {
+            let at = menu_rect.center() + egui::vec2(step * spacing::SPACE_2, 0.0);
+            ui.painter().circle_filled(at, 1.25, ink);
+        }
+        if button.has_focus() {
+            meridian_egui::widgets::focus_ring_for(ui, &button);
+        }
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_width(LIST_MENU_WIDTH);
+            let mut item = |ui: &mut egui::Ui, words: &str, checked: bool, choice| {
+                let entry = meridian_egui::MenuItem::new(words).checked(checked);
+                if meridian_egui::menu_item(ui, entry).response.clicked() {
+                    chosen = Some(choice);
+                    ui.close();
+                }
+            };
+            if let Some(filter) = style.filter {
+                item(ui, FILTER_STEPS, filter.open, ListChoice::Filter);
+            }
+            if style.folds {
+                item(ui, COMPACT_CHIP, false, ListChoice::Compact);
+                item(ui, EXPAND_ALL_CHIP, false, ListChoice::ExpandAll);
+            }
+            if style.new_chart.is_some() {
+                item(ui, NEW_CHART_ITEM, false, ListChoice::NewChart);
+            }
+        });
+    }
+
+    // **Graph**, the Protocol's other view.
+    let graph = ui
+        .painter()
+        .layout_no_wrap(PLAIN_GRAPH.to_owned(), font.clone(), muted);
+    let end = if offers_menu {
+        menu_rect.left()
+    } else {
+        rect.right() - spacing::SPACE_4
+    };
+    let graph_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            end - graph.size().x - 2.0 * spacing::SPACE_1,
+            rect.center().y - side / 2.0,
+        ),
+        egui::vec2(graph.size().x + 2.0 * spacing::SPACE_1, side),
+    );
+    let graph_in_view = ui.clip_rect().contains_rect(graph_rect);
+    let live = style.chip_live && graph_in_view;
+    let sense = if live {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let link = ui
+        .interact(graph_rect, ui.id().with("plain-graph"), sense)
+        .on_hover_text(GRAPH_CHIP_HINT);
+    let link = if live {
+        link.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        link
+    };
+    link.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            live,
+            style.holds_graph,
+            PLAIN_GRAPH,
+        )
+    });
+    let ink = if style.holds_graph || (live && (link.hovered() || link.has_focus())) {
+        chrome::colour(sem.text.primary)
+    } else {
+        muted
+    };
+    let at = graph_rect.center() - graph.size() / 2.0;
+    ui.painter().galley_with_override_text_color(at, graph, ink);
+    if link.has_focus() {
+        meridian_egui::widgets::focus_ring_for(ui, &link);
+    }
+
+    let on_canvas = paint_row_marks(
+        ui.painter(),
+        rect,
+        RowMarks {
+            picked: false,
+            hovered: false,
+            on_canvas: style.holds_graph,
+        },
+        mode,
+    );
+    // The caption without its lead word, which the rail's own tab says.
+    let words = style
+        .caption
+        .strip_prefix(SPINE_CAPTION)
+        .unwrap_or(style.caption)
+        .trim_start_matches([' ', '\u{b7}']);
+    let count = ui.painter().layout_no_wrap(words.to_owned(), font, muted);
+    let name_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + spacing::SPACE_4,
+            rect.center().y - count.size().y / 2.0,
+        ),
+        count.size(),
+    );
+    let room = rect.with_max_x((graph_rect.left() - spacing::SPACE_1).max(rect.left()));
+    ui.painter()
+        .with_clip_rect(room)
+        .galley(name_rect.min, count, muted);
+
+    PlainHead {
+        record: SpineRowDrawn {
+            label: words.to_string(),
+            kind: String::new(),
+            depth: 0,
+            marker: SpineMarker::None,
+            mark: None,
+            duration: None,
+            fold_rect: None,
+            flag: None,
+            role: SpineRole::Caption,
+            rect,
+            name_rect,
+            kind_rect: None,
+            on_canvas,
+            washed: false,
+            chip: graph_in_view.then_some(GraphChipDrawn {
+                rect: graph_rect,
+                filled: style.holds_graph,
+                live: style.chip_live,
+                hint: GRAPH_CHIP_HINT,
+            }),
+            control: false,
+            struck: false,
+            muted: false,
+            step: None,
+            step_rect: None,
+            dimmed: false,
+        },
+        graph_picked: link.clicked(),
+        menu,
+        chosen,
     }
 }
 
@@ -1357,6 +1610,38 @@ fn paint_trailing_pill(
     (left - spacing::SPACE_2, Some(pill_rect))
 }
 
+/// Paint a warning badge as [`paint_trailing_pill`] does, with its count alone
+/// where its words do not fit
+/// (`a_warning_badge_gives_its_count_where_its_words_do_not_fit`). The row's
+/// hover gives them whole ([`badge_hover_text`]). `1 warn` is not shortened: a
+/// step's row draws its `!` flag where that does not fit.
+fn paint_warning_badge(
+    painter: &egui::Painter,
+    row_rect: egui::Rect,
+    min_left: f32,
+    right_x: f32,
+    badge: &str,
+    inks: (egui::Color32, egui::Color32, egui::Color32),
+) -> (f32, Option<egui::Rect>) {
+    let whole = paint_trailing_pill(painter, row_rect, min_left, right_x, badge, inks);
+    match badge.split_once(' ') {
+        Some((count, words)) if whole.1.is_none() && words != "warn" => {
+            paint_trailing_pill(painter, row_rect, min_left, right_x, count, inks)
+        }
+        _ => whole,
+    }
+}
+
+/// What a header's or a drawer's hover says: its warning badge and what its
+/// filters left out, whole.
+fn badge_hover_text(row: &SpineRow) -> Option<String> {
+    let said: Vec<&str> = [&row.badge_text, &row.lost]
+        .into_iter()
+        .filter_map(|words| words.as_deref())
+        .collect();
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
 /// Paint a dashed horizontal or rectangular border using spacing tokens.
 fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
     let dash = spacing::SPACE_2;
@@ -1414,6 +1699,9 @@ fn stage_header_row(
         let _ = response
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
     }
 
     let painter = ui.painter().with_clip_rect(rect);
@@ -1524,7 +1812,7 @@ fn stage_header_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x,
@@ -1609,6 +1897,9 @@ fn group_header_row(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
+    }
 
     let painter = ui.painter().with_clip_rect(rect);
     let alpha = if muted {
@@ -1690,7 +1981,7 @@ fn group_header_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x + name_min_width,
@@ -1824,6 +2115,9 @@ fn plumbing_drawer_row(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
+    if let Some(words) = badge_hover_text(row) {
+        let _ = response.clone().on_hover_text(words);
+    }
 
     let painter = ui.painter().with_clip_rect(rect);
     let alpha = if muted {
@@ -1923,7 +2217,7 @@ fn plumbing_drawer_row(
     }
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             box_rect,
             x + spacing::SPACE_6,
@@ -1936,6 +2230,17 @@ fn plumbing_drawer_row(
             ),
         )
         .0;
+    }
+    if let Some(lost) = &row.lost {
+        // Rows a filter left out are its work and no warning, so they are
+        // written in the row's own ink.
+        let ink = tint(chrome::colour(sem.text.muted));
+        let galley = painter.layout_no_wrap(lost.clone(), caption_font(), ink);
+        let left = right_x - galley.size().x;
+        if left >= x + spacing::SPACE_6 {
+            painter.galley(egui::pos2(left, cy - galley.size().y / 2.0), galley, ink);
+            right_x = left - spacing::SPACE_2;
+        }
     }
 
     let full_text = match &row.kind_badge {
@@ -2062,7 +2367,7 @@ fn drawer_step_row(
     let mut right_x = rect.right() - spacing::SPACE_3;
     if let Some(badge) = &row.badge_text {
         let warn = sem.role(meridian_design::Role::Warning);
-        right_x = paint_trailing_pill(
+        right_x = paint_warning_badge(
             &painter,
             rect,
             x + spacing::SPACE_6,
@@ -2151,6 +2456,12 @@ fn drawer_step_row(
 
 /// The word on the chip in the spine's head.
 const GRAPH_CHIP: &str = "graph";
+
+/// What a plain list's head row calls the graph.
+const PLAIN_GRAPH: &str = "Graph";
+
+/// The word a spine's caption opens with.
+const SPINE_CAPTION: &str = "SPINE";
 
 /// The word on the Spine header's compact-fold reset chip.
 pub const COMPACT_CHIP: &str = "Compact";
@@ -2347,7 +2658,7 @@ fn spine_row(
         let warn = sem.role(meridian_design::Role::Warning);
         let painter = ui.painter().with_clip_rect(rect);
         let min_left = name_rect.right() + spacing::SPACE_2;
-        let (next_right, painted) = paint_trailing_pill(
+        let (next_right, painted) = paint_warning_badge(
             &painter,
             rect,
             min_left,
@@ -2441,14 +2752,28 @@ fn spine_row(
 }
 
 /// Hover tooltip text for a step, merged step/asset, or drawer-step Spine row:
-/// combines measured step duration (when present) and any open-standard marks
+/// combines its warning badge, measured step duration (when present) and any open-standard marks
 /// (`merged_step_table_row_shows_row_count_and_step_mark`).
 fn spine_row_hover_text(row: &SpineRow) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    // A narrow rail has no room for what the step lost beside its name, so the
+    // pointer reads it here.
+    if row.lost.is_some() {
+        parts.extend(row.output.clone());
+    }
+    // Nor, on a narrow one, for its warning badge's words.
+    if let Some(badge) = &row.badge_text {
+        if !parts.iter().any(|said| said.contains(badge.as_str())) {
+            parts.push(badge.clone());
+        }
+    }
     if let Some(timing) = &row.timing {
         if !timing.duration.is_empty() {
             parts.push(format!("Duration: {}", timing.duration));
         }
+    }
+    if let Some(rows) = row.row_count.filter(|_| row.lost.is_none()) {
+        parts.push(super::spine::rows_output(rows));
     }
     if !row.marks.is_empty() {
         parts.push(row.marks.join("\n\n"));
@@ -3389,6 +3714,90 @@ mod tests {
         );
     }
 
+    /// A header, a drawer and a drawer's step keep their warning at the rail's
+    /// default and least widths: the count alone where the words do not fit,
+    /// and before the rows a filter left out.
+    #[test]
+    fn a_warning_badge_gives_its_count_where_its_words_do_not_fit() {
+        let painted = |role: SpineRole, width: f32| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let (label, depth, lost) = match role {
+                SpineRole::StageHeader => ("Acquire", 0, None),
+                SpineRole::GroupHeader => ("sales", 1, None),
+                SpineRole::PlumbingDrawer => ("2 ingest steps", 2, Some("105 rows left out")),
+                _ => ("orders", 2, None),
+            };
+            let row = SpineRow {
+                label: label.to_string(),
+                kind: String::new(),
+                depth,
+                marker: SpineMarker::None,
+                role,
+                selected: false,
+                id: None,
+                step: None,
+                stage: Some(brightfield_protocol::ResolvedStage::Acquire),
+                badge_text: Some("12 values not converted".to_string()),
+                kind_badge: None,
+                hidden_matches: 0,
+                dimmed: false,
+                count_badge: (depth < 2).then_some(9),
+                struck: false,
+                state: Some(SpineState::Ok),
+                output: None,
+                row_count: None,
+                quarantine_step: None,
+                lost: lost.map(str::to_string),
+                timing: None,
+                fold: None,
+                lanes: crate::spine::Lanes::default(),
+                marks: Vec::new(),
+                shown: None,
+            };
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(egui::vec2(width, 40.0), |ui| match role {
+                    SpineRole::StageHeader => {
+                        stage_header_row(ui, &row, true, false, Mode::Light);
+                    }
+                    SpineRole::GroupHeader => {
+                        group_header_row(ui, &row, true, false, Mode::Light);
+                    }
+                    SpineRole::PlumbingDrawer => {
+                        plumbing_drawer_row(ui, &row, true, false, 0.0, Mode::Light);
+                    }
+                    _ => {
+                        let can = (false, true, false);
+                        drawer_step_row(ui, &row, can, 0.0, None, Mode::Light);
+                    }
+                });
+            });
+            let mut words = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    words.push(text.galley.text().to_string());
+                }
+            }
+            words
+        };
+        let full = "12 values not converted".to_string();
+        for role in [
+            SpineRole::StageHeader,
+            SpineRole::GroupHeader,
+            SpineRole::PlumbingDrawer,
+            SpineRole::DrawerStep,
+        ] {
+            for width in [160.0, 248.0] {
+                let words = painted(role, width);
+                assert!(
+                    words.contains(&full) || words.contains(&"12".to_string()),
+                    "{role:?} at {width}: {words:?}"
+                );
+            }
+            let words = painted(role, 480.0);
+            assert!(words.contains(&full), "{role:?}: {words:?}");
+        }
+    }
+
     #[test]
     fn drawer_step_row_paints_strikethrough_rule_when_struck() {
         let render = |struck: bool| -> (SpineRowDrawn, Vec<egui::epaint::ClippedShape>) {
@@ -3413,6 +3822,7 @@ mod tests {
                 output: None,
                 row_count: None,
                 quarantine_step: None,
+                lost: None,
                 timing: None,
                 fold: None,
                 lanes: crate::spine::Lanes::default(),
@@ -3457,6 +3867,77 @@ mod tests {
         );
     }
 
+    /// A two-step Protocol's list as it is drawn `scrolled` points down, with a
+    /// filter standing as `filter` says.
+    fn draw_short_list(filter: ListFilter, scrolled: f32) -> (SpineListDrawn, bool) {
+        let inputs = crate::protocol::load_protocol_str(
+            "name: short\nsteps:\n  - name: make_a\n    sql: models/a.sql\n  - name: make_b\n    sql: models/b.sql\n",
+            &[
+                ("models/a.sql", "CREATE TABLE a AS SELECT 1 AS n;"),
+                ("models/b.sql", "CREATE TABLE b AS SELECT * FROM a;"),
+            ],
+        )
+        .expect("parse the short Protocol");
+        let model = crate::protocol::ProtocolModel::new(
+            inputs,
+            brightfield_protocol::layout::Flow::Vertical,
+        );
+        let spine = model.spine_with_joins();
+        assert!(spine.plain);
+        let caption = model.spine_caption();
+        let style = SpineListStyle {
+            caption: &caption,
+            holds_graph: false,
+            chip_live: true,
+            new_chart: None,
+            filter: Some(filter),
+            shows: &|_| false,
+            senses_click: &default_senses_click,
+            muted: &|_| false,
+            folds: true,
+            step_menu: &|_| None,
+        };
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut strip = false;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(248.0, 300.0));
+            let list = view.translate(egui::vec2(0.0, -scrolled));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+            child.set_clip_rect(view);
+            out = Some(spine_list_ui_with_filter(
+                &mut child,
+                &spine,
+                &style,
+                Mode::Light,
+                |_| strip = true,
+            ));
+        });
+        (out.expect("the list draws"), strip)
+    }
+
+    #[test]
+    fn a_plain_lists_controls_are_recorded_only_while_their_row_is_in_view() {
+        let shut = ListFilter {
+            open: false,
+            active: false,
+        };
+        let drawn = |scrolled| {
+            let list = draw_short_list(shut, scrolled).0;
+            (list.list_menu.is_some(), list.rows[0].chip.is_some())
+        };
+        assert_eq!(drawn(0.0), (true, true));
+        assert_eq!(drawn(60.0), (false, false));
+    }
+
+    #[test]
+    fn a_plain_list_keeps_a_shut_filter_in_view_while_it_holds_something() {
+        let strip = |open, active| draw_short_list(ListFilter { open, active }, 0.0).1;
+        assert!(!strip(false, false));
+        assert!(strip(false, true));
+        assert!(strip(true, false));
+    }
+
     #[test]
     fn multi_output_children_align_gutter_with_parent_step_and_plumbing_drawer_paints_through_lane()
     {
@@ -3477,6 +3958,7 @@ mod tests {
             holds_graph: true,
             chip_live: true,
             new_chart: None,
+            filter: None,
             shows: &|_| false,
             senses_click: &default_senses_click,
             muted: &|_| false,
@@ -3530,6 +4012,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: Some(SpineFold {
                 family: "asset.demo.orders".to_string(),
@@ -3648,6 +4131,7 @@ mod tests {
             output: None,
             row_count: None,
             quarantine_step: None,
+            lost: None,
             timing: None,
             fold: None,
             lanes: crate::spine::Lanes {
@@ -3689,6 +4173,7 @@ mod tests {
         outcome.lanes.from_above.clear();
         let pick_spine = Spine {
             rows: vec![outcome, open_drawer, revealed_table, consumer],
+            plain: false,
         };
         let mut pick_rows = Vec::new();
         let pick_out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -3759,6 +4244,7 @@ mod tests {
         wide_revealed.lanes.through.clear();
         let wide_spine = Spine {
             rows: vec![forked, wide_outcome, wide_drawer, wide_revealed],
+            plain: false,
         };
         let mut wide_rows = Vec::new();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {

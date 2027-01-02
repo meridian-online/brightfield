@@ -50,7 +50,7 @@ You need:
 - **A C++ compiler**, for DuckDB, which is built from source. On macOS, `xcode-select --install` provides it. The first build takes a while.
 - **A C compiler and `make`**, for libpostal, the address parser arc's `parse_international_address` operator runs, which is also built from source. On macOS, `xcode-select --install` provides both. GCC 14 and later refuse one line of libpostal's source unless the build is started with `CFLAGS=-Wno-incompatible-pointer-types`; Apple's compiler needs nothing.
 - **For the window's end-to-end tests:** [cargo-nextest](https://nexte.st), and the pinned DuckDB command line tool for those that run a Protocol.
-- **For the full run of checks:** cargo-nextest, Python 3, [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and the pinned DuckDB command line tool.
+- **For the full run of checks:** cargo-nextest, Python 3, [jq](https://jqlang.org), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and the pinned DuckDB command line tool.
 
 Run the app on an example:
 
@@ -90,6 +90,8 @@ cargo install --locked cargo-nextest@0.9.152 cargo-deny@0.20.2
 scripts/fetch-duckdb-cli.sh "$(rustc -vV | sed -n 's/^host: //p')" target/duckdb-cli
 cargo xtask ci
 ```
+
+If your branch changes the arcform revision in `Cargo.lock`, the run ends with the DuckDB parity check, which builds DuckDB from source the first time: 30 to 90 minutes, and it needs `cmake` and `ninja`. The run compares your branch with `origin/main`, so if `origin` is your fork, bring its `main` up to date first, or an arc that moved here since will read as your change.
 
 `cargo xtask ci --list` names each step, and `cargo xtask ci --step <name>` runs one again.
 

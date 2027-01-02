@@ -144,6 +144,12 @@ pub struct NodeHeader {
     /// title then follows the node's crumbs as the last one, so the header
     /// still says which part, and which version of it, the pane shows.
     pub titled: bool,
+    /// The claim the header leads with in place of the crumbs, when the pane
+    /// shows something its author wrote one for.
+    pub claim: Option<crate::subject::Claim>,
+    /// The width, in whole logical points, held back from the header's leading
+    /// end for controls the shell draws beside the activity switcher.
+    pub trailing_reserve: u16,
 }
 
 impl NodeHeader {
@@ -158,6 +164,8 @@ impl NodeHeader {
         subject.activities.clone_from(&self.activities);
         subject.size_note.clone_from(&self.size_note);
         subject.state_note.clone_from(&self.state_note);
+        subject.claim.clone_from(&self.claim);
+        subject.trailing_reserve = subject.trailing_reserve.max(self.trailing_reserve);
         subject
     }
 }

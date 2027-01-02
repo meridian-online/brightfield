@@ -15,7 +15,8 @@ use crate::gate::output_of;
 /// One kind of flag: the label that finds its one open issue, the title and
 /// body an issue is opened with, the line `work.attention_msg` shows, and
 /// whether a raise asks for a person. An alarm does; a report, whose findings
-/// are fixed in batches, opens or comments on its issue and asks for no one.
+/// are fixed in batches, and a main that has only just gone red, which a
+/// session fixes, open or comment on their issue and ask for no one.
 #[derive(Debug)]
 pub struct Flag {
     pub label: &'static str,
@@ -29,10 +30,31 @@ pub struct Flag {
 pub const MAIN_RED: Flag = Flag {
     label: "main-red",
     title: "main is red",
-    body: "The nightly gate on the Mac Studio runs `cargo xtask ci` on main's newest commit and posts its verdict as the `nightly-gate` commit status. Its newest verdict is a failure, so main is red. The nightly and `cargo xtask gate`, which reads that status before each pull request's gate, each comment a red commit here once, and either closes this issue when the newest verdict is a success. A red main does not stop a pull request's gate, since the fix goes forward.",
+    body: "The nightly gate on the Mac Studio runs `cargo xtask ci` on main's newest commit and posts its verdict as the `nightly-gate` commit status. Its newest verdict is a failure, so main is red. The nightly and `cargo xtask gate`, which reads that status before each pull request's gate, each comment a red commit here once, and either closes this issue when the newest verdict is a success. A red main does not stop a pull request's gate, since the fix goes forward. The issue is a coding session's to fix on the first two red nights, and asks for a person from the third red night in a row.",
     attention: "main is red: the nightly gate failed",
-    asks_for_a_person: true,
+    asks_for_a_person: false,
 };
+
+/// [`MAIN_RED`] once main has stayed red: the same issue, now asking for a
+/// person.
+pub const MAIN_STAYS_RED: Flag = Flag {
+    attention: "main is still red: the nightly gate has failed three or more nights in a row",
+    asks_for_a_person: true,
+    ..MAIN_RED
+};
+
+/// How many nightlies in a row must be red before the `main-red` issue asks
+/// for a person. Before that a session fixes it, with nothing to decide.
+pub const RED_NIGHTS_BEFORE_ASKING: u32 = 3;
+
+/// The flag to raise when main's last `nights` nightlies in a row were red.
+pub fn main_red(nights: u32) -> &'static Flag {
+    if nights >= RED_NIGHTS_BEFORE_ASKING {
+        &MAIN_STAYS_RED
+    } else {
+        &MAIN_RED
+    }
+}
 
 /// Main has gone too long without a nightly verdict.
 pub const NIGHTLY_MISSING: Flag = Flag {
@@ -155,8 +177,8 @@ fn try_raise(kata: &OsStr, flag: &Flag, key: &str, comment: &str) -> Result<(), 
     };
     // An alarm is flagged on every raise, not only when it is opened, so an
     // issue Hugh set back to `ok` while its condition still holds asks for him
-    // again. A report sets neither key, so its finding asks for no one, as
-    // `a_report_raise_asks_for_no_one` checks.
+    // again. A flag that asks for no one sets neither key, as
+    // `a_report_raise_asks_for_no_one` checks for a report.
     let metas: &[(&str, &str)] = if flag.asks_for_a_person {
         &[
             ("work.attention", "needs-human"),
@@ -276,7 +298,7 @@ esac
         let dir = scratch("raise");
         let kata = shim(&dir, false);
         let comment = "the nightly gate failed on main at abc1234: failed at clippy";
-        raise_with(kata.as_os_str(), &MAIN_RED, "abc1234", comment);
+        raise_with(kata.as_os_str(), &MAIN_STAYS_RED, "abc1234", comment);
         let first = calls(&dir);
         let creates: Vec<_> = first.iter().filter(|c| c.starts_with("create ")).collect();
         assert_eq!(creates.len(), 1, "{first:?}");
@@ -289,7 +311,7 @@ esac
         assert_eq!(metas.len(), 2, "{first:?}");
         assert!(metas[0].contains("work.attention needs-human"), "{first:?}");
         assert!(
-            metas[1].contains("work.attention_msg main is red: the nightly gate failed"),
+            metas[1].contains("work.attention_msg main is still red: the nightly gate has failed"),
             "{first:?}"
         );
         let comments: Vec<_> = first.iter().filter(|c| c.starts_with("comment ")).collect();
@@ -298,7 +320,7 @@ esac
 
         // The shim now lists the issue and its comment: a second raise with
         // the same comment opens nothing and adds no comment.
-        raise_with(kata.as_os_str(), &MAIN_RED, "abc1234", comment);
+        raise_with(kata.as_os_str(), &MAIN_STAYS_RED, "abc1234", comment);
         let second = &calls(&dir)[first.len()..];
         assert!(
             !second.iter().any(|c| c.starts_with("create ")),

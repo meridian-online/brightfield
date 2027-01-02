@@ -15,7 +15,7 @@ const STEP_BACK_BANNER: &str = "step-protocol-back";
 
 /// Keep a failed preview run's reason to at most two lines for a banner body
 /// (per `docs/copy-standard.md`, a long log never goes in a banner).
-fn concise_open_failure(reason: &str) -> String {
+pub(super) fn concise_open_failure(reason: &str) -> String {
     if let Some(path) = crate::refusal::refusal_in_engine_text(reason) {
         return crate::refusal::Refusal {
             path,

@@ -230,6 +230,8 @@ steps:
                     start_ms: Some(start),
                     duration_ms: Some(dur),
                     reads: BTreeSet::new(),
+                    place: 0,
+                    writes: Default::default(),
                     check: None,
                     measure: None,
                     stage: None,

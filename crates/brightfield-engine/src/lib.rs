@@ -12,6 +12,7 @@ pub mod error;
 pub mod extensions;
 pub mod facts;
 pub mod file_pattern;
+pub mod filter_step;
 pub mod join_profile;
 pub mod nearest;
 pub mod preagg;
@@ -33,6 +34,7 @@ mod execute;
 mod load;
 mod materialise;
 mod navigation;
+mod plain_step;
 mod profiler;
 mod reactive;
 mod rows;
@@ -74,6 +76,7 @@ pub use join_profile::{
 pub use load::{Engine, LoadOptions, LoadResult, NetworkPolicy};
 pub use materialise::MATERIALISE_BUDGET_FLOOR_BYTES;
 pub use navigation::{AxisExtent, DeclinedMark, NavigationExtent};
+pub use plain_step::{plain_condition, plain_order, Comparison, PlainCondition, PlainOrder};
 pub use preview::{
     model_needs_geometry_always_xy, op_needs_geometry_always_xy, preview_chart_step_to_parquet,
     preview_ddl_stoppable, preview_first_page, preview_first_page_stoppable,
@@ -105,8 +108,8 @@ pub use sql_gate::{
     read_only_statement, statement_reading, PlainSelect, StatementReading,
 };
 pub use step_preview::{
-    local_reader_file_stamps, PrefixStatement, ProtocolDbGate, ProtocolPreviewOpen,
-    ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
+    local_reader_file_stamps, with_run_params, PrefixStatement, ProtocolDbGate,
+    ProtocolPreviewOpen, ProtocolRunGuard, StepPreviewResult, StopGuard, WarmSchema,
 };
 
 use crate::error::EngineError;

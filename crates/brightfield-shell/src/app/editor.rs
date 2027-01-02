@@ -421,7 +421,8 @@ impl ChartDoc {
             if let Some(page) = self
                 .grid_preview
                 .as_ref()
-                .filter(|preview| !preview.is_typed() && preview.step().eq_ignore_ascii_case(table))
+                .filter(|p| !p.is_typed() && p.lost_line().is_none())
+                .filter(|preview| preview.step().eq_ignore_ascii_case(table))
                 .and_then(crate::data_grid::GridPreview::page)
             {
                 return Self::sample_from_grid_page(page, max_rows);

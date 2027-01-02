@@ -77,6 +77,7 @@ cat > "$RUSTUP_BIN/cargo" <<'STUB'
   echo "head=$(git rev-parse HEAD)"
   echo "dirty=$(git status --porcelain | wc -l | tr -d ' ')"
   echo "args=$*"
+  echo "open_files=$(ulimit -Sn)"
   echo "oa_dir=${OPEN_ANALYTICS_DIR:-}"
   if [ -n "${OPEN_ANALYTICS_DIR:-}" ]; then
     echo "oa_head=$(git -C "$OPEN_ANALYTICS_DIR" rev-parse HEAD)"
@@ -249,6 +250,12 @@ bash "$ORIGIN/scripts/nightly/run.sh" --in-tree "$MAIN_SHA" >"$TMP/run.out" 2>&1
 if [ "$status" -eq 0 ] && grep -qxF "args=+9.9.9 xtask nightly --sha $MAIN_SHA" "$STUB_LOG"; then
   pass "direct --in-tree ran cargo from its tree"
 else fail "direct --in-tree exited $status: $(cat "$TMP/run.out"); stub saw: $(cat "$STUB_LOG")"; fi
+
+echo "== the nightly's steps may open more files than launchd's 256"
+: > "$STUB_LOG"
+( ulimit -Sn 256; bash "$ORIGIN/scripts/nightly/run.sh" --in-tree "$MAIN_SHA" ) >"$TMP/run.out" 2>&1
+if [ "$(sed -n 's/^open_files=//p' "$STUB_LOG" | tail -n 1)" = 10240 ]; then pass "a limit of 256 was raised to 10240"
+else fail "xtask saw $(grep '^open_files=' "$STUB_LOG" | tail -n 1); run said: $(cat "$TMP/run.out")"; fi
 
 echo "== the worktree is removed, and the exit code passed on, when the build fails"
 : > "$STUB_LOG"

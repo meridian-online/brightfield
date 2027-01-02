@@ -21,7 +21,7 @@
 //!                  [--size WxH] [--scale N] [--theme system|light|dark]
 //!                  [--script keys.ndjson] [--force-sample N]
 //!                  [--flow vertical|horizontal] [--focus <dotted-id>]
-//!                  [--crop WxH+X+Y]
+//!                  [--crop WxH+X+Y] [--shelf]
 //! brightfield-shot --gallery <component-id> --out out.png
 //!                  [--size WxH] [--scale N] [--theme system|light|dark]
 //! brightfield-shot --clip <data file> --out out.mp4|out.webm
@@ -39,6 +39,9 @@
 //! `--flow` / `--focus` apply to the Protocol panel: the reading axis (vertical
 //! by default) and the boot selection (the dotted asset id a click would target,
 //! so a scripted `za`/`Enter` has a cursor to act on).
+//!
+//! `--shelf` draws the chart shelf, as the live window does. A picture leaves
+//! it out otherwise, since it is a control and no part of the chart.
 //!
 //! `--crop WxH+X+Y` (ImageMagick geometry order: size then offset) trims the
 //! written PNG to one rectangle after the capture completes — the whole window
@@ -132,8 +135,8 @@ use std::process::ExitCode;
 
 use brightfield_protocol::layout::Flow;
 use brightfield_shell::capture::{
-    capture_component, capture_png_at, capture_vello_only, crop_captured_png, parse_crop,
-    parse_script, Crop, DEFAULT_SCALE,
+    capture_component, capture_png_prepared, capture_vello_only, crop_captured_png, parse_crop,
+    parse_script, Crop, WindowCapture, DEFAULT_SCALE,
 };
 use brightfield_shell::clip::{
     own_folders, record_first_hour, ClipCapture, VideoWriter, FRAMES_PER_SECOND,
@@ -152,6 +155,8 @@ struct Args {
     scale: f32,
     mode: Mode,
     script: Option<PathBuf>,
+    /// `--shelf`: draw the chart shelf the live window has.
+    shelf: bool,
     size: Option<(u32, u32)>,
     vello_only: bool,
     flow: Flow,
@@ -181,7 +186,7 @@ fn run() -> ExitCode {
                 "usage: brightfield-shot --spec S.yaml --out O.png \
                  [--scale N] [--theme system|light|dark] [--script keys.ndjson] \
                  [--size WxH] [--force-sample N] [--flow vertical|horizontal] \
-                 [--focus <dotted-id>] [--crop WxH+X+Y]\n\
+                 [--focus <dotted-id>] [--crop WxH+X+Y] [--shelf]\n\
                  \x20      brightfield-shot --gallery <component-id> --out O.png \
                  [--scale N] [--theme system|light|dark] [--size WxH]\n\
                  \x20      brightfield-shot --clip <data file> --out O.mp4|O.webm \
@@ -279,7 +284,16 @@ fn run() -> ExitCode {
     let size = args
         .size
         .map_or_else(|| boot.window_size(), |(w, h)| (w as f32, h as f32));
-    let result = capture_png_at(boot, args.mode, args.scale, size, &args.out, script)
+    let window = WindowCapture {
+        boot,
+        layout: brightfield_shell::startup::default_layout(),
+        mode: args.mode,
+        scale: args.scale,
+        size,
+        out: &args.out,
+        script,
+    };
+    let result = capture_png_prepared(window, |app| app.set_shelf_band_drawn(args.shelf))
         .and_then(|dims| crop_or_keep(&args.out, args.crop, dims));
     let wrote = result.is_ok();
     let code = report(result, &args.out);
@@ -413,6 +427,7 @@ fn parse_args() -> Result<Args, String> {
     let mut scale = DEFAULT_SCALE;
     let mut mode = Mode::Light;
     let mut script = None;
+    let mut shelf = false;
     let mut size = None;
     let mut vello_only = false;
     let mut flow = Flow::Vertical;
@@ -454,6 +469,7 @@ fn parse_args() -> Result<Args, String> {
                     )
                 })?);
             }
+            "--shelf" => shelf = true,
             "--script" => script = Some(PathBuf::from(next()?)),
             "--flow" => {
                 flow = match next()?.as_str() {
@@ -508,6 +524,7 @@ fn parse_args() -> Result<Args, String> {
         scale: if scale > 0.0 { scale } else { 1.0 },
         mode,
         script,
+        shelf,
         size,
         vello_only,
         flow,

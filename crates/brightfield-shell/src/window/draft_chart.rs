@@ -740,7 +740,8 @@ impl MeridianApp {
         }
         self.charts.doc.protocol_tables = protocol_tables;
         // A draft draws as its saved file does when opened: in the chart pane
-        // with the node's rows beside it, a dashboard's whole page in it.
+        // over a few of the node's rows, or beside them while Split is open, a
+        // dashboard's whole page in it.
         self.charts.doc.set_stacked_tiles(Some(0));
         self.charts.doc.wire_watch();
         wire_columns(

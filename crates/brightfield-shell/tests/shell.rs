@@ -13,6 +13,7 @@
 //! names is not compiled; `cargo xtask ci --step shell-test-suites` fails on
 //! one. `docs/shell-tests.md` says why the tests are three suites.
 
+mod reduced_motion_waits;
 mod support;
 
 mod activity_switcher;
@@ -59,6 +60,7 @@ mod chart_save_reopens_chart;
 mod chart_save_reopens_relative;
 mod chart_save_unsaved_mark;
 mod chart_save_writes_chart;
+mod chart_screen;
 mod chart_second_table_layer;
 mod check_form;
 mod chip_geometry;
@@ -93,6 +95,7 @@ mod crosswalk_chart;
 mod cte_measure;
 mod dashboard_layout_bounds;
 mod dashboard_names_charts;
+mod dashboard_screen;
 mod data_file;
 mod database_session;
 mod databases;
@@ -195,6 +198,7 @@ mod number_band;
 mod older_panels_reopen;
 mod one_step_protocol;
 mod one_window;
+mod open_file_limit;
 mod open_gestures;
 mod open_hand_written;
 mod open_makes_a_protocol;
@@ -359,6 +363,7 @@ mod ribbon;
 mod ribbon_keys;
 mod rosetta_refusal;
 mod row_marks;
+mod run_changes;
 mod run_control;
 mod run_protocol_form;
 mod save_records_operation;
@@ -421,6 +426,7 @@ mod start_interaction;
 mod startup;
 mod startup_trace;
 mod status_rail;
+mod step_loss;
 mod step_pane;
 mod step_rows_open_their_sql;
 mod step_values;

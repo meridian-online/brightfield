@@ -4,7 +4,7 @@
 //! rows, and the Columns tab draws each column from its profile. So a table
 //! opens with its hero composed and its tiles skipped, however wide it is,
 //! and [`ChartDoc::composed_plots`] is the count that says so
-//! (`a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard`).
+//! (`a_wide_table_composes_its_hero_alone_in_the_grid_the_chart_and_the_split`).
 //! An authored dashboard still composes each of its plots, since each is
 //! drawn; a saved version on show is drawn in the hero pane at the same
 //! layout, so it composes its hero alone
@@ -124,14 +124,21 @@ impl Live {
         Self::new(boot, SCREEN)
     }
 
-    /// From the grid a table opens on to the split dashboard, the hero beside
-    /// the grid, with the inspector rail collapsed.
+    /// From the grid a table opens on to its chart, the hero at the canvas's
+    /// full width over a few rows, with the inspector rail collapsed.
     fn show_chart(&mut self) {
         self.app.open_queue().ask_verb("show-chart");
         if !self.app.rail_is_collapsed(INSPECTOR_RAIL) {
             self.app.open_queue().ask_verb("toggle-inspector-rail");
         }
         self.settle();
+    }
+
+    /// From the chart to the split, the hero beside the grid.
+    fn split(&mut self) {
+        self.app.open_queue().ask_verb("split-canvas");
+        self.settle();
+        assert!(self.app.split_partner().is_some(), "Split did not open");
     }
 
     fn settle(&mut self) {
@@ -176,7 +183,7 @@ impl Live {
 }
 
 #[test]
-fn a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard() {
+fn a_wide_table_composes_its_hero_alone_in_the_grid_the_chart_and_the_split() {
     let dir = TempDir::new("wide-300");
     let csv = write_wide_csv(&dir.0, 300);
     let mut live = Live::open_path(&csv);
@@ -193,6 +200,14 @@ fn a_wide_table_composes_its_hero_alone_in_the_grid_and_the_split_dashboard() {
     );
 
     live.show_chart();
+    assert!(live.app.split_partner().is_none(), "Chart opened the split");
+    assert_eq!(
+        live.doc().composed_plots(),
+        1,
+        "the chart of a wide table composed more than its hero"
+    );
+
+    live.split();
     assert_eq!(
         live.doc().composed_plots(),
         1,
@@ -208,6 +223,13 @@ fn a_narrow_table_composes_its_hero_alone_too() {
     assert_eq!(live.doc().composed_plots(), 1);
 
     live.show_chart();
+    assert_eq!(
+        live.doc().composed_plots(),
+        1,
+        "the chart over {tiles} tiles composed more than its hero"
+    );
+
+    live.split();
     assert_eq!(
         live.doc().composed_plots(),
         1,

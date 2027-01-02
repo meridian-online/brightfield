@@ -3,7 +3,7 @@
 //! `root` and `row` elements, keep, save, reopen, run, verify written XML on
 //! disk and post-Run Inspector summary, and edit the saved step in place.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brightfield_shell::operation_ui::write_xml::{ROOT_FIELD, ROW_FIELD};
 use brightfield_shell::protocol::{SinkOutputTarget, EDIT_STEP, REVEAL_IN_FINDER};
@@ -54,7 +54,7 @@ fn leave(win: &mut OpWindow, id: &str) {
 }
 
 fn show_inspector(win: &mut OpWindow) {
-    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "STEP") {
+    if !win.texts.iter().any(|t| t == "Columns") && !win.texts.iter().any(|t| t == "Step") {
         win.app.open_queue().ask_verb("toggle-inspector-rail");
         win.settle();
     }
@@ -76,21 +76,6 @@ fn open_edit_step(win: &mut OpWindow) {
         win.run(Vec::new());
     }
     panic!("arc's description never arrived for Edit step");
-}
-
-fn cmd_s_close_form(win: &mut OpWindow) {
-    win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    let started = Instant::now();
-    while win.making().is_some() {
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "Cmd+S never closed form: {:?}",
-            win.said()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        win.settle();
-    }
-    win.settle();
 }
 
 #[test]
@@ -179,7 +164,7 @@ fn write_xml_palette_preview_keep_save_run_summary_and_edit() {
         .expect("edit draft")
         .draft
         .set("root", "library".to_string());
-    cmd_s_close_form(&mut reopened);
+    reopened.save_open_step();
     assert!(reopened.model_of("books_xml").contains("<library>"));
     reopened.show_grid_of("books_xml");
     show_inspector(&mut reopened);

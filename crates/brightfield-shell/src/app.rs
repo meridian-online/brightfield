@@ -2283,6 +2283,13 @@ impl ChartDoc {
         !self.tile_columns.is_empty() && self.drawn_over.is_none()
     }
 
+    /// Whether the chart pane draws one picture rather than a page of several:
+    /// a generated dashboard, whose hero alone is drawn, or a spec of one plot.
+    #[must_use]
+    pub(crate) fn draws_one_picture(&self) -> bool {
+        !self.tile_columns.is_empty() || self.composed.plots.len() == 1
+    }
+
     /// Set which of the page's plots are composed; `None` composes each of
     /// them.
     pub(crate) fn set_plot_placements(

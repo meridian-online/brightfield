@@ -436,7 +436,11 @@ fn gate_head(
     let threads = share.threads.to_string();
     command
         .env("CARGO_BUILD_JOBS", &threads)
-        .env("RUST_TEST_THREADS", &threads);
+        .env("RUST_TEST_THREADS", &threads)
+        .envs(parity_folders(
+            paths.lane_dir,
+            &crate::lanes::gate_dir(paths.home),
+        ));
     let chose = format!(
         "running at {threads} cargo jobs and test threads: {}",
         share.why
@@ -468,6 +472,24 @@ fn gate_head(
             "the gate panicked while its run was under way",
         )))
     })
+}
+
+/// The folders a pull request that moves arc runs the parity check in, each
+/// with the variable its steps read it from: a managed DuckDB and arc builds
+/// of the lane's own, which no other run writes, and the nightly's managed
+/// DuckDB, only read, which `duckdb-managed` copies when it fits the tree.
+fn parity_folders(lane_dir: &Path, gate_dir: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        (
+            "BRIGHTFIELD_DUCKDB_MANAGED_DIR",
+            lane_dir.join("duckdb-managed"),
+        ),
+        ("BRIGHTFIELD_PARITY_DIR", lane_dir.join("duckdb-parity")),
+        (
+            crate::steps::KEPT_MANAGED_DUCKDB,
+            gate_dir.join("duckdb-managed"),
+        ),
+    ]
 }
 
 /// The files the merged tree at `tree` changes from main, read as
@@ -684,10 +706,10 @@ fn check_backstop(gate_dir: &Path, pr: u64) {
         }
     };
     let query = format!("query={}", nightly_status::query(NIGHTLY_CONTEXT));
-    let seen = output_of("gh", &["api", "graphql", "-f", &query])
-        .and_then(|json| read_newest_verdict(&json, NIGHTLY_CONTEXT));
-    let seen = match seen {
-        Ok(seen) => seen,
+    let read = output_of("gh", &["api", "graphql", "-f", &query])
+        .and_then(|json| read_newest_verdict(&json, NIGHTLY_CONTEXT).map(|seen| (seen, json)));
+    let (seen, json) = match read {
+        Ok(read) => read,
         Err(e) => {
             say(&format!("main's nightly verdict could not be read: {e}"));
             return;
@@ -704,8 +726,18 @@ fn check_backstop(gate_dir: &Path, pr: u64) {
         match state {
             VerdictState::Failure => {
                 say("main is red; the gate carries on, since the fix goes forward");
+                let nights = nightly_status::red_nights(
+                    OsStr::new("gh"),
+                    &json,
+                    NIGHTLY_CONTEXT,
+                    flags::RED_NIGHTS_BEFORE_ASKING,
+                )
+                .unwrap_or_else(|e| {
+                    say(&format!("main's red nights could not be counted: {e}"));
+                    1
+                });
                 flags::raise(
-                    &MAIN_RED,
+                    flags::main_red(nights),
                     &flags::main_red_key(&sha7),
                     &format!("the nightly gate failed on main at {sha7}: {description}"),
                 );
@@ -757,6 +789,8 @@ pub struct Verdict {
     pub failed_all: Vec<String>,
     /// Failed steps whose recorded `reason` indicates the Mac's screen was locked.
     pub screen_locked_steps: Vec<String>,
+    /// The failed tests the failed steps' reasons name, as (step, test).
+    pub failing_tests: Vec<(String, String)>,
 }
 
 impl Verdict {
@@ -782,6 +816,7 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
     let mut passed_all = Vec::new();
     let mut failed_all = Vec::new();
     let mut screen_locked_steps = Vec::new();
+    let mut failing_tests = Vec::new();
     for step in steps {
         let name = step.get("name").and_then(Value::as_str);
         let outcome = step.get("outcome").and_then(Value::as_str);
@@ -789,13 +824,15 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
             (Some(name), Some("passed")) => passed_all.push(name.to_owned()),
             (Some(name), Some("failed")) => {
                 failed_all.push(name.to_owned());
-                if step
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .is_some_and(crate::screen_lock::reason_is_screen_locked)
-                {
+                let reason = step.get("reason").and_then(Value::as_str).unwrap_or("");
+                if crate::screen_lock::reason_is_screen_locked(reason) {
                     screen_locked_steps.push(name.to_owned());
                 }
+                failing_tests.extend(
+                    crate::runner::failing_tests(reason)
+                        .into_iter()
+                        .map(|test| (name.to_owned(), test)),
+                );
             }
             // The runner writes a step only the nightly runs as `skipped`
             // with `"nightly_only":true`, which counts the same as any other
@@ -814,6 +851,7 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
         passed_all,
         failed_all,
         screen_locked_steps,
+        failing_tests,
     })
 }
 
@@ -879,8 +917,9 @@ pub const SIGNING_REHEARSAL_PATHS: &[&str] = &[
 
 /// The paths whose change `managed-duckdb.yml` checks: what decides the
 /// managed edition's DuckDB build, and the arcform and DuckDB pins its parity
-/// check holds that build to. Its build and parity check run only at night and
-/// by hand, so the gate names the workflow when a pull request touches one.
+/// check holds that build to. Its build and parity check run at night, by hand
+/// and in the gate of a pull request that moves arc, so the gate names the
+/// workflow when a pull request touches one.
 pub const MANAGED_DUCKDB_PATHS: &[&str] = &[
     "scripts/build-duckdb.sh",
     "scripts/build-duckdb-selftest.sh",
@@ -973,6 +1012,7 @@ mod tests {
                 passed_all: vec!["fmt".into(), "clippy".into(), "doc".into()],
                 failed_all: vec![],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
         let bad = rows(&[
@@ -988,6 +1028,7 @@ mod tests {
                 passed_all: vec!["fmt".into()],
                 failed_all: vec!["test-default".into()],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
         assert!(read_summary("nope").is_err());
@@ -1048,6 +1089,7 @@ mod tests {
                 passed_all: vec!["fmt".into()],
                 failed_all: vec![],
                 screen_locked_steps: vec![],
+                failing_tests: vec![],
             })
         );
     }
@@ -1346,6 +1388,31 @@ mod tests {
             fetch.iter().any(|h| h.contains("managed-duckdb.yml")),
             "{fetch:?}"
         );
+    }
+
+    #[test]
+    fn two_lanes_and_the_nightly_write_no_parity_folder_in_common() {
+        let gate = Path::new("/gate");
+        let written = |lane: &str| {
+            parity_folders(&gate.join("lanes").join(lane), gate)
+                .into_iter()
+                .filter(|(name, _)| *name != crate::steps::KEPT_MANAGED_DUCKDB)
+                .map(|(_, folder)| folder)
+                .collect::<Vec<_>>()
+        };
+        let (one, two) = (written("1"), written("2"));
+        assert!(
+            one.iter().all(|f| f.starts_with("/gate/lanes/1")),
+            "{one:?}"
+        );
+        assert!(
+            two.iter().all(|f| f.starts_with("/gate/lanes/2")),
+            "{two:?}"
+        );
+        assert_ne!(one[0], one[1]);
+        for (name, _) in parity_folders(gate, gate) {
+            assert!(!crate::isolate::removed_from_child(name), "{name}");
+        }
     }
 
     #[test]

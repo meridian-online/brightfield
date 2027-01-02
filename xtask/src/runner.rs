@@ -22,7 +22,8 @@ pub struct Step {
     /// such a step without running it; `--step <name>` runs it.
     pub only_in_ci: Option<&'static str>,
     /// Set when the step is too slow or too heavy for a run on demand, with the
-    /// reason. Only a nightly run starts it; `--step <name>` runs it too.
+    /// reason. A nightly run starts it, and so does a run that moves arc when
+    /// [`WHEN_ARC_MOVES`] names it; `--step <name>` runs it too.
     pub only_at_night: Option<&'static str>,
     /// The step itself. `Err` carries the line the summary prints for it.
     pub run: fn(&Ctx) -> Result<(), String>,
@@ -37,19 +38,27 @@ pub enum Outcome {
     Skipped,
     /// Not started, because it runs only in CI; carries the reason.
     OnlyInCi(&'static str),
-    /// Not started, because it runs only in a nightly run; carries the reason.
+    /// Not started, because a nightly run is what starts it; carries the reason.
     OnlyAtNight(&'static str),
 }
 
-/// How a full run treats a failure and the nightly-only steps. The two are
-/// separate fields so tests can exercise each alone; `ci --nightly` sets both.
+/// How a full run treats a failure and the nightly-only steps. The fields are
+/// separate so tests can exercise each alone; `ci --nightly` sets the first two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunMode {
     /// Carry on past a failure instead of skipping every later step.
     pub keep_going: bool,
     /// Start the steps that run only at night.
     pub nightly: bool,
+    /// Start the nightly-only steps [`WHEN_ARC_MOVES`] names, as a run whose
+    /// tree moves arc from `main`'s does.
+    pub arc_moved: bool,
 }
+
+/// The nightly-only steps a run also starts when its tree pins another arc
+/// than `main`: the parity check, which builds that arc and runs its engine
+/// tests on the managed DuckDB, and the step that makes that DuckDB.
+pub const WHEN_ARC_MOVES: &[&str] = &["duckdb-managed", "duckdb-parity"];
 
 /// The steps that cannot run unless an earlier step passed, as
 /// (step, the step it needs). A run that keeps going skips a step whose entry
@@ -80,7 +89,7 @@ fn blocked(step: &Step, rows: &[Row]) -> bool {
 fn not_started(step: &Step, mode: RunMode) -> Option<Outcome> {
     step.only_in_ci.map(Outcome::OnlyInCi).or_else(|| {
         step.only_at_night
-            .filter(|_| !mode.nightly)
+            .filter(|_| !(mode.nightly || mode.arc_moved && WHEN_ARC_MOVES.contains(&step.name)))
             .map(Outcome::OnlyAtNight)
     })
 }
@@ -276,7 +285,12 @@ pub fn summary(rows: &[Row], steps: &[Step]) -> String {
     // A nightly run starts these, so only a run that did not is told why.
     for row in rows {
         if let Outcome::OnlyAtNight(why) = row.outcome {
-            let _ = writeln!(out, "{} runs only in the nightly run: {why}", row.name);
+            let when = if WHEN_ARC_MOVES.contains(&row.name) {
+                "runs in the nightly run and when Cargo.lock moves arc"
+            } else {
+                "runs only in the nightly run"
+            };
+            let _ = writeln!(out, "{} {when}: {why}", row.name);
         }
     }
     let ran = rows
@@ -381,6 +395,28 @@ pub fn summary_json(rows: &[Row], steps: &[Step]) -> String {
     serde_json::json!({ "steps": listed }).to_string()
 }
 
+/// What starts a line of a step's failure reason that names a failed test.
+const FAILING_TEST: &str = "failing test: ";
+
+/// A failure `reason` with a line for each of `tests`, which the summary
+/// prints and [`failing_tests`] reads back.
+pub fn with_failing_tests(mut reason: String, tests: &[String]) -> String {
+    for test in tests {
+        let _ = write!(reason, "\n      {FAILING_TEST}{test}");
+    }
+    reason
+}
+
+/// The failed tests a step's failure `reason` names, as
+/// `a_reasons_failing_tests_read_back` checks.
+pub fn failing_tests(reason: &str) -> Vec<String> {
+    reason
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(FAILING_TEST))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A wall time as a person reads it: `0.4s`, `12.3s`, `4m 05s`, `1h 02m`.
 pub fn wall(took: Duration) -> String {
     let secs = took.as_secs_f64();
@@ -398,6 +434,18 @@ pub fn wall(took: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reasons_failing_tests_read_back() {
+        let tests = [
+            "app::gpu a::b".to_owned(),
+            "src/lib.rs - c (line 4)".to_owned(),
+        ];
+        let reason = with_failing_tests("`cargo test` exited with 101".to_owned(), &tests);
+        assert!(reason.starts_with("`cargo test` exited with 101\n"));
+        assert_eq!(failing_tests(&reason), tests);
+        assert!(failing_tests("`cargo test` exited with 101").is_empty());
+    }
 
     fn ok(_: &Ctx) -> Result<(), String> {
         Ok(())
@@ -423,6 +471,7 @@ mod tests {
     const STOP: RunMode = RunMode {
         keep_going: false,
         nightly: false,
+        arc_moved: false,
     };
 
     fn fails(names: &'static [&'static str]) -> impl Fn(&Step) -> Result<(), String> {
@@ -440,6 +489,16 @@ mod tests {
             only_in_ci: Some("it reads the event"),
             ..step(name)
         }
+    }
+
+    #[test]
+    fn the_summary_says_a_move_of_arc_also_starts_the_parity_check() {
+        let steps = [step("fmt"), nightly_only("duckdb-parity")];
+        let text = summary(&run_in_order(&steps, STOP, |_| Ok(())), &steps);
+        assert!(
+            text.contains("duckdb-parity runs in the nightly run and when Cargo.lock moves arc: "),
+            "{text}"
+        );
     }
 
     #[test]
@@ -710,6 +769,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let mut calls = 0;
         let behave = fails(&["b"]);
@@ -735,6 +795,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let mut started = Vec::new();
         let behave = fails(&["warm-cache"]);
@@ -759,6 +820,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: true,
+            arc_moved: false,
         };
         let rows = run_in_order(&steps, mode, fails(&["duckdb-managed"]));
         assert!(matches!(rows[0].outcome, Outcome::Failed(..)));
@@ -777,6 +839,7 @@ mod tests {
         let mode = RunMode {
             keep_going: true,
             nightly: false,
+            arc_moved: false,
         };
         let rows = run_with_pair(
             &steps,
@@ -814,6 +877,7 @@ mod tests {
         let night = RunMode {
             keep_going: false,
             nightly: true,
+            arc_moved: false,
         };
         let mut started = Vec::new();
         let rows = run_in_order(&steps, night, |s| {

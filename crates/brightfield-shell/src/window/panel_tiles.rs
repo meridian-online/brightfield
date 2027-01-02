@@ -20,6 +20,9 @@ use crate::protocol_panels::{OpenProblem, ProtocolPanels};
 
 use super::{boot_tile_body, MeridianApp};
 
+/// The notice that unsaved edits stopped a move among the panels.
+pub(super) const PANEL_UNSAVED: &str = "panel-unsaved";
+
 /// Result handed back by the panel tile loader worker thread.
 type LoadedPanelTile = Result<(LiveDashboard, Composed), String>;
 
@@ -156,7 +159,7 @@ impl MeridianApp {
     /// transition; refuses with a warning banner and returns `false` only if
     /// Versions cannot record them.
     fn keep_unsaved_for_panel_transition(&mut self, action: &str) -> bool {
-        let banner = NotificationId::new("panel-unsaved");
+        let banner = NotificationId::new(PANEL_UNSAVED);
         if self.has_evictable_chart_or_editor_work() {
             if let Err(why) = self.keep_unsaved_chart_and_editor() {
                 self.notifications.raise(
@@ -165,11 +168,8 @@ impl MeridianApp {
                         Severity::Warning,
                         "Could not keep unsaved edits in Versions",
                     )
-                    .body(format!(
-                        "{} {} or Step back before {action}.",
-                        crate::app::ended_as_a_sentence(&why),
-                        self.save_words()
-                    )),
+                    .body(super::closing::unsaved_not_kept_words(&why, action))
+                    .actions(super::closing::unsaved_actions()),
                 );
                 return false;
             }
@@ -267,7 +267,7 @@ impl MeridianApp {
                     // view with a stale remembered index.
                     if self.panel_tile_opening() {
                         self.notifications
-                            .dismiss(NotificationId::new("panel-unsaved"));
+                            .dismiss(NotificationId::new(PANEL_UNSAVED));
                         self.panel_before_grid = None;
                         self.graph_reached_from = None;
                         self.canvas_holds = super::CanvasHolds::Chart;
@@ -284,7 +284,7 @@ impl MeridianApp {
             }
         }
         self.notifications
-            .dismiss(NotificationId::new("panel-unsaved"));
+            .dismiss(NotificationId::new(PANEL_UNSAVED));
         self.graph_reached_from = None;
         self.canvas_holds = super::CanvasHolds::Chart;
         self.documents_changed_within();

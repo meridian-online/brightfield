@@ -340,6 +340,7 @@ fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
     use brightfield_shell::node_activity::NodeActivity;
     let mut win = scenes::data_file();
     win.press("cmd-alt-c");
+    win.press("cmd-\\");
     assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
     assert!(win.app.ribbon().collapsed);
     win.click(tab(&win, RibbonPick::Context).center());

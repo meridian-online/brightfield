@@ -521,22 +521,24 @@ fn keep_as_filter_promotes_bar_click_and_appends_pending_spine_mark() {
 }
 
 /// **The rows a filter keeps are profiled only while the grid or the Columns
-/// tab is drawn**: over a chart alone with the rail on Inspector a filter
-/// starts no read, and the read is made when the grid comes back.
+/// tab is drawn**: over a chart too short to list its rows, with the rail on
+/// Inspector, a filter starts no read, and the read is made when the grid comes back.
 #[test]
 fn a_filter_reads_nothing_while_neither_the_grid_nor_the_columns_tab_is_drawn() {
     let mut win = airports("crossfilter-hidden");
+    let tall = win.screen;
+    win.screen.max.y = win.screen.min.y + 480.0;
     win.press("cmd-alt-c");
-    if win.app.split_partner().is_some() {
-        win.app.open_queue().ask_verb("split-canvas");
-        win.settle();
-    }
     win.app.set_right_rail_tab(RightRailTab::Inspector);
     win.settle();
     assert_eq!(
         win.app.split_partner(),
         None,
         "the rows beside the chart are shut"
+    );
+    assert!(
+        win.app.canvas_panes().pane("rows").is_none(),
+        "fixture check: rows are listed beneath the chart"
     );
     assert_ne!(
         win.app.canvas_holds().view(),
@@ -556,6 +558,7 @@ fn a_filter_reads_nothing_while_neither_the_grid_nor_the_columns_tab_is_drawn() 
     assert_eq!(win.app.filter_profiles_started(), started);
     assert!(!win.app.grid_rows_profile_under_way());
 
+    win.screen = tall;
     win.press("cmd-alt-g");
     win.app.set_right_rail_tab(RightRailTab::Columns);
     await_rows(&mut win);

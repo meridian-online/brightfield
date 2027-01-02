@@ -473,20 +473,14 @@ impl MeridianApp {
                     && !(through_arc && has_authored_file)
             });
             let opened = if page == Some(chart) {
-                let opened = self
-                    .open_the_page_again()
-                    .map(|()| self.wire_chart_columns());
-                if opened.is_ok() && self.split_user_choice.is_none() {
-                    self.split_open = self.default_split_open();
-                }
-                opened
+                self.open_the_page_again()
+                    .map(|()| self.wire_chart_columns())
             } else {
-                let opened = self.open_chart_file(chart, table);
-                if opened.is_ok() && self.split_user_choice != Some(true) {
-                    self.split_open = false;
-                }
-                opened
+                self.open_chart_file(chart, table)
             };
+            if opened.is_ok() && self.split_user_choice != Some(true) {
+                self.split_open = false;
+            }
             if let Err(e) = opened {
                 self.toasts.push(Toast::new(
                     Severity::Error,
@@ -503,6 +497,11 @@ impl MeridianApp {
             table: table.clone(),
         };
         self.settled_canvas = self.canvas_holds.clone();
+        if self.rail_shut_for_dashboard && self.rows_beneath() {
+            self.rail_shut_for_dashboard = false;
+            self.collapsed
+                .remove(&brightfield_workbench::arrangement::INSPECTOR_RAIL);
+        }
         ctx.request_repaint();
         true
     }
@@ -513,23 +512,33 @@ impl MeridianApp {
     /// folder is still the one the canvas shows while its node is in the
     /// graph and reads the held table.
     pub(super) fn hold_the_saved_chart_shown(&mut self) {
-        let Some(file) = self.charts.doc.spec_path.as_deref() else {
+        let Some(node) = (self.charts.doc.spec_path.as_deref())
+            .and_then(|file| self.saved_chart_over_held_table(file))
+        else {
             return;
         };
+        if self.protocol.doc.model.held_chart() != Some(&node) {
+            self.protocol.doc.model.set_held_chart(Some(node));
+        }
+    }
+
+    /// The node of the saved chart or dashboard in `file`, while it is in the graph and reads the
+    /// held table.
+    pub(super) fn saved_chart_over_held_table(&self, file: &std::path::Path) -> Option<AssetId> {
         let (Some(stem), Some(folder)) = (
             file.file_stem().and_then(|s| s.to_str()),
             file.parent()
                 .and_then(std::path::Path::file_name)
                 .and_then(|f| f.to_str()),
         ) else {
-            return;
+            return None;
         };
         let model = &self.protocol.doc.model;
         let proto = &model.protocol;
         let node = match folder {
             CHARTS_DIR => brightfield_protocol::chart_file::chart_node_id(proto, stem),
             DASHBOARDS_DIR => brightfield_protocol::chart_file::saved_dashboard_id(proto, stem),
-            _ => return,
+            _ => return None,
         };
         let reads_held = model.table().is_some_and(|table| {
             let read = model.tables_read_by(&node);
@@ -555,9 +564,7 @@ impl MeridianApp {
             }
             false
         });
-        if model.held_chart() != Some(&node) && reads_held {
-            self.protocol.doc.model.set_held_chart(Some(node));
-        }
+        reads_held.then_some(node)
     }
 
     /// **Read the saved chart the canvas shows again** after its file was

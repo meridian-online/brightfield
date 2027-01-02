@@ -1392,6 +1392,109 @@ height: 300
     );
 }
 
+/// A window whose saved chart reads a step that has not run yet.
+fn chart_over_a_step_not_run(stem: &str) -> Window {
+    let line = "\
+params:
+  brush: { select: crossfilter }
+plot:
+  - mark: lineY
+    data: { from: daily, filterBy: $brush }
+    x: day
+    y: sales
+width: 480
+height: 300
+";
+    let mut win = saved_protocol_with_csv(
+        stem,
+        "daily",
+        CLOSED_DAYS_CSV,
+        &[("charts/trend.yaml", line)],
+    );
+    win.expand_spine();
+    let chart_row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "trend")
+        .expect("trend in spine")
+        .rect;
+    win.click(chart_row.center());
+    win.settle();
+    search_change(&mut win, "clear zeros");
+    win.press("enter");
+    win.settle();
+    win.press("escape");
+    win.settle();
+    win.press("cmd-s");
+    win.settle();
+    assert_eq!(hero_source(&win).as_deref(), Some("daily_clear_zeros"));
+    win
+}
+
+fn run_to_the_end(win: &mut Window) {
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "run_protocol must start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.run_in_progress() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(!win.app.run_in_progress(), "run did not finish in time");
+    win.settle();
+}
+
+/// The first run of the step a chart reads draws the chart from the step's own table, and the
+/// column explorer's filter goes over it.
+#[test]
+fn the_first_run_of_a_charts_step_keeps_the_column_explorers_filter() {
+    let mut win = chart_over_a_step_not_run("step_run_keeps_filter");
+    assert!(
+        win.app
+            .chart_doc_mut()
+            .toggle_explorer_value("day", Some("2026-01-02".to_string())),
+        "{}",
+        win.said()
+    );
+    win.settle();
+    let filter = win.app.chart_doc().explorer_filter().clone();
+    run_to_the_end(&mut win);
+    assert_eq!(
+        win.app.chart_doc().explorer_filter(),
+        &filter,
+        "{}",
+        win.said()
+    );
+}
+
+/// Rows selected on the chart stay selected, as the banner says.
+#[test]
+fn the_first_run_of_a_charts_step_keeps_the_rows_selected_on_it() {
+    use brightfield_engine::{coordinator::Interaction, SqlPredicate};
+    let mut win = chart_over_a_step_not_run("step_run_keeps_selection");
+    let live = win.app.chart_doc().live_dashboard().expect("a live page");
+    let name = live.rows_selection().expect("the rows' selection");
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: name.clone(),
+            contributor: brightfield_spec::analysis::ComponentPath("root/a-chart".to_string()),
+            predicate: SqlPredicate::Expr("sales > 0".to_string()),
+        }));
+    win.settle();
+    let selected = |win: &Window| {
+        let live = win.app.chart_doc().live_dashboard().expect("a live page");
+        live.rows_selection_sql(&[])
+    };
+    let before = selected(&win);
+    assert!(before.is_some(), "{}", win.said());
+    run_to_the_end(&mut win);
+    let said = win.said();
+    assert!(said.contains("a selection made on a chart"), "{said}");
+    assert_eq!(selected(&win), before, "{said}");
+}
+
 /// Saving a stashed chart behind a new draft (when YAML text was saved behind
 /// the draft) records the stashed chart's active waiting step into
 /// `arcform.yaml` rather than writing a chart reading an unrecorded step.

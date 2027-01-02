@@ -57,13 +57,13 @@ fn rail_rect_of(win: &OpWindow, text: &str) -> Option<egui::Rect> {
 /// command's row may start out below what it shows.
 fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     // Over the Values heading, which is in view while the commands under it may not be yet.
-    let over = rail_rect_of(win, "VALUES")
+    let over = rail_rect_of(win, "Values")
         .expect("the column's values are headed")
         .center();
     win.run(vec![egui::Event::PointerMoved(over)]);
     for _ in 0..64 {
         let row = rail_rect_of(win, label).expect("the command's row is drawn");
-        let below = rail_rect_of(win, "READS").expect("the Reads section is headed");
+        let below = rail_rect_of(win, "Reads").expect("the Reads section is headed");
         if row.max.y < below.min.y - 24.0 {
             break;
         }
@@ -77,7 +77,7 @@ fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
     }
     let row = rail_rect_of(win, label).expect("the command's row is drawn");
     assert!(
-        row.max.y < rail_rect_of(win, "READS").expect("Reads is headed").min.y,
+        row.max.y < rail_rect_of(win, "Reads").expect("Reads is headed").min.y,
         "the Column section's body never scrolled {label}'s row into view"
     );
     row
@@ -1493,12 +1493,12 @@ steps:
         .collect();
     for want in [
         "bands",
-        "WHY",
+        "Why",
         "Group prices into summary bands",
         "models/bands.sql",
-        "READS",
+        "Reads",
         "prices",
-        "WRITES",
+        "Writes",
         "price_bands",
     ] {
         assert!(
@@ -1508,7 +1508,7 @@ steps:
     }
     for forbid in [
         "Nothing selected",
-        "ADDRESS",
+        "Address",
         "SQL model",
         "press y to copy",
     ] {

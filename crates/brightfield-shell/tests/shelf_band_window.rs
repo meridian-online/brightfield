@@ -324,7 +324,7 @@ fn another_pane_taking_focus_gives_the_keys_back() {
 
 /// The band is 44 high and the pane's width, directly under the layer strip at
 /// the hero's header, and the hero gives up both heights. The pane's frame and
-/// header, and the grid pane, are as they are with no band.
+/// header, and the rows beneath, are as they are with no band.
 #[test]
 fn the_band_is_44_high_under_the_layer_strip_and_the_hero_gives_up_both_heights() {
     let with = Window::open(true);
@@ -360,10 +360,10 @@ fn the_band_is_44_high_under_the_layer_strip_and_the_hero_gives_up_both_heights(
     assert_eq!(hero, a.body, "the page is composed in what is left");
 
     let (ga, gb) = (
-        with.app.canvas_panes().pane("grid").expect("grid pane"),
-        without.app.canvas_panes().pane("grid").expect("grid pane"),
+        with.app.canvas_panes().pane("rows").expect("the rows"),
+        without.app.canvas_panes().pane("rows").expect("the rows"),
     );
-    assert_eq!(ga, gb, "the grid pane is laid out as before");
+    assert_eq!(ga, gb, "the rows beneath are laid out as before");
     assert_the_hero_gives_up_the_band_once("900", &with, &without);
 }
 
@@ -474,9 +474,12 @@ fn a_headless_capture_of_the_dashboard_draws_no_band() {
         .expect("the capture reads back")
         .to_rgba8();
     let matched = pixels_of_in_rect(&image, band_rect, ground, 2);
+    // The band fills its strip; a map standing there has only stray edges of
+    // the same grey.
+    let strip = band_rect.area() as usize;
     assert!(
-        matched < 200,
-        "{matched} pixels in the shelf-band strip {band_rect:?} are the shelf band's ground {ground:?}: \
+        matched < strip / 20,
+        "{matched} of {strip} pixels in the shelf-band strip {band_rect:?} are the shelf band's ground {ground:?}: \
          the capture drew a band"
     );
 }

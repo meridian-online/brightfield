@@ -631,6 +631,9 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
         }
+        // …and what was asked of the Step section's account of what a step lost.
+        self.take_loss_ask(ctx);
+        self.take_reads_ask(ctx);
         // …and a Reads/Writes pill clicked in the Step Inspector: open Grid for
         // viewable tabular assets, select non-tabular assets or folded family
         // tiles, and skip assets absent from the collapsed graph.
@@ -1094,6 +1097,9 @@ impl MeridianApp {
                 if self.charts.draft.is_some() {
                     self.drop_the_draft();
                     self.restore_settled_canvas();
+                    // A notice up now is about the new chart, not the edits of
+                    // the chart put back in its place.
+                    self.take_down_unsaved_notices();
                     self.toasts.push(Toast::new(
                         Severity::Info,
                         format!("Stepped back: {summary}"),

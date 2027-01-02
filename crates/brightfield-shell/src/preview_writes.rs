@@ -53,6 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use brightfield_protocol::sql_assets::{mentions, string_literals};
 
@@ -306,6 +307,25 @@ pub(crate) fn run_in_a_copy(dir: &Path, runner: &Runner) -> Finished {
     })
 }
 
+/// How many previews of each Protocol folder this process has started, by the
+/// folder's resolved path.
+static STARTED: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// How many previews of the Protocol in `dir`, a resolved path, this process
+/// has started. A preview makes the Protocol's tables again, so a count that
+/// has moved says that what was read of them before may no longer hold.
+pub(crate) fn started_in(dir: &Path) -> u64 {
+    let started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+    started.get(dir).copied().unwrap_or_default()
+}
+
+/// Count a preview of the Protocol in `dir`, about to make its tables.
+pub(crate) fn count_started(dir: &Path) {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
+    *started.entry(dir).or_default() += 1;
+}
+
 fn run_in(
     dir: &Path,
     runner: &Runner,
@@ -361,6 +381,9 @@ fn run_in(
         Ok(None) => {
             // The run takes its own turn, and would wait for this one.
             drop(lock);
+            if !a_copy {
+                count_started(dir);
+            }
             let finished = match cancelled {
                 Some(flag) => Run::run_to_end_unless_cancelled(runner, dir, true, flag)?,
                 None => Run::begin(runner, dir, || {}).wait(),
@@ -405,6 +428,9 @@ fn run_in(
     }
     let _hold = crate::run::hold_for(dir);
     let _values = crate::run_params::lend(dir, stand_in.folder());
+    if !a_copy {
+        count_started(dir);
+    }
     let Some(mut finished) = (match cancelled {
         Some(flag) => Run::run_to_end_unless_cancelled(runner, stand_in.folder(), false, flag),
         None => Some(Run::finish_under(&lock, runner, stand_in.folder())),

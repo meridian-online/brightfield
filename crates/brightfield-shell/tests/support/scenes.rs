@@ -75,9 +75,16 @@ pub fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 
+/// How many `arc describe` children [`cached_descriptions`] runs at once.
+const DESCRIBE_WORKERS: usize = 16;
+
 /// arc's operation descriptions for built operations, fetched once per test
 /// process from the pinned runner so opening many windows does not spawn
 /// `arc describe` children per operation on each window's first frame.
+///
+/// A few at a time: each child holds pipes open in this process, and one for
+/// every operation at once passes the 256 open files macOS allows a process
+/// by default.
 fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
     static CACHE: OnceLock<BTreeMap<String, brightfield_shell::operation::OperationDescription>> =
         OnceLock::new();
@@ -87,26 +94,25 @@ fn cached_descriptions() -> brightfield_shell::operation::Descriptions {
         let names: Vec<&'static str> = brightfield_shell::operation_ui::built()
             .map(|spec| spec.long_name)
             .collect();
+        let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            let handles: Vec<_> = names
-                .into_iter()
-                .map(|name| {
-                    let runner = runner.clone();
-                    s.spawn(move || {
-                        (
-                            name.to_string(),
-                            brightfield_shell::operation::describe(&runner, name),
-                        )
+            let workers: Vec<_> = (0..DESCRIBE_WORKERS)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut described = Vec::new();
+                        while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let desc = brightfield_shell::operation::describe(&runner, name)
+                                .unwrap_or_else(|e| panic!("describing {name}: {e}"));
+                            described.push((name.to_string(), desc));
+                        }
+                        described
                     })
                 })
                 .collect();
-            let mut out = BTreeMap::new();
-            for handle in handles {
-                let (name, res) = handle.join().expect("describe worker joined");
-                let desc = res.unwrap_or_else(|e| panic!("describing {name}: {e}"));
-                out.insert(name, desc);
-            }
-            out
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("describe worker joined"))
+                .collect()
         })
     });
     brightfield_shell::operation::Descriptions::from_ready(ready.clone())
@@ -341,6 +347,22 @@ impl Window {
         };
         self.run(vec![vec![egui::Event::PointerMoved(at)]]);
         self.run(vec![vec![button(true)], vec![button(false)]]);
+        self.settle();
+    }
+
+    /// Open a short list's menu and click the item reading `words`.
+    pub fn choose_from_list_menu(&mut self, words: &str) {
+        let menu = self.app.list_menu().expect("a short list has a menu");
+        self.click(menu.center());
+        self.settle();
+        let at = self
+            .drawn
+            .iter()
+            .rev()
+            .find(|(_, said)| said == words)
+            .unwrap_or_else(|| panic!("the menu offers no {words:?}"))
+            .0;
+        self.click(at.center());
         self.settle();
     }
 
@@ -714,11 +736,14 @@ fn click_a_cell_with_nulls(win: &mut Window) -> bool {
 
 /// Keep a step of the data file's table, its first ten rows, as an operation
 /// keeps its draft, so the Protocol holds a second table, then put the loaded
-/// table's grid back in front.
+/// table's grid back in front, with a column selected in it again when one was
+/// before: opening another grid lets go of the column.
 fn keep_a_second_table(win: &mut Window) -> bool {
     let Some(table) = win.table.clone() else {
         return false;
     };
+    let had_a_column = win.app.chart_doc().grid_cursor_on_cell()
+        || win.app.protocol_model().outline_column().is_some();
     let request = brightfield_shell::operation::StepRequest {
         long_name: "limit-rows".to_string(),
         on: Some(table.clone()),
@@ -746,7 +771,55 @@ fn keep_a_second_table(win: &mut Window) -> bool {
     };
     win.click(asset.rect.center());
     win.settle();
-    win.app.chart_doc().grid_drawn().is_some()
+    wait_for_the_grid(win) && (!had_a_column || click_a_grid_cell(win))
+}
+
+/// Draw frames until a grid is drawn, for up to a minute: a table's rows are read on a worker,
+/// and its grid is drawn once they land.
+fn wait_for_the_grid(win: &mut Window) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.chart_doc().grid_drawn().is_none() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.settle();
+    }
+    true
+}
+
+/// The commands that act on a column of map shapes, which a table read from a CSV has none of:
+/// over one, each is available and answers with a sentence saying what it needs. Four need one
+/// column of shapes, and `test-geometry-relation` needs two. The operations that ask the spine for
+/// a second table first are left out, as they ask before they look for shapes.
+const ACTS_ON_SHAPES: [&str; 5] = [
+    "measure-geometry",
+    "buffer-geometry",
+    "transform-geometry",
+    "test-geometry-relation",
+    "grid-cell",
+];
+
+/// Keep a typed statement that adds two columns of map shapes to the data file's table, and put
+/// the grid's cursor in the rows it gives.
+fn keep_a_table_of_shapes(win: &mut Window) -> bool {
+    let Some(table) = win.table.clone() else {
+        return false;
+    };
+    win.press("space");
+    win.type_text(&format!(
+        "select 'POINT (1 2)'::GEOMETRY as here, 'POINT (3 4)'::GEOMETRY as there, * from {table}"
+    ));
+    if !win
+        .app
+        .finish_typed_reads(std::time::Duration::from_secs(60))
+    {
+        return false;
+    }
+    win.press("cmd-enter");
+    !win.app.chart_doc().typed_steps().is_empty()
+        && wait_for_the_grid(win)
+        && click_a_grid_cell(win)
 }
 
 /// Select an asset on the spine by a click on its row.
@@ -1004,6 +1077,10 @@ pub fn scene_for(longname: &'static str, context: BindingContext) -> Window {
         let mut win = all_scenes[idx]();
         for requirement in verb.needs {
             arrange(&mut win, requirement.need);
+        }
+        if ACTS_ON_SHAPES.contains(&longname) && !keep_a_table_of_shapes(&mut win) {
+            said.push("no table of shapes could be kept".to_owned());
+            continue;
         }
         win.settle();
         match win.app.availability_of(longname) {
@@ -1465,17 +1542,28 @@ pub fn crosswalk() -> Window {
 /// A Protocol Brightfield made from a folder of two tables, with the model
 /// pane on the canvas.
 pub fn own_files() -> Window {
+    folder_of_tables(
+        "shop",
+        &[
+            ("customers.csv", "id,name\n1,Ada\n2,Bo\n3,Cy\n"),
+            ("orders.csv", "id,customer_id\n10,1\n11,2\n"),
+        ],
+    )
+}
+
+/// A folder of the tables in `files`, each a file name and its text, open on
+/// its model. `stem` names the folder, and each caller passes one of its own.
+pub fn folder_of_tables(stem: &str, files: &[(&str, &str)]) -> Window {
     scratch();
-    let tpl = cached_template("model:shop".to_string(), || {
-        let folder = scratch().join("input").join(unique("shop"));
+    let tpl = cached_template(format!("model:{stem}"), || {
+        let folder = scratch().join("input").join(unique(stem));
         std::fs::create_dir_all(&folder).expect("an input folder");
-        std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n")
-            .expect("the customers table");
-        std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n")
-            .expect("the orders table");
-        build_template("shop", &folder)
+        for (name, text) in files {
+            std::fs::write(folder.join(name), text).expect("a table's file");
+        }
+        build_template(stem, &folder)
     });
-    let win = open_from_template("shop", &tpl);
+    let win = open_from_template(stem, &tpl);
     assert!(
         win.app.model_pane().is_some(),
         "two tables open the model: {}",

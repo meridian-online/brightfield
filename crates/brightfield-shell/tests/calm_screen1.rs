@@ -885,9 +885,9 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         });
     assert!(
         warn_mark.tooltip.contains("clean_readings__failed")
-            && warn_mark.tooltip.contains("2 rows")
+            && warn_mark.tooltip.contains("2 values not converted")
             && warn_mark.tooltip.contains("ok"),
-        "quarantine mark tooltip should name table, row count, and state, got {:?}",
+        "quarantine mark tooltip should name table, value count, and state, got {:?}",
         warn_mark.tooltip
     );
     // Verify the ok quarantine mark paints an outlined hollow diamond + centre
@@ -960,7 +960,7 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
         "ok quarantine mark should paint its centre dot inside the outlined diamond"
     );
 
-    // 2. Grid header draws clickable "2 failed rows" badge.
+    // 2. Grid header draws clickable "2 values not converted" badge.
     let badge = app
         .quarantine_badge_drawn()
         .cloned()
@@ -968,8 +968,8 @@ fn thin_spine_click_opens_table_grid_and_quarantine_badge_switches_to_failed_tab
     assert_eq!(badge.failed_rows, Some(2));
     assert_eq!(badge.target_table, "clean_readings__failed");
     assert!(
-        badge.label.contains("2 failed rows"),
-        "badge label should read '2 failed rows', got {:?}",
+        badge.label.contains("2 values not converted"),
+        "badge label should read '2 values not converted', got {:?}",
         badge.label
     );
 
@@ -1448,6 +1448,32 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     assert!(!dash_win.app.split_is_open());
     assert!(dash_win.app.rail_is_collapsed(LEDGER_RAIL));
 
+    // One chart opened from the dashboard has its rows beneath it and the rail
+    // the dashboard shut open beside it. A rail the reader shuts stays shut.
+    let open_row = |win: &mut scenes::Window, label: &str| {
+        let row = win
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Asset && r.label == label)
+            .unwrap_or_else(|| panic!("no {label} row in the spine"))
+            .rect
+            .center();
+        win.click(row);
+        win.settle();
+    };
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    open_row(&mut dash_win, "by_region");
+    assert!(dash_win.app.rows_beneath(), "{}", dash_win.said());
+    assert!(!dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    dash_win.app.open_queue().ask_verb("toggle-inspector-rail");
+    dash_win.settle();
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    open_row(&mut dash_win, "overview");
+    open_row(&mut dash_win, "by_region");
+    assert!(dash_win.app.rows_beneath(), "{}", dash_win.said());
+    assert!(dash_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+
     // Case 2: Saved chart (`charts/by_region.yaml`, no `dashboards/`).
     let chart_dir = tmp.path().join("with_chart_only");
     build_protocol(&chart_dir, false);
@@ -1474,7 +1500,9 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     assert!(chart_win.app.canvas_panes().pane("grid").is_none());
     assert_eq!(chart_win.app.spine_width(), SpineWidth::List);
     assert!(chart_win.app.ribbon().collapsed);
-    assert!(chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
+    // One chart stands over its rows, beside its columns' own charts.
+    assert!(chart_win.app.rows_beneath());
+    assert!(!chart_win.app.rail_is_collapsed(INSPECTOR_RAIL));
     assert!(chart_win.app.rail_is_collapsed(LEDGER_RAIL));
 
     chart_win.app.open_queue().ask_verb("split-canvas");
@@ -1589,8 +1617,8 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     );
 
     // Case 4: In a raw single-file Protocol that also has a saved chart (`charts/by_price.yaml`),
-    // opening the saved chart opens full-width, and returning to the generated dashboard restores
-    // the default split beside its rows.
+    // opening the saved chart opens full-width, and so does returning to the generated dashboard,
+    // over its rows.
     let mut raw_win = scenes::data_file();
     let raw_dir = raw_win
         .app
@@ -1648,8 +1676,8 @@ fn authored_dashboard_and_saved_chart_open_full_width_and_keep_run_log_collapsed
     raw_win.click(generated_row.rect.center());
     raw_win.settle();
     assert!(
-        raw_win.app.split_partner().is_some(),
-        "returning from a saved chart to the generated dashboard should restore the default split"
+        !raw_win.app.split_is_open() && raw_win.app.rows_beneath(),
+        "the generated dashboard should open full-width over its rows"
     );
 }
 

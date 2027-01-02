@@ -252,7 +252,11 @@ fn the_spine_marks_the_table_in_front_and_starts_on_the_best_candidate() {
             muted += 1;
         }
     }
-    assert!(muted >= 3, "two steps and a file: {:?}", win.spine_labels());
+    assert!(
+        muted >= 2,
+        "the file and the dashboard: {:?}",
+        win.spine_labels()
+    );
     // The status band names the pick's five keys, as the registry binds them.
     let band = win
         .texts

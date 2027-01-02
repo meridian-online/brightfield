@@ -215,6 +215,22 @@ else
   fail "a row count one apart was taken out with the duration"
 fi
 
+echo "--ran-tests"
+none='running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2806 filtered out; finished in 0.00s\n'
+some='running 2 tests\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2804 filtered out; finished in 0.10s\n'
+# shellcheck disable=SC2059
+if printf "$some" | "$PARITY" --ran-tests > "$TMP/out" 2>&1; then
+  ok "a filter that ran two tests counts as run"
+else
+  fail "a filter that ran two tests counts as run"
+fi
+# shellcheck disable=SC2059
+if printf "$none" | "$PARITY" --ran-tests > "$TMP/out" 2>&1; then
+  fail "a filter that matched no test counts as run"
+else
+  ok "a filter that matched no test does not count as run"
+fi
+
 echo
 if [ "$failures" -eq 0 ]; then
   echo "self-test passed: a one-byte difference in each kind of output fails the comparison"

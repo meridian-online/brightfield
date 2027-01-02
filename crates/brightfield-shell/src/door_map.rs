@@ -160,11 +160,10 @@ impl DoorMap {
             }
         };
         let box_ = egui::vec2(drawn.want.width as f32, drawn.want.height as f32);
-        let whole = box_ + egui::Vec2::splat(2.0 * BLEED as f32);
+        let bleed = egui::Vec2::splat(BLEED as f32);
+        let whole = box_ + bleed * 2.0;
         let part = covering(box_, size);
-        let within = |at: egui::Pos2| {
-            ((at.to_vec2() * box_ + egui::Vec2::splat(BLEED as f32)) / whole).to_pos2()
-        };
+        let within = |at: egui::Pos2| ((at.to_vec2() * box_ + bleed) / whole).to_pos2();
         Some((
             id,
             egui::Rect::from_min_max(within(part.min), within(part.max)),

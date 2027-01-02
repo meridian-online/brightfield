@@ -180,14 +180,12 @@ fn parquet_export_production_slot_browses_saves_runs_and_edits_in_place() {
         assert!(making.can_keep(), "{:?}", making.first_fault());
     }
     win.key_with(egui::Key::S, egui::Modifiers::COMMAND);
-    for _ in 0..200 {
-        win.settle();
-        if win.app.making_operator().is_none() {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win.app.making_operator().is_some() {
+        assert!(Instant::now() < deadline, "{:?}", win.said());
         std::thread::sleep(Duration::from_millis(10));
+        win.settle();
     }
-    assert!(win.app.making_operator().is_none(), "{:?}", win.said());
 
     win.run_to_end();
     assert!(

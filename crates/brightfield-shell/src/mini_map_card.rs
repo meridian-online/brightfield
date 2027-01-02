@@ -9,9 +9,9 @@
 //! dense-region overlays stripped while keeping bundled geographic country
 //! backdrops and active `Coordinator` selections visible. Clicking the chevron
 //! collapses the card to its 34-point header bar; clicking the preview or
-//! `Open map` / `Open chart` opens Split view (`⌘\`) with the full hero chart
-//! beside the Grid, auto-hiding the card until the window returns to Grid
-//! alone.
+//! `Open map` / `Open chart` opens the Chart view (`⌥⌘C`), the full hero chart
+//! over a few of its rows, auto-hiding the card until the window returns to
+//! Grid alone.
 
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::chrome;
@@ -69,8 +69,7 @@ pub struct MiniMapCardState {
 pub enum MiniMapCardAction {
     /// Collapse or expand the preview canvas.
     ToggleCollapsed,
-    /// Expand the hero chart onto the canvas (Split view, or Chart view when
-    /// Split is unavailable).
+    /// Open the Chart view: the hero chart at full width.
     Expand,
 }
 
@@ -83,9 +82,6 @@ pub struct MiniMapCardInput<'a> {
     /// Live rasterised texture of the stripped `HERO_PLOT`, if a GPU device
     /// backs the window.
     pub texture: Option<egui::TextureId>,
-    /// Whether clicking the open action or preview opens Split view (`⌘\`);
-    /// when `false`, clicking opens Chart view (`⌥⌘C`).
-    pub expand_opens_split: bool,
     /// Active colour mode.
     pub mode: Mode,
 }
@@ -261,7 +257,8 @@ fn paint(c: Rgba) -> egui::Color32 {
     chrome::colour(c)
 }
 
-fn title_font(ui: &egui::Ui) -> egui::FontId {
+/// The face a sheet's title is set in: Inter SemiBold where it is loaded.
+pub(crate) fn title_font(ui: &egui::Ui) -> egui::FontId {
     let semibold = egui::FontFamily::Name("Inter-SemiBold".into());
     let family = if ui.fonts(|f| f.families().contains(&semibold)) {
         semibold
@@ -402,11 +399,7 @@ pub fn draw_mini_map_card(
 
         let expand_hit = expand_rect.intersect(clip);
         if expand_hit.width() > 0.0 && expand_hit.height() > 0.0 {
-            let expand_hint = if input.expand_opens_split {
-                "Open in Split view (\u{2318}\\)"
-            } else {
-                "Open Chart view (\u{2325}\u{2318}C)"
-            };
+            let expand_hint = "Open Chart view (\u{2325}\u{2318}C)";
             let response = ui
                 .interact(
                     expand_hit,
@@ -455,14 +448,10 @@ pub fn draw_mini_map_card(
             );
             let preview_hit = preview_rect.intersect(clip);
             if preview_hit.width() > 0.0 && preview_hit.height() > 0.0 {
-                let preview_hint = if input.expand_opens_split {
-                    format!("{}: click to open in Split view (\u{2318}\\)", input.title)
-                } else {
-                    format!(
-                        "{}: click to open Chart view (\u{2325}\u{2318}C)",
-                        input.title
-                    )
-                };
+                let preview_hint = format!(
+                    "{}: click to open Chart view (\u{2325}\u{2318}C)",
+                    input.title
+                );
                 let response = ui
                     .interact(
                         preview_hit,
@@ -544,7 +533,6 @@ mod tests {
                     title: "latitude \u{d7} longitude",
                     open_label: OPEN_MAP_LABEL,
                     texture: None,
-                    expand_opens_split: true,
                     mode: Mode::Light,
                 };
                 out = Some(draw_mini_map_card(ui, area, &input, &state));

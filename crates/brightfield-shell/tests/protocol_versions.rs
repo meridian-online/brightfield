@@ -195,15 +195,17 @@ fn the_switch_and_step_back_are_clicks_too() {
     win.settle();
     assert!(win.app.chart_doc().versions().lists_protocol());
     cursor_before(&mut win, &step);
+    // The panel scrolls the cursor's row into view over several frames, and the
+    // control is drawn once the row stands whole. The Save's confirmation toast
+    // stands over the foot of the window until it expires. Both are over after
+    // this.
+    win.wait(10.0);
     let button = win
         .app
         .chart_doc()
         .versions()
         .step_back_drawn()
         .expect("the Step back control");
-    // The Save's confirmation toast stands over the foot of the window until it
-    // expires.
-    win.wait(10.0);
     win.click(button.center());
     win.settle();
     assert!(!steps(&win).contains(&step), "{}", win.said());
@@ -993,7 +995,7 @@ fn graph_versions_p_toggles_symmetrically_and_click_does_not_steal_grid_focus() 
     let graph_chip = win
         .drawn
         .iter()
-        .find(|(_, text)| text == "graph")
+        .find(|(_, text)| text == "Graph")
         .expect("graph chip drawn in expanded spine")
         .0
         .center();
