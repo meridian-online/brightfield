@@ -415,11 +415,15 @@ fn ticks_from_column(
                 continue;
             }
             let tick = match &shown {
-                Some(shown) => tick_for_number(shown, whole(v * 100.0), axis),
+                // The percent is rounded for the label, and not for the place.
+                Some(shown) => tick_for_number(shown, whole(v * 100.0), axis).map(|tick| Tick {
+                    value: v,
+                    position: scale.map_f64(v),
+                    ..tick
+                }),
                 None => tick_for_number(scale, v, axis),
             };
             if let Some(mut tick) = tick {
-                tick.value = v;
                 tick.label = text(row, tick.label);
                 out.push(tick);
                 if out.len() >= MAX_TICK_COUNT {
@@ -687,6 +691,25 @@ mod tests {
                 assert_eq!(labels, shown, "{name}");
             }
         }
+    }
+
+    /// A row's tick on a log axis in percent stands at the row's value, however
+    /// near to nothing that is.
+    #[test]
+    fn a_very_small_row_on_a_percent_axis_keeps_its_place() {
+        let mark = "- { mark: axisX, data: { from: t }, x: v }\n";
+        let spec = chart(mark, "xPercent: true\nxScale: log\n");
+        let scale = axis_of(&spec, (1e-14, 1.0));
+        let (mark, plot) = mark_and_plot(&spec);
+        let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        let values = [1e-13, 1e-12, 0.07];
+        let batch = rows(&serde_json::json!(values));
+        let axis = AxisSettings::default();
+        let ticks = resolve_ticks(&scale, 240.0, &axis, &batch, &map, Channel::X);
+        let places: Vec<f64> = ticks.iter().map(|tick| tick.position).collect();
+        assert_eq!(places, values.map(|v| scale.map_f64(v)));
+        assert!(places[0] + 1.0 < places[1], "{places:?}");
+        assert_eq!(ticks[2].label, "7");
     }
 
     /// An interval counts its steps in percent, so one that suits the data's own
