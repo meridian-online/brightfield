@@ -18,7 +18,7 @@ use crate::scale::{anchor_scale, infer_scales_in, ColourScale, Scale, ScaleSet, 
 
 use super::dot::DotRenderer;
 use super::grid_field::split_columns;
-use super::grid_groups::{as_words, group_labels, most_grids, Division, Groups};
+use super::grid_groups::{as_words, group_labels, most_grids, note_work, Division, Groups};
 use super::grid_interpolate::{filled, Interpolate, Sample};
 use super::grid_smooth::smooth;
 use super::raster::merge_ramp;
@@ -184,6 +184,7 @@ pub(super) fn grids_of(
     else {
         return Vec::new();
     };
+    note_work();
     let labels = split.labels(batch);
     // Rows of a group that has no name are one to a cell only by chance, and the
     // last of them is the one these marks draw.

@@ -180,6 +180,43 @@ const DRAWN: &[(&str, &str, f64, (usize, u64))] = &[
     ),
     ("rasterTile", ", fill: day", 1.0, (1, 13311859201375039169)),
     ("rasterTile", ", fill: day", -1.0, (0, 14695981039346656037)),
+    // A `bandwidth` of 4,000 is a Gaussian of more than 70 cells each way.
+    (
+        "denseLine",
+        ", fill: kind, bandwidth: 30",
+        1.0,
+        (3, 11412925267775140393),
+    ),
+    (
+        "denseLine",
+        ", fill: density, bandwidth: 200",
+        1.0,
+        (1, 1562853866722733163),
+    ),
+    (
+        "denseLine",
+        ", bandwidth: 4000",
+        1.0,
+        (1, 5426423668538322455),
+    ),
+    (
+        "rasterTile",
+        ", fill: kind, bandwidth: 30",
+        1.0,
+        (3, 11412925267775140393),
+    ),
+    (
+        "rasterTile",
+        ", fill: density, bandwidth: 200",
+        1.0,
+        (1, 1562853866722733163),
+    ),
+    (
+        "rasterTile",
+        ", bandwidth: 4000",
+        1.0,
+        (1, 5426423668538322455),
+    ),
 ];
 
 /// The sums are of what each chart drew before the densities had a grid of cells

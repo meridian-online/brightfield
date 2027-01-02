@@ -5,7 +5,7 @@
 //! The curve is worked out as rows of its own and handed to the renderer of an
 //! area, a line or a dot, so it stacks, colours and dashes as those do.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use arrow::array::{ArrayRef, Float64Array, StringArray, UInt32Array, UInt64Array};
 use arrow::compute::take_record_batch;
@@ -23,7 +23,7 @@ use crate::scale::{merge_cell_extent, Scale, ScaleSet};
 use super::area::{stacked_spans_extent, AreaAxis, AreaRenderer};
 use super::density::{plain_curve_rows, DensityAxis};
 use super::dot::{DotAxis, DotRenderer};
-use super::grid_groups::{group_labels, most_curves, Division, Groups};
+use super::grid_groups::{group_labels, most_curves, note_work, Division, Groups};
 use super::grid_order::shown_groups;
 use super::line::{LineAxis, LineRenderer};
 use super::pixel_grid::number_colour;
@@ -206,12 +206,140 @@ impl<'a> Smoothing<'a> {
         })
     }
 
-    /// How many curves are worked out, for the time they take.
-    fn most(&self) -> usize {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let near = (2.0 * REACH * self.sigma / self.step) as usize + 1;
-        most_curves(self.places, near.min(self.places))
+    /// How many curves are worked out from `points`, for the time they take. A
+    /// place weighs each pixel near it that holds rows once, whatever the groups
+    /// of those rows.
+    fn most(&self, points: &[(usize, f64, f64)]) -> usize {
+        let mut at: Vec<f64> = points.iter().map(|(_, at, _)| *at).collect();
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        most_curves(self.places, densest(&at, 2.0 * REACH * self.sigma))
     }
+}
+
+/// The most of the places `at`, which run from low to high, that are within
+/// `reach` of one another.
+fn densest(at: &[f64], reach: f64) -> usize {
+    let mut from = 0;
+    (0..at.len())
+        .map(|to| {
+            while at[to] - at[from] > reach {
+                from += 1;
+            }
+            to - from + 1
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// One curve before it is measured.
+struct Worked {
+    /// Its first row, whose group it is.
+    row: usize,
+    /// How many rows it stands for.
+    held: f64,
+    /// Its height at each place.
+    heights: Vec<f64>,
+}
+
+/// The curves worked out as a plot's scales were fitted, kept for the drawing
+/// and the readout. What they are measured against is not in them.
+#[derive(Clone, Default)]
+pub(super) struct HeldCurves(Arc<Mutex<Option<Held>>>);
+
+struct Held {
+    /// A column of the rows the curves are of, which tells them from any others.
+    of: ArrayRef,
+    /// All else that shapes them, as text.
+    by: String,
+    curves: Arc<Vec<Worked>>,
+}
+
+impl std::fmt::Debug for HeldCurves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldCurves")
+    }
+}
+
+/// Each curve's first row, and the pixels that hold rows of it with how many
+/// each holds, from low to high. Rows of several groups at one pixel are one
+/// point of the curve those groups share.
+fn gathered(
+    points: Vec<(usize, f64, f64)>,
+    labels: &[Vec<Option<String>>],
+    most: usize,
+) -> Vec<(usize, Vec<(f64, f64)>)> {
+    let mut found: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
+    let mut groups = Groups::new(labels, most);
+    for (row, place, count) in points {
+        let at = groups.place(row);
+        if at == found.len() {
+            found.push((row, Vec::new()));
+        }
+        found[at].1.push((place, count));
+    }
+    for (_, points) in &mut found {
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        points.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 += next.1;
+            }
+            same
+        });
+    }
+    found
+}
+
+/// The curves of `batch`, one for each group of `split`, or those kept from the
+/// last time they were asked for. `None` where no row is on the axis.
+fn worked_out(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    column: &str,
+    split: &[&str],
+    labels: &[Vec<Option<String>>],
+    over: &Smoothing<'_>,
+) -> Option<Arc<Vec<Worked>>> {
+    let of = batch.column_by_name(DENSITY_COUNT_COL)?;
+    let (start, end) = over.at;
+    // Two axes with the same ends are told apart by where their middle is.
+    let middle = over.scale.map_f64(f64::midpoint(over.ends.0, over.ends.1));
+    let shape = (over.ends, over.at, middle, over.places, over.sigma);
+    let by = format!("{column:?} {split:?} {shape:?}");
+    let mut held = channel_map.specialist().held_curves().0.lock().ok()?;
+    if let Some(held) = &*held {
+        if Arc::ptr_eq(&held.of, of) && held.by == by {
+            return Some(Arc::clone(&held.curves));
+        }
+    }
+    note_work();
+    let points = points(batch, column, over)?;
+    let most = over.most(&points);
+    let curves = gathered(points, labels, most)
+        .into_iter()
+        .map(|(row, points)| Worked {
+            row,
+            held: points.iter().map(|(_, count)| count).sum(),
+            heights: (0..over.places)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let at = start + (end - start) * i as f64 / (over.places - 1) as f64;
+                    height(&points, at, over.sigma)
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    if curves.is_empty() {
+        return None;
+    }
+    let curves = Arc::new(curves);
+    *held = Some(Held {
+        of: Arc::clone(of),
+        by,
+        curves: Arc::clone(&curves),
+    });
+    Some(curves)
 }
 
 /// The rows of `batch` that hold anything on the axis of `over`, each with the
@@ -248,6 +376,7 @@ pub(super) fn split(
     let column = channel_map.get(channels(axis).0)?;
     let over = Smoothing::of(axis, channel_map, scales)?;
     let rows = points(batch, column, &over)?;
+    let most = over.most(&rows);
     let labels = groups(batch, channel_map, column)
         .iter()
         .filter_map(|name| group_labels(batch, name))
@@ -255,7 +384,7 @@ pub(super) fn split(
     Some(Division {
         rows: rows.into_iter().map(|(row, ..)| row).collect(),
         labels,
-        most: over.most(),
+        most,
     })
 }
 
@@ -263,7 +392,7 @@ pub(super) fn split(
 /// axis, or no row to draw on it.
 ///
 /// A mark has no more curves than [`most_curves`] says, and the values past the
-/// last share it.
+/// last share it. They are kept for the next that asks for the same ones.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn curves(
     axis: DensityAxis,
@@ -274,7 +403,7 @@ pub(super) fn curves(
     let (along, rises) = channels(axis);
     let column = channel_map.get(along)?;
     let over = Smoothing::of(axis, channel_map, scales)?;
-    let (scale, places, sigma) = (over.scale, over.places, over.sigma);
+    let (scale, places) = (over.scale, over.places);
     let ((lo, hi), (start, end)) = (over.ends, over.at);
     let run = (end - start).abs();
     let options = channel_map.specialist();
@@ -290,33 +419,11 @@ pub(super) fn curves(
         .iter()
         .filter_map(|name| group_labels(batch, name))
         .collect();
-    // Each curve's first row and its points.
-    let mut found: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
-    let mut groups = Groups::new(&labels, over.most());
-    for (row, place, count) in points(batch, column, &over)? {
-        let at = groups.place(row);
-        if at == found.len() {
-            found.push((row, Vec::new()));
-        }
-        found[at].1.push((place, count));
-    }
-    if found.is_empty() {
-        return None;
-    }
+    let found = worked_out(batch, channel_map, column, &split, &labels, &over)?;
 
     let (mut on, mut high, mut from, mut series) = (vec![], vec![], vec![], vec![]);
-    for (curve, (row, points)) in found.iter_mut().enumerate() {
-        points.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let heights: Vec<f64> = (0..places)
-            .map(|i| {
-                height(
-                    points,
-                    start + (end - start) * i as f64 / (places - 1) as f64,
-                    sigma,
-                )
-            })
-            .collect();
-        let held: f64 = points.iter().map(|(_, count)| count).sum();
+    for (curve, worked) in found.iter().enumerate() {
+        let (held, heights) = (worked.held, &worked.heights);
         let unit = match measure {
             // A time is counted in milliseconds, as Mosaic counts it.
             Measure::Rows if matches!(scale, Scale::Time { .. }) => 1000.0 * run / (hi - lo),
@@ -324,11 +431,11 @@ pub(super) fn curves(
             Measure::Share => over.step / held,
             Measure::Peak => 1.0 / heights.iter().copied().fold(f64::MIN_POSITIVE, f64::max),
         };
-        for (i, height) in heights.into_iter().enumerate() {
+        for (i, height) in heights.iter().enumerate() {
             let at = start + (end - start) * i as f64 / (places - 1) as f64;
             on.push(value_at(scale, at, lo, hi));
             high.push(height * unit);
-            from.push(*row as u64);
+            from.push(worked.row as u64);
             series.push(curve as f64);
         }
     }
@@ -393,7 +500,7 @@ pub(super) fn curves(
                 };
                 let (categories, palette) = found
                     .iter()
-                    .filter_map(|(row, _)| {
+                    .filter_map(|Worked { row, .. }| {
                         let colour = number_colour(batch.column_by_name(name)?, &ramp, *row)?;
                         Some((labels[*row].clone()?, colour.components))
                     })
@@ -755,5 +862,71 @@ mod tests {
             assert_eq!(fill.map_colour(name), Some(ramp.map_continuous(value)));
         }
         assert_ne!(fill.map_colour("1"), fill.map_colour("5"));
+    }
+
+    /// Values past the limit on curves share one, which weighs a pixel once
+    /// however many of them have rows there, so the limit on the work holds.
+    #[test]
+    fn the_curve_many_values_share_is_no_more_work_than_another() {
+        let (groups, bins) = (100_usize, 4096_usize);
+        let rows = groups * bins;
+        #[allow(clippy::cast_precision_loss)]
+        let number = |value: fn(usize, usize) -> usize| -> ArrayRef {
+            let values = (0..rows).map(|row| value(row / 4096, row % 4096) as f64);
+            Arc::new(Float64Array::from_iter_values(values))
+        };
+        let names = (0..rows).map(|row| format!("n{}", row / bins));
+        let batch = RecordBatch::try_from_iter([
+            ("v", number(|_, bin| bin)),
+            (
+                "c",
+                Arc::new(StringArray::from_iter_values(names)) as ArrayRef,
+            ),
+            (DENSITY_COUNT_COL, number(|group, _| group + 1)),
+        ])
+        .expect("the cells");
+        let map = channels_of("fill: c, bins: 4096, bandwidth: 4000");
+        let layout = ChartLayout::new(560.0, 250.0);
+        let scales = infer_scales(&batch, &map, layout.x_range(), layout.y_range());
+        let over = Smoothing::of(DensityAxis::X, &map, &scales).expect("an axis");
+        let points = points(&batch, "v", &over).expect("points");
+        let most = over.most(&points);
+        assert!((2..groups).contains(&most), "{most}");
+        let labels = [group_labels(&batch, "c").expect("names")];
+        let found = gathered(points, &labels, most);
+        assert_eq!(found.len(), most);
+        // Each place weighs all the points of a curve, so wide is the bandwidth.
+        let steps: usize = found.iter().map(|(_, p)| p.len() * over.places).sum();
+        assert!(steps <= super::super::grid_groups::MOST_STEPS, "{steps}");
+        // No row is lost: the last curve has those of each value from `most` on.
+        let shared: usize = (most..=groups).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let shared = shared as f64;
+        let last = &found[most - 1].1;
+        assert_eq!(last.len(), bins);
+        assert!(last.iter().all(|(_, count)| *count == shared));
+    }
+
+    #[test]
+    fn the_places_near_one_another_are_counted() {
+        assert_eq!(densest(&[], 1.0), 0);
+        assert_eq!(densest(&[0.0, 1.0, 2.0, 10.0, 10.5, 11.0, 11.5], 1.5), 4);
+        assert_eq!(densest(&[0.0, 1.0, 2.0], 100.0), 3);
+    }
+
+    /// Curves kept from one axis are not drawn on another.
+    #[test]
+    fn kept_curves_are_those_of_the_same_axis() {
+        let (batch, map) = (cells(), channels_of("bandwidth: 10"));
+        let high = |width: f64| {
+            let layout = ChartLayout::new(width, 250.0);
+            let scales = infer_scales(&batch, &map, layout.x_range(), layout.y_range());
+            let made = curves(DensityAxis::X, &batch, &map, &scales).expect("a curve");
+            (made.top, super::super::grid_groups::work_done())
+        };
+        let (top, work) = high(560.0);
+        assert_eq!(high(560.0), (top, work), "kept");
+        let (wider, more) = high(1060.0);
+        assert!(wider > 1.5 * top && more == work + 1, "{wider}, {top}");
     }
 }

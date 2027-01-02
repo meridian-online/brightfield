@@ -1,6 +1,7 @@
 //! Which grid or curve each row of a split density belongs to, and how many of
 //! them one mark has.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use arrow::array::ArrayRef;
@@ -26,8 +27,11 @@ pub const MOST_GROUPS: usize = 100;
 const MOST_CELLS: usize = 2 * 4096 * 4096;
 
 /// The most steps the curves of one mark take between them, a step being one
-/// place weighing one cell of rows near it.
-const MOST_STEPS: usize = 1 << 28;
+/// place of a curve weighing one pixel near it that holds rows of that curve
+/// (`the_curve_many_values_share_is_no_more_work_than_another`). Two curves are
+/// worked out whatever they take, which is an eighth of this at the 4,096 places
+/// a curve has at most.
+pub(super) const MOST_STEPS: usize = 1 << 28;
 
 /// How many grids of `cells` cells one mark has. `capped` holds it to
 /// [`MOST_GROUPS`] as well.
@@ -41,9 +45,25 @@ pub(super) fn most_grids(cells: usize, capped: bool) -> usize {
 }
 
 /// How many curves one mark has, each worked out at `places` places that weigh
-/// `near` cells of rows.
+/// at most `near` pixels.
 pub(super) fn most_curves(places: usize, near: usize) -> usize {
     (MOST_STEPS / places.saturating_mul(near).max(1)).clamp(2, MOST_GROUPS)
+}
+
+thread_local! {
+    static WORK: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Count one more time that a mark's grids or its curves were worked out.
+pub(super) fn note_work() {
+    WORK.with(|work| work.set(work.get() + 1));
+}
+
+/// How many times this thread has worked out the grids or the curves of a mark,
+/// for a test that a chart works each out once.
+#[must_use]
+pub fn work_done() -> usize {
+    WORK.with(Cell::get)
 }
 
 /// `values` as text: a category's name, or a time as DuckDB's type prints it.

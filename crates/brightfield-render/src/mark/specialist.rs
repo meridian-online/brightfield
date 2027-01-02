@@ -18,6 +18,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::paint::{Paint, Picture};
 use crate::scale::{ColourScale, Scale, ScaleSet, SequentialScheme};
 
+use super::density_curve::HeldCurves;
 use super::dot::{fit_to_frame, DotRenderer};
 use super::image::Pictures;
 use super::pixel_grid::HeldGrids;
@@ -83,6 +84,7 @@ pub struct SpecialistOptions {
     pictures: Option<Arc<Pictures>>,
     grid: Option<GridDefaults>,
     held: HeldGrids,
+    held_curves: HeldCurves,
 }
 
 /// Whether marks of `kind` read [`SpecialistOptions`]: the specialist marks, and
@@ -173,6 +175,7 @@ impl SpecialistOptions {
             pictures: None,
             grid: grid_defaults(mark.kind),
             held: HeldGrids::default(),
+            held_curves: HeldCurves::default(),
         }
     }
 
@@ -185,6 +188,11 @@ impl SpecialistOptions {
     /// The grids worked out for this mark's scales and not drawn yet.
     pub(super) fn held(&self) -> &HeldGrids {
         &self.held
+    }
+
+    /// The curves worked out for this mark.
+    pub(super) fn held_curves(&self) -> &HeldCurves {
+        &self.held_curves
     }
 
     /// What the option holds.

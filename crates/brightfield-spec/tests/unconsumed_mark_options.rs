@@ -498,7 +498,10 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
             &["true", "false", "none", "sum", "max"],
         ),
         ("densityX", "normalize", &["z"], &["sum"]),
-        ("denseLine", "normalize", &["max"], &["true", "false"]),
+        ("denseLine", "normalize", &["max"], &["true", "false", "0"]),
+        ("denseLine", "pixelSize", &["abc", "[3]"], &["0", "-2"]),
+        ("rasterTile", "width", &["abc", ".inf"], &["0", "true"]),
+        ("rasterTile", "pad", &["abc", "true"], &["-2", "0"]),
         ("densityY", "stack", &["'yes'", "1"], &["true", "false"]),
         (
             "raster",
@@ -525,8 +528,8 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
         (
             "rasterTile",
             "origin",
-            &["4", "[1]", "[a, b]"],
-            &["[0, 1.5]"],
+            &["4", "[a, b]", "[]"],
+            &["[0, 1.5]", "[1]", "[1, 2, 3]", "[5, '3']"],
         ),
         (
             "densityY",
@@ -574,5 +577,15 @@ fn a_density_names_an_option_whose_value_it_does_not_take() {
     }
     for mark in ["densityY", "raster", "contour"] {
         assert!(named(mark, "bins", "200", true), "{mark}");
+    }
+    // A word is no number in the file, and is one where a param holds it.
+    for (mark, key, value) in [
+        ("rasterTile", "origin", "['3', '4']"),
+        ("rasterTile", "height", "'3'"),
+        ("denseLine", "pad", "'3'"),
+        ("denseLine", "normalize", "'false'"),
+    ] {
+        assert!(named(mark, key, value, false), "{mark} {key}");
+        assert!(!named(mark, key, value, true), "{mark} {key}");
     }
 }

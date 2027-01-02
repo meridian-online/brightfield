@@ -179,17 +179,6 @@ fn a_raster_tiles_origin_follows_its_parameter() {
     let moved = cells("$at", &at(0.7, -3.3));
     assert_eq!(moved, cells("[0.7, -3.3]", &at(0.0, 0.0)));
     assert_ne!(moved, cells("$at", &at(0.0, 0.0)));
-    // What is not a pair of numbers leaves the grid where it starts on its own.
-    let word = |word: &str| SpecValue::String(word.to_string());
-    for refused in [
-        vec![SpecValue::Integer(5)],
-        vec![SpecValue::Integer(5); 3],
-        vec![word("3"), word("4")],
-        vec![SpecValue::Bool(true); 2],
-    ] {
-        let held = ParamValues::from_iter([("at".to_string(), SpecValue::Array(refused))]);
-        assert_eq!(cells("$at", &held), cells("[0, 0]", &held), "{held:?}");
-    }
 }
 
 /// A range brushed on the grid's own columns moves its ends and leaves the
@@ -448,8 +437,7 @@ fn the_grid_is_as_fine_as_the_plot_and_no_finer_than_a_picture() {
     let halved = count(&cells("x: x, y: y, pixelSize: 2").x.cells);
     assert!((plain - 2 * halved).abs() <= 1, "{plain} and {halved}");
     assert_eq!(count(&cells("x: x, y: y, width: 1000000").x.cells), 4096);
-    // No cell is nothing wide, so that is as good as not written.
-    assert_eq!(count(&cells("x: x, y: y, pixelSize: 0").x.cells), plain);
+    assert_eq!(count(&cells("x: x, y: y, pixelSize: 0").x.cells), 1);
     assert!(matches!(
         cells("x: x, y: y, weight: w").cells,
         GridCells::Points {
@@ -771,22 +759,6 @@ fn a_param_holding_what_an_option_does_not_take_leaves_the_default() {
             "denseLine",
             "normalize",
             word("max"),
-            "true",
-            SpecValue::Bool(false),
-            "false",
-        ),
-        (
-            "denseLine",
-            "normalize",
-            SpecValue::Integer(0),
-            "true",
-            SpecValue::Bool(false),
-            "false",
-        ),
-        (
-            "denseLine",
-            "normalize",
-            word("false"),
             "true",
             SpecValue::Bool(false),
             "false",

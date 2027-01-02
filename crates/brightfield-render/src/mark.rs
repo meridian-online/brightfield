@@ -95,7 +95,7 @@ pub use geo::{
 pub(crate) use globe::fit_map;
 pub(crate) use globe::sphere_path;
 pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
-pub use grid_groups::{groups_drawn_together, MOST_GROUPS};
+pub use grid_groups::{groups_drawn_together, work_done, MOST_GROUPS};
 pub use grid_order::sort_reads_a_point;
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;

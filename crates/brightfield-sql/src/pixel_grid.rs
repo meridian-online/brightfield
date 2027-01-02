@@ -442,6 +442,9 @@ fn number_sql(mark: &Mark, key: &str, or_zero: bool, default: &str) -> String {
         }
         .unwrap_or_else(|| default.to_string());
     };
+    if grid_defaults(mark.kind).is_none() {
+        return tile_number_sql(param, key, default);
+    }
     // Through text, since a list or a switch casts to no number there, and a
     // word that spells one is no number in the file either.
     let held = format!("TRY_CAST(CAST(${param} AS VARCHAR) AS DOUBLE)");
@@ -449,6 +452,24 @@ fn number_sql(mark: &Mark, key: &str, or_zero: bool, default: &str) -> String {
     format!(
         "CASE WHEN typeof(${param}) <> 'VARCHAR' AND isfinite({held}) AND {held} {above} 0 \
          THEN {held} ELSE {default} END"
+    )
+}
+
+/// The number a `denseLine` or a `rasterTile` reads from a param, whatever its
+/// sign. Nothing is one cell, or no grid as the `pad`, and a count of cells may be
+/// a switch or a number in quotes, as DuckDB casts either. `default` stands in
+/// for what it cannot read.
+fn tile_number_sql(param: &str, key: &str, default: &str) -> String {
+    let held = format!("TRY_CAST(CAST(${param} AS VARCHAR) AS DOUBLE)");
+    let (before, after) = match key {
+        "width" | "height" => (format!("WHEN typeof(${param}) = 'BOOLEAN' THEN 1 "), ""),
+        "pixelSize" => (String::new(), " AND typeof($) <> 'VARCHAR'"),
+        _ => (String::new(), ""),
+    };
+    let after = after.replace('$', &format!("${param}"));
+    format!(
+        "CASE WHEN ${param} IS NULL THEN NULL {before}\
+         WHEN isfinite({held}){after} THEN {held} ELSE {default} END"
     )
 }
 
@@ -601,17 +622,22 @@ impl MarkLower for PixelGridLowerer {
             GridCells::Lines {
                 series: option_column(mark, "z").into_iter().collect(),
                 normalize: match option(mark, "normalize") {
-                    Some(ValueOrParamRef::Value(SpecValue::Bool(on))) => on.to_string(),
-                    Some(written) => param_of(written).map_or_else(
-                        || "true".to_string(),
-                        |p| {
-                            format!(
-                                "CASE WHEN typeof(${p}) = 'BOOLEAN' \
-                                 THEN TRY_CAST(CAST(${p} AS VARCHAR) AS BOOLEAN) ELSE true END"
-                            )
-                        },
-                    ),
                     None => "true".to_string(),
+                    Some(written) => match (param_of(written), written) {
+                        // Nothing turns it off, and a word that is no switch
+                        // leaves it on.
+                        (Some(p), _) => {
+                            let text = format!("CAST(${p} AS VARCHAR)");
+                            format!(
+                                "${p} IS NOT NULL AND coalesce(TRY_CAST({text} AS BOOLEAN), \
+                                 TRY_CAST({text} AS DOUBLE) <> 0, true)"
+                            )
+                        }
+                        (None, ValueOrParamRef::Value(value)) => {
+                            literal_sql(value).unwrap_or_else(|| "true".to_string())
+                        }
+                        _ => "true".to_string(),
+                    },
                 },
             }
         } else {
@@ -624,20 +650,10 @@ impl MarkLower for PixelGridLowerer {
                         ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)),
                     ) => match ctx.params.get(&p.0) {
                         // Read where the query is written, so a new value moves
-                        // the grid, where it is the pair of numbers an
-                        // origin takes. DuckDB counts a list from one.
+                        // the grid. DuckDB counts a list from one.
                         Some(brightfield_spec::ast::ParamNode::Value(SpecValue::Array(_))) => {
-                            let p = &p.0;
-                            let end =
-                                |at| format!("TRY_CAST(CAST((${p})[{at}] AS VARCHAR) AS DOUBLE)");
-                            Some(format!(
-                                "CASE WHEN typeof(${p}) NOT IN ('VARCHAR[]', 'BOOLEAN[]') \
-                                 AND len(${p}) = 2 AND isfinite({}) AND isfinite({}) \
-                                 THEN {} ELSE 0 END",
-                                end(1),
-                                end(2),
-                                end(at + 1)
-                            ))
+                            let value = format!("(${})[{}]", p.0, at + 1);
+                            Some(format!("COALESCE(TRY_CAST({value} AS DOUBLE), 0)"))
                         }
                         _ => None,
                     },

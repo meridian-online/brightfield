@@ -19,6 +19,9 @@ pub const FILLING_WORDS: [&str; 3] = ["nearest", "barycentric", "random-walk"];
 
 /// Whether a mark of `kind` takes `value` for its option `key`. `None` for an
 /// option that is not judged here, and for a `$param`, whose own value is.
+///
+/// A `denseLine` and a `rasterTile` take the odd values they always have, such as
+/// a `pixelSize` of 0, which is one cell.
 #[must_use]
 pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Option<bool> {
     use MarkKind as M;
@@ -48,10 +51,10 @@ pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Opt
     Some(match key {
         "type" if !shapes.is_empty() => word(shapes),
         "bandwidth" if curve || field || tiled => unset || number().is_some_and(|n| n >= 0.0),
-        "pad" if field || tiled => unset || number().is_some_and(|n| n >= 0.0),
-        "pixelSize" | "width" | "height" if field || tiled => {
-            unset || number().is_some_and(|n| n > 0.0)
-        }
+        "pad" | "pixelSize" if tiled => unset || number().is_some(),
+        "width" | "height" if tiled => switch || number().is_some(),
+        "pad" if field => unset || number().is_some_and(|n| n >= 0.0),
+        "pixelSize" | "width" | "height" if field => unset || number().is_some_and(|n| n > 0.0),
         "interpolate" if field || kind == M::RasterTile => {
             let lower = match value {
                 SpecValue::String(word) => word.to_ascii_lowercase(),
@@ -62,22 +65,52 @@ pub fn density_option_takes(kind: MarkKind, key: &str, value: &SpecValue) -> Opt
                 || (field && FILLING_WORDS.contains(&lower.as_str()))
         }
         "normalize" if curve => switch || word(&["none", "sum", "max"]),
-        "normalize" if kind == M::DenseLine => switch,
+        "normalize" if kind == M::DenseLine => switch || number().is_some(),
         "stack" if curve => switch,
         "bins" | "thresholds" if curve || field => unset || number().is_some_and(|n| n >= 1.0),
         "origin" if kind == M::RasterTile => match value {
-            SpecValue::Array(ends) => {
-                ends.len() == 2
-                    && ends.iter().all(|end| match end {
-                        SpecValue::Integer(_) | SpecValue::Param(_) => true,
-                        SpecValue::Float(n) => n.is_finite(),
-                        _ => false,
-                    })
-            }
+            // Each end is read on its own, and one that is no number is 0.
+            SpecValue::Array(ends) => ends.iter().take(2).any(|end| match end {
+                SpecValue::Integer(_) | SpecValue::Param(_) => true,
+                SpecValue::Float(n) => n.is_finite(),
+                _ => false,
+            }),
             _ => unset,
         },
         _ => return None,
     })
+}
+
+/// Whether a `denseLine` or a `rasterTile` takes `value` for `key` from a
+/// `$param`, whose text DuckDB reads as a number or a switch where a word in the
+/// file is neither. `None` for the options where it makes no difference.
+fn tile_takes_held(kind: MarkKind, key: &str, value: &SpecValue) -> Option<bool> {
+    let number = |word: &str| word.trim().parse::<f64>().is_ok_and(f64::is_finite);
+    let own = || density_option_takes(kind, key, value);
+    match (kind, key) {
+        (MarkKind::DenseLine | MarkKind::RasterTile, "width" | "height" | "pad") => match value {
+            SpecValue::String(word) => Some(number(word)),
+            _ => own(),
+        },
+        (MarkKind::DenseLine, "normalize") => match value {
+            SpecValue::String(word) => {
+                const SWITCHES: [&str; 10] =
+                    ["true", "false", "t", "f", "yes", "no", "y", "n", "1", "0"];
+                Some(SWITCHES.contains(&word.to_ascii_lowercase().as_str()))
+            }
+            _ => own(),
+        },
+        (MarkKind::RasterTile, "origin") => match value {
+            SpecValue::Array(ends) => Some(ends.iter().take(2).any(|end| match end {
+                SpecValue::Integer(_) | SpecValue::Bool(_) => true,
+                SpecValue::Float(n) => n.is_finite(),
+                SpecValue::String(word) => number(word),
+                _ => false,
+            })),
+            _ => own(),
+        },
+        _ => None,
+    }
 }
 
 /// What `mark` holds under `key`, read through `params`. `None` for an option
@@ -122,8 +155,11 @@ pub fn density_option_is_refused(
     if named && counts_cells(mark.kind, key) {
         return true;
     }
-    held_option(mark, key, params)
-        .is_some_and(|value| density_option_takes(mark.kind, key, value) == Some(false))
+    held_option(mark, key, params).is_some_and(|value| {
+        let held = named.then(|| tile_takes_held(mark.kind, key, value));
+        let takes = held.flatten();
+        takes.or_else(|| density_option_takes(mark.kind, key, value)) == Some(false)
+    })
 }
 
 /// Whether `mark` writes `key` with a value it takes, as far as the file alone

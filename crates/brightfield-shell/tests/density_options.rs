@@ -145,3 +145,25 @@ fn an_idle_option_says_which_chart_it_is_in() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_ne!(notes[0], notes[1]);
 }
+
+/// What a mark is fitted to is what it is drawn from: its grids and its curves
+/// are not worked out again for the drawing.
+#[test]
+fn a_chart_works_out_each_marks_grids_and_curves_once() {
+    use brightfield_render::mark::work_done;
+    for mark in [
+        "mark: raster, x: x, y: y, pixelSize: 20, fill: density",
+        "mark: heatmap, x: x, y: y, pixelSize: 20, bandwidth: 30",
+        "mark: contour, x: x, y: y, pixelSize: 20, stroke: density",
+        "mark: density, x: x, y: y, pixelSize: 20, r: density",
+        "mark: rasterTile, x: x, y: y, pixelSize: 20, fill: density",
+        "mark: denseLine, x: x, y: y, pixelSize: 20, fill: density",
+        "mark: densityY, x: x, bandwidth: 10",
+        "mark: densityX, y: y, fill: kind, stack: true",
+        "mark: densityY, x: x, fill: v, tip: true",
+    ] {
+        let before = work_done();
+        drawn(mark, "");
+        assert_eq!(work_done() - before, 1, "{mark}");
+    }
+}
