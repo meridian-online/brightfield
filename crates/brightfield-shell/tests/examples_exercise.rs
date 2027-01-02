@@ -89,18 +89,19 @@ fn composed_examples() -> Vec<(String, Composed)> {
 
 /// **The examples of settings and options use each one they write.** A note says
 /// that a setting was not used, so an example that raises one shows its reader a
-/// setting doing nothing. Each mark draws its rows too.
+/// setting doing nothing. A plot with no rows is left off the page, so each file's
+/// plots are counted.
 #[test]
 fn the_examples_of_settings_and_options_raise_no_note() {
     let composed = composed_examples();
-    for file in ["plot-settings.yaml", "density-options.yaml"] {
+    for (file, plots) in [("plot-settings.yaml", 2), ("density-options.yaml", 3)] {
         let (_, composed) = composed
             .iter()
             .find(|(name, _)| name == file)
             .unwrap_or_else(|| panic!("{file} did not compose"));
         assert_eq!(said(composed), Vec::<String>::new(), "{file}");
         assert!(composed.mark_faults.is_empty(), "{file}: a mark failed");
-        assert!(composed.plots.len() > 1, "{file}: its plots are gone");
+        assert_eq!(composed.plots.len(), plots, "{file}: a plot drew nothing");
     }
 }
 

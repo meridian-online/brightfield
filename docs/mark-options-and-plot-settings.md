@@ -110,7 +110,7 @@ Notes about a setting with nothing to act on are made where the plot's scales ar
 
 - **Grids and curves are bounded**, and a note says when a bound bites, because a chart file alone could otherwise ask for tens of gigabytes. Values past the hundredth group are drawn together (DEV-0042). `docs/density-marks.md` holds the numbers.
 - **The rows a grid interpolates from stand at the middle of their cells** (DEV-0043), so a filled picture lines up with one that is not filled.
-- **`hexagon`, `denseLine` and `rasterTile` keep their older behaviour for any input**, with three exceptions: written margins size their grids, the limit on cells applies to them, and an `origin` whose ends are all infinite or not numbers reads as 0 where it once left the chart blank.
+- **`hexagon`, `denseLine` and `rasterTile` keep their older reading of odd values**, so that a file which draws today draws the same. Written margins now size their grids, and the limit on cells applies to `denseLine` and `rasterTile`. The few readings of a `$param` that changed are listed in `docs/density-marks.md`.
 - **A density's value is the rows in its cell**, where Mosaic's is the rows to one unit of each axis. This is a gap still to close and not a ruling: `density-units` in `crates/brightfield-conformance/vendor/mosaic-differences/gaps.yaml`.
 
 **What was kept apart**
