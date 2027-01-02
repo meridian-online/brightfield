@@ -327,7 +327,7 @@ fn is_a_place(sort: &SortSpec, mark: &Mark) -> bool {
 enum WrittenInk {
     /// Nothing, or a word that asks for no ink.
     Unset,
-    /// `currentColor`, which leaves the mark its default colour.
+    /// `currentColor`, which is passed over as if the key were not written.
     Inherited,
     /// A colour in a form that is not read, such as `rgb(1, 2, 3)`.
     Unread,
