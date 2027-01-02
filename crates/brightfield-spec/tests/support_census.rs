@@ -82,7 +82,7 @@ const SPECIALIST_MARKS: &[&str] = &[
 ];
 
 /// The names left over on the other marks and on a plot, by the reason each is.
-/// A `length` setting is not among them: it goes by its start, below.
+/// The `length` settings are not among them: `LENGTH_SETTINGS`, below, names each.
 const LEFT_OVER: &[(&str, &[&str], &[&str])] = &[
     (
         "a globe turned, cut or resampled needs its shapes cut along the \
