@@ -787,10 +787,12 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 
 ## DEV-0041 — `fill` on a `line`, `lineX`, `lineY` or `link` with no `fillOpacity`
 
-**Mosaic behaviour.** Mosaic hands `fill` to Observable Plot, which fills the shape the line encloses and draws no line unless a `stroke` is written too.
+**Mosaic behaviour.** Mosaic hands `fill` to Observable Plot, which fills the shape the line encloses and draws no line unless a `stroke` is written too. A `fill` naming a column splits a line into one shape for each value.
 
 
-**Brightfield behaviour.** A `fill` with no `fillOpacity` beside it is the colour of the line. With one, the shape is filled at that opacity, and the line is drawn only where a `stroke` names its colour. A note names a `fillOpacity` with no `fill`.
+**Brightfield behaviour.** With no `fillOpacity`, no shape is filled. A `fill` that is a colour, with no `stroke` beside it, is the colour of the line. A `fill` beside a `stroke` is not used: the line has the `stroke`'s colour, except that where the `stroke` names a column and a row has no value in it, that row takes the `fill`. A `fill` naming a column colours each `link` by its row, and is not used on a `line`, `lineX` or `lineY`, which is neither coloured nor split by it. A note names each `fill` that is not used. `fill: none` changes nothing, except that a row with no value in the `stroke`'s column is then not drawn.
+
+With a `fillOpacity`, the shape is filled at that opacity, a column splits a line into shapes as it does in Mosaic, and the line is drawn only where a `stroke` names its colour. A note names a `fillOpacity` with no `fill`.
 
 
 **Rationale.** A line written with a `fill` is nearly always meant as a line in that colour, and a solid shape across the chart hides what is under it. An author who writes an opacity for the fill is asking for the shape.
@@ -818,7 +820,7 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** A filled picture lines up with the one that is not filled.
 
 
-## DEV-0044 — `filter` by a column on a `densityX` or `densityY`, `sort` by a column a density or a `contour` is not split by, and `select` by a place on x or y on a `contour`
+## DEV-0044 — `filter` by a column on a `densityX` or `densityY`, `sort` by a column a density or a `contour` is not split by, and `sort` or `select` by a place on x or y on a `contour`
 
 **Mosaic behaviour.** These marks draw rows Mosaic works out, which hold the columns the mark is split by and no others (`Density1DMark.js`, `Density2DMark.js` and `ContourMark.js`). Observable Plot is asked for a column that is not there, or for the place of a shape that has none, and the whole chart fails.
 

@@ -62,7 +62,7 @@ The dots of a `density` and the shapes of a `hexbin` take `r`, `rotate` and `sym
 `filter`, `sort`, `reverse` and `select` act on what the mark works out, and not on the rows it reads (`mark/grid_order.rs`):
 
 - **`filter`** splits the mark, and the groups it does not hold for are left out. Heights, colours, sizes and a contour's levels are still fitted to all of them, as in Mosaic.
-- **`sort`** is by `x`, `y`, `density` (`value` on a contour) or a column the mark is split by, and decides what is drawn on top. A note names one by any other column, which fails the whole chart in Mosaic.
+- **`sort`** is by `x`, `y`, `density` (`value` on a contour) or a column the mark is split by, and decides what is drawn on top. A contour has no one place on x or y, so a note names a sort by either, or by the column either reads. A note also names one by any other column, which fails the whole chart in Mosaic.
 - **`select`** keeps one point, or one outline, of each group. A contour has no one place on x or y, so it takes `first` and `last` only.
 
 ## Not done

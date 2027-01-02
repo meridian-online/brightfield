@@ -10,8 +10,8 @@ use super::{
     density::DENSITY_WORD, density_groups, read_sort_spec, RowSelect, SortSpec, StackOrder,
 };
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
-use crate::transform::names_a_column;
-use crate::vocab::MarkKind;
+use crate::transform::{names_a_column, takes_aggregate};
+use crate::vocab::{is_colour_literal, MarkKind};
 
 /// The words a grid's `interpolate` takes that fill its empty cells from the
 /// ones that hold rows.
@@ -238,7 +238,7 @@ pub fn idle_density_options(
         MarkKind::Contour
             if matches!(
                 held("sort").and_then(read_sort_spec),
-                Some(SortSpec::Channel { channel, .. }) if matches!(channel.as_str(), "x" | "y")
+                Some(by) if is_a_place(&by, mark)
             ) =>
         {
             idle.push(("sort", "by a place on x or y, which a contour has none of"));
@@ -271,6 +271,9 @@ pub fn idle_density_options(
         {
             idle.push(("fillOpacity", "on a line with no `fill`"));
         }
+        MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::Link => {
+            idle.extend(dropped_fill(mark, &held).map(|because| ("fill", because)));
+        }
         _ => {}
     }
     if super::grid_defaults(mark.kind).is_none()
@@ -301,6 +304,60 @@ pub fn idle_density_options(
         idle.push(("interpolate", because));
     }
     idle
+}
+
+/// Whether `sort` goes by where a thing is on x or y: by the channel, or by the
+/// column `mark` reads there.
+fn is_a_place(sort: &SortSpec, mark: &Mark) -> bool {
+    match sort {
+        SortSpec::None => false,
+        SortSpec::Channel { channel, .. } => matches!(channel.as_str(), "x" | "y"),
+        SortSpec::Column { name, .. } => ["x", "y"].iter().any(|key| {
+            matches!(
+                mark.options.get(*key),
+                Some(ValueOrParamRef::Value(SpecValue::String(column))) if column == name
+            )
+        }),
+    }
+}
+
+/// Why the `fill` of a line or a link is passed over, where it is. Without a
+/// `fillOpacity` there is no shape to fill, and the line has its `stroke`'s
+/// colour before its `fill`'s.
+fn dropped_fill<'a>(
+    mark: &Mark,
+    held: &impl Fn(&str) -> Option<&'a SpecValue>,
+) -> Option<&'static str> {
+    if held("fillOpacity").is_some() {
+        return None;
+    }
+    let column = match held("fill")? {
+        SpecValue::String(word) => {
+            let word = word.trim().to_ascii_lowercase();
+            if matches!(word.as_str(), "none" | "transparent") {
+                return None;
+            }
+            !is_colour_literal(&word)
+        }
+        // A summary the mark is not grouped for has a note of its own.
+        SpecValue::Transform(t) if t.expr.aggregates() && !takes_aggregate(mark.kind, "fill") => {
+            return None;
+        }
+        SpecValue::Transform(_) | SpecValue::Aggregate { .. } => true,
+        _ => return None,
+    };
+    match held("stroke") {
+        Some(SpecValue::String(word)) if is_colour_literal(word) => {
+            Some("beside a `stroke` on a line with no `fillOpacity`")
+        }
+        Some(SpecValue::String(_) | SpecValue::Transform(_) | SpecValue::Aggregate { .. }) => Some(
+            "on a line with no `fillOpacity`, except where the column its `stroke` reads is empty",
+        ),
+        _ if column && mark.kind != MarkKind::Link => {
+            Some("by a column on a line with no `fillOpacity`")
+        }
+        _ => None,
+    }
 }
 
 /// The options written on a `densityX` or a `densityY` that the shape its `type`
@@ -431,6 +488,69 @@ mod tests {
         assert_eq!(keys("mark: heatmap, bins: 20, bandwidth: 5"), ["bins"]);
         let levels = "mark: contour, thresholds: 6, bins: 20, bandwidth: 5";
         assert_eq!(keys(levels), ["bins"]);
+    }
+
+    /// A line that fills no shape has one place for a colour, so a `fill` beside a
+    /// `stroke`, or one that names a column where the line takes none, is named.
+    #[test]
+    fn a_fill_a_line_does_not_take_is_named() {
+        let params = IndexMap::from([(
+            "ink".to_string(),
+            ParamNode::Value(SpecValue::String("orange".to_string())),
+        )]);
+        let keys = |kind: &str, options: &str| {
+            let found = idle_density_options(&mark(&format!("mark: {kind}, {options}")), &params);
+            found.into_iter().map(|i| i.0).collect::<Vec<_>>()
+        };
+        for kind in ["line", "lineX", "lineY", "link"] {
+            for dropped in [
+                "fill: orange, stroke: black",
+                "fill: $ink, stroke: c",
+                "fill: c, stroke: $ink",
+                "fill: orange, stroke: none",
+                "fill: orange, stroke: black, fillOpacity: null",
+            ] {
+                assert_eq!(keys(kind, dropped), ["fill"], "{kind}: {dropped}");
+            }
+            for used in [
+                "fill: orange",
+                "fill: $ink",
+                "fill: orange, stroke: null",
+                "fill: none, stroke: black",
+                "fill: null, stroke: black",
+                "fill: orange, stroke: black, fillOpacity: 0.4",
+                "fill: c, fillOpacity: 0.4",
+            ] {
+                assert!(keys(kind, used).is_empty(), "{kind}: {used}");
+            }
+            let column: &[&str] = if kind == "link" { &[] } else { &["fill"] };
+            assert_eq!(keys(kind, "fill: c"), column, "{kind}");
+            assert_eq!(keys(kind, "fill: { sql: upper(c) }"), column, "{kind}");
+        }
+    }
+
+    /// A contour has no place on x or y to be put in order by, whether its `sort`
+    /// names the channel or the column there.
+    #[test]
+    fn a_contour_sorted_by_a_place_is_named() {
+        let keys = |options: &str| {
+            let found = idle_density_options(&mark(options), &IndexMap::new());
+            found.into_iter().map(|i| i.0).collect::<Vec<_>>()
+        };
+        for by in ["a", "b", "'-a'", "{ channel: x }", "{ channel: '-y' }"] {
+            assert_eq!(
+                keys(&format!("mark: contour, sort: {by}")),
+                ["sort"],
+                "{by}"
+            );
+            assert!(
+                keys(&format!("mark: density, sort: {by}")).is_empty(),
+                "{by}"
+            );
+        }
+        for by in ["value", "density", "c"] {
+            assert!(keys(&format!("mark: contour, z: c, sort: {by}")).is_empty());
+        }
     }
 
     /// An option with a value it does not take is as good as not written, so it

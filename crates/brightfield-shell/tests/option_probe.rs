@@ -817,7 +817,15 @@ fn an_option_that_cannot_act_is_named() {
     assert_eq!(notes(&worked_out), Vec::<String>::new());
     named(&of("contour", "select: minX"), "select");
     named(&of("contour", "sort: { channel: x }"), "sort");
+    named(&of("contour", "sort: a"), "sort");
     named(&of("line", "stroke: red, fillOpacity: 0.5"), "fillOpacity");
+    for dropped in ["fill: red, stroke: blue", "fill: red, stroke: c", "fill: c"] {
+        let found = notes(&of("line", dropped));
+        let of_fill = found.iter().filter(|note| note.contains("`fill`"));
+        assert_eq!(of_fill.count(), 1, "{dropped}: {found:?}");
+    }
+    // A summary no line is grouped for has a note of its own already.
+    assert_eq!(notes(&of("line", "fill: { avg: a }")).len(), 1);
     for mark in ["density", "hexbin"] {
         for written in [
             "fontSize: 20",

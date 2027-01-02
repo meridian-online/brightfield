@@ -1031,6 +1031,104 @@ fn a_fill_opacity_on_a_line_fills_its_shape() {
     assert_ne!(of("n"), of("c"));
 }
 
+/// With no `fillOpacity` a line has one colour: its `stroke`, or a `fill` with no
+/// `stroke` beside it. A link takes that from a column and a line does not, and
+/// where a `stroke` column holds no value the `fill` stands in for it.
+#[test]
+fn a_line_that_fills_no_shape_wears_one_colour() {
+    for mark in ["line", "lineX", "lineY", "link"] {
+        let draw = |written: &'static str| {
+            let mut set = pairs(channels(mark));
+            set.extend(pairs(written));
+            drawn(&chart(mark, &set), false).expect("it draws")
+        };
+        let plain = draw("");
+        assert_ne!(draw("fill: orange"), plain, "{mark}");
+        assert_eq!(draw("fill: none"), plain, "{mark}");
+        for stroke in ["stroke: black", "stroke: c"] {
+            let beside = |fill: &str| {
+                let written: &'static str = format!("{stroke}, fill: {fill}").leak();
+                draw(written)
+            };
+            assert_eq!(beside("orange"), draw(stroke), "{mark} {stroke}");
+            assert_eq!(beside("d"), draw(stroke), "{mark} {stroke}");
+        }
+        assert_eq!(draw("fill: c") == plain, mark != "link", "{mark}");
+        let gaps = |fill: &str| {
+            let mut set = pairs(channels(mark));
+            set.push(("stroke", "c"));
+            let spec = chart(mark, &set)
+                .replace("c: p", "c: null")
+                .replace("stroke: c", &format!("stroke: c{fill}"));
+            drawn(&spec, false).expect("it draws")
+        };
+        assert_ne!(gaps("\n    fill: orange"), gaps(""), "{mark}");
+        // A row with no stroke of its own and no fill has no ink at all.
+        assert_ne!(gaps("\n    fill: none"), gaps(""), "{mark}");
+    }
+}
+
+/// `fill: none` leaves a mark that draws lines in the colour it has without it.
+#[test]
+fn no_fill_on_a_mark_drawn_as_lines_leaves_its_lines() {
+    for mark in [
+        "line",
+        "link",
+        "arrow",
+        "ruleX",
+        "ruleY",
+        "tickX",
+        "tickY",
+        "errorbarX",
+        "errorbarY",
+        "contour",
+    ] {
+        let mut set = pairs(channels(mark));
+        let plain = drawn(&chart(mark, &set), false).expect("it draws");
+        set.push(("fill", "none"));
+        let found = drawn(&chart(mark, &set), false).expect("it draws");
+        assert_eq!(found, plain, "{mark}");
+    }
+}
+
+/// A density with no cells sized in pixels draws its dots as its `r`, `rotate`,
+/// `symbol`, `sort`, `reverse` and `select` ask too.
+#[test]
+fn a_density_on_its_default_grid_draws_the_dots_it_is_asked_for() {
+    let draw = |written: &'static str| {
+        let mut set = pairs("x: a, y: b, fill: red");
+        set.extend(pairs(written));
+        drawn(&chart("density", &set), false).expect("it draws")
+    };
+    let plain = draw("");
+    let dots = |scene: &str| {
+        let tags = scene.split(']').next().expect("the path's tags");
+        // A path ends in a tag of its own, which vello writes as 16.
+        tags.split(", ").filter(|tag| *tag == "16").count()
+    };
+    assert!(dots(&plain) > 1);
+    for asked in [
+        "r: 9",
+        "r: 9, symbol: star",
+        "r: 9, symbol: star, rotate: 45",
+        "sort: '-a'",
+        "reverse: true",
+    ] {
+        let found = draw(asked);
+        assert_ne!(found, plain, "{asked}");
+        assert_eq!(dots(&found), dots(&plain), "{asked}");
+    }
+    assert_ne!(draw("r: 9, symbol: star"), draw("r: 9"));
+    assert_ne!(
+        draw("r: 9, symbol: star, rotate: 45"),
+        draw("r: 9, symbol: star")
+    );
+    assert_ne!(draw("sort: a"), draw("sort: '-a'"));
+    assert_eq!(draw("sort: a, reverse: true").len(), plain.len());
+    assert_eq!(dots(&draw("select: first")), 1);
+    assert_ne!(draw("select: first"), draw("select: last"));
+}
+
 /// The points of a smoothed grid are hidden by their group's filter, and sized
 /// against the densest point of them all, hidden or not. `select` keeps one.
 #[test]
@@ -1083,6 +1181,43 @@ fn a_hexbin_sizes_its_shapes_by_a_summary() {
         assert_ne!(*size, plain);
         assert!(sizes[..at].iter().all(|other| other != size), "{at}");
     }
+
+    // Three hexagons far apart, of 1, 4 and 9 rows whose `v` is 9, 4 and 1.
+    let rows: String = [(1, 1, 1, 9), (5, 5, 4, 4), (9, 9, 9, 1)]
+        .iter()
+        .map(|(a, b, n, v)| format!("    - {{ a: {a}, b: {b}, v: {v} }}\n").repeat(*n))
+        .collect();
+    let radii = |r: &str| {
+        let spec = format!(
+            "data:\n  t:\n{rows}plot:\n  - {{ mark: hexbin, data: {{ from: t }}, x: a, y: b, \
+             fill: red, binWidth: 40, r: {r} }}\nrRange: [0, 12]\n"
+        );
+        let scene = drawn(&spec, false).expect("it draws");
+        let data = scene
+            .split('[')
+            .nth(2)
+            .and_then(|rest| rest.split(']').next());
+        let places: Vec<f32> = data
+            .expect("the path's points")
+            .split(", ")
+            .map(|bits| f32::from_bits(bits.parse().expect("a number")))
+            .collect();
+        // Six corners and the first again, of two places each. One is as wide as
+        // two of its radii.
+        places
+            .chunks(14)
+            .map(|corners| {
+                let across = || corners.iter().step_by(2).copied();
+                let wide = across().fold(f32::MIN, f32::max) - across().fold(f32::MAX, f32::min);
+                (f64::from(wide) / 2.0 * 100.0).round() / 100.0
+            })
+            .collect::<Vec<_>>()
+    };
+    // The area goes by the value, and the largest is drawn first.
+    for summary in ["{ count: }", "{ avg: v }", "{ max: v }"] {
+        assert_eq!(radii(summary), [12.0, 8.0, 4.0], "{summary}");
+    }
+    assert_eq!(radii("{ sum: v }"), [12.0, 9.0, 9.0]);
 }
 
 /// A turn or a size written as text is that number, and splits nothing.

@@ -43,7 +43,7 @@ An option is counted once for each mark that takes it, and those not supported a
 | `category-order` | 1 | 2 | A colour scale holds the categories drawn, where Mosaic's holds every category, and no value as one of them. |
 | `cell-size` | 1 | 3 | Rasters, heatmaps, contours, density marks and dense lines count into cells of a different size from Mosaic's. |
 | `composite-projection` | 1 | 1 | The projection `albers-usa` is drawn as plain Albers, with Alaska and Hawaii in their true places. |
-| `density-units` | 1 | 1 | The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. The dots are as large against each other. |
+| `density-units` | 1 | 1 | The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. With `rDomain` and `rRange` left alone the dots are as large against each other as Mosaic's. An `rDomain` is written in Mosaic's unit and read in Brightfield's, so the dots of a chart that sets one are of other sizes. |
 | `empty-bin` | 1 | 3 | Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing. |
 | `errorbar-sort-and-ci` | 1 | 2 | Errorbar sorting orders bands by the group mean rather than the upper interval end, and a confidence-level slider updates the mark's recorded option where the capture leaves its rows unchanged. |
 | `facet-of-one-side` | 1 | 2 | A split by `fy` on a map is not drawn. |

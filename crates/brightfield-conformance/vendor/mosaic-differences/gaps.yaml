@@ -22,7 +22,7 @@
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
 - id: density-units
-  missing: "The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. The dots are as large against each other."
+  missing: "The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. With `rDomain` and `rRange` left alone the dots are as large against each other as Mosaic's. An `rDomain` is written in Mosaic's unit and read in Brightfield's, so the dots of a chart that sets one are of other sizes."
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection

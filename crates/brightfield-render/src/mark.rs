@@ -1180,7 +1180,11 @@ impl<'a> FillColour<'a> {
 fn constant_ink(channel_map: &ChannelMap, ink: ChartInk) -> Color {
     channel_map
         .colour_in(Channel::Stroke, ink)
-        .or_else(|| channel_map.colour_in(Channel::Fill, ink))
+        .or_else(|| {
+            // `fill: none` asks for no fill, and not for a line of no colour.
+            let fill = channel_map.colour_in(Channel::Fill, ink);
+            fill.filter(|colour| colour.components[3] > 0.0)
+        })
         .unwrap_or(ink.mark_default)
 }
 
