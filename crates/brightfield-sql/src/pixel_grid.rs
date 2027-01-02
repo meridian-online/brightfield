@@ -627,8 +627,9 @@ impl MarkLower for PixelGridLowerer {
                 }
             };
             // A `denseLine` and a `rasterTile` are older than these two, and draw
-            // as they did: on the curve of the scale over dates, and nothing where
-            // a log axis has an end at zero or below.
+            // as they did: on the curve of the scale over dates, and an empty grid
+            // where a log axis has an end at zero or below
+            // (`the_tiled_marks_keep_their_cells_on_a_log_axis`).
             let density = defaults.is_some();
             let above_zero = density && !dated && scale.kind.drops_nonpositive();
             let sized = format!("round({pixels} / nullif({pixel}, 0))");

@@ -986,7 +986,7 @@ fn a_density_over_dates_has_cells_even_in_time() {
 }
 
 /// A `denseLine` and a `rasterTile` draw what they drew before the densities were
-/// counted on their grid: nothing where a log axis has an end at zero or below,
+/// counted on their grid: no cells where a log axis has an end at zero or below,
 /// and dates on the curve of the scale the plot names.
 #[test]
 fn the_tiled_marks_keep_their_cells_on_a_log_axis() {
