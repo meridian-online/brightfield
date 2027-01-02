@@ -476,17 +476,18 @@ fn tile_number_sql(param: &str, key: &str, default: &str) -> String {
 }
 
 /// Whether each row is shared among the four cells nearest it, as SQL. The ways
-/// that fill empty cells share none, and a word none of them is leaves the
-/// mark's own way, `default`.
+/// that fill empty cells share none, and a word none of them is, or a null, leaves
+/// the mark's own way, `default`.
 fn linear_sql(mark: &Mark, default: bool) -> String {
-    let Some(written) = option(mark, "interpolate") else {
-        return default.to_string();
+    let written = match option(mark, "interpolate") {
+        None | Some(ValueOrParamRef::Value(SpecValue::Null)) => return default.to_string(),
+        Some(written) => written,
     };
     if let Some(param) = param_of(written) {
         let word = format!("lower(CAST(${param} AS VARCHAR))");
         return if default {
             let others = FILLING_WORDS.map(|word| format!("'{word}'")).join(", ");
-            format!("coalesce({word} NOT IN ('none', {others}), false)")
+            format!("coalesce({word} NOT IN ('none', {others}), true)")
         } else {
             format!("coalesce({word} = 'linear', false)")
         };

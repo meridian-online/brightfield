@@ -777,3 +777,35 @@ fn a_param_holding_what_an_option_does_not_take_leaves_the_default() {
         assert_eq!(held(taken), as_written, "{mark} {key}: a value it takes");
     }
 }
+
+/// `interpolate: null` is as good as not written, in the file or held by a
+/// `$param`, so a mark whose rows are shared among cells still shares them.
+#[test]
+fn a_null_interpolate_leaves_the_marks_own_way() {
+    let conn = table();
+    let cells = |mark: &str, option: &str, held: Option<SpecValue>| {
+        let text = format!(
+            "params:\n  p: linear\ndata:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\n\
+             plot:\n- {{ mark: {mark}, data: {{ from: t }}, x: x, y: y, pixelSize: 9{option} }}\n"
+        );
+        let spec = parse_spec(&text, Format::Yaml)
+            .expect("the chart parses")
+            .spec;
+        let params = held.map(|held| ParamValues::from_iter([("p".to_string(), held)]));
+        let query = emit_query(&spec, 0, params.as_ref(), None).expect("the mark lowers");
+        read(&conn, &query.sql, false)
+    };
+    for mark in ["heatmap", "contour", "density", "raster", "rasterTile"] {
+        let own = cells(mark, "", None);
+        let other = match mark {
+            "raster" | "rasterTile" => "linear",
+            _ => "none",
+        };
+        let other = cells(mark, &format!(", interpolate: {other}"), None);
+        assert_ne!(own, other, "{mark}: the two ways differ");
+        let written = cells(mark, ", interpolate: null", None);
+        assert_eq!(written, own, "{mark}: written");
+        let held = cells(mark, ", interpolate: $p", Some(SpecValue::Null));
+        assert_eq!(held, own, "{mark}: held");
+    }
+}
