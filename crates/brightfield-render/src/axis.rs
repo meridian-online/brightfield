@@ -555,10 +555,8 @@ pub fn compute_ticks_formatted(
         Some(AxisFormat::Date(date)) => Some(date),
         _ => None,
     };
-    if let (Some(tuning), Some((lo, hi))) = (scale.tuning(), scale.number_domain()) {
-        if tuning.percent {
-            return percent_ticks(scale, tuning, (lo, hi), target_count, format);
-        }
+    if let Some(shown) = shown_in_percent(scale) {
+        return of_the_data(compute_ticks_formatted(&shown, target_count, format));
     }
     match scale {
         Scale::Linear { .. } | Scale::Pow { .. } => {
@@ -764,24 +762,24 @@ pub(crate) fn linear_tick_values_by(lo: f64, hi: f64, step: f64) -> Vec<f64> {
     out
 }
 
-/// The ticks of a percent axis: those of the same axis over a hundred times the
-/// data's numbers, each standing at the value it reads as a percentage of.
-fn percent_ticks(
-    scale: &Scale,
-    tuning: Tuning,
-    (lo, hi): (f64, f64),
-    target_count: usize,
-    format: Option<&AxisFormat>,
-) -> Vec<Tick> {
-    let shown = scale
-        .with_number_domain(lo * 100.0, hi * 100.0)
-        .tuned(Tuning {
-            percent: false,
-            // Over the data's numbers, as the domain was.
-            constant: tuning.constant * 100.0,
-            ..tuning
-        });
-    let mut ticks = compute_ticks_formatted(&shown, target_count, format);
+/// An axis in percent as the same axis over the numbers it shows, a hundred times
+/// the data's. `None` for any other axis. A tick it makes stands in its place, and
+/// [`of_the_data`] gives it the value of the data's own there.
+pub(crate) fn shown_in_percent(scale: &Scale) -> Option<Scale> {
+    let tuning = scale.tuning().filter(|tuning| tuning.percent)?;
+    let (lo, hi) = scale.number_domain()?;
+    let shown = scale.with_number_domain(lo * 100.0, hi * 100.0);
+    Some(shown.tuned(Tuning {
+        percent: false,
+        // Over the data's numbers, as the domain was.
+        constant: tuning.constant * 100.0,
+        ..tuning
+    }))
+}
+
+/// The ticks of an axis [`shown_in_percent`] as those of the axis itself: each at
+/// the value it reads as a percentage of.
+pub(crate) fn of_the_data(mut ticks: Vec<Tick>) -> Vec<Tick> {
     for tick in &mut ticks {
         tick.value /= 100.0;
     }

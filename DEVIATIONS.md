@@ -831,3 +831,14 @@ With a `fillOpacity`, the shape is filled at that opacity, a column splits a lin
 **Rationale.** The chart is drawn, and the filter does what it says.
 
 
+## DEV-0045 — the labels of the ticks an axis mark's `data` places, with no `text`
+
+**Mosaic behaviour.** An axis mark with `data` has a tick for each row or each value of a list. Mosaic hands Observable Plot the rows of a table as a count and a column, so Plot has no value to label a tick with and writes `NaN` at each. A list is labelled with its own numbers on an axis in percent too: 0.25 stands at 25% and reads 0, since Plot rounds it as it would the axis's 0 to 100.
+
+
+**Brightfield behaviour.** Each tick reads the value it stands at, in the numbers its axis shows: 0.25 reads 25 on an axis in percent. The ticks stand where Mosaic's do. A `ticks` list and an `interval` are in percent there, as in Mosaic.
+
+
+**Rationale.** A label says where its tick stands, and one axis writes its numbers in one way.
+
+

@@ -507,6 +507,34 @@ files.map_shapes = Object.fromEntries([
   ...['equirectangular', 'azimuthal-equal-area', 'azimuthal-equidistant'].map((type) => mapCase(type, null, 'opposite'))
 ]);
 
+// Where the ticks of an axis in percent stand and what they read, over rows of
+// 0 to 1: a list or an interval is in percent, and a tick that data places is the
+// data's own number. `by` is who asks for them, and `grid` the lines a grid mark
+// with the same options draws.
+const percentCase = (by, options, scale = {}) => {
+  const placed = by === 'data' ? [options.data] : [];
+  const {data, ...rest} = options;
+  const plot = Plot.plot({
+    ...FRAME, marks: by === 'plot' ? [] : [Plot.axisX(...placed, rest), Plot.gridX(...placed, rest)],
+    x: {domain: [0, 100], percent: true, ...(by === 'plot' ? options : {axis: null}), ...scale}
+  });
+  const drawn = elements(plot);
+  return {
+    by, options, scale,
+    ticks: drawn.filter((e) => e.group['aria-label'] === 'x-axis tick label')
+      .map((e) => [e.text, moved(e.attrs.transform)[0]]),
+    grid: drawn.filter((e) => e.group['aria-label'] === 'x-grid').map((e) => Number(e.attrs.x1))
+  };
+};
+const SHARES = [0, 0.25, 0.5, 1];
+files.percent_ticks = Object.fromEntries([
+  ['plot', {ticks: [0, 50, 100]}], ['plot', {ticks: [0, 50, 100], tickFormat: '.1f'}],
+  ['plot', {ticks: [10, 50]}, {type: 'symlog'}], ['plot', {ticks: [10, 50, 90]}, {type: 'sqrt'}],
+  ['mark', {ticks: [0, 50, 100]}], ['mark', {ticks: [20, 40], tickFormat: '.1f'}],
+  ['mark', {interval: 25}], ['mark', {interval: 20}, {domain: [10, 90]}], ['mark', {interval: 25}, {type: 'sqrt'}],
+  ['data', {data: SHARES}], ['data', {data: SHARES, tickFormat: '.2f'}], ['data', {data: SHARES}, {type: 'sqrt'}]
+].map((written) => [JSON.stringify(written), percentCase(...written)]));
+
 for (const [name, cases] of Object.entries(files)) {
   writeFileSync(join(out, `${name}.json`), `${JSON.stringify(cases, null, 1)}\n`);
   console.log(name, Object.keys(cases).length);

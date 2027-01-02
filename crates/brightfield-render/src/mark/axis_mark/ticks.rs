@@ -10,7 +10,10 @@ use brightfield_spec::layout::{
     AxisFormat, AxisSettings, AxisTicks, Interval, TickValue, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
 };
 
-use crate::axis::{compute_ticks_formatted, format_default_time_tick, format_number, Tick};
+use crate::axis::{
+    compute_ticks_formatted, format_default_time_tick, format_number, of_the_data,
+    shown_in_percent, Tick,
+};
 use crate::channel::{Channel, ChannelMap, RULE_VALUE_COL};
 use crate::mark::stack::snap_interval;
 use crate::mark::{column_as_f64, column_as_labels};
@@ -96,9 +99,13 @@ pub fn interval_cuts_names<'a>(
 }
 
 /// Whether an axis mark's `interval` places ticks along `scale`: it is of the
-/// scale's kind, and has no more steps on it than an axis draws.
+/// scale's kind, and has no more steps on it than an axis draws. On an axis in
+/// percent it is in percent.
 #[must_use]
 pub fn interval_cuts_axis(scale: &Scale, interval: &Interval) -> bool {
+    if let Some(shown) = shown_in_percent(scale) {
+        return interval_cuts_axis(&shown, interval);
+    }
     match scale {
         Scale::Band { categories, .. } => {
             interval_cuts_names(categories.iter().map(String::as_str), interval)
@@ -130,6 +137,9 @@ fn steps_along(scale: &Scale, interval: &Interval) -> Option<Steps> {
 /// A tick at each step of `interval` along `scale`, or `None` where
 /// [`interval_cuts_axis`] is false.
 fn interval_ticks(scale: &Scale, interval: &Interval, axis: &AxisSettings) -> Option<Vec<Tick>> {
+    if let Some(shown) = shown_in_percent(scale) {
+        return interval_ticks(&shown, interval, axis).map(of_the_data);
+    }
     if !interval_cuts_axis(scale, interval) {
         return None;
     }
@@ -358,6 +368,8 @@ pub(crate) fn format_band_tick_label(raw: &str, axis: &AxisSettings) -> String {
     }
 }
 
+/// The ticks the rows of `column` place. A row holds the data's own number, on an
+/// axis in percent too, and its tick reads what the axis shows there.
 fn ticks_from_column(
     batch: &RecordBatch,
     column: &str,
@@ -393,6 +405,7 @@ fn ticks_from_column(
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         let held = vals.into_iter().enumerate();
+        let shown = shown_in_percent(scale);
         for (row, v) in held.filter_map(|(row, v)| Some((row, v?))) {
             if !v.is_finite() {
                 continue;
@@ -401,7 +414,12 @@ fn ticks_from_column(
             if !seen.insert(bits) {
                 continue;
             }
-            if let Some(mut tick) = tick_for_number(scale, v, axis) {
+            let tick = match &shown {
+                Some(shown) => tick_for_number(shown, whole(v * 100.0), axis),
+                None => tick_for_number(scale, v, axis),
+            };
+            if let Some(mut tick) = tick {
+                tick.value = v;
                 tick.label = text(row, tick.label);
                 out.push(tick);
                 if out.len() >= MAX_TICK_COUNT {
@@ -463,8 +481,12 @@ pub(super) fn resolve_ticks(
     ))
 }
 
-/// The ticks of a list of `values`: each one the axis holds, at its place.
+/// The ticks of a list of `values`: each one the axis holds, at its place. The
+/// list is in the numbers the axis shows, so in percent on an axis in percent.
 pub(crate) fn ticks_at(scale: &Scale, values: &[TickValue], axis: &AxisSettings) -> Vec<Tick> {
+    if let Some(shown) = shown_in_percent(scale) {
+        return of_the_data(ticks_at(&shown, values, axis));
+    }
     let mut out = Vec::with_capacity(values.len().min(MAX_TICK_COUNT));
     for value in values {
         match value {
@@ -512,4 +534,169 @@ pub(crate) fn plot_axis_ticks(scale: &Scale, axis: &AxisSettings, count: usize) 
         None => axis.tick_target(length).unwrap_or(count),
     };
     compute_ticks_formatted(scale, target, axis.tick_format.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array};
+    use arrow::datatypes::Schema;
+    use brightfield_spec::ast::{Component, Mark, PlotNode, Spec};
+    use brightfield_spec::layout::{collect_plot_nodes, read_axes_settings, read_scale_settings};
+    use brightfield_spec::{parse_spec, Format};
+    use serde_json::Value;
+
+    use super::*;
+    use crate::scale::{as_scale_type, AxisTuning, Tuning};
+
+    /// A chart file with `settings`, and `mark` where it has one of its own.
+    fn chart(mark: &str, settings: &str) -> Spec {
+        let text = format!(
+            "data: {{ t: {{ file: t.csv }} }}\nplot:\n- {{ mark: dot, data: {{ from: t }}, x: v, y: v }}\n{mark}{settings}"
+        );
+        let parsed = parse_spec(&text, Format::Yaml).expect("the case parses");
+        assert!(parsed.warnings.is_empty(), "{text}{:?}", parsed.warnings);
+        parsed.spec
+    }
+
+    /// The options of a case, as a chart file writes them: under `prefix` on a
+    /// plot, and as they are on a mark.
+    fn written(options: &Value, prefix: &str) -> Vec<String> {
+        let options = options.as_object().expect("the options");
+        let named = options.iter().filter(|(key, _)| *key != "data");
+        named
+            .map(|(key, value)| {
+                let key = match prefix {
+                    "" => key.clone(),
+                    _ => format!("{prefix}{}{}", key[..1].to_uppercase(), &key[1..]),
+                };
+                format!("{key}: {value}")
+            })
+            .collect()
+    }
+
+    fn mark_and_plot(spec: &Spec) -> (&Mark, &PlotNode) {
+        let plot = collect_plot_nodes(spec)[0].1;
+        let mut marks = plot.items.iter().filter_map(|item| match item {
+            Component::Mark(mark) => Some(mark),
+            _ => None,
+        });
+        (marks.next_back().expect("a mark"), plot)
+    }
+
+    /// The x axis of a case over rows of 0 to 1, in percent as its file writes it,
+    /// in the frame `generate.mjs` draws it in.
+    fn axis_of(spec: &Spec, domain: (f64, f64)) -> Scale {
+        let plot = mark_and_plot(spec).1;
+        let settings = read_scale_settings(plot, &spec.params, "x");
+        let plain = Scale::Linear {
+            domain_min: domain.0,
+            domain_max: domain.1,
+            range_start: 40.0,
+            range_end: 280.0,
+            tuning: Tuning::PLAIN,
+        };
+        let scale = as_scale_type(plain, settings.curve().kind);
+        AxisTuning::of(&settings, 300.0).applied_to(&scale, false, 300.0)
+    }
+
+    fn rows(values: &Value) -> RecordBatch {
+        let Some(values) = values.as_array() else {
+            return RecordBatch::new_empty(Arc::new(Schema::empty()));
+        };
+        let values: Vec<f64> = values.iter().filter_map(Value::as_f64).collect();
+        let column: ArrayRef = Arc::new(Float64Array::from(values));
+        RecordBatch::try_from_iter([("v", column)]).expect("the rows")
+    }
+
+    /// The ticks of an axis in percent stand where Observable Plot stands them: a
+    /// list and an interval are in percent, and rows are in their own numbers.
+    /// Each reads the percent it stands at. Plot writes a row's own number there,
+    /// so the labels of those cases are not compared.
+    #[test]
+    fn a_percent_axis_stands_its_ticks_where_observable_plot_does() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/plot_reference/percent_ticks.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the reference is there");
+        let cases: serde_json::Map<String, Value> =
+            serde_json::from_str(&text).expect("the reference is an object");
+        assert_eq!(cases.len(), 12);
+        for (name, case) in &cases {
+            let (options, by) = (&case["options"], case["by"].as_str().expect("by"));
+            let kind = case["scale"]["type"].as_str().unwrap_or("linear");
+            let ends = &case["scale"]["domain"];
+            let ends = (
+                ends[0].as_f64().unwrap_or(0.0),
+                ends[1].as_f64().unwrap_or(100.0),
+            );
+            let mut settings = format!("xPercent: true\nxScale: {kind}\n");
+            let mut mark = String::new();
+            if by == "plot" {
+                settings += &(written(options, "x").join("\n") + "\n");
+            } else {
+                let mut all = vec!["mark: axisX".to_string()];
+                if by == "data" {
+                    all.push("data: { from: t }, x: v".to_string());
+                }
+                all.extend(written(options, ""));
+                mark = format!("- {{ {} }}\n", all.join(", "));
+            }
+            let spec = chart(&mark, &settings);
+            let scale = axis_of(&spec, (ends.0 / 100.0, ends.1 / 100.0));
+            let (mark, plot) = mark_and_plot(&spec);
+            let ticks = if by == "plot" {
+                let axes = read_axes_settings(plot, &spec.params);
+                plot_axis_ticks(&scale, &axes.x, DEFAULT_TICK_COUNT)
+            } else {
+                let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+                let axis = &map.axis_mark().expect("an axis mark").options.axis;
+                resolve_ticks(
+                    &scale,
+                    240.0,
+                    axis,
+                    &rows(&options["data"]),
+                    &map,
+                    Channel::X,
+                )
+            };
+            let plots = case["ticks"].as_array().expect("ticks");
+            assert_eq!(ticks.len(), plots.len(), "{name}: {ticks:?}");
+            for (ours, plots) in ticks.iter().zip(plots) {
+                let at = plots[1].as_f64().expect("a place");
+                assert!(
+                    (ours.position - at).abs() < 0.01,
+                    "{name}: {ours:?}, and Plot's at {at}"
+                );
+                assert!(
+                    (scale.map_f64(ours.value) - at).abs() < 0.01,
+                    "{name}: {ours:?} is not in the data's numbers"
+                );
+                if by != "data" {
+                    assert_eq!(plots[0], ours.label.as_str(), "{name}");
+                }
+            }
+            if by == "data" {
+                let labels: Vec<_> = ticks.iter().map(|tick| tick.label.as_str()).collect();
+                let shown = match options.get("tickFormat") {
+                    Some(_) => ["0.00", "25.00", "50.00", "100.00"],
+                    None => ["0", "25", "50", "100"],
+                };
+                assert_eq!(labels, shown, "{name}");
+            }
+        }
+    }
+
+    /// An interval counts its steps in percent, so one that suits the data's own
+    /// numbers can have more of them than an axis draws.
+    #[test]
+    fn an_interval_on_a_percent_axis_is_measured_in_percent() {
+        let spec = chart("", "xPercent: true\n");
+        let scale = axis_of(&spec, (0.0, 1.0));
+        assert!(interval_cuts_axis(&scale, &Interval::Number(25.0)));
+        let fine = 50.0 / MAX_TICK_COUNT as f64;
+        assert!(!interval_cuts_axis(&scale, &Interval::Number(fine)));
+    }
 }

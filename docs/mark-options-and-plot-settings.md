@@ -94,7 +94,7 @@ Notes about a setting with nothing to act on are made where the plot's scales ar
 
 **How values are read**
 
-- **On a percent scale the file writes percent.** `domain`, `pivot` and a symlog constant are in the numbers the axis or the legend shows, as in Plot. The chart shelf reads and writes them in percent too, so the two agree. A selection on such an axis publishes the data's own numbers, because it keeps the rows it is drawn over (DEV-0032).
+- **On a percent scale the file writes percent.** `domain`, `pivot`, a symlog constant, a list of ticks and an axis mark's `interval` are in the numbers the axis or the legend shows, as in Plot. The chart shelf reads and writes them in percent too, so the two agree. A selection on such an axis publishes the data's own numbers, because it keeps the rows it is drawn over (DEV-0032). Ticks placed by an axis mark's `data` stand at the data's own numbers and read in percent (DEV-0045).
 - **A log base below 1 is read as its inverse**, so a greater value has a greater logarithm.
 - **A log axis with a written low end places smaller positive values past that end**, as Plot does, and does not drop them.
 - **A conformal globe with written parallels keeps its usual frame** (DEV-0038), and a map fitted to an area is fitted to the area's curved edges (DEV-0037), because Plot's own fit draws the first on one point and can cut the second off.
