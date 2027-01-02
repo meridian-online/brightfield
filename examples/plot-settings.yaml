@@ -1,0 +1,65 @@
+meta:
+  title: Plot settings
+  description: |
+    The settings of a chart's scales, axes and small charts. On the left, x is
+    a log scale counted in doublings with its axis at the top, y is a square
+    root scale, and the colours follow a power scale with a tidy end. On the
+    right the same rows are split by region, in the order the file gives, with
+    room between the charts. Rest the pointer on a dot of the left chart to read
+    the lines its `tip` and `channels` ask for.
+
+      cargo run -p brightfield-shell -- examples/plot-settings.yaml
+data:
+  places:
+    query: >
+      SELECT
+        'Place ' || (i + 1) AS place,
+        (['North', 'South', 'West'])[1 + i % 3] AS region,
+        round(2 * pow(1.045, i), 1) AS area,
+        round(pow(i * 29 % 120, 1.6) / 4 + 5) AS people,
+        round(20 + pow(i * 53 % 61, 1.5)) AS visitors
+      FROM range(120) AS t(i)
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: places }
+        x: area
+        y: people
+        fill: visitors
+        r: 4
+        channels: { Place: place, Region: region }
+        tip: { format: { x: ".1f", y: ",.0f" } }
+      - legend: color
+    xScale: log
+    xBase: 2
+    xAxis: top
+    xLabel: Area, in square kilometres
+    yScale: sqrt
+    yZero: true
+    yTickFormat: ",d"
+    yLabel: People
+    colorScale: pow
+    colorExponent: 0.5
+    colorNice: true
+    colorScheme: blues
+    colorLabel: Visitors
+    width: 560
+    height: 400
+  - plot:
+      - mark: dot
+        data: { from: places }
+        x: area
+        y: people
+        fy: region
+        r: 3
+    fyDomain: [West, North, South]
+    fyPadding: 0.2
+    fyLabel: Region
+    facetMarginRight: 60
+    xScale: log
+    xClamp: true
+    xDomain: [2, 300]
+    yScale: sqrt
+    yTicks: 3
+    width: 420
+    height: 400

@@ -31,6 +31,7 @@
 
 use std::path::PathBuf;
 
+use crate::support::harness::said;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::app::ChartDoc;
@@ -84,6 +85,23 @@ fn composed_examples() -> Vec<(String, Composed)> {
             }
         })
         .collect()
+}
+
+/// **The examples of settings and options use each one they write.** A note says
+/// that a setting was not used, so an example that raises one shows its reader a
+/// setting doing nothing. Each mark draws its rows too.
+#[test]
+fn the_examples_of_settings_and_options_raise_no_note() {
+    let composed = composed_examples();
+    for file in ["plot-settings.yaml", "density-options.yaml"] {
+        let (_, composed) = composed
+            .iter()
+            .find(|(name, _)| name == file)
+            .unwrap_or_else(|| panic!("{file} did not compose"));
+        assert_eq!(said(composed), Vec::<String>::new(), "{file}");
+        assert!(composed.mark_faults.is_empty(), "{file}: a mark failed");
+        assert!(composed.plots.len() > 1, "{file}: its plots are gone");
+    }
 }
 
 /// One headless layout pass at the window the shell would ask for, returning
