@@ -326,6 +326,8 @@ plot:
 
 #[test]
 fn density_x_renders_geometry() {
+    // densityX exercises the DensityAxis::Y branch of `augment_scales`: the
+    // perpendicular (x) density axis is synthesised over x_range, not inferred.
     assert_renders(
         "densityX",
         r#"
@@ -334,15 +336,13 @@ data:
 plot:
   - mark: densityX
     data: { from: t }
-    x: a
+    y: a
 "#,
     );
 }
 
 #[test]
 fn density_y_renders_geometry() {
-    // densityY exercises the DensityAxis::Y branch of `augment_scales` — the
-    // perpendicular (x) density axis is synthesised over x_range, not inferred.
     assert_renders(
         "densityY",
         r#"
@@ -351,7 +351,7 @@ data:
 plot:
   - mark: densityY
     data: { from: t }
-    y: a
+    x: a
 "#,
     );
 }

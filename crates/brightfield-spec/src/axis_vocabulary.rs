@@ -1,9 +1,9 @@
 //! Which of Mosaic's axis attributes brightfield reads.
 //!
 //! A plot's attributes are an open bag, so a key no resolver asks for is
-//! carried and dropped without a word: an author who sets `xTickRotate: 45`
-//! sees unrotated ticks and cannot tell a typing mistake from a gap in
-//! brightfield. Two lists settle it.
+//! carried and dropped without a word: an author who sets
+//! `fxTickRotate: 45` sees unrotated names and cannot tell a typing mistake from
+//! a gap in brightfield. Two lists settle it.
 //!
 //! - [`SCHEMA_AXIS_ATTRIBUTES`] is Mosaic's: the axis attribute names its
 //!   published schema declares on a plot, a facet axis's among them and the
@@ -28,7 +28,9 @@ include!(concat!(env!("OUT_DIR"), "/schema_axis_attributes.rs"));
 /// The axis attributes brightfield reads, each by a resolver in
 /// [`crate::layout`]: the insets ([`crate::layout::resolve_plot_insets`]), the
 /// titles, the fixed domains, the tick counts and formats, the gridlines, the
-/// axis ends, the reverse switches and the scale types.
+/// axis ends, the reverse switches, the scale types, and the settings
+/// [`crate::layout::read_scale_settings`] reads of each scale and
+/// [`crate::layout::read_axis_settings`] of each axis.
 ///
 /// A card that teaches a resolver a new axis attribute adds its name here in
 /// the same edit; `the_read_list_is_what_the_layout_resolvers_read` in
@@ -36,30 +38,119 @@ include!(concat!(env!("OUT_DIR"), "/schema_axis_attributes.rs"));
 /// when a name changes what a resolver returns and is missing here, or is here
 /// and changes nothing.
 pub const READ_AXIS_ATTRIBUTES: &[&str] = &[
+    "align",
+    "axis",
+    "facetGrid",
+    "facetLabel",
+    "fxAlign",
+    "fxAxis",
+    "fxDomain",
+    "fxGrid",
+    "fxInset",
+    "fxInsetLeft",
+    "fxInsetRight",
+    "fxLabel",
+    "fxLabelAnchor",
+    "fxLabelOffset",
+    "fxPadding",
+    "fxPaddingInner",
+    "fxPaddingOuter",
+    "fxRange",
+    "fxReverse",
+    "fxRound",
+    "fxTickFormat",
+    "fxTickPadding",
+    "fxTickRotate",
+    "fxTickSize",
+    "fxTickSpacing",
+    "fxTicks",
+    "fyAlign",
+    "fyAxis",
+    "fyDomain",
+    "fyGrid",
+    "fyInset",
+    "fyInsetBottom",
+    "fyInsetTop",
+    "fyLabel",
+    "fyLabelAnchor",
+    "fyLabelOffset",
+    "fyPadding",
+    "fyPaddingInner",
+    "fyPaddingOuter",
+    "fyRange",
+    "fyReverse",
+    "fyRound",
+    "fyTickFormat",
+    "fyTickPadding",
+    "fyTickRotate",
+    "fyTickSize",
+    "fyTickSpacing",
+    "fyTicks",
     "grid",
+    "padding",
+    "xAlign",
+    "xAxis",
+    "xBase",
+    "xClamp",
+    "xConstant",
     "xDomain",
+    "xExponent",
     "xGrid",
     "xInset",
     "xInsetLeft",
     "xInsetRight",
     "xLabel",
+    "xLabelAnchor",
+    "xLabelArrow",
+    "xLabelOffset",
+    "xLine",
     "xNice",
+    "xPadding",
+    "xPaddingInner",
+    "xPaddingOuter",
+    "xPercent",
+    "xRange",
     "xReverse",
+    "xRound",
     "xScale",
     "xTickFormat",
+    "xTickPadding",
+    "xTickRotate",
+    "xTickSize",
+    "xTickSpacing",
     "xTicks",
     "xZero",
     "xyDomain",
+    "yAlign",
+    "yAxis",
+    "yBase",
+    "yClamp",
+    "yConstant",
     "yDomain",
+    "yExponent",
     "yGrid",
     "yInset",
     "yInsetBottom",
     "yInsetTop",
     "yLabel",
+    "yLabelAnchor",
+    "yLabelArrow",
+    "yLabelOffset",
+    "yLine",
     "yNice",
+    "yPadding",
+    "yPaddingInner",
+    "yPaddingOuter",
+    "yPercent",
+    "yRange",
     "yReverse",
+    "yRound",
     "yScale",
     "yTickFormat",
+    "yTickPadding",
+    "yTickRotate",
+    "yTickSize",
+    "yTickSpacing",
     "yTicks",
     "yZero",
 ];
@@ -81,30 +172,5 @@ pub fn unread_axis_attributes<'a>(
                 && !READ_AXIS_ATTRIBUTES.contains(key)
                 && crate::support::exception_for(key).is_none()
         })
-        .collect()
-}
-
-/// [`unread_axis_attributes`] over a plot's keys with their values, which also
-/// names `xyDomain` when it holds Mosaic's `Fixed`.
-///
-/// `xyDomain` is on [`READ_AXIS_ATTRIBUTES`] for the two numbers it takes, and
-/// `xyDomain: Fixed` is a request this build still does not read
-/// (`deviations.yaml` DEV-0005), so a name-only judgement would stop naming it.
-/// The value decides, and the word is the one [`crate::layout::read_domains_in`]
-/// reads as no ends.
-pub fn unread_axis_entries<'a>(
-    entries: impl IntoIterator<Item = (&'a str, &'a crate::ast::SpecValue)>,
-    schema_names: &[&str],
-) -> Vec<&'a str> {
-    entries
-        .into_iter()
-        .filter(|(key, value)| {
-            schema_names.contains(key)
-                && crate::support::exception_for(key).is_none()
-                && (!READ_AXIS_ATTRIBUTES.contains(key)
-                    || (*key == "xyDomain"
-                        && matches!(value, crate::ast::SpecValue::String(word) if word == "Fixed")))
-        })
-        .map(|(key, _)| key)
         .collect()
 }

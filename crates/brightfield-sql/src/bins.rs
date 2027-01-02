@@ -11,7 +11,7 @@
 //! `date` picks a unit from the extent.
 
 use brightfield_spec::ast::{BinOperand, Mark, MarkData, Spec, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::ScaleType;
+use brightfield_spec::layout::ScaleCurve;
 use brightfield_spec::transform::{utc_time, BinOptions};
 
 use crate::ir::zoned_instant;
@@ -51,7 +51,7 @@ pub(crate) struct Binned<'a> {
     /// drawn, and by way of a time without one: `time_bucket` over a time with a
     /// zone is a function of an extension, which DuckDB would have to download.
     pub is_zoned: bool,
-    pub scale: ScaleType,
+    pub scale: ScaleCurve,
 }
 
 /// The two edges of the bin each row falls in.
@@ -107,7 +107,7 @@ fn numbers(of: &Binned<'_>, offset: f64) -> Bin {
     let step = quoted_name(&format!("__bf_bin_step_{}", of.channel));
     let number = |value: &str| {
         // A log axis has no place for a value at or below zero.
-        if of.scale.drops_nonpositive() {
+        if of.scale.kind.drops_nonpositive() {
             format!("(CASE WHEN {value} > 0 THEN {value} END)")
         } else {
             value.to_string()

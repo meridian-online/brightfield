@@ -189,6 +189,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 100.0,
             range_start: Y_RANGE.0,
             range_end: Y_RANGE.1,
+            tuning: Default::default(),
         },
     );
 
@@ -255,6 +256,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 100.0,
             range_start: X_RANGE.0,
             range_end: X_RANGE.1,
+            tuning: Default::default(),
         },
     );
 
@@ -330,6 +332,7 @@ fn bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects() {
             domain_max: 50.0,
             range_start: Y_RANGE.0,
             range_end: Y_RANGE.1,
+            tuning: Default::default(),
         },
     );
 
@@ -744,6 +747,21 @@ fn dot_column_r_uses_sqrt_scale_skips_null_or_nonpositive_and_sorts_largest_firs
         vec![to_word("b"), to_word("c"), to_word("a")],
         "largest bubble draws first so smaller bubbles render on top"
     );
+
+    // An order the mark writes stands over it, and the rows come in that order.
+    for order in ["sort: x", "sort: null", "reverse: true"] {
+        let cm = parse_first_mark_cm(&format!(
+            "plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    r: pop\n    \
+             fill: fill\n    {order}\n"
+        ));
+        let mut scene = Scene::new();
+        DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(
+            scene.encoding().draw_data,
+            vec![to_word("a"), to_word("b"), to_word("c")],
+            "{order}"
+        );
+    }
 
     // Explicit rRange: [2, 10] anchors 0 -> 2 and max (160) -> 10.
     let cm_ranged = parse_first_mark_cm(
@@ -1529,7 +1547,7 @@ fn binned_histogram_filled_by_its_binned_column_draws_bars() {
     use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
     use brightfield_render::title::ResolvedTitles;
     use brightfield_spec::analysis::analyse_spec;
-    use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+    use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
 
     for channel in ["fill: rating", "z: rating"] {
         let yaml = format!(
@@ -1585,9 +1603,8 @@ plot:
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
             pins: &PinnedDomains::default(),
-            tick_counts: TickCounts::default(),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &AxesSettings::default(),
+            clip: None,
             axis_ends: AxisEnds::default(),
             axis_reverse: AxisReverse::default(),
             colour_override: &ColourOverride::default(),

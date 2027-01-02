@@ -331,24 +331,24 @@ fn the_pair_beside_a_scheme_draws_the_themes_diverging_ramp() {
     );
 }
 
-/// A `colorScale` brightfield does not draw, `symlog` say, draws the
+/// A `colorScale` brightfield does not draw, `threshold` say, draws the
 /// linear ramp and the page's warning names the key and the value; `linear`, a
 /// `$param`, `null` and `diverging` raise none.
 #[test]
 fn a_scale_brightfield_does_not_draw_draws_the_linear_ramp_and_the_page_names_it() {
     let values = [0.825, 2.291, 1.5, 4.9, 3.2];
     let none = compose(&spec(&values, ""));
-    let symlog = compose(&spec(&values, "colorScale: symlog\n"));
+    let threshold = compose(&spec(&values, "colorScale: threshold\n"));
 
     assert_eq!(
-        painted(&symlog),
+        painted(&threshold),
         painted(&none),
-        "symlog draws the linear ramp"
+        "threshold draws the linear ramp"
     );
-    let told = about(&symlog, "colorScale");
+    let told = about(&threshold, "colorScale");
     assert_eq!(told.len(), 1, "one line about the key: {told:?}");
     assert!(
-        told[0].contains("`colorScale`") && told[0].contains("`symlog`"),
+        told[0].contains("`colorScale`") && told[0].contains("`threshold`"),
         "the warning names the key and the value: {}",
         told[0]
     );
@@ -363,7 +363,7 @@ fn a_scale_brightfield_does_not_draw_draws_the_linear_ramp_and_the_page_names_it
         ("null", &compose(&spec(&values, "colorScale: null\n"))),
         (
             "a param",
-            &with_param("params:\n  s: symlog\n", "colorScale: $s\n"),
+            &with_param("params:\n  s: threshold\n", "colorScale: $s\n"),
         ),
         (
             "diverging",

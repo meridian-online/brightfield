@@ -24,7 +24,9 @@ use crate::support::gpu_jitter;
 
 use brightfield_engine::{ColumnMoments, Distribution};
 use brightfield_render::channel::Channel;
-use brightfield_render::scale::{ramp_at, Scale, ScaleSet, SequentialScheme};
+use brightfield_render::scale::{
+    ramp_at, Ramp, RampCurve, Scale, ScaleSet, SequentialScheme, Tuning,
+};
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
     diverging_strip, foot_sentence, scheme_strip, Binding, ChannelSettings, ColourScaleWrite,
@@ -34,6 +36,7 @@ use brightfield_shell::shelf::{
 };
 use brightfield_shell::text_ink::{self, DrawnText};
 use brightfield_spec::edit::plot_at_path;
+use brightfield_spec::layout::{ColourMix, ScaleType};
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_spec::vocab::MarkKind;
 use brightfield_workbench::channel::ShelfChannel;
@@ -1365,6 +1368,67 @@ fn stepping_to_diverging_carries_the_auto_pivot() {
     );
 }
 
+/// On a scale in percent the rows read and write the file's own numbers, a
+/// hundred times the data's: the pivot, its auto and the ends the chart drew.
+#[test]
+fn a_percent_colour_scale_reads_and_writes_in_percent() {
+    let pivot = |attrs: &str, name: &str, drawn: &ScaleSet| {
+        let row = colour_row(attrs, name, drawn);
+        let facts = row.colour.clone().expect("the scale's facts");
+        (row, facts.pivot, facts.auto_pivot)
+    };
+    let (row, _, auto) = pivot("colorPercent: true", SCALE_ROW, &ramp_scales());
+    assert_eq!(auto, Some(347.0));
+    assert_eq!(
+        row.stepped(1),
+        Some(SettingValue::ColourScale(ColourScaleWrite::Diverging {
+            pivot: Number::new(347.0),
+        })),
+    );
+    let (row, held, auto) = pivot(
+        "colorPercent: true\ncolorScale: diverging\ncolorPivot: 347",
+        PIVOT_ROW,
+        &ramp_scales(),
+    );
+    assert_eq!((held, auto), (Some(347.0), Some(347.0)));
+    assert!(!row.set, "the auto pivot is not the analyst's");
+
+    let bent = |kind, pivot| {
+        let mut drawn = ScaleSet::new();
+        drawn.insert(
+            Channel::Fill,
+            Scale::Ramp(Ramp {
+                curve: RampCurve {
+                    min: 0.25,
+                    max: 7.0,
+                    pivot,
+                    kind,
+                    tuning: Tuning::PLAIN,
+                },
+                unsettled: (0.25, 7.0),
+                stops: vec![[0.0; 4]; 3],
+                mix: ColourMix::Rgb,
+            }),
+        );
+        drawn
+    };
+    let (_, held, auto) = pivot(
+        "colorPercent: true\ncolorScale: diverging-symlog",
+        PIVOT_ROW,
+        &bent(ScaleType::Symlog, Some(3.5)),
+    );
+    assert_eq!((held, auto), (Some(350.0), Some(350.0)));
+
+    for (drawn, ends) in [
+        (ramp_scales(), (0.0, 1000.0)),
+        (bent(ScaleType::Sqrt, None), (25.0, 700.0)),
+    ] {
+        let row = colour_row("colorPercent: true", DOMAIN_ROW, &drawn);
+        let range = row.range.expect("the domain's facts");
+        assert_eq!(range.drawn, Ends::new(ends.0, ends.1));
+    }
+}
+
 #[test]
 fn pivot_and_steps_are_found_by_name_and_muted_off_their_scale() {
     let pivot = colour_row("", PIVOT_ROW, &ramp_scales());
@@ -2178,18 +2242,19 @@ fn on_steps_over_the_pair_the_count_is_unread() {
 }
 
 /// **A scale or domain the file writes that the shelf does not offer is read as
-/// the file's and left alone**: `symlog` and a `$param` read as written, set,
+/// the file's and left alone**: `threshold` and a `$param` read as written, set,
 /// and muted with the reason, so neither a step, `⌫` nor a click on the dot
 /// writes over them. Where the chart draws the file's word (a `$param`,
-/// the domain) the row does not warn; `symlog`, which it draws as
+/// the domain) the row does not warn; `threshold`, which it draws as
 /// the linear ramp, warns.
 #[test]
 fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     for (attrs, word, warns) in [
-        ("colorScale: symlog", "symlog", true),
+        ("colorScale: threshold", "threshold", true),
+        ("colorScale: symlog", "symlog", false),
         ("colorScale: $scale", "$scale", false),
         ("params:\n  s: log\ncolorScale: $s", "$s", false),
-        ("params:\n  s: symlog\ncolorScale: $s", "$s", true),
+        ("params:\n  s: threshold\ncolorScale: $s", "$s", true),
     ] {
         let rows = colour_rows_bound(attrs, Binding::Column("median_income".to_string()));
         let scale = named(&rows, SCALE_ROW);
@@ -2549,7 +2614,13 @@ fn undrawn_colour_scales_warn_where_no_mark_draws_them() {
         }
     }
 
-    let rows = colour_rows_marked("colorScale: symlog", &[MarkKind::Hexbin]);
+    // A curve is drawn by a hexbin and not by a heatmap.
+    for (mark, drawn) in [(MarkKind::Hexbin, true), (MarkKind::Heatmap, false)] {
+        let rows = colour_rows_marked("colorScale: symlog", &[mark]);
+        assert_eq!(!named(&rows, SCALE_ROW).warns(), drawn, "{mark:?}");
+    }
+
+    let rows = colour_rows_marked("colorScale: threshold", &[MarkKind::Hexbin]);
     assert!(
         foot_sentence(&named(&rows, SCALE_ROW)).contains("which Brightfield cannot draw"),
         "a word no mark draws is not this chart's alone"

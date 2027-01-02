@@ -8,6 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet};
 
+use super::conic::ConicKind;
 use super::geo::{aspect_fit_domains, clip_polyline};
 use super::projection::MERCATOR_CLIP_LAT;
 use super::specialist::{frame, Defaults, Ink};
@@ -27,7 +28,7 @@ struct Globe {
 }
 
 /// Where a projection stops.
-enum Edge {
+pub(super) enum Edge {
     /// This many degrees from its centre: a round outline.
     Angle(f64),
     /// The meridian opposite its centre, and these latitudes.
@@ -40,6 +41,36 @@ enum Edge {
 /// stand.
 fn globe(projection: Projection) -> Option<Globe> {
     use std::f64::consts::TAU;
+    if let Projection::Conic(conic) = projection {
+        let edge = Edge::Latitudes(conic.last_latitude());
+        // The pole opposite a conformal cone stands so far away that the whole
+        // outline leaves every place on one point, so the map keeps the frame it
+        // has with no parallels written.
+        if conic.kind == ConicKind::Conformal {
+            let (u, v) = projection.project(conic.centre_lon(), 0.0)?;
+            let half = TAU / 2.0;
+            return Some(Globe {
+                centre_lon: conic.centre_lon(),
+                frame: (u - half, u + half, v - half, v + half),
+                edge,
+            });
+        }
+        // Plot fits the outline of a conic whose parallels are written.
+        let outline = latitudes_outline(projection, conic.centre_lon(), conic.last_latitude());
+        let (mut u, mut v) = (
+            (f64::INFINITY, f64::NEG_INFINITY),
+            (f64::INFINITY, f64::NEG_INFINITY),
+        );
+        for (at_u, at_v) in outline {
+            u = (u.0.min(at_u), u.1.max(at_u));
+            v = (v.0.min(at_v), v.1.max(at_v));
+        }
+        return Some(Globe {
+            centre_lon: conic.centre_lon(),
+            frame: (u.0, u.1, v.0, v.1),
+            edge,
+        });
+    }
     use Projection as P;
     // The width and height Plot fits into the plot, then the latitude at its
     // middle: its `scaleProjection` and `conicProjection`, and d3-geo's centres.
@@ -58,6 +89,7 @@ fn globe(projection: Projection) -> Option<Globe> {
         P::ConicConformal => (TAU, TAU, 0.0, Edge::Latitudes(90.0)),
         P::ConicEquidistant => (7.312, 3.6282, 13.9389, Edge::Latitudes(90.0)),
         P::Albers => (0.7463, 0.4673, 38.7, Edge::Latitudes(90.0)),
+        P::Conic(_) => return None,
     };
     let centre_lon = if projection == P::Albers { -96.0 } else { 0.0 };
     let middle_lon = if projection == P::Albers { -0.6 } else { 0.0 };
@@ -74,6 +106,12 @@ fn globe(projection: Projection) -> Option<Globe> {
     })
 }
 
+/// The longitude `projection` is centred on and where it stops, or `None` for
+/// the two that draw their numbers as they stand.
+pub(super) fn edge_of(projection: Projection) -> Option<(f64, Edge)> {
+    globe(projection).map(|globe| (globe.centre_lon, globe.edge))
+}
+
 /// The box a plot that holds a `sphere` or a `graticule` shows, in
 /// `projection`'s own units: the one Observable Plot gives a named projection,
 /// whatever data is on it.
@@ -82,20 +120,17 @@ pub fn globe_frame(projection: Projection) -> Option<(f64, f64, f64, f64)> {
     Some(globe(projection)?.frame)
 }
 
-/// Fit `scales` to the globe's frame ([`globe_frame`]), unless the reader has
-/// panned or zoomed to a frame of their own.
-pub(crate) fn fit_globe(
+/// Fit `scales` to `bbox`, a box in the plot's projection's own units, unless
+/// the reader has panned or zoomed to a frame of their own.
+pub(crate) fn fit_map(
     scales: &mut ScaleSet,
-    projection: Projection,
+    bbox: (f64, f64, f64, f64),
     x_range: (f64, f64),
     y_range: (f64, f64),
 ) {
     if scales.navigated() {
         return;
     }
-    let Some(bbox) = globe_frame(projection) else {
-        return;
-    };
     let (x, y) = aspect_fit_domains(bbox, x_range, y_range);
     for (channel, (lo, hi), range) in [(Channel::X, x, x_range), (Channel::Y, y, y_range)] {
         scales.insert(
@@ -105,6 +140,7 @@ pub(crate) fn fit_globe(
                 domain_max: hi,
                 range_start: range.0,
                 range_end: range.1,
+                tuning: crate::scale::Tuning::PLAIN,
             },
         );
     }
@@ -183,6 +219,19 @@ fn runs(
     out
 }
 
+/// The outline of the globe `scales` draw a map of, in pixels, or `None` for a
+/// plot with no projection or one whose projection has no outline.
+pub(crate) fn sphere_path(scales: &ScaleSet) -> Option<BezPath> {
+    let outline = sphere_outline(scales.projection()?);
+    let (x, y) = (scales.get(Channel::X)?, scales.get(Channel::Y)?);
+    let mut points = outline.iter().map(|(u, v)| (x.map_f64(*u), y.map_f64(*v)));
+    let mut path = BezPath::new();
+    path.move_to(points.next()?);
+    points.for_each(|point| path.line_to(point));
+    path.close_path();
+    Some(path)
+}
+
 /// The outline of the globe under `projection`, a closed ring in its own units,
 /// or nothing for a projection that has none.
 #[must_use]
@@ -210,27 +259,31 @@ pub fn sphere_outline(projection: Projection) -> Vec<(f64, f64)> {
                 })
                 .collect()
         }
-        Edge::Latitudes(most) => {
-            // Just inside, where a projection stops short of its last latitude.
-            let most = most - 1e-9;
-            let sides: [(f64, f64, f64, f64); 4] = [
-                (-180.0, -most, -180.0, most),
-                (-180.0, most, 180.0, most),
-                (180.0, most, 180.0, -most),
-                (180.0, -most, -180.0, -most),
-            ];
-            sides
-                .into_iter()
-                .flat_map(|(lon0, lat0, lon1, lat1)| {
-                    (0..360).filter_map(move |i| {
-                        let t = f64::from(i) / 360.0;
-                        let lon = globe.centre_lon + lon0 + (lon1 - lon0) * t;
-                        projection.project(lon, lat0 + (lat1 - lat0) * t)
-                    })
-                })
-                .collect()
-        }
+        Edge::Latitudes(most) => latitudes_outline(projection, globe.centre_lon, most),
     }
+}
+
+/// The outline of a globe cut along the meridian opposite `centre_lon` and at
+/// `most` degrees north and south.
+fn latitudes_outline(projection: Projection, centre_lon: f64, most: f64) -> Vec<(f64, f64)> {
+    // Just inside, where a projection stops short of its last latitude.
+    let most = most - 1e-9;
+    let sides: [(f64, f64, f64, f64); 4] = [
+        (-180.0, -most, -180.0, most),
+        (-180.0, most, 180.0, most),
+        (180.0, most, 180.0, -most),
+        (180.0, -most, -180.0, -most),
+    ];
+    sides
+        .into_iter()
+        .flat_map(|(lon0, lat0, lon1, lat1)| {
+            (0..360).filter_map(move |i| {
+                let t = f64::from(i) / 360.0;
+                let lon = centre_lon + lon0 + (lon1 - lon0) * t;
+                projection.project(lon, lat0 + (lat1 - lat0) * t)
+            })
+        })
+        .collect()
 }
 
 /// The lines of longitude and latitude every 10 degrees under `projection`, in
@@ -323,16 +376,7 @@ impl MarkRenderer for GlobeRenderer {
                 }
             }
         } else {
-            for (i, point) in pixels(&sphere_outline(projection)).into_iter().enumerate() {
-                if i == 0 {
-                    path.move_to(point);
-                } else {
-                    path.line_to(point);
-                }
-            }
-            if !path.elements().is_empty() {
-                path.close_path();
-            }
+            path = sphere_path(scales).unwrap_or_default();
         }
         ink.paint(scene, &path, Affine::IDENTITY, 0);
     }

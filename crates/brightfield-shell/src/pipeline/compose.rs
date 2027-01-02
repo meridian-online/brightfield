@@ -12,16 +12,16 @@ use brightfield_render::axis::{
     AxisKind, PlotAxes,
 };
 use brightfield_render::channel::{Channel, ChannelMap};
-use brightfield_render::facet::{missing_split_column, FacetGrid, FacetValues, MeasuredFacets};
+use brightfield_render::facet::{missing_split_column, FacetGrid, MeasuredFacets};
 use brightfield_render::ink::ChartInk;
 use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{margin_floors_fit, ChartLayout, Margins};
 use brightfield_render::mark::{
     default_renderers_scaled, feeds_colour_ramp, find_renderer, zero_baseline_channel_for,
-    MarkRenderer,
+    HighlightState, MarkRenderer,
 };
 use brightfield_render::past_ends::{
-    mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
+    mark_counts_rows_past, render_rows_past, rows_past_band_margins, x_count_baseline, PastEnds,
 };
 use brightfield_render::sample_notice::{sample_band_margins, SampleFact};
 use brightfield_render::sample_policy;
@@ -30,11 +30,12 @@ use brightfield_render::scale::{
     ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use brightfield_render::scene::{
-    axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, complete_ramps, compose_dashboard, draw_plot_with_counting,
-    layer_has_rows_to_draw, plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
-    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, PlotOptions, RampExtent,
-    UnsampledDomains,
+    at_axis_ends, axes_of_numbers, axis_ends_apply, axis_keys_apply, colour_categories_apply,
+    colour_log_quantile_applies, colour_override_applies, colour_reverse_applies, complete_ramps,
+    compose_dashboard, draw_plot_with_counting, layer_has_rows_to_draw,
+    plot_axis_parts_with_rows_past, resolve_pinned_scales_and_rows_past, small_charts,
+    unrestorable_under_sampling, why_drew_nothing, AxisParts, ChartData, DrawnPlot, PlotOptions,
+    RampExtent, UnsampledDomains,
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
@@ -44,25 +45,30 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{Mark, MarkData, PlotNode, SpecValue};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
-    chart_label, collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
-    param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, read_domains_in,
-    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_range,
-    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
-    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
-    resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins,
-    resolve_plot_stack_offset, resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds,
-    AxisFormat, AxisReverse, DomainReading, DomainReadings, PlotAxis, Rect, StackOffset,
-    TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
+    chart_label, collect_plot_nodes, data_domains_in, grid_switch, literal_attribute,
+    param_held_axis_warnings, param_held_colour_warnings, placed_concat_titles_with,
+    placed_plots_with, read_axes_settings, read_domains_in, read_facet_settings,
+    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_range, resolve_colour_reverse,
+    resolve_colour_scheme_name, resolve_fixed_domains, resolve_plot_insets,
+    resolve_plot_stack_offset, resolve_projection_insets, AxesSettings, AxisEnds, AxisFormat,
+    AxisReverse, AxisSide, AxisTicks, DomainReading, DomainReadings, FrameEdge, PlotAxis, Rect,
+    StackOffset, TickCounts, TickFormats, PLOT_TITLE_BAND,
 };
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::{ParseWarning, Spec};
 use brightfield_sql::emit::{collect_marks_with_paths, plan_for_mark, plan_returns_rows};
 use brightfield_sql::ir::SampleRate;
 use brightfield_sql::{collect_marks, collect_plot_groups, plot_of_each_mark};
 use vello::Scene;
 
+use super::density_notes::density_notes;
+use super::frame_shape::FrameShape;
 use super::handles::{computed_labels, hover_layer, shape_layer, PlotHandle};
+use super::highlight::{mark_highlight, plot_highlight_style};
 use super::live::{PlotPins, PlotPlacement, ViewExtents};
+use super::ramp_notes::inert_ramp_settings;
+use super::scale_notes::{inert_facet_settings, inert_frame_settings, inert_scale_settings};
+use super::tips::{answers_for_itself, idle_readouts, TipLayer, TipPlot};
 use super::{
     interval_controls, param_controls, unkeyed_outline_fault, AxisBound, ComposeTimings, Composed,
     GestureBinding, MarkFault, PanZoomBinding, TileTiming,
@@ -253,6 +259,7 @@ fn skipped_plot_handle(
         rows_past: PastEnds::default(),
         hover: None,
         undrawn_splits: Vec::new(),
+        tips: Vec::new(),
         navigated_empty: false,
         fill_column: None,
         column_labels: Vec::new(),
@@ -513,8 +520,11 @@ pub(super) fn compose_from_results(
             }
         };
         batches.push(batch);
+        let drawn = session.map_or(std::borrow::Cow::Borrowed(marks[i]), |session| {
+            session.mark_drawn(marks[i])
+        });
         let mut channels = ChannelMap::from_mark_in_spec(
-            marks[i],
+            &drawn,
             mark_plots.get(i).copied().flatten(),
             &spec.params,
         );
@@ -695,23 +705,22 @@ pub(super) fn compose_from_results(
                 .and_then(|node| resolve_colour_scheme_name(node, &spec.params))
                 .and_then(SequentialScheme::from_wire);
             let scheme = written_scheme.unwrap_or_default();
-            let colour_scale = match plot_node {
-                Some(node) if resolve_colour_scale_diverging(node, &spec.params) => {
-                    ColourScale::Diverging {
-                        pivot: resolve_colour_pivot(node, &spec.params),
-                        scheme: written_scheme,
-                    }
-                }
-                Some(node) if resolve_colour_scale_log(node, &spec.params) => ColourScale::Log,
-                Some(node) if resolve_colour_scale_quantile(node, &spec.params) => {
-                    ColourScale::Quantile {
-                        steps: resolve_colour_steps(node, &spec.params)
-                            .unwrap_or(DEFAULT_QUANTILE_STEPS),
-                    }
-                }
-                _ => ColourScale::Linear,
-            };
+            let colour_scale = plot_node.map_or_else(ColourScale::default, |node| {
+                ColourScale::of_plot(node, &spec.params)
+            });
             let registry = default_renderers_scaled(scheme, colour_scale);
+
+            // Which rows of each mark the plot's highlight leaves lit, held here
+            // because `chart_data` borrows them.
+            let dimmed = plot_node.and_then(|node| plot_highlight_style(node));
+            let highlights: Vec<Option<HighlightState>> = group
+                .mark_indices
+                .iter()
+                .map(|&mi| {
+                    let rows = batches.get(mi).and_then(Option::as_ref)?;
+                    mark_highlight(marks[mi], rows, dimmed.as_ref())
+                })
+                .collect();
 
             // Backs `chart_data` in the empty-under-navigation fallback below —
             // declared here, ahead of `chart_data`, so it outlives the borrows
@@ -744,7 +753,7 @@ pub(super) fn compose_from_results(
             // cannot be resting on it, and offering it here would hand a reader a
             // row from a layer they cannot see.
             let mut drawn: Vec<usize> = Vec::new();
-            for &mi in &group.mark_indices {
+            for (place, &mi) in group.mark_indices.iter().enumerate() {
                 let without_selection = unselected.get(mi).and_then(Option::as_ref);
                 let Some(batch) = without_selection
                     .map(|unselected| &unselected.rows)
@@ -861,7 +870,7 @@ pub(super) fn compose_from_results(
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channels()
+                        .ramp_channels_for_map(&channel_maps[mi])
                         .iter()
                         .copied()
                         .filter(|&c| {
@@ -891,7 +900,7 @@ pub(super) fn compose_from_results(
                     renderer,
                     layout: ChartLayout::new(rect.width, rect.height),
                     view_extent: plot_extent,
-                    highlight: None,
+                    highlight: highlights[place].as_ref(),
                     sample,
                     beyond_frame: beyond_frame.get(mi).copied().unwrap_or(false),
                 });
@@ -1031,22 +1040,39 @@ pub(super) fn compose_from_results(
             // Mini-map previews strip titles, axes, and notice bands in favour
             // of a compact 4 pt inset around the data area.
             let title_maps: Vec<&ChannelMap> = chart_data.iter().map(|d| d.channel_map).collect();
+            let numbers = axes_of_numbers(&chart_data.iter().collect::<Vec<_>>());
             let mut titles = if is_mini {
                 brightfield_render::title::ResolvedTitles::default()
             } else {
                 plot_nodes
                     .iter()
                     .find(|(p, _)| *p == plot.path)
-                    .map(|(_, node)| resolve_titles(node, &title_maps))
+                    .map(|(_, node)| resolve_titles(node, &title_maps, numbers))
                     .unwrap_or_default()
             };
             drop(title_maps);
+            // The side each axis stands on, its ticks and label, the margins the
+            // file declares and the frame's shape and clip.
+            let shape = FrameShape::of(
+                plot_nodes
+                    .iter()
+                    .find(|(p, _)| *p == plot.path)
+                    .map(|(_, node)| *node),
+                spec,
+                &chart_data,
+            );
+            {
+                let layers: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                titles = shape.titles(titles, &layers);
+            }
 
             // Axis insets so edge marks render whole inside the frame clip.
             let explicit_insets = plot_nodes
                 .iter()
                 .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_plot_insets(node))
+                .map(|(_, node)| {
+                    resolve_projection_insets(node, &spec.params, resolve_plot_insets(node))
+                })
                 .unwrap_or_default();
             let inset_entries: Vec<_> = chart_data
                 .iter()
@@ -1055,15 +1081,6 @@ pub(super) fn compose_from_results(
             let insets =
                 resolve_insets_for_marks(explicit_insets, &inset_entries, DEFAULT_SCALE_INSET);
             drop(inset_entries);
-
-            // The margins the spec declared, laid over the defaults: what the
-            // author wrote is the floor and what the plot's own furniture needs
-            // grows it, never the other way round.
-            let declared_margins = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_plot_margins(node))
-                .unwrap_or_default();
 
             // Three bands, reserved the same way: one for the axis titles, one for
             // the sampling notice, and the title row an untitled axis's count of
@@ -1089,7 +1106,16 @@ pub(super) fn compose_from_results(
                 .find(|(p, _)| *p == plot.path)
                 .map(|(_, node)| read_domains_in(node, &spec.params))
                 .unwrap_or_default();
-            let plot_pins = held_pins.clone().with_written_ends(&written_ends);
+            // A scale over numbers is pinned in the data's own, and a percent
+            // axis is written in percent.
+            let data_ends = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| data_domains_in(node, &spec.params))
+                .unwrap_or_default();
+            let plot_pins = held_pins
+                .clone()
+                .with_written_ends(&written_ends, &data_ends);
 
             // Which of this plot's marks count their rows past an end the file
             // fixed, index for index with `chart_data`: a dot whose plan returns
@@ -1108,30 +1134,46 @@ pub(super) fn compose_from_results(
             let plot_sample = chart_data.iter().find_map(|d| d.sample);
             // The values a plot whose marks name `fx` or `fy` is split by, read
             // before the margins are settled because their names take some.
-            let split = FacetValues::of(
-                chart_data.iter().map(|d| (d.batch, d.channel_map.facets())),
+            let facet_settings = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| read_facet_settings(node, &spec.params))
+                .unwrap_or_default();
+            let split = small_charts(
+                &chart_data.iter().collect::<Vec<_>>(),
                 &measured_facets,
+                facet_settings,
+                &held_pins.panels,
+                &shape.axes,
             );
-            // What the top margin may not be squeezed below: the heading, and
-            // under it the row of `fx` names.
-            let names_height = split.as_ref().map_or(0.0, FacetValues::names_height);
-            let title_top_floor = names_height
-                + titles.plot.as_deref().map_or(0.0, |title| {
-                    brightfield_render::axis::heading_text_height(title, rect.width)
-                });
+            // The rows of `fx` names above the panels and below them.
+            let (names_above, names_below) = split.as_ref().map_or((0.0, 0.0), |values| {
+                (values.names_height(), values.names_below())
+            });
             let band_y_count = band_y_category_count(&chart_data)
                 * split.as_ref().map_or(1, |values| values.counts().1);
-            let band_top_floor = if titles.plot.is_some() {
-                title_top_floor + 2.0
-            } else {
-                names_height.max(6.0)
+            // What the top margin may not be squeezed below: the heading, and
+            // under it the names and an x axis the plot puts on top. The second is
+            // that of a category axis, which sets a name level with its top row,
+            // so its labels need clearance above the frame that a number axis's do
+            // not.
+            let heading = titles
+                .plot
+                .as_deref()
+                .map(|title| brightfield_render::axis::heading_text_height(title, rect.width));
+            let top_floors_with = |x_title: bool| {
+                let above = shape.above(x_title, names_above);
+                heading.map_or((above, above.max(6.0)), |heading| {
+                    (above + heading, above + heading + 2.0)
+                })
             };
-            // A category axis sets a name level with its top row, so its labels
-            // need clearance above the frame that a number axis's do not.
-            let fit_top_floor = if band_y_count > 0 {
-                band_top_floor
-            } else {
-                title_top_floor
+            let fit_top_floor_with = |x_title: bool| {
+                let (number, band) = top_floors_with(x_title);
+                if band_y_count > 0 {
+                    band
+                } else {
+                    number
+                }
             };
             // An x title is drawn whole or not at all. The margins' spare goes
             // first; a tile still too short for the title beside its heading,
@@ -1139,21 +1181,28 @@ pub(super) fn compose_from_results(
             // stands at a fixed distance below the frame and would be cut. It
             // goes too where a category axis can name every row only without it.
             let bottom_floor_with = |x_title: bool| {
-                brightfield_render::axis::x_axis_bottom_floor(x_title, plot_sample.is_some())
+                let below = x_title && shape.axes.x.side != Some(AxisSide::At(FrameEdge::Top));
+                shape.below(below, names_below, plot_sample.is_some())
             };
             let every_row_named_with = |x_title: bool| {
-                rect.height - fit_top_floor - bottom_floor_with(x_title)
+                rect.height - fit_top_floor_with(x_title) - bottom_floor_with(x_title)
                     >= band_y_count as f64 * brightfield_render::axis::MIN_Y_LABEL_PITCH
             };
             let costs_a_row_its_name =
                 band_y_count > 0 && !every_row_named_with(true) && every_row_named_with(false);
             if titles.x.is_some()
                 && (costs_a_row_its_name
-                    || !margin_floors_fit(rect.height, fit_top_floor, bottom_floor_with(true)))
+                    || !margin_floors_fit(
+                        rect.height,
+                        fit_top_floor_with(true),
+                        bottom_floor_with(true),
+                    ))
             {
                 titles.x = None;
             }
             let base_bottom_floor = bottom_floor_with(titles.x.is_some());
+            let fit_top_floor = fit_top_floor_with(titles.x.is_some());
+            let (_, band_top_floor) = top_floors_with(titles.x.is_some());
             let base_margins = if is_mini {
                 Margins {
                     top: 4.0,
@@ -1165,11 +1214,11 @@ pub(super) fn compose_from_results(
             } else {
                 sample_band_margins(
                     {
-                        let declared = Margins::default().with_declared(declared_margins);
+                        let declared = shape.margins();
                         let named = split
                             .as_ref()
                             .map_or(declared, |values| values.grow_margins(declared, rect.width));
-                        grow_margins_at(named, &titles, rect.width)
+                        grow_margins_at(named, &titles, &shape.axes, rect.width)
                     },
                     plot_sample.is_some(),
                 )
@@ -1191,10 +1240,11 @@ pub(super) fn compose_from_results(
             // pre-pass and infer scales once inside `draw_plot_with_counting`;
             // untitled plots whose count is zero reuse the inferred scales
             // directly because `base_layout` does not move.
+            let beside_counts = titles.beside_counts(&shape.axes);
             let untitled_fixed = !is_mini
                 && counts_rows.contains(&true)
-                && ((titles.x.is_none() && plot_pins.x_written)
-                    || (titles.y.is_none() && plot_pins.y_written));
+                && ((beside_counts.x.is_none() && plot_pins.x_written.is_some())
+                    || (beside_counts.y.is_none() && plot_pins.y_written.is_some()));
             let (margins, pre_pinned) = if untitled_fixed {
                 let (scales, past) = {
                     let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
@@ -1206,11 +1256,12 @@ pub(super) fn compose_from_results(
                         ink,
                     )
                 };
-                let grown_bottom_floor = brightfield_render::axis::x_axis_bottom_floor(
-                    titles.x.is_some() || !past.x.is_empty(),
+                let grown_bottom_floor = shape.below(
+                    beside_counts.x.is_some() || !past.x.is_empty(),
+                    names_below,
                     plot_sample.is_some(),
                 );
-                let grown = rows_past_band_margins(base_margins, &titles, past)
+                let grown = rows_past_band_margins(base_margins, &beside_counts, past)
                     .fit_in(rect.width, rect.height, fit_top_floor, grown_bottom_floor)
                     .fit_band_y(
                         rect.height,
@@ -1238,11 +1289,53 @@ pub(super) fn compose_from_results(
             // A split plot infers its scales over its first panel, so every
             // layer carries that panel's layout and the grid the whole plot's.
             // Scales the pre-pass inferred over the whole plot are not reused.
-            let panels = split.map(|values| FacetGrid::new(values, layout));
-            let pre_pinned = pre_pinned.filter(|_| panels.is_none());
+            let mut layout = layout;
+            let mut panels = split.clone().map(|values| FacetGrid::new(values, layout));
+            let mut pre_pinned = pre_pinned.filter(|_| panels.is_none());
             if let Some(grid) = &panels {
                 for d in &mut chart_data {
                     d.layout = grid.panel_layout(0, 0);
+                }
+            }
+            // Where this plot's spec asked each positional axis to start and end:
+            // `xZero`, `xNice`, `yZero`, `yNice`. A plot that asks for none carries
+            // its axes no further than its data and its marks take them, as before
+            // these keys were read.
+            let axis_ends = plot_nodes
+                .iter()
+                .find(|(p, _)| *p == plot.path)
+                .map(|(_, node)| resolve_axis_ends_in(node, &spec.params))
+                .unwrap_or_default();
+
+            // An aspect ratio is read against the scales, their ends carried as the
+            // axes are, so the frame takes its shape once they are known and they
+            // are read again over it.
+            if shape.has_aspect() && !is_mini {
+                let (scales, _) = {
+                    let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                    resolve_pinned_scales_and_rows_past(
+                        &refs,
+                        &counts_rows,
+                        &plot_domains,
+                        &plot_pins,
+                        ink,
+                    )
+                };
+                let asked = shape.axes.tick_counts();
+                let counts = panels
+                    .as_ref()
+                    .map_or(asked, |grid| grid.tick_counts(asked));
+                let scales = at_axis_ends(scales, axis_ends, &plot_pins, counts, &chart_data[0]);
+                if let Some(shaped) = shape.shaped(&layout, panels.as_ref(), &scales) {
+                    layout = shaped;
+                    panels = split.clone().map(|values| FacetGrid::new(values, layout));
+                    pre_pinned = None;
+                    let first = panels
+                        .as_ref()
+                        .map_or(layout, |grid| grid.panel_layout(0, 0));
+                    for d in &mut chart_data {
+                        d.layout = first;
+                    }
                 }
             }
             // The frame is settled, so a layer its selection emptied gives up
@@ -1279,47 +1372,13 @@ pub(super) fn compose_from_results(
                 band => band,
             };
 
-            // What this plot's spec asked each positional axis's ticks to target
-            // — `xTicks`/`yTicks`. A plot that asks for neither reads back its
-            // default via `TickCounts::x_target`/`y_target` inside the draw call
-            // below, same as before this resolver existed. The six axis keys below
-            // are read from the spec this composition draws, so a param that holds
-            // one is read as it stands now.
-            let tick_counts = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_tick_counts_in(node, &spec.params))
-                .unwrap_or_default();
-
-            // What this plot's spec asked each positional axis's tick TEXT to
-            // follow — `xTickFormat`/`yTickFormat`, when it wrote a number or a date
-            // format.
-            // A plot that asks for neither draws the text its axes drew before a
-            // format could be asked for.
-            let tick_formats = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_tick_formats_in(node, &spec.params))
-                .unwrap_or_default();
-
-            // Which positional axes this plot's spec asked to draw gridlines —
-            // `grid`, `xGrid`, `yGrid`. A plot that asks for none draws them on
-            // both axes, as before these keys were read.
-            let grid = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_grid_lines_in(node, &spec.params))
-                .unwrap_or_default();
-
-            // Where this plot's spec asked each positional axis to start and end —
-            // `xZero`, `xNice`, `yZero`, `yNice`. A plot that asks for none carries
-            // its axes no further than its data and its marks take them, as before
-            // these keys were read.
-            let axis_ends = plot_nodes
-                .iter()
-                .find(|(p, _)| *p == plot.path)
-                .map(|(_, node)| resolve_axis_ends_in(node, &spec.params))
-                .unwrap_or_default();
+            // What the axes drawn below settle for their ticks, for the checks and
+            // the readouts that word a value as its axis does.
+            let tick_counts = TickCounts {
+                x: shape.axes.x.tick_target(layout.plot_width()),
+                y: shape.axes.y.tick_target(layout.plot_height()),
+            };
+            let tick_formats = shape.axes.tick_formats();
 
             // Which way this plot's spec asked each positional axis to run —
             // `xReverse`, `yReverse`. A plot that asks for neither draws x from the
@@ -1349,18 +1408,24 @@ pub(super) fn compose_from_results(
             // a cell, a heatmap or a raster keeps the ramp it draws today
             // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). The marks
             // `colour_categories_apply` names take the categories and colours the
-            // plot writes for a categorical colour scale and leave a fill ramp
-            // alone (`a_line_with_a_written_colour_range_draws_it`); a line split
+            // plot writes for a categorical colour scale and leave a fill ramp's
+            // ends and colours alone (`a_line_with_a_written_colour_range_draws_it`); a line split
             // by a number stroke column takes them all on its stroke ramp.
             let colour_override = plot_node
                 .and_then(|node| {
                     let coloured = crate::shelf::coloured_marks_of(node, Some(&plot_marks));
                     if colour_override_applies(&coloured) {
                         Some(ColourOverride::of_plot(node, &spec.params))
-                    } else if colour_categories_apply(&plot_marks) {
-                        Some(ColourOverride::of_plot(node, &spec.params).categorical_only())
                     } else {
-                        None
+                        let written = ColourOverride::of_plot(node, &spec.params);
+                        let bends = colour_log_quantile_applies(&coloured);
+                        if colour_categories_apply(&plot_marks) {
+                            let mut written = written.categorical_only();
+                            written.bends_fill = bends;
+                            Some(written)
+                        } else {
+                            bends.then(|| written.bending_only())
+                        }
                     }
                 })
                 .unwrap_or_default();
@@ -1385,9 +1450,8 @@ pub(super) fn compose_from_results(
                     titles: &titles,
                     domains: &plot_domains,
                     pins: &plot_pins,
-                    tick_counts,
-                    tick_formats: &tick_formats,
-                    grid,
+                    axes: &shape.axes,
+                    clip: shape.clip,
                     axis_ends,
                     axis_reverse,
                     colour_override: &colour_override,
@@ -1414,24 +1478,32 @@ pub(super) fn compose_from_results(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
+            let density_notes = {
+                let chart = plot_nodes
+                    .iter()
+                    .position(|(path, _)| *path == plot.path)
+                    .and_then(|i| chart_label(i, plot_nodes.len(), plot_nodes[i].1));
+                density_notes(chart.as_deref(), &refs, &plot_marks, &scales)
+            };
             // Where the axes just drawn put their title, labels and line, taken
             // from the routine that drew them and kept on the plot's handle.
-            let axes = if is_mini {
-                brightfield_render::axis::PlotAxes::default()
+            let AxisParts {
+                axes,
+                y_labels: y_tick_label_boxes,
+            } = if is_mini {
+                AxisParts::default()
             } else if let Some(axes) = split_axes {
-                axes
+                AxisParts {
+                    axes,
+                    ..Default::default()
+                }
             } else {
-                plot_axis_targets_with_rows_past(
-                    &refs,
-                    &titles,
-                    tick_counts,
-                    &tick_formats,
-                    &scales,
-                    rows_past,
-                )
+                plot_axis_parts_with_rows_past(&refs, &titles, &shape.axes, &scales, rows_past)
             };
             if !is_mini {
-                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+                let sampled = plot_sample.is_some();
+                let row = x_count_baseline(&layout, &shape.axes.x, &axes, sampled);
+                render_rows_past(&mut scene, &layout, &scales, rows_past, row, ink);
             }
             // The boxes are planned from the plot's scales, which place one panel
             // of a split plot, so a split plot reports none.
@@ -1454,6 +1526,8 @@ pub(super) fn compose_from_results(
                 .collect();
             let drawn_schemas: Vec<_> = chart_data.iter().map(|d| d.batch.schema()).collect();
             drop(refs);
+            let draws_bands = [Channel::X, Channel::Y]
+                .map(|c| chart_data.iter().any(|d| d.channel_map.wants_band(c)));
             drop(chart_data);
 
             if let Some(index) = plot_nodes.iter().position(|(p, _)| *p == plot.path) {
@@ -1468,6 +1542,7 @@ pub(super) fn compose_from_results(
                 found.extend(param_held_colour_warnings(node, &spec.params));
                 found.extend(repeated_colours(&scales, &colour_override));
                 found.extend(blank_layers.iter().cloned());
+                found.extend(density_notes);
                 found.extend(
                     panels
                         .as_ref()
@@ -1482,12 +1557,36 @@ pub(super) fn compose_from_results(
                     spec,
                     &PlotAxisSettings {
                         ends: axis_ends,
-                        counts: tick_counts,
-                        formats: &tick_formats,
+                        axes: &read_axes_settings(node, &spec.params),
                         reverse: axis_reverse,
                         written: &written_ends,
                     },
                     &scales,
+                ));
+                found.extend(inert_scale_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    draws_bands,
+                ));
+                found.extend(inert_ramp_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    &colour_override,
+                    [LegendChannel::Color, LegendChannel::Opacity].map(|channel| {
+                        crate::legend::could_govern(Some(node), &standalone_legends, channel)
+                    }),
+                ));
+                found.extend(inert_frame_settings(chart.as_deref(), node, spec, &scales));
+                found.extend(inert_facet_settings(
+                    chart.as_deref(),
+                    node,
+                    spec,
+                    &scales,
+                    panels.as_ref().filter(|_| !is_mini),
                 ));
                 for warning in found {
                     if !composed_warnings.contains(&warning) {
@@ -1514,6 +1613,9 @@ pub(super) fn compose_from_results(
             if !fixed.is_empty() {
                 let mut held = held_pins;
                 held.capture(&scales, fixed);
+                if let Some(values) = &split {
+                    held.panels.capture(values, fixed);
+                }
                 pins.insert(plot.path.clone(), held);
             }
 
@@ -1672,13 +1774,23 @@ pub(super) fn compose_from_results(
                     })
                 })
                 .collect();
+            // The plot's own readout is of a mark that says nothing of one.
+            let speaking: Vec<usize> = hover_marks
+                .iter()
+                .copied()
+                .filter(|&mi| {
+                    !batches[mi]
+                        .as_ref()
+                        .is_some_and(|rows| answers_for_itself(marks[mi], rows, &spec.params))
+                })
+                .collect();
             // A readout inverts the pointer through the plot's scales, which on a
             // split plot place its first panel only.
             let hover = (!scales.is_split())
                 .then(|| {
                     hover_layer(
                         &group.mark_indices,
-                        &hover_marks,
+                        &speaking,
                         &marks,
                         &channel_maps,
                         &scales,
@@ -1687,6 +1799,48 @@ pub(super) fn compose_from_results(
                     )
                 })
                 .flatten();
+            let lacks = |mark: &Mark, column: &str| {
+                matches!(&mark.data, Some(MarkData::From { source, .. })
+                    if session.is_some_and(|session| session.lacks_readout(source, column)))
+            };
+            let tip_plot = TipPlot {
+                panels: panels.as_ref(),
+                lacks: &lacks,
+                node: plot_node.copied(),
+                params: &spec.params,
+                scales: &scales,
+                tick_counts,
+                tick_formats: &tick_formats,
+                told: hover
+                    .as_ref()
+                    .filter(|hover| !hover.tooltip_channels.is_empty())
+                    .map(|hover| hover.mark),
+            };
+            let asked: Vec<(&Mark, &RecordBatch)> = hover_marks
+                .iter()
+                .filter_map(|&mi| Some((marks[mi], batches[mi].as_ref()?)))
+                .collect();
+            let chart_name = plot_nodes
+                .iter()
+                .position(|(path, _)| *path == plot.path)
+                .and_then(|index| chart_label(index, plot_nodes.len(), plot_nodes[index].1));
+            for note in idle_readouts(chart_name.as_deref(), &asked, &tip_plot) {
+                if !composed_warnings.contains(&note) {
+                    composed_warnings.push(note);
+                }
+            }
+            let tips: Vec<TipLayer> = hover_marks
+                .iter()
+                .filter_map(|&mi| {
+                    TipLayer::of(
+                        mi,
+                        marks[mi],
+                        batches[mi].as_ref()?,
+                        &channel_maps[mi],
+                        &tip_plot,
+                    )
+                })
+                .collect();
             let shapes = shape_layer(
                 &drawn,
                 &marks,
@@ -1706,27 +1860,6 @@ pub(super) fn compose_from_results(
                 }
                 (band, _) => band,
             };
-            let y_tick_label_boxes: Vec<(String, kurbo::Rect)> = scales
-                .get(Channel::Y)
-                .filter(|_| axes.y.is_some() && !scales.is_split())
-                .map(|y_scale| {
-                    let y_ticks = brightfield_render::axis::compute_ticks_formatted(
-                        y_scale,
-                        tick_counts.y_target(),
-                        tick_formats.y.as_ref(),
-                    );
-                    brightfield_render::axis::plan_y_axis_labels(
-                        &layout,
-                        &y_ticks,
-                        titles.y.is_some(),
-                        brightfield_render::axis::axis_kind(y_scale)
-                            == Some(brightfield_render::axis::AxisKind::Category),
-                    )
-                    .into_iter()
-                    .map(|l| (l.label, l.rect))
-                    .collect()
-                })
-                .unwrap_or_default();
             // What the rows drawn say of the opacity and symbol channels, for
             // a legend over either: the first opacity column and the values it
             // is clear and solid at, and the values of the symbol column when
@@ -1794,6 +1927,7 @@ pub(super) fn compose_from_results(
                 rows_past,
                 hover,
                 undrawn_splits,
+                tips,
                 shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot
@@ -2069,8 +2203,7 @@ fn plot_axis(channel: Channel) -> PlotAxis {
 /// Resolved per-plot axis instructions checked against drawn scales.
 struct PlotAxisSettings<'a> {
     ends: AxisEnds,
-    counts: TickCounts,
-    formats: &'a TickFormats,
+    axes: &'a AxesSettings,
     reverse: AxisReverse,
     written: &'a DomainReadings,
 }
@@ -2100,14 +2233,20 @@ fn inert_axis_instructions(
     settings: &PlotAxisSettings<'_>,
     scales: &ScaleSet,
 ) -> Vec<ParseWarning> {
+    let projected = !axis_keys_apply(scales);
     let PlotAxisSettings {
         ends,
-        counts,
-        formats,
+        axes,
         reverse,
         written,
     } = *settings;
-    let projected = !axis_keys_apply(scales);
+    // A list of ticks is drawn on any axis and is named only under a projection,
+    // where there is none.
+    let ticks_asked = |ticks: &Option<AxisTicks>| match ticks {
+        Some(AxisTicks::Count(_)) => true,
+        Some(AxisTicks::Values(_)) => projected,
+        None => false,
+    };
     // `grid` and `xGrid` are no instruction unless they ask for gridlines.
     let grid_asked =
         |key: &str| literal_attribute(node, &spec.params, key).and_then(grid_switch) == Some(true);
@@ -2120,8 +2259,8 @@ fn inert_axis_instructions(
             Channel::X,
             ("xZero", ends.x.zero),
             ("xNice", ends.x.nice),
-            ("xTicks", counts.x.is_some()),
-            ("xTickFormat", formats.x.is_some()),
+            ("xTicks", ticks_asked(&axes.x.ticks)),
+            ("xTickFormat", axes.x.tick_format.is_some()),
             ("xGrid", grid_asked("xGrid")),
             ("xReverse", reverse.x),
         ),
@@ -2129,8 +2268,8 @@ fn inert_axis_instructions(
             Channel::Y,
             ("yZero", ends.y.zero),
             ("yNice", ends.y.nice),
-            ("yTicks", counts.y.is_some()),
-            ("yTickFormat", formats.y.is_some()),
+            ("yTicks", ticks_asked(&axes.y.ticks)),
+            ("yTickFormat", axes.y.tick_format.is_some()),
             ("yGrid", grid_asked("yGrid")),
             ("yReverse", reverse.y),
         ),
@@ -2287,13 +2426,14 @@ fn zero_baseline_checks(
         let Some(scale) = scales.get(channel) else {
             continue;
         };
-        match scale {
-            Scale::Log { .. } | Scale::Symlog { .. } => {
-                let word = match scale {
-                    Scale::Log { .. } => "log",
-                    Scale::Symlog { .. } => "symlog",
-                    _ => unreachable!(),
-                };
+        let bent = match scale {
+            Scale::Log { .. } => Some("log"),
+            Scale::Symlog { .. } => Some("symlog"),
+            Scale::Pow { tuning, .. } if tuning.exponent != 1.0 => Some("power"),
+            _ => None,
+        };
+        match bent {
+            Some(word) => {
                 out.push(Diagnostic::check(
                     CheckRule::ZeroBaseline,
                     "plot",
@@ -2307,7 +2447,7 @@ fn zero_baseline_checks(
                     ),
                 ));
             }
-            _ => {
+            None => {
                 if let reading @ DomainReading::Ends { key, lo, hi } =
                     written.axis(plot_axis(channel))
                 {
@@ -2460,6 +2600,7 @@ fn red_green_palette_checks(
             }
             Scale::Sequential { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Diverging { .. }
             | Scale::Quantile { .. }
                 if !ignored_ramp =>

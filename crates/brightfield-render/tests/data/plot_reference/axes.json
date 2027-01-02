@@ -1,0 +1,2729 @@
+{
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLine\":true}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLine": true
+  },
+  "line": [
+   [
+    40,
+    170,
+    280,
+    170
+   ]
+  ],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"top\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLine\":true}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "top",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLine": true
+  },
+  "line": [
+   [
+    40,
+    20,
+    280,
+    20
+   ]
+  ],
+  "ticks": [
+   [
+    40,
+    20,
+    40,
+    14
+   ],
+   [
+    160,
+    20,
+    160,
+    14
+   ],
+   [
+    280,
+    20,
+    280,
+    14
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"both\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "both",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ],
+   [
+    40,
+    20,
+    40,
+    14
+   ],
+   [
+    160,
+    20,
+    160,
+    14
+   ],
+   [
+    280,
+    20,
+    280,
+    14
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "0",
+    "x": 40,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":0,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 0,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":14,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 14,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    184
+   ],
+   [
+    160,
+    170,
+    160,
+    184
+   ],
+   [
+    280,
+    170,
+    280,
+    184
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 187,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 187,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 187,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":-6,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": -6,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    164
+   ],
+   [
+    160,
+    170,
+    160,
+    164
+   ],
+   [
+    280,
+    170,
+    280,
+    164
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickPadding\":10}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickPadding": 10
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 186,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 186,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 186,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":45}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": 45
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 181.82842712474618,
+    "rotate": 45,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 181.82842712474618,
+    "rotate": 45,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 181.82842712474618,
+    "rotate": 45,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":-45}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": -45
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 181.82842712474618,
+    "rotate": -45,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 181.82842712474618,
+    "rotate": -45,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 181.82842712474618,
+    "rotate": -45,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":5}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": 5
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 5,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 5,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 5,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"top\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":30}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "top",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": 30
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    20,
+    40,
+    14
+   ],
+   [
+    160,
+    20,
+    160,
+    14
+   ],
+   [
+    280,
+    20,
+    280,
+    14
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 7.535898384862245,
+    "rotate": 30,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 7.535898384862245,
+    "rotate": 30,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 7.535898384862245,
+    "rotate": 30,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"top\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":-90}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "top",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": -90
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    20,
+    40,
+    14
+   ],
+   [
+    160,
+    20,
+    160,
+    14
+   ],
+   [
+    280,
+    20,
+    280,
+    14
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 11,
+    "rotate": -90,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 11,
+    "rotate": -90,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 11,
+    "rotate": -90,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xTickRotate\":60,\"xTickPadding\":2}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xTickRotate": 60,
+   "xTickPadding": 2
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 178,
+    "rotate": 60,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 178,
+    "rotate": 60,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 178,
+    "rotate": 60,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"left\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\"}": {
+  "written": {
+   "xLabelAnchor": "left",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 3,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"center\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelOffset\":24}": {
+  "written": {
+   "xLabelAnchor": "center",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelOffset": 24
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 160,
+   "y": 194,
+   "rotate": 0,
+   "anchor": "middle",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"left\",\"xAxis\":\"top\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelOffset\":12}": {
+  "written": {
+   "xLabelAnchor": "left",
+   "xAxis": "top",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelOffset": 12
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    20,
+    40,
+    14
+   ],
+   [
+    160,
+    20,
+    160,
+    14
+   ],
+   [
+    280,
+    20,
+    280,
+    14
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 11,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "bottom"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 3,
+   "y": 8,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelArrow\":\"none\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelArrow": "none"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelArrow\":\"up\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelArrow": "up"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "↑ Speed",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelArrow\":\"left\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelArrow": "left"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "← Speed",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xReverse\":true}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xReverse": true
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "10",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "0",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "← Speed",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"right\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed →\"}": {
+  "written": {
+   "xLabelAnchor": "right",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed →"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "Speed →",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"xLabelAnchor\":\"left\",\"xAxis\":\"bottom\",\"xTicks\":2,\"xTickSize\":6,\"xLabel\":\"Speed\",\"xLabelArrow\":\"down\"}": {
+  "written": {
+   "xLabelAnchor": "left",
+   "xAxis": "bottom",
+   "xTicks": 2,
+   "xTickSize": 6,
+   "xLabel": "Speed",
+   "xLabelArrow": "down"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    40,
+    176
+   ],
+   [
+    160,
+    170,
+    160,
+    176
+   ],
+   [
+    280,
+    170,
+    280,
+    176
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 40,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 160,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 280,
+    "y": 179,
+    "rotate": 0,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "↓ Speed",
+   "x": 3,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "bottom"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLine\":true}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLine": true
+  },
+  "line": [
+   [
+    40,
+    20,
+    40,
+    170
+   ]
+  ],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"right\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLine\":true}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "right",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLine": true
+  },
+  "line": [
+   [
+    280,
+    20,
+    280,
+    170
+   ]
+  ],
+  "ticks": [
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height ↑",
+   "x": 297,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"both\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "both",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ],
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":0,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 0,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":12,\"yLabel\":\"Height\",\"yTickPadding\":1}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 12,
+   "yLabel": "Height",
+   "yTickPadding": 1
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    28,
+    170
+   ],
+   [
+    40,
+    95,
+    28,
+    95
+   ],
+   [
+    40,
+    20,
+    28,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 27,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 27,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 27,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yTickRotate\":45}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yTickRotate": 45
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 45,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 45,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 45,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yTickRotate\":90}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yTickRotate": 90
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 90,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 90,
+    "anchor": "middle",
+    "line": "top"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 90,
+    "anchor": "middle",
+    "line": "top"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"right\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yTickRotate\":-90}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "right",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yTickRotate": -90
+  },
+  "line": [],
+  "ticks": [
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": -90,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": -90,
+    "anchor": "middle",
+    "line": "bottom"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": -90,
+    "anchor": "middle",
+    "line": "bottom"
+   }
+  ],
+  "title": {
+   "text": "Height ↑",
+   "x": 297,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"center\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "center",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height →",
+   "x": 3,
+   "y": 95,
+   "rotate": -90,
+   "anchor": "middle",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"center\",\"yAxis\":\"right\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "center",
+   "yAxis": "right",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height →",
+   "x": 297,
+   "y": 95,
+   "rotate": -90,
+   "anchor": "middle",
+   "line": "bottom"
+  }
+ },
+ "{\"yLabelAnchor\":\"bottom\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLabelOffset\":20}": {
+  "written": {
+   "yLabelAnchor": "bottom",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLabelOffset": 20
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↑ Height",
+   "x": 20,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "bottom"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"right\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLabelOffset\":8}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "right",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLabelOffset": 8
+  },
+  "line": [],
+  "ticks": [
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height ↑",
+   "x": 288,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"center\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yReverse\":true}": {
+  "written": {
+   "yLabelAnchor": "center",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yReverse": true
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "10",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "0",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "← Height",
+   "x": 3,
+   "y": 95,
+   "rotate": -90,
+   "anchor": "middle",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yReverse\":true}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yReverse": true
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "10",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "0",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "↓ Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"bottom\",\"yAxis\":\"right\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\"}": {
+  "written": {
+   "yLabelAnchor": "bottom",
+   "yAxis": "right",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height"
+  },
+  "line": [],
+  "ticks": [
+   [
+    280,
+    170,
+    286,
+    170
+   ],
+   [
+    280,
+    95,
+    286,
+    95
+   ],
+   [
+    280,
+    20,
+    286,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 289,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 289,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 289,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "start",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height ↑",
+   "x": 297,
+   "y": 197,
+   "rotate": 0,
+   "anchor": "end",
+   "line": "bottom"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLabelArrow\":false}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLabelArrow": false
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ },
+ "{\"yLabelAnchor\":\"top\",\"yAxis\":\"left\",\"yTicks\":2,\"yTickSize\":6,\"yLabel\":\"Height\",\"yLabelArrow\":\"right\"}": {
+  "written": {
+   "yLabelAnchor": "top",
+   "yAxis": "left",
+   "yTicks": 2,
+   "yTickSize": 6,
+   "yLabel": "Height",
+   "yLabelArrow": "right"
+  },
+  "line": [],
+  "ticks": [
+   [
+    40,
+    170,
+    34,
+    170
+   ],
+   [
+    40,
+    95,
+    34,
+    95
+   ],
+   [
+    40,
+    20,
+    34,
+    20
+   ]
+  ],
+  "labels": [
+   {
+    "text": "0",
+    "x": 31,
+    "y": 170,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "5",
+    "x": 31,
+    "y": 95,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   },
+   {
+    "text": "10",
+    "x": 31,
+    "y": 20,
+    "rotate": 0,
+    "anchor": "end",
+    "line": "middle"
+   }
+  ],
+  "title": {
+   "text": "Height →",
+   "x": 3,
+   "y": 3,
+   "rotate": 0,
+   "anchor": "start",
+   "line": "top"
+  }
+ }
+}

@@ -22,7 +22,10 @@ use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
     AggregateFunc, DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{MarkStackOffset, MarkStyle, PlotAxis, ScaleType, StackOffset};
+use brightfield_spec::layout::{
+    mark_kind_works_out_points, resolve_mark_filter, MarkFilter, MarkStackOffset, MarkStyle,
+    PlotAxis, ScaleCurve, StackOffset, MARK_FILTER_KEY,
+};
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, grouped_by_option,
     splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
@@ -39,6 +42,7 @@ use crate::lower::{
     opt_sort, quoted_name, sql_stack_config, stack_exprs, BinAxis, LowerCtx, MarkLower, Stack,
     POSITIONAL_CHANNEL_KEYS,
 };
+use crate::readout_keys::split_by_readout;
 
 /// The name a rewritten mark reads its source under while it is lowered. Each
 /// place it turns up in the plan is then given the computed relation.
@@ -51,6 +55,8 @@ pub(crate) fn lower_computed(
     ctx: &LowerCtx<'_>,
     lowerer: &dyn MarkLower,
 ) -> Result<Option<QueryPlan>, EmitError> {
+    let hidden = with_worked_out_filter(mark);
+    let mark = hidden.as_ref().unwrap_or(mark);
     let dated = |key: &str| lifted_date_bin(mark, key, ctx.dates).is_some();
     let has_date_bin = dated("x") || dated("y");
     let computed: Vec<(&str, &ComputedChannel)> = mark
@@ -80,6 +86,27 @@ pub(crate) fn lower_computed(
         return grouped(mark, ctx).map(Some);
     }
     row_by_row(mark, ctx, lowerer, &computed).map(Some)
+}
+
+/// `mark` with a `filter` written as SQL made a computed channel, where the mark is
+/// split into groups by it: a density or a contour. `None` for any other.
+fn with_worked_out_filter(mark: &Mark) -> Option<Mark> {
+    if !mark_kind_works_out_points(mark.kind) {
+        return None;
+    }
+    let Some(MarkFilter::Expression(sql)) = resolve_mark_filter(mark) else {
+        return None;
+    };
+    let worked_out = ComputedChannel {
+        expr: ChannelExpr::Literal(format!("({sql})")),
+        written: SpecValue::String(sql),
+    };
+    let mut mark = mark.clone();
+    mark.options.insert(
+        MARK_FILTER_KEY.to_string(),
+        ValueOrParamRef::Value(SpecValue::Transform(Box::new(worked_out))),
+    );
+    Some(mark)
 }
 
 /// The SQL of a computed channel over the source's rows.
@@ -151,12 +178,20 @@ fn row_by_row(
         );
     }
     if columns.is_empty() {
-        return lowerer.lower(mark, ctx);
+        return Ok(split_by_readout(
+            lowerer.lower(mark, ctx)?,
+            mark,
+            ctx.params,
+        ));
     }
     let (Some(MarkData::From { source: table, .. }), Some(MarkData::From { source, extras, .. })) =
         (&mark.data, &mut rewritten.data)
     else {
-        return lowerer.lower(mark, ctx);
+        return Ok(split_by_readout(
+            lowerer.lower(mark, ctx)?,
+            mark,
+            ctx.params,
+        ));
     };
     let mut rows = QueryPlan::Source {
         table: std::mem::replace(source, COMPUTED_SOURCE.to_string()),
@@ -245,7 +280,7 @@ fn row_by_row(
         dates: &dates,
         zoned: &zoned,
     };
-    let mut plan = lowerer.lower(&rewritten, &ctx)?;
+    let mut plan = split_by_readout(lowerer.lower(&rewritten, &ctx)?, &rewritten, ctx.params);
     if let QueryPlan::PixelGrid { grid, .. } = &mut plan {
         for (key, channel) in computed {
             match *key {
@@ -332,7 +367,7 @@ fn cut(
         scale: match key {
             "x" => ctx.scales.axis(PlotAxis::X),
             "y" => ctx.scales.axis(PlotAxis::Y),
-            _ => ScaleType::Linear,
+            _ => ScaleCurve::default(),
         },
     })
 }
@@ -399,7 +434,7 @@ fn grouped(mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
                 held.push(format!("{value} IS NOT NULL"));
                 let axis = if key == "x" { PlotAxis::X } else { PlotAxis::Y };
                 let dated = lifted_date_bin(mark, key, ctx.dates).is_some();
-                if !dated && ctx.scales.axis(axis).drops_nonpositive() {
+                if !dated && ctx.scales.axis(axis).kind.drops_nonpositive() {
                     held.push(format!("{value} > 0"));
                 }
                 (value, quoted_name(operand.name()), options)

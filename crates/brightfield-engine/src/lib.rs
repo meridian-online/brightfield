@@ -1000,10 +1000,49 @@ impl Session {
                 facts.dates.insert(operand);
             }
         }
+        facts.absent = self.absent_readouts(&facts);
         if self.source_facts != facts {
             self.source_facts = facts;
             self.invalidate_derived_state();
         }
+    }
+
+    /// The columns the marks read out that their tables do not hold. A
+    /// table DuckDB cannot describe has none, and its marks' own queries say why.
+    fn absent_readouts(&self, facts: &SourceFacts) -> std::collections::BTreeSet<(String, String)> {
+        let mut named = brightfield_sql::readout_keys::readout_operands(&self.spec, facts);
+        let tables: BTreeSet<String> = named.iter().map(|(table, _)| table.clone()).collect();
+        for table in tables {
+            let held = column_sources::column_names(&self.conn, &table).unwrap_or_default();
+            // DuckDB matches names whatever their case.
+            named.retain(|(of, column)| {
+                *of != table
+                    || !held.is_empty() && !held.iter().any(|h| h.eq_ignore_ascii_case(column))
+            });
+        }
+        named
+    }
+
+    /// `mark` as it is drawn: without the columns it reads out that its table does
+    /// not hold, which its query is written without.
+    #[must_use]
+    pub fn mark_drawn<'a>(
+        &self,
+        mark: &'a brightfield_spec::ast::Mark,
+    ) -> std::borrow::Cow<'a, brightfield_spec::ast::Mark> {
+        brightfield_sql::readout_keys::without_absent(
+            std::borrow::Cow::Borrowed(mark),
+            &self.source_facts,
+            &self.spec.params,
+        )
+    }
+
+    /// Whether the table a mark reads `from` is known not to hold `column`, which
+    /// the mark reads out.
+    #[must_use]
+    pub fn lacks_readout(&self, from: &str, column: &str) -> bool {
+        let read = (self.table_read(from).to_string(), column.to_string());
+        self.source_facts.absent.contains(&read)
     }
 
     /// The table a mark's `from` reads now: the one its parameter names, or
@@ -1827,7 +1866,7 @@ data:
     - { a: 2, b: 20 }
     - { a: 3, b: 30 }
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: t }
     x: a
 xLabel: X axis

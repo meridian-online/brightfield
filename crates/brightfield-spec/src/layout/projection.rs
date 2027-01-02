@@ -26,10 +26,12 @@ use crate::ast::{Mark, PlotNode, SpecValue, ValueOrParamRef};
 /// - `albers-usa`'s AK/HI composite insets are deferred — it maps to plain
 ///   [`ResolvedProjection::Albers`] (contiguous-US correct; AK/HI render in
 ///   true geographic position).
-/// - `projectionRotate` / `projectionParallels` are not read, so a projection
-///   here is drawn at d3's default rotation and, for the conics, d3's default
-///   standard parallels. `albers` is the exception, because its rotation is
-///   baked into the transform.
+/// - `projectionRotate` is not read, so a projection here is drawn at d3's
+///   default rotation. `albers` is the exception, because its rotation is baked
+///   into the transform.
+///
+/// A conic's variant is its name at d3's default standard parallels, and
+/// [`super::resolve_projection_parallels`] reads the two a file writes instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResolvedProjection {
     /// `u = lon`, `v = lat` (north-up supplied by the inverted Y scale). The

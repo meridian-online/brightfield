@@ -222,6 +222,7 @@ fn list_with_offer(column: &str, attrs: &str) -> ColumnList {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         },
     );
     let settings = ChannelSettings::of_plot_drawn(&spec, plot, "root", &channels(), &scales)

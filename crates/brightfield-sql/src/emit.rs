@@ -320,12 +320,31 @@ const PLOT_MARGIN_Y: f64 = 20.0 + 30.0;
 
 /// The pixel AREA (`width`, `height`) of the plot enclosing the mark at
 /// `mark_index` — its declared `width`/`height` (or Mosaic defaults) minus the
-/// default margins. This is the "static plot pixel extent at emit time" the
+/// margins. This is the "static plot pixel extent at emit time" the
 /// hexbin lowerer bins in. `None` when the mark is not inside a plot.
-fn enclosing_plot_area_px(spec: &Spec, mark_index: usize) -> Option<(f64, f64)> {
+///
+/// A margin the plot writes takes the place of its side's default, except under
+/// a hexbin, whose lattice is laid out over the default margins.
+fn enclosing_plot_area_px(
+    spec: &Spec,
+    mark_index: usize,
+    kind: brightfield_spec::vocab::MarkKind,
+) -> Option<(f64, f64)> {
+    use brightfield_spec::layout::{
+        DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP,
+    };
     let dims = collect_mark_plot_dims(spec);
     let (w, h) = *dims.get(mark_index)?;
-    Some(((w - PLOT_MARGIN_X).max(1.0), (h - PLOT_MARGIN_Y).max(1.0)))
+    let (mut across, mut up) = (PLOT_MARGIN_X, PLOT_MARGIN_Y);
+    let plot = crate::plot_of_each_mark(spec).get(mark_index).copied()?;
+    if let Some(plot) = plot.filter(|_| kind != brightfield_spec::vocab::MarkKind::Hexbin) {
+        let written = brightfield_spec::layout::resolve_plot_margins_in(plot, &spec.params);
+        across = written.left.unwrap_or(DEFAULT_MARGIN_LEFT)
+            + written.right.unwrap_or(DEFAULT_MARGIN_RIGHT);
+        up = written.top.unwrap_or(DEFAULT_MARGIN_TOP)
+            + written.bottom.unwrap_or(DEFAULT_MARGIN_BOTTOM);
+    }
+    Some(((w - across).max(1.0), (h - up).max(1.0)))
 }
 
 /// The scale types the mark's enclosing plot declared, or linear on both axes
@@ -335,25 +354,25 @@ fn enclosing_plot_area_px(spec: &Spec, mark_index: usize) -> Option<(f64, f64)> 
 /// plot attribute reaches a mark's lowerer through this walk: the emit path
 /// knows which plot the mark sits in, and the mark's own options do not carry
 /// the attribute.
-fn enclosing_plot_scales(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::PlotScales {
+fn enclosing_plot_scales(spec: &Spec, mark_index: usize) -> brightfield_spec::layout::PlotCurves {
     collect_mark_plot_scales(spec)
         .get(mark_index)
         .copied()
         .unwrap_or_default()
 }
 
-/// [`brightfield_spec::layout::resolve_plot_scales_in`] for each mark, in
+/// [`brightfield_spec::layout::resolve_plot_curves_in`] for each mark, in
 /// depth-first mark order — mirroring [`collect_marks`].
-fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotScales> {
+fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotCurves> {
     fn walk(
         component: &Component,
         spec: &Spec,
-        current: brightfield_spec::layout::PlotScales,
-        out: &mut Vec<brightfield_spec::layout::PlotScales>,
+        current: brightfield_spec::layout::PlotCurves,
+        out: &mut Vec<brightfield_spec::layout::PlotCurves>,
     ) {
         match component {
             Component::Plot(plot) => {
-                let here = brightfield_spec::layout::resolve_plot_scales_in(plot, &spec.params);
+                let here = brightfield_spec::layout::resolve_plot_curves_in(plot, &spec.params);
                 for item in &plot.items {
                     walk(item, spec, here, out);
                 }
@@ -372,7 +391,7 @@ fn collect_mark_plot_scales(spec: &Spec) -> Vec<brightfield_spec::layout::PlotSc
         walk(
             root,
             spec,
-            brightfield_spec::layout::PlotScales::default(),
+            brightfield_spec::layout::PlotCurves::default(),
             &mut out,
         );
     }
@@ -437,7 +456,7 @@ fn enclosing_plot_domains(
     domains
 }
 
-/// [`brightfield_spec::layout::read_domains_in`] for each mark, in depth-first
+/// [`brightfield_spec::layout::data_domains_in`] for each mark, in depth-first
 /// mark order — mirroring [`collect_mark_plot_scales`].
 fn collect_mark_plot_domains(
     spec: &Spec,
@@ -451,7 +470,7 @@ fn collect_mark_plot_domains(
     ) {
         match component {
             Component::Plot(plot) => {
-                let here = brightfield_spec::layout::read_domains_in(plot, params);
+                let here = brightfield_spec::layout::data_domains_in(plot, params);
                 for item in &plot.items {
                     walk(item, params, &here, out);
                 }
@@ -922,7 +941,7 @@ fn lower_mark_plan_with_params(
     let ctx = LowerCtx {
         data_sources: &spec.data,
         params: &spec.params,
-        plot_px: enclosing_plot_area_px(spec, mark_index),
+        plot_px: enclosing_plot_area_px(spec, mark_index, mark.kind),
         scales: enclosing_plot_scales(spec, mark_index),
         domains: enclosing_plot_domains(spec, mark_index, param_values, facts),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
@@ -934,6 +953,7 @@ fn lower_mark_plan_with_params(
     };
 
     let read = reading_its_table(mark, spec, facts);
+    let read = crate::readout_keys::without_absent(read, facts, &spec.params);
     let lowerer = find_lowerer(mark.kind, &lowerers);
     // A kind nothing draws is refused by name, whatever its channels hold.
     let drawn = lowerers.iter().any(|(kind, _)| *kind == mark.kind);
@@ -944,7 +964,9 @@ fn lower_mark_plan_with_params(
     };
     let plan = match computed {
         Some(plan) => plan,
-        None => lowerer.lower(&read, &ctx)?,
+        None => {
+            crate::readout_keys::split_by_readout(lowerer.lower(&read, &ctx)?, &read, ctx.params)
+        }
     };
     Ok((plan, (*mark_path).to_string()))
 }
@@ -2228,7 +2250,7 @@ mod query_tests {
             data_sources: &spec.data,
             params: &spec.params,
             plot_px: None,
-            scales: brightfield_spec::layout::PlotScales::default(),
+            scales: brightfield_spec::layout::PlotCurves::default(),
             domains: brightfield_spec::layout::DomainReadings::default(),
             stack_offset: brightfield_spec::layout::StackOffset::default(),
             axis_ends: Default::default(),
@@ -2365,7 +2387,7 @@ mod query_tests {
     /// direct and cube-served queries cannot disagree.
     #[test]
     fn selection_filter_on_aggregate_mark_filters_base_rows() {
-        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1, y: 9 }, { x: 2, y: 1 }]\nplot:\n  - mark: densityX\n    data: { from: t, filterBy: $brush }\n    x: x\n";
+        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1, y: 9 }, { x: 2, y: 1 }]\nplot:\n  - mark: densityY\n    data: { from: t, filterBy: $brush }\n    x: x\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let selections: Vec<SelectionPredicate> = vec![(
             "brush".to_string(),
@@ -2411,14 +2433,14 @@ mod query_tests {
     /// `mark_selection_name` resolves the mark's filterBy binding.
     #[test]
     fn lower_mark_plan_and_selection_name_expose_the_preagg_seam() {
-        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1 }]\nplot:\n  - mark: densityX\n    data: { from: t, filterBy: $brush }\n    x: x\n";
+        let src = "params:\n  brush:\n    select: intersect\ndata:\n  t: [{ x: 1 }]\nplot:\n  - mark: densityY\n    data: { from: t, filterBy: $brush }\n    x: x\n";
         let spec = parse_spec(src, Format::Yaml).unwrap().spec;
         let (plan, path) = lower_mark_plan(&spec, 0).expect("lowers");
         assert!(
             matches!(plan, QueryPlan::Order { .. }),
             "density lowers to Order(Aggregation(..)) with no selection filter"
         );
-        assert_eq!(path, "root/plot[0]/mark[densityX]");
+        assert_eq!(path, "root/plot[0]/mark[densityY]");
         let (name, sel_path) = mark_selection_name(&spec, 0).expect("filterBy resolves");
         assert_eq!(name, "brush");
         assert_eq!(sel_path, path);
@@ -2635,7 +2657,7 @@ plot:
 data:
   athletes: { file: athletes.parquet }
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: athletes }
     x: weight
 "#;
@@ -2895,8 +2917,8 @@ plot:
                 "  - mark: heatmap\n    data: { from: t }\n    x: a\n    y: b\n",
             ),
             (
-                "a densityX",
-                "  - mark: densityX\n    data: { from: t }\n    x: a\n",
+                "a densityY",
+                "  - mark: densityY\n    data: { from: t }\n    x: a\n",
             ),
         ] {
             let p = plan(marks);

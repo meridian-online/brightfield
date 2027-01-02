@@ -9,8 +9,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{
-    anchor_scale, diverging_scale, diverging_stops, merge_linear_scale, ColourScale, Scale,
-    ScaleSet, SequentialScheme,
+    diverging_stops, merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme,
 };
 use crate::symbol::symbol_path;
 
@@ -46,7 +45,7 @@ pub(super) struct PlacedDot {
 }
 
 /// Resolved symbol source for a dot mark.
-enum DotSymbol<'a> {
+pub(super) enum DotSymbol<'a> {
     Constant(Symbol),
     Scaled {
         keys: Vec<Option<String>>,
@@ -55,7 +54,7 @@ enum DotSymbol<'a> {
 }
 
 impl<'a> DotSymbol<'a> {
-    fn of(
+    pub(super) fn of(
         scales: &'a ScaleSet,
         channel_map: &ChannelMap,
         batch: &RecordBatch,
@@ -77,7 +76,7 @@ impl<'a> DotSymbol<'a> {
         Self::Constant(Symbol::Circle)
     }
 
-    fn at(&self, row: usize) -> Option<Symbol> {
+    pub(super) fn at(&self, row: usize) -> Option<Symbol> {
         match self {
             Self::Constant(symbol) => Some(*symbol),
             Self::Scaled { keys, scale } => {
@@ -132,13 +131,13 @@ fn symbol_keys(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<String>
 }
 
 /// Resolved rotation angle in clockwise degrees for a dot mark.
-enum DotRotate {
+pub(super) enum DotRotate {
     Constant(f64),
     Column(Vec<Option<f64>>),
 }
 
 impl DotRotate {
-    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(super) fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         match &channel_map.style().rotate {
             Some(NumberOrColumn::Number(deg)) if deg.is_finite() => Self::Constant(*deg),
             Some(NumberOrColumn::Column(col)) => {
@@ -148,7 +147,7 @@ impl DotRotate {
         }
     }
 
-    fn at(&self, row: usize) -> f64 {
+    pub(super) fn at(&self, row: usize) -> f64 {
         let deg = match self {
             Self::Constant(deg) => *deg,
             Self::Column(values) => values.get(row).copied().flatten().unwrap_or(0.0),
@@ -265,9 +264,11 @@ pub(super) fn placed_dots(
     let mut draw_order: Vec<(usize, f64)> = (0..batch.num_rows())
         .filter_map(|i| Some((i, radius.radius(i)?)))
         .collect();
-    if radius.is_channel() {
+    let style = channel_map.style();
+    if radius.is_channel() && style.sort.is_none() && !style.reverse {
         // Observable Plot sorts data-driven bubbles by descending radius so
-        // smaller circles are drawn on top and not occluded by larger ones.
+        // smaller circles are drawn on top and not occluded by larger ones,
+        // unless the mark writes an order of its own.
         draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
 
@@ -506,6 +507,7 @@ impl<'a> NumberFill<'a> {
                     | Scale::Diverging { .. }
                     | Scale::Quantized { .. }
                     | Scale::LogSequential { .. }
+                    | Scale::Ramp(_)
                     | Scale::Quantile { .. }
             )
         })?;
@@ -577,17 +579,18 @@ impl DotRenderer {
         if let ColourScale::Diverging {
             pivot,
             scheme: written,
+            ends,
         } = colour_scale
         {
             let drawn: Vec<f64> = values.iter().flatten().copied().collect();
             let stops = diverging_stops(written, &scales.ink());
-            let Some(fresh) = diverging_scale(&drawn, pivot, stops) else {
+            let Some(fresh) = ends.scale(&drawn, pivot, stops) else {
                 return;
             };
             // Another layer's ramp, or this mark's own earlier call, keeps its
             // pivot and stops and has its domain widened about that pivot.
             let ramp = match scales.get(Channel::Fill) {
-                Some(existing @ Scale::Diverging { .. }) => anchor_scale(existing, &fresh),
+                Some(existing @ Scale::Diverging { .. }) => ends.widened(existing, &fresh),
                 Some(Scale::Linear { .. }) | None => fresh,
                 Some(_) => return,
             };
@@ -1028,12 +1031,14 @@ mod tests {
                 domain_max: x1,
                 range_start: xr0,
                 range_end: xr1,
+                ..
             }),
             Some(Scale::Linear {
                 domain_min: y0,
                 domain_max: y1,
                 range_start: yr0,
                 range_end: yr1,
+                ..
             }),
         ) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
@@ -1462,6 +1467,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1471,6 +1477,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales.set_plot_frame((0.0, 100.0, 20.0, 80.0));
@@ -1534,6 +1541,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales_t.insert(
@@ -1543,6 +1551,7 @@ mod tests {
                 domain_max_us: (day1 + 1) as i64 * us_per_day,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let dots_t = super::placed_dots(super::DotAxis::X, false, &t_batch, &cm_t, &scales_t)
@@ -1570,6 +1579,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         scales_y.insert(
@@ -1579,6 +1589,7 @@ mod tests {
                 domain_max: 10.0,
                 range_start: 100.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales_y.set_plot_frame((10.0, 90.0, 0.0, 100.0));

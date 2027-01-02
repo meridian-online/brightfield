@@ -2,16 +2,17 @@
 
 use brightfield_spec::ast::{ParamNode, PlotNode};
 use brightfield_spec::layout::{
-    resolve_colour_domain, resolve_colour_range, resolve_colour_scale_quantize,
-    resolve_colour_steps, ColourDomain, DomainReading, DomainReadings, FixedDomains,
-    DEFAULT_COLOUR_STEPS,
+    read_ramp_settings, resolve_colour_domain, resolve_colour_range, resolve_colour_scale_quantize,
+    resolve_colour_steps, ColourDomain, DomainReading, DomainReadings, FixedDomains, RampSettings,
+    ScaleType, DEFAULT_COLOUR_STEPS,
 };
 use indexmap::IndexMap;
 
 use crate::channel::Channel;
+use crate::facet::HeldPanels;
 
 use super::colour::{diverging_stops, is_own_diverging_range};
-use super::{ramp_at, Scale, ScaleSet};
+use super::{ramp_at, Ramp, Scale, ScaleSet};
 
 /// One positional axis's pinned domain — the frame of reference a
 /// `xDomain: Fixed` / `yDomain: Fixed` plot keeps while filters move the rows
@@ -44,33 +45,26 @@ impl PinnedDomain {
     /// mechanism ([`ColourOverride`]).
     #[must_use]
     pub fn of(scale: &Scale) -> Option<Self> {
+        if let Some((lo, hi)) = scale.number_domain() {
+            return Some(Self::Linear(lo, hi));
+        }
         match scale {
-            Scale::Linear {
-                domain_min,
-                domain_max,
-                ..
-            }
-            | Scale::Log {
-                domain_min,
-                domain_max,
-                ..
-            }
-            | Scale::Symlog {
-                domain_min,
-                domain_max,
-                ..
-            } => Some(Self::Linear(*domain_min, *domain_max)),
             Scale::Time {
                 domain_min_us,
                 domain_max_us,
                 ..
             } => Some(Self::Time(*domain_min_us, *domain_max_us)),
             Scale::Band { categories, .. } => Some(Self::Band(categories.clone())),
-            Scale::Colour { .. }
+            Scale::Linear { .. }
+            | Scale::Log { .. }
+            | Scale::Symlog { .. }
+            | Scale::Pow { .. }
+            | Scale::Colour { .. }
             | Scale::Sequential { .. }
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
             | Scale::Sqrt { .. }
             | Scale::Symbol { .. } => None,
@@ -87,54 +81,20 @@ impl PinnedDomain {
     #[must_use]
     pub(crate) fn applied_to(&self, scale: &Scale) -> Option<Scale> {
         match (self, scale) {
-            (
-                Self::Linear(lo, hi),
-                Scale::Linear {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) => Some(Scale::Linear {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
-            // A log or symlog axis pins the same NUMERIC pair and keeps its
-            // own transform: the pin says what the domain IS, not how it maps
-            // onto pixels, and re-applying it as a linear scale would move
-            // every bar on a pinned log tile.
-            (
-                Self::Linear(lo, hi),
-                Scale::Log {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) if !log_ends_refused(*lo) => Some(Scale::Log {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
-            (
-                Self::Linear(lo, hi),
-                Scale::Symlog {
-                    range_start,
-                    range_end,
-                    ..
-                },
-            ) => Some(Scale::Symlog {
-                domain_min: *lo,
-                domain_max: *hi,
-                range_start: *range_start,
-                range_end: *range_end,
-            }),
+            // A log axis has no place for ends that reach zero.
+            (Self::Linear(lo, _), Scale::Log { .. }) if log_ends_refused(*lo) => None,
+            // Any scale over numbers takes the same pair and keeps its own
+            // transform: the pin says what the domain IS, not how it maps onto
+            // pixels.
+            (Self::Linear(lo, hi), scale) if scale.number_type().is_some() => {
+                Some(scale.with_number_domain(*lo, *hi))
+            }
             (
                 Self::Time(lo, hi),
                 Scale::Time {
                     range_start,
                     range_end,
+                    tuning,
                     ..
                 },
             ) => Some(Scale::Time {
@@ -142,6 +102,7 @@ impl PinnedDomain {
                 domain_max_us: *hi,
                 range_start: *range_start,
                 range_end: *range_end,
+                tuning: *tuning,
             }),
             (
                 Self::Band(categories),
@@ -149,6 +110,7 @@ impl PinnedDomain {
                     range_start,
                     range_end,
                     padding,
+                    spacing,
                     ..
                 },
             ) => Some(Scale::Band {
@@ -156,6 +118,7 @@ impl PinnedDomain {
                 range_start: *range_start,
                 range_end: *range_end,
                 padding: *padding,
+                spacing: *spacing,
             }),
             _ => None,
         }
@@ -179,12 +142,12 @@ pub struct PinnedDomains {
     pub x: Option<PinnedDomain>,
     /// The y axis's pin, once captured, or the ends the file wrote.
     pub y: Option<PinnedDomain>,
-    /// The x pin is the two numbers the file wrote for it
-    /// ([`PinnedDomains::with_written_ends`]), and not a domain held from the
-    /// first composition.
-    pub x_written: bool,
-    /// The y pin is the two numbers the file wrote for it.
-    pub y_written: bool,
+    /// The two numbers the file wrote for the x axis, as it wrote them
+    /// ([`PinnedDomains::with_written_ends`]). `None` where the x pin is a domain
+    /// held from the first composition.
+    pub x_written: Option<(f64, f64)>,
+    /// The two numbers the file wrote for the y axis, as it wrote them.
+    pub y_written: Option<(f64, f64)>,
     /// The fill's colour scale's pin, once captured.
     pub colour: Option<ColourPin>,
     /// The stroke's colour scale's pin, once captured.
@@ -194,6 +157,9 @@ pub struct PinnedDomains {
     /// stroke of a plot with no colour of names on its fill. See
     /// [`apply_colour_pin`].
     pub colour_names: Option<(Channel, Vec<String>)>,
+    /// The small charts the plot had when it was first drawn, where its
+    /// `fxDomain` or `fyDomain` is `Fixed`.
+    pub panels: HeldPanels,
 }
 
 /// A colour scale's pinned domain: the two ends of a ramp, a diverging scale's
@@ -256,6 +222,15 @@ impl ColourPin {
                 lo: *domain_min,
                 hi: *domain_max,
                 pivot: Some(*pivot),
+                cuts: None,
+            }),
+            // The settings move a held domain's ends as they moved these.
+            Scale::Ramp(Ramp {
+                curve, unsettled, ..
+            }) => Some(Self {
+                lo: unsettled.0,
+                hi: unsettled.1,
+                pivot: curve.pivot,
                 cuts: None,
             }),
             _ => None,
@@ -372,15 +347,20 @@ impl PinnedDomains {
     /// and not stored with the pins a plot holds between compositions, so a
     /// `$param` that holds the ends is read as it stands now. An axis the file
     /// wrote no ends for is left as it was.
+    ///
+    /// `readings` holds the numbers as the file wrote them, and `data` the same
+    /// ends in the data's own numbers
+    /// ([`brightfield_spec::layout::data_domains_in`]), which are what a scale
+    /// over numbers is pinned to.
     #[must_use]
-    pub fn with_written_ends(mut self, readings: &DomainReadings) -> Self {
-        for (reading, pin, written) in [
-            (&readings.x, &mut self.x, &mut self.x_written),
-            (&readings.y, &mut self.y, &mut self.y_written),
+    pub fn with_written_ends(mut self, readings: &DomainReadings, data: &DomainReadings) -> Self {
+        for (reading, data, pin, written) in [
+            (&readings.x, &data.x, &mut self.x, &mut self.x_written),
+            (&readings.y, &data.y, &mut self.y, &mut self.y_written),
         ] {
-            if let Some((lo, hi)) = reading.ends() {
+            if let (Some(ends), Some((lo, hi))) = (reading.ends(), data.ends()) {
                 *pin = Some(PinnedDomain::Linear(lo, hi));
-                *written = true;
+                *written = Some(ends);
             } else if let DomainReading::Categories { values, .. } = reading {
                 *pin = Some(PinnedDomain::Band(values.clone()));
             }
@@ -440,7 +420,7 @@ pub fn log_ends_refused(lo: f64) -> bool {
 }
 
 /// Whether two numbers written as an axis's ends fix the ends of the axis
-/// `scale` draws: a linear, log or symlog axis, whose domain is a numeric pair.
+/// `scale` draws: a linear, log, symlog or power axis, whose domain is a numeric pair.
 /// A date axis's ends are instants and a band axis's are names, so two numbers
 /// change nothing on either.
 ///
@@ -462,7 +442,7 @@ fn is_number_band(scale: &Scale) -> bool {
 }
 
 /// Whether what a file wrote as an axis's domain changes the axis `scale`
-/// draws. Two numbers fix the ends of a linear, log or symlog axis
+/// draws. Two numbers fix the ends of a linear, log, symlog or power axis
 /// ([`written_ends_apply`]), and are the two categories of a band of numbers;
 /// a listed order fixes a band's order; nothing else applies.
 ///
@@ -477,25 +457,27 @@ pub fn written_domain_applies(reading: &DomainReading, scale: &Scale) -> bool {
     }
 }
 
-/// `scale` re-domained onto `pin`, which the file `written` as two numbers
-/// when it is set. Two numbers written on a band of numbers are its two
+/// `scale` re-domained onto `pin`, which the file wrote as the two numbers
+/// `written` when it is set. Two numbers written on a band of numbers are its two
 /// categories, low first, named as the band names a number; any other pin
 /// lands through [`PinnedDomain::applied_to`].
-fn pinned_onto(pin: &PinnedDomain, written: bool, scale: &Scale) -> Option<Scale> {
-    match (pin, scale) {
+fn pinned_onto(pin: &PinnedDomain, written: Option<(f64, f64)>, scale: &Scale) -> Option<Scale> {
+    match (written, scale) {
         (
-            PinnedDomain::Linear(lo, hi),
+            Some((lo, hi)),
             Scale::Band {
                 range_start,
                 range_end,
                 padding,
+                spacing,
                 ..
             },
-        ) if written && is_number_band(scale) => Some(Scale::Band {
+        ) if is_number_band(scale) => Some(Scale::Band {
             categories: vec![lo.to_string(), hi.to_string()],
             range_start: *range_start,
             range_end: *range_end,
             padding: *padding,
+            spacing: *spacing,
         }),
         _ => pin.applied_to(scale),
     }
@@ -549,6 +531,12 @@ pub struct ColourOverride {
     /// fill ramp as it is: how a plot with no dot reads the keys. A stroke ramp
     /// is a line's split by a number column, which the keys set.
     pub categorical_only: bool,
+    /// The plot's other settings for its colour scale, which bend a ramp once
+    /// its ends and colours are set. `domain` above is already in the data's
+    /// numbers where these say the file writes percent.
+    pub ramp: RampSettings,
+    /// `ramp` bends a fill ramp even under `categorical_only`: a choropleth's.
+    pub bends_fill: bool,
 }
 
 impl ColourOverride {
@@ -561,9 +549,10 @@ impl ColourOverride {
     /// the keys (`fixed_and_values_that_are_no_domain_draw_as_a_file_without_the_key`).
     #[must_use]
     pub fn of_plot(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Self {
+        let ramp = read_ramp_settings(plot, params, "color");
         let (categories, domain) = match resolve_colour_domain(plot, params) {
             Some(ColourDomain::Categories(names)) => (Some(names), None),
-            Some(ColourDomain::Ends(lo, hi)) => (None, Some((lo, hi))),
+            Some(ColourDomain::Ends(lo, hi)) => (None, Some(ramp.in_data((lo, hi)))),
             None => (None, None),
         };
         let range = resolve_colour_range(plot, params).and_then(|names| {
@@ -580,6 +569,20 @@ impl ColourOverride {
             range,
             steps,
             categorical_only: false,
+            ramp,
+            bends_fill: false,
+        }
+    }
+
+    /// Only the settings that bend a ramp, for a plot whose fill keeps the ends
+    /// and colours its marks give it: a choropleth.
+    #[must_use]
+    pub fn bending_only(self) -> Self {
+        Self {
+            ramp: self.ramp,
+            categorical_only: true,
+            bends_fill: true,
+            ..Self::default()
         }
     }
 
@@ -593,6 +596,14 @@ impl ColourOverride {
         }
     }
 
+    /// The ends the file writes for a ramp, where its scale has a place for
+    /// them: a logarithm has none for an end at or below zero.
+    #[must_use]
+    pub(super) fn ramp_ends(&self) -> Option<(f64, f64)> {
+        let log = self.ramp.curve().kind == ScaleType::Log;
+        self.domain.filter(|(lo, _)| !log || *lo > 0.0)
+    }
+
     /// Whether the override carries nothing to apply.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -600,6 +611,7 @@ impl ColourOverride {
             && self.domain.is_none()
             && self.range.is_none()
             && self.steps.is_none()
+            && self.ramp == RampSettings::default()
     }
 }
 
@@ -642,6 +654,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
             Scale::Sequential { .. }
             | Scale::Diverging { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
                 if ov.categorical_only && ch == Channel::Fill =>
             {
@@ -680,7 +693,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
                 pivot,
                 stops,
             } => {
-                let (domain_min, domain_max) = ov.domain.unwrap_or((*domain_min, *domain_max));
+                let (domain_min, domain_max) = ov.ramp_ends().unwrap_or((*domain_min, *domain_max));
                 // brightfield's own pair draws the design system's ramp in the
                 // theme the set is drawn in: the file's three colours are the
                 // light theme's, and a scheme written beside the pair is not
@@ -788,6 +801,7 @@ mod tests {
             range: Some(vec![[c1[0], c1[1], c1[2], 1.0], [c2[0], c2[1], c2[2], 1.0]]),
             steps: None,
             categorical_only: false,
+            ..Default::default()
         };
         apply_colour_override(&mut set, &ov);
         let scale = set.get(Channel::Fill).expect("fill scale kept");
@@ -816,6 +830,7 @@ mod tests {
             range: Some(vec![lo, hi]),
             steps: None,
             categorical_only: false,
+            ..Default::default()
         };
         apply_colour_override(&mut set, &ov);
         let scale = set.get(Channel::Fill).expect("fill scale kept");
@@ -849,13 +864,14 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         apply_colour_override(&mut pos, &ov);
         assert!(
             matches!(
                 pos.get(Channel::X),
-                Some(Scale::Linear { domain_min, domain_max, range_start, range_end })
+                Some(Scale::Linear { domain_min, domain_max, range_start, range_end, .. })
                     if *domain_min == 0.0 && *domain_max == 1.0
                         && *range_start == 0.0 && *range_end == 10.0
             ),
@@ -872,6 +888,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         })
         .expect("a linear scale offers a pin");
 
@@ -883,6 +900,7 @@ mod tests {
                 domain_max: 20.0,
                 range_start: 40.0,
                 range_end: 900.0,
+                tuning: Default::default(),
             },
         );
         apply_pinned_domains(
@@ -898,6 +916,7 @@ mod tests {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 assert_eq!((*domain_min, *domain_max), (0.0, 100.0), "domain pinned");
                 assert_eq!(
@@ -920,6 +939,7 @@ mod tests {
             range_start: 0.0,
             range_end: 300.0,
             padding: 0.1,
+            spacing: None,
         })
         .expect("a band scale offers a pin");
 
@@ -931,6 +951,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 300.0,
                 padding: 0.2,
+                spacing: None,
             },
         );
         apply_pinned_domains(
@@ -986,6 +1007,7 @@ mod tests {
                 range_start: 0.0,
                 range_end: 300.0,
                 padding: 0.1,
+                spacing: None,
             },
         );
         apply_pinned_domains(
@@ -1015,18 +1037,21 @@ mod tests {
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
             "log" => Scale::Log {
                 domain_min: 1.0,
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
             _ => Scale::Symlog {
                 domain_min: 1.0,
                 domain_max: 9.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         };
         for kind in ["linear", "log", "symlog"] {
@@ -1037,12 +1062,14 @@ mod tests {
             domain_max_us: 1_000_000,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         };
         let band = Scale::Band {
             categories: vec!["a".into(), "b".into()],
             range_start: 0.0,
             range_end: 100.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(!written_ends_apply(&time), "a date axis takes no numbers");
         assert!(!written_ends_apply(&band), "a band axis takes no numbers");
@@ -1055,49 +1082,60 @@ mod tests {
     #[test]
     fn written_ends_are_laid_over_the_held_pins_per_axis() {
         use brightfield_spec::layout::DomainReading;
+        let laid = |pins: PinnedDomains, ends: DomainReadings| pins.with_written_ends(&ends, &ends);
         let held = PinnedDomains {
             x: Some(PinnedDomain::Linear(10.0, 20.0)),
             y: Some(PinnedDomain::Linear(30.0, 40.0)),
             ..PinnedDomains::default()
         };
 
-        let x_written = held.clone().with_written_ends(&DomainReadings {
-            x: DomainReading::Ends {
-                key: "xDomain",
-                lo: 0.0,
-                hi: 100.0,
+        let x_written = laid(
+            held.clone(),
+            DomainReadings {
+                x: DomainReading::Ends {
+                    key: "xDomain",
+                    lo: 0.0,
+                    hi: 100.0,
+                },
+                y: DomainReading::Absent,
             },
-            y: DomainReading::Absent,
-        });
+        );
         assert_eq!(x_written.x, Some(PinnedDomain::Linear(0.0, 100.0)));
-        assert!(x_written.x_written);
+        assert_eq!(x_written.x_written, Some((0.0, 100.0)));
         assert_eq!(
             x_written.y,
             Some(PinnedDomain::Linear(30.0, 40.0)),
             "y keeps the pin it held"
         );
-        assert!(!x_written.y_written);
+        assert_eq!(x_written.y_written, None);
 
-        let refused = held.clone().with_written_ends(&DomainReadings {
-            x: DomainReading::Refused {
-                key: "xDomain",
-                value: "[100, 0]".to_string(),
+        let refused = laid(
+            held.clone(),
+            DomainReadings {
+                x: DomainReading::Refused {
+                    key: "xDomain",
+                    value: "[100, 0]".to_string(),
+                },
+                y: DomainReading::Absent,
             },
-            y: DomainReading::Absent,
-        });
+        );
         assert_eq!(refused, held, "a refused value changes no pin");
 
-        let from_nothing = PinnedDomains::default().with_written_ends(&DomainReadings {
-            x: DomainReading::Absent,
-            y: DomainReading::Ends {
-                key: "yDomain",
-                lo: -1.0,
-                hi: 1.0,
+        let from_nothing = laid(
+            PinnedDomains::default(),
+            DomainReadings {
+                x: DomainReading::Absent,
+                y: DomainReading::Ends {
+                    key: "yDomain",
+                    lo: -1.0,
+                    hi: 1.0,
+                },
             },
-        });
+        );
         assert_eq!(from_nothing.x, None);
         assert_eq!(from_nothing.y, Some(PinnedDomain::Linear(-1.0, 1.0)));
-        assert!(from_nothing.y_written && !from_nothing.x_written);
+        assert_eq!(from_nothing.y_written, Some((-1.0, 1.0)));
+        assert_eq!(from_nothing.x_written, None);
     }
 
     /// **Nothing pinned, nothing written.** The default path through
@@ -1113,6 +1151,7 @@ mod tests {
                 domain_max: 7.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         let empty = PinnedDomains::default();
@@ -1138,6 +1177,7 @@ mod tests {
             x: true,
             y: true,
             colour: false,
+            ..FixedDomains::default()
         };
         let scales_at = |lo: f64, hi: f64| {
             let mut s = ScaleSet::new();
@@ -1148,6 +1188,7 @@ mod tests {
                     domain_max: hi,
                     range_start: 0.0,
                     range_end: 100.0,
+                    tuning: Default::default(),
                 },
             );
             s
@@ -1173,6 +1214,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(
@@ -1222,6 +1264,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(
@@ -1338,6 +1381,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         let mut later = ramps(4.0, 5.0);
@@ -1366,6 +1410,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         assert_eq!(pins.colour, None);
@@ -1398,6 +1443,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         set.insert(
@@ -1407,6 +1453,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 10.0,
+                tuning: Default::default(),
             },
         );
         let mut pins = PinnedDomains::default();
@@ -1416,6 +1463,7 @@ mod tests {
                 x: false,
                 y: true,
                 colour: false,
+                ..FixedDomains::default()
             },
         );
         assert_eq!(pins.x, None, "x was not requested");
@@ -1535,6 +1583,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         for channel in [Channel::Fill, Channel::Stroke] {
             let mut first = ScaleSet::new();
@@ -1578,6 +1627,7 @@ mod tests {
             x: false,
             y: false,
             colour: true,
+            ..FixedDomains::default()
         };
         let mut first = ScaleSet::new();
         first.insert(Channel::Fill, names(&["a", "b"]));

@@ -15,6 +15,7 @@
 
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::SqlPredicate;
+use brightfield_render::scale::RampCurve;
 use brightfield_spec::analysis::LegendBinding;
 use brightfield_sql::ir::ScalarValue;
 
@@ -263,6 +264,8 @@ pub enum RampScale {
         /// The high end.
         max: f64,
     },
+    /// As the plot's own settings bend it.
+    Curved(RampCurve),
 }
 
 impl RampScale {
@@ -286,6 +289,7 @@ impl RampScale {
                 pivot: *pivot,
                 max: *max,
             }),
+            LegendSpec::Curved { curve, .. } => Some(Self::Curved(*curve)),
             LegendSpec::Log { .. }
             | LegendSpec::Categorical { .. }
             | LegendSpec::Symbols { .. }
@@ -299,8 +303,10 @@ impl RampScale {
     #[must_use]
     pub fn value_at(&self, fraction: f64) -> f64 {
         let t = fraction.clamp(0.0, 1.0);
-        let (Self::Linear { min, max } | Self::Log { min, max } | Self::Diverging { min, max, .. }) =
-            *self;
+        let (Self::Linear { min, max }
+        | Self::Log { min, max }
+        | Self::Diverging { min, max, .. }
+        | Self::Curved(RampCurve { min, max, .. })) = *self;
         if t <= 0.0 {
             return min;
         }
@@ -308,6 +314,7 @@ impl RampScale {
             return max;
         }
         match *self {
+            Self::Curved(curve) => curve.value_at(t),
             Self::Linear { min, max } => min + t * (max - min),
             Self::Log { min, max } => (min.ln() + t * (max.ln() - min.ln())).exp(),
             Self::Diverging { min, pivot, max } => {
@@ -331,6 +338,7 @@ impl RampScale {
             }
         };
         let t = match *self {
+            Self::Curved(curve) => curve.fraction(value),
             Self::Linear { min, max } => part(value, min, max),
             Self::Log { min, max } if value > 0.0 => part(value.ln(), min.ln(), max.ln()),
             Self::Log { .. } => 0.0,

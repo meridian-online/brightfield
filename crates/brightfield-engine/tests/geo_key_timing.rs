@@ -22,7 +22,7 @@
 use std::time::{Duration, Instant};
 
 use brightfield_spec::ast::{AggregateFunc, Mark, MarkData, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{PlotScales, StackOffset};
+use brightfield_spec::layout::{PlotCurves, StackOffset};
 use brightfield_spec::vocab::{ImplStatus, MarkKind};
 use brightfield_sql::lower::{GeoLowerer, GeometryKey, LowerCtx, MarkLower};
 use duckdb::Connection;
@@ -65,7 +65,7 @@ fn lowered(mark: &Mark, keys: &IndexMap<String, GeometryKey>) -> String {
         data_sources: &data_sources,
         params: &params,
         plot_px: None,
-        scales: PlotScales::default(),
+        scales: PlotCurves::default(),
         domains: brightfield_spec::layout::DomainReadings::default(),
         stack_offset: StackOffset::default(),
         axis_ends: Default::default(),

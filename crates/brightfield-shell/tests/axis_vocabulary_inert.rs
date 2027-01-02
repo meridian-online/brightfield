@@ -2,7 +2,7 @@
 //! the warning banner, with the plot that carries it and the kind of axis, and
 //! the plot draws as it does without the key.**
 //!
-//! Three instructions are read and then dropped by the axis they land on:
+//! These instructions are read and then dropped by the axis they land on:
 //!
 //! - `xZero`, `xNice`, `yZero`, `yNice` move the ends of a linear axis and no
 //!   other: a time, band, log or symlog axis ends where its data and its marks
@@ -11,6 +11,8 @@
 //!   band has a tick per category and a log or symlog axis a tick per decade.
 //! - `xReverse`, `yReverse` turn an axis, but not on a plot with a map
 //!   projection, whose x and y are the projection's planar units.
+//! - `xBase`, `xConstant`, `xExponent`, `xClamp`, `xPercent` and the padding and
+//!   align keys each tune one kind of axis and no other.
 //! - On that same plot no axis is drawn, so `xTicks`, `xTickFormat` and `xGrid`
 //!   have no frame to act on, and `xZero` and `xNice` would move the map's
 //!   extent: each is named and the map draws as it does without the key.
@@ -272,6 +274,125 @@ fn a_tick_count_on_an_axis_that_takes_one_says_nothing() {
 }
 
 // ---------------------------------------------------------------------------
+// A scale setting on an axis of another kind
+// ---------------------------------------------------------------------------
+
+/// **A base off a log axis, a constant off a symlog one, an exponent off a power
+/// one, a clamp or a percent on an axis of names, and the spacing of bands on an
+/// axis with none draw as the plot does without the key, and are named.**
+#[test]
+fn a_scale_setting_on_an_axis_of_another_kind_is_named_and_the_plot_draws_without_it() {
+    for (x, y, axes, key, axis) in [
+        ("n", "n", "", "xBase: 2", "linear"),
+        ("n", "n", "yScale: symlog\n", "yBase: 2", "symlog"),
+        ("n", "n", "", "yConstant: 5", "linear"),
+        ("n", "n", "xScale: log\n", "xConstant: 5", "log"),
+        ("n", "n", "", "xExponent: 2", "linear"),
+        ("n", "n", "yScale: sqrt\n", "yExponent: 2", "sqrt"),
+        ("at", "n", "", "xPercent: true", "date"),
+        ("name", "n", "", "xPercent: true", "category"),
+        ("name", "n", "", "xClamp: true", "category"),
+        ("name", "n", "", "xPaddingInner: 0.5", "point"),
+        ("n", "n", "", "xPadding: 0.5", "linear"),
+        ("n", "n", "", "yPaddingOuter: 0.5", "linear"),
+        ("n", "n", "", "yAlign: 0", "linear"),
+        ("n", "n", "", "padding: 0.5", "linear"),
+        ("n", "n", "", "align: 0", "linear"),
+    ] {
+        assert_named(x, y, axes, key, axis);
+    }
+}
+
+/// **The same settings say nothing on the axis each is for, nor when they ask
+/// for nothing.**
+#[test]
+fn a_scale_setting_on_its_own_axis_says_nothing() {
+    for (x, y, axes, key) in [
+        ("n", "n", "xScale: log\n", "xBase: 2"),
+        ("n", "n", "xScale: symlog\n", "xConstant: 5"),
+        ("n", "n", "xScale: pow\n", "xExponent: 2"),
+        ("n", "n", "", "xRange: [60, 400]"),
+        ("n", "n", "", "yRound: true"),
+        ("n", "n", "", "xClamp: true"),
+        ("n", "n", "", "xPercent: true"),
+        ("name", "n", "", "xPadding: 1"),
+        ("name", "n", "", "xRound: true"),
+        ("name", "n", "", "padding: 1"),
+        ("name", "n", "", "align: 0"),
+        ("name", "n", "", "xClamp: false"),
+        ("name", "n", "", "xPercent: false"),
+    ] {
+        assert_silent(x, y, axes, key);
+    }
+}
+
+/// **A plot's `padding` or `align` on two axes of numbers is named by its own
+/// key alone, an axis that writes that key as null or as a word having asked for
+/// nothing.**
+#[test]
+fn an_axis_key_that_asks_for_nothing_is_not_named_for_the_plots() {
+    for (whole, own) in [("padding", "xPadding"), ("align", "yAlign")] {
+        for value in ["null", "wide"] {
+            let attrs = format!("{whole}: 0.4\n{own}: {value}\n");
+            let lines = inert(&compose("n", "n", &attrs));
+            assert_eq!(lines.len(), 1, "`{attrs}`: {lines:?}");
+            assert!(lines[0].contains(&format!("`{whole}`")), "{lines:?}");
+        }
+        let both = inert(&compose("n", "n", &format!("{whole}: 0.4\n{own}: 0.2\n")));
+        assert_eq!(both.len(), 2, "{both:?}");
+    }
+}
+
+/// **A setting that places a plot's own axis is named where an `axisX` or
+/// `axisY` mark draws that axis in its place, and acts where the plot writes a
+/// side and so draws its own beside the mark.**
+#[test]
+fn a_setting_of_an_axis_a_mark_draws_is_named() {
+    let marked = |attrs: &str| {
+        let spec = TEMPLATE
+            .replace("x: X", "x: n")
+            .replace("y: Y", "y: lat\n  - mark: axisX\n  - mark: axisY")
+            .replace("ATTRS", attrs);
+        compose_str(&spec)
+    };
+    let plain = marked("");
+    assert!(inert(&plain).is_empty(), "{:?}", inert(&plain));
+    for key in [
+        "xTickSize: 20",
+        "yTickPadding: 9",
+        "xTickRotate: 30",
+        "yLine: true",
+        "xLabelAnchor: right",
+        "yLabelArrow: up",
+        "xLabelOffset: 20",
+    ] {
+        let asked = marked(&format!("{key}\n"));
+        let lines = inert(&asked);
+        let name = key.split(':').next().expect("a key");
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(
+            lines[0].contains(&format!("`{name}`"))
+                && lines[0].contains(&format!("axis{}", name[..1].to_uppercase())),
+            "{lines:?}"
+        );
+        assert_eq!(points(&asked), points(&plain), "`{key}`");
+    }
+    let beside = marked("xAxis: top\nxTickSize: 20\n");
+    assert!(inert(&beside).is_empty(), "{:?}", inert(&beside));
+    assert_ne!(points(&beside), points(&marked("xAxis: top\n")));
+}
+
+/// **A setting Brightfield cannot use is named with what it needs, once.**
+#[test]
+fn a_scale_setting_of_the_wrong_kind_is_named_once() {
+    for key in ["xBase: ten", "xRange: [1]", "yClamp: 3", "padding: wide"] {
+        let lines = said(&compose("n", "n", &format!("{key}\n")));
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(lines[0].contains("needs"), "`{key}`: {lines:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A reversal on a plot with a map projection
 // ---------------------------------------------------------------------------
 
@@ -352,6 +473,20 @@ const PROJECTED_KEYS: [&str; 11] = [
     "grid: true",
 ];
 
+/// The settings of a plot's x and y scales, each asking for something.
+const PROJECTED_SCALE_KEYS: [&str; 10] = [
+    "xRange: [60, 400]",
+    "yClamp: true",
+    "xRound: true",
+    "yPercent: true",
+    "xBase: 2",
+    "yConstant: 5",
+    "xExponent: 2",
+    "yPaddingInner: 0.5",
+    "padding: 0.5",
+    "align: 0",
+];
+
 /// **On a plot with a map projection a tick count, a number tick format, a
 /// gridline switch and a request to zero or round the ends draw as the plot
 /// draws without the key, and the banner names each as changing nothing there.**
@@ -369,7 +504,8 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
     );
     assert!(!points(&unset).is_empty(), "the projected plot paints");
 
-    for key in PROJECTED_KEYS {
+    let keys = [&PROJECTED_KEYS[..], &PROJECTED_SCALE_KEYS].concat();
+    for key in &keys {
         let name = key.split(':').next().expect("a key").trim();
         let asked = compose("lon", "lat", &format!("{PROJECTED}{key}\n"));
         assert_eq!(
@@ -388,11 +524,7 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
         );
     }
 
-    let all = compose(
-        "lon",
-        "lat",
-        &format!("{PROJECTED}{}\n", PROJECTED_KEYS.join("\n")),
-    );
+    let all = compose("lon", "lat", &format!("{PROJECTED}{}\n", keys.join("\n")));
     assert_eq!(
         points(&all),
         points(&unset),
@@ -400,7 +532,7 @@ fn a_projected_plots_axis_keys_are_named_and_the_map_draws_without_them() {
     );
     assert_eq!(
         said(&all).len(),
-        PROJECTED_KEYS.len(),
+        keys.len(),
         "one line for each key: {:?}",
         said(&all)
     );
@@ -570,4 +702,94 @@ fn a_generated_dashboard_raises_no_inert_instruction() {
     let lines = inert(&opened.composed);
     assert!(lines.is_empty(), "{lines:?}");
     assert!(!points(&opened.composed).is_empty(), "the dashboard paints");
+}
+
+/// **Every setting that places an axis is named once on a map, which draws none,
+/// and the map draws without it.**
+#[test]
+fn a_projected_plots_axis_placement_is_named_and_the_map_draws_without_it() {
+    let map = compose("lon", "lat", PROJECTED);
+    for key in [
+        "xAxis: top",
+        "axis: both",
+        "yTickSize: 9",
+        "xTickPadding: 9",
+        "xTickRotate: 30",
+        "yTickSpacing: 40",
+        "xLine: true",
+        "yLabelAnchor: top",
+        "xLabelArrow: right",
+        "xLabelOffset: 20",
+        "xTicks: [-118, -112]",
+    ] {
+        let asked = compose("lon", "lat", &format!("{PROJECTED}{key}\n"));
+        let lines = inert(&asked);
+        let name = key.split(':').next().expect("a key");
+        assert_eq!(lines.len(), 1, "`{key}`: {lines:?}");
+        assert!(
+            lines[0].contains(&format!("`{name}`")) && lines[0].contains("map"),
+            "{lines:?}"
+        );
+        assert_eq!(points(&asked), points(&map), "`{key}`");
+    }
+    let hidden = compose(
+        "lon",
+        "lat",
+        &format!("{PROJECTED}xAxis: null\naxis: null\n"),
+    );
+    assert!(inert(&hidden).is_empty(), "a map draws no axis already");
+}
+
+/// **A tick spacing is named on an axis of names and drawn on a number axis.**
+#[test]
+fn a_tick_spacing_is_named_where_the_ticks_follow_no_count() {
+    assert_named("name", "n", "", "xTickSpacing: 40", "category");
+    assert_silent("n", "n", "", "xTickSpacing: 200");
+}
+
+/// **An `aspectRatio` shapes a plot that writes no height, whole or split into
+/// small charts, and is named where the plot writes one or its scales have no
+/// lengths to compare.**
+#[test]
+fn an_aspect_ratio_shapes_the_frame_or_is_named() {
+    // `n` runs from 1 to 11 and `lat` from 30 to 40.
+    let free = |x: &str, attrs: &str| {
+        let spec = TEMPLATE
+            .replace("x: X", &format!("x: {x}"))
+            .replace("y: Y", "y: lat")
+            .replace("height: 300\n", "")
+            .replace("ATTRS", attrs);
+        compose_str(&spec)
+    };
+    let units = |composed: &Composed| {
+        use brightfield_render::channel::Channel;
+        let scales = &composed.plots[0].scales;
+        let unit = |channel| {
+            let scale = scales.get(channel).expect("a scale");
+            (scale.map_f64(35.0) - scale.map_f64(34.0)).abs()
+        };
+        unit(Channel::X) / unit(Channel::Y)
+    };
+    let plain = free("n", "");
+    for ratio in [0.5, 1.0, 3.0] {
+        let shaped = free("n", &format!("aspectRatio: {ratio}\n"));
+        assert!((units(&shaped) - ratio).abs() < 1e-6, "{}", units(&shaped));
+        assert!(inert(&shaped).is_empty(), "{:?}", inert(&shaped));
+        let (was, is) = (&plain.plots[0].layout, &shaped.plots[0].layout);
+        assert!(is.width <= was.width && is.height <= was.height);
+    }
+    let split = TEMPLATE
+        .replace("x: X", "x: n")
+        .replace("y: Y", "y: lat\n    fx: { sql: \"n % 2\" }")
+        .replace("height: 300\n", "")
+        .replace("ATTRS", "aspectRatio: 2\n");
+    assert!((units(&compose_str(&split)) - 2.0).abs() < 1e-6);
+
+    let tall = compose("n", "lat", "aspectRatio: 1\n");
+    assert_eq!(points(&tall), points(&compose("n", "lat", "")));
+    assert!(inert(&tall)[0].contains("a chart that sets its height"));
+    let symlog = free("n", "xScale: symlog\naspectRatio: 1\n");
+    assert!(inert(&symlog)[0].contains("the scales this chart draws"));
+    let sphere = compose("n", "lat", "clip: sphere\n");
+    assert!(inert(&sphere)[0].contains("`clip`"), "{:?}", inert(&sphere));
 }

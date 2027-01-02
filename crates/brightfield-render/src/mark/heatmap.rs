@@ -6,11 +6,13 @@ use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
-use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{merge_cell_extent, ColourScale, Scale, ScaleSet, SequentialScheme};
 
 use super::density::{build_kde_grid_with_steps, kde_cell_steps};
 use super::outline::outline_stroke;
+use super::pixel_grid::{fit_group_ramp, is_grid, PixelGridRenderer};
 use super::raster::bin_step;
+use super::specialist::Colouring;
 use super::{HighlightState, MarkRenderer};
 
 /// Renders the KDE-smoothed 2D density field as ramp-filled grid cells — the
@@ -35,7 +37,24 @@ pub struct HeatmapRenderer {
     pub bandwidth: Option<f64>,
 }
 
+impl HeatmapRenderer {
+    /// What draws the cells a file sizes in pixels.
+    fn in_pixels(&self) -> PixelGridRenderer {
+        PixelGridRenderer {
+            colouring: Colouring {
+                scheme: self.scheme,
+                colour_scale: ColourScale::default(),
+            },
+            gaps: false,
+        }
+    }
+}
+
 impl MarkRenderer for HeatmapRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -44,6 +63,11 @@ impl MarkRenderer for HeatmapRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        if is_grid(batch) {
+            self.in_pixels()
+                .render(scene, batch, channel_map, scales, None);
+            return;
+        }
         let (Some(x_col), Some(y_col)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
         else {
             return;
@@ -68,13 +92,16 @@ impl MarkRenderer for HeatmapRenderer {
         let draw_dx = bin_step(&grid.x_centres).unwrap_or(grid.dx);
         let draw_dy = bin_step(&grid.y_centres).unwrap_or(grid.dy);
 
-        // Prefer the Fill Sequential ramp (built by augment_scales); a missing /
-        // non-Sequential Fill scale falls back to alpha-on-default-blue.
+        // One colour is as solid as the cell is dense. Otherwise prefer the Fill
+        // Sequential ramp (built by augment_scales); a missing / non-Sequential
+        // Fill scale falls back to alpha-on-default-blue.
+        let solid = channel_map.colour_in(Channel::Fill, scales.ink());
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            _ if solid.is_some() => None,
+            Some(scale @ (Scale::Sequential { .. } | Scale::Ramp(_))) => Some(scale),
             _ => None,
         };
-        let [cr, cg, cb, _] = scales.ink().mark_default.components;
+        let [cr, cg, cb, ca] = solid.unwrap_or(scales.ink().mark_default).components;
         let mut paint = Paint::of(channel_map, batch, outline_stroke());
         let plot = kurbo::Rect::new(
             x_scale.range_start(),
@@ -109,7 +136,7 @@ impl MarkRenderer for HeatmapRenderer {
                     Some(ramp) => Color::new(ramp.map_continuous(value)),
                     None => {
                         let t = (value / grid.max_density).clamp(0.0, 1.0) as f32;
-                        Color::new([cr, cg, cb, t])
+                        Color::new([cr, cg, cb, ca * t])
                     }
                 };
                 let cell = kurbo::Rect::new(left, top, right, bottom);
@@ -134,6 +161,13 @@ impl MarkRenderer for HeatmapRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        let channels = self.ramp_channels();
+        fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
+        if is_grid(batch) {
+            self.in_pixels()
+                .augment_scales(scales, batch, channel_map, x_range, y_range);
+            return;
+        }
         let (Some(x_col), Some(y_col)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
         else {
             return;
@@ -169,6 +203,9 @@ impl MarkRenderer for HeatmapRenderer {
             );
         }
 
+        if channel_map.colour(Channel::Fill).is_some() {
+            return;
+        }
         let merged = match scales.get(Channel::Fill) {
             Some(Scale::Sequential {
                 domain_min,
@@ -499,6 +536,7 @@ pub(super) mod tests {
             domain_max: hi,
             range_start: 0.0,
             range_end: hi,
+            tuning: Default::default(),
         };
         let mut scales = ScaleSet::new();
         scales.insert(Channel::X, identity(20.0));

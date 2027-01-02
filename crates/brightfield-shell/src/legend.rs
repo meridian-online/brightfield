@@ -42,12 +42,13 @@
 //! with its values under it, or the swatches in a row.
 
 use brightfield_render::channel::Channel;
-use brightfield_render::scale::{ramp_at, Scale, ScaleSet};
+use brightfield_render::scale::{ramp_at, Ramp, RampCurve, Scale, ScaleSet};
 use brightfield_spec::analysis::plot_legend_column;
 use brightfield_spec::ast::{Component, LegendNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{colour_legend_covers, plot_at_path};
 use brightfield_spec::layout::{
-    below_legends_with, collect_legend_nodes, resolve_colour_label, AxisTitle, Rect,
+    below_legends_with, collect_legend_nodes, resolve_colour_label, resolve_opacity_label,
+    AxisTitle, Rect,
 };
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::Spec;
@@ -67,7 +68,7 @@ pub use act::{
 pub(crate) use channels::{could_govern, page_legends};
 pub use channels::{
     declared_colour_legend, legend_ink, opacity_legend, symbol_legend, DrawnLegend, LegendOptions,
-    LegendPart, PageLegend, PlotLegend, PlotLegends, SymbolEntry,
+    LegendPart, LegendWords, PageLegend, PlotLegend, PlotLegends, SymbolEntry,
 };
 
 /// What one chart's legend says: the derivation from its displayed scales,
@@ -114,6 +115,17 @@ pub enum LegendSpec {
         pivot: f64,
         /// The ramp's control points, low pole → midpoint → high pole,
         /// straight-alpha RGBA.
+        stops: Vec<[f32; 4]>,
+    },
+    /// A ramp the plot's own settings bend, along a power or a symmetric
+    /// logarithm, or with its ends, its colours or its base its own: its two ends
+    /// named, with a diverging one's pivot at the middle and a logarithmic one's
+    /// powers between.
+    Curved {
+        /// How a value is carried onto the ramp, which a brush along it reads
+        /// back.
+        curve: RampCurve,
+        /// The ramp's control points, low → high, straight-alpha RGBA.
         stops: Vec<[f32; 4]>,
     },
     /// A stepped colour scale (`colorScale: quantize` or `quantile`): one flat block for each
@@ -217,6 +229,7 @@ impl LegendSpec {
                 pivot: *pivot,
                 stops: stops.clone(),
             }),
+            Scale::Ramp(ramp) => Some(Self::curved(ramp)),
             quantized @ (Scale::Quantized { colours, .. } | Scale::Quantile { colours, .. }) => {
                 Some(Self::Steps {
                     colours: colours.clone(),
@@ -224,6 +237,14 @@ impl LegendSpec {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// The legend of a ramp the plot's own settings bend.
+    fn curved(ramp: &Ramp) -> Self {
+        Self::Curved {
+            curve: ramp.curve,
+            stops: ramp.strip(),
         }
     }
 
@@ -267,6 +288,7 @@ impl LegendSpec {
             Self::Sequential { .. }
             | Self::Log { .. }
             | Self::Diverging { .. }
+            | Self::Curved { .. }
             | Self::Steps { .. } => Vec::new(),
         }
     }
@@ -324,6 +346,11 @@ pub const MAX_BLOCK_WIDTH: f32 = 2.0 * LABEL_COLUMN;
 /// (`a_number_legends_block_holds_its_values_and_is_narrower_than_a_lists`).
 #[must_use]
 pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
+    block_width_in(legend, name, &LegendWords::default())
+}
+
+/// [`block_width_of`] for a legend whose values are written in `words`.
+fn block_width_in(legend: &LegendSpec, name: Option<&str>, words: &LegendWords) -> f32 {
     let measure =
         |text: &str| brightfield_render::text::measure_width(text, typography::UI_SIZE) as f32;
     let step = spacing::SPACE_2;
@@ -345,11 +372,12 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
         LegendSpec::Diverging {
             min, max, pivot, ..
         } => vec![*min, *max, *pivot],
+        LegendSpec::Curved { curve, .. } => curve.named().iter().map(|(_, v)| *v).collect(),
         LegendSpec::Steps { edges, .. } => edges.clone(),
     };
     let widest = values
         .iter()
-        .map(|v| measure(&format_domain(*v)))
+        .map(|v| measure(&words.text(*v)))
         .fold(0.0_f32, f32::max);
     let column = control::ICON_XS + spacing::ICON_LABEL_GAP + widest;
     let value_width = round_up(column).min(block_width());
@@ -534,6 +562,9 @@ pub(crate) fn declare_legends(
             .as_ref()
             .map(|(_, legend)| LegendOptions::of(legend))
             .unwrap_or_default();
+        plot.legends.colour_options.words = plot_at_path(spec, &plot.path)
+            .map(|node| LegendWords::of(node, &spec.params, LegendChannel::Color))
+            .unwrap_or_default();
         plot.legends.colour_path = governing.map(|(path, _)| path);
         plot.legend_label = match from_legend {
             AxisTitle::Derive => {
@@ -574,7 +605,17 @@ pub(crate) fn declare_legends(
             ) else {
                 continue;
             };
-            let name = match legend_label_of(legend) {
+            let node = plot_at_path(spec, &plot.path);
+            let words = node
+                .map(|node| LegendWords::of(node, &spec.params, channel))
+                .unwrap_or_default();
+            let label = match (legend_label_of(legend), node) {
+                (AxisTitle::Derive, Some(node)) if channel == LegendChannel::Opacity => {
+                    resolve_opacity_label(node)
+                }
+                (label, _) => label,
+            };
+            let name = match label {
                 AxisTitle::Override(label) => Some(label),
                 AxisTitle::Suppress => None,
                 AxisTitle::Derive => match channel {
@@ -582,7 +623,7 @@ pub(crate) fn declare_legends(
                         .legends
                         .opacity_data
                         .as_ref()
-                        .map(|(column, _)| plot.column_label(column).to_string()),
+                        .map(|(column, _)| words.named(plot.column_label(column))),
                     _ => plot_at_path(spec, &plot.path)
                         .and_then(|node| plot_legend_column(node, channel)),
                 },
@@ -592,7 +633,10 @@ pub(crate) fn declare_legends(
                 path: Some(path),
                 spec: shown,
                 name,
-                options: LegendOptions::of(legend),
+                options: LegendOptions {
+                    words,
+                    ..LegendOptions::of(legend)
+                },
             });
         }
     }
@@ -610,8 +654,8 @@ pub fn right_legends_of(plot: &PlotHandle) -> Vec<PlotLegend> {
         .map(|spec| PlotLegend {
             channel: LegendChannel::Color,
             path: plot.legends.colour_path.clone(),
+            name: colour_legend_name(plot, &spec),
             spec,
-            name: legend_name(plot).map(str::to_string),
             options: plot.legends.colour_options.clone(),
         });
     colour
@@ -896,7 +940,7 @@ fn right_block_width(legend: &PlotLegend) -> f32 {
     if let Some(width) = options.width {
         return width;
     }
-    block_width_of(&legend.spec, legend.name.as_deref())
+    block_width_in(&legend.spec, legend.name.as_deref(), &options.words)
         + tick_room(&legend.spec, options)
         + options.margin_left.unwrap_or(0.0)
         + options.margin_right.unwrap_or(0.0)
@@ -958,6 +1002,18 @@ const COUNT_NAME: &str = "count";
 /// What a legend over a heatmap is named: the name vgplot gives the grid a
 /// heatmap smooths, `DENSITY` in its `Grid2DMark.js`.
 const DENSITY_NAME: &str = "density";
+
+/// The name the page draws over `plot`'s colour legend: [`legend_name`], with
+/// `(%)` after a column's or a transform's on a scale of numbers in percent, as
+/// on an axis.
+fn colour_legend_name(plot: &PlotHandle, spec: &LegendSpec) -> Option<String> {
+    let name = legend_name(plot)?;
+    Some(match plot.legend_label {
+        _ if matches!(spec, LegendSpec::Categorical { .. }) => name.to_string(),
+        AxisTitle::Override(_) => name.to_string(),
+        _ => plot.legends.colour_options.words.named(name),
+    })
+}
 
 /// The name the legend over `plot`'s fill carries over its ramp or its swatches.
 ///
@@ -1173,8 +1229,8 @@ pub fn draw_below_legends(
         let legend = PlotLegend {
             channel: LegendChannel::Color,
             path: plot.legends.colour_path.clone(),
+            name: colour_legend_name(plot, &legend),
             spec: legend,
-            name: legend_name(plot).map(str::to_string),
             options: plot.legends.colour_options.clone(),
         };
         let mut parts = Vec::new();
@@ -1564,6 +1620,7 @@ fn below_block(
         tick,
         font: &font,
         ink,
+        words: &options.words,
     };
     match legend {
         LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
@@ -1646,8 +1703,8 @@ fn below_block(
                 whole: ramp,
                 horizontal: true,
             });
-            below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
-            below_value(painter, ramp, egui::Align::Max, *max, &font, ink, tick);
+            below_value(painter, ramp, egui::Align::Min, *min, &at);
+            below_value(painter, ramp, egui::Align::Max, *max, &at);
         }
         LegendSpec::Log {
             min,
@@ -1661,7 +1718,19 @@ fn below_block(
                 whole: ramp,
                 horizontal: true,
             });
-            below_log_values(painter, ramp, (*min, *max), ticks, &font, ink, tick);
+            let mut values = vec![(0.0, *min)];
+            values.extend(ticks.iter().map(|v| (log_fraction(*min, *max, *v), *v)));
+            values.push((1.0, *max));
+            below_values(painter, ramp, &values, &at);
+        }
+        LegendSpec::Curved { curve, stops } => {
+            let ramp = below_ramp(painter, &at, stops, &name_at);
+            parts.push(LegendPart::Ramp {
+                rect: ramp,
+                whole: ramp,
+                horizontal: true,
+            });
+            below_values(painter, ramp, &curve.named(), &at);
         }
         LegendSpec::Diverging {
             min,
@@ -1675,9 +1744,9 @@ fn below_block(
                 whole: ramp,
                 horizontal: true,
             });
-            below_value(painter, ramp, egui::Align::Min, *min, &font, ink, tick);
-            below_value(painter, ramp, egui::Align::Center, *pivot, &font, ink, tick);
-            below_value(painter, ramp, egui::Align::Max, *max, &font, ink, tick);
+            below_value(painter, ramp, egui::Align::Min, *min, &at);
+            below_value(painter, ramp, egui::Align::Center, *pivot, &at);
+            below_value(painter, ramp, egui::Align::Max, *max, &at);
         }
         LegendSpec::Steps { colours, edges } => {
             below_steps(painter, &at, colours, edges, &name_at, parts);
@@ -1688,14 +1757,15 @@ fn below_block(
 }
 
 /// Where and in what a ramp or a row of steps under a plot is drawn: the box,
-/// the widest it runs, the tick its legend writes, and the font and ink of
-/// its values.
+/// the widest it runs, the tick its legend writes, and the font, ink and
+/// wording of its values.
 struct BelowRamp<'a> {
     band: egui::Rect,
     reach: f32,
     tick: Option<f32>,
     font: &'a egui::FontId,
     ink: egui::Color32,
+    words: &'a LegendWords,
 }
 
 /// Where the ramp under a plot starts: the left edge after the name, the top of
@@ -1760,7 +1830,7 @@ fn below_steps(
         .map(|value| {
             text_ink::fit(
                 painter,
-                &format_domain(*value),
+                &at.words.text(*value),
                 font.clone(),
                 row.width(),
                 ink,
@@ -1833,13 +1903,12 @@ fn below_value(
     ramp: egui::Rect,
     at: egui::Align,
     value: f64,
-    font: &egui::FontId,
-    ink: egui::Color32,
-    tick: Option<f32>,
+    written: &BelowRamp<'_>,
 ) {
+    let (font, ink, tick) = (written.font, written.ink, written.tick);
     let galley = text_ink::fit(
         painter,
-        &format_domain(value),
+        &written.words.text(value),
         font.clone(),
         ramp.width(),
         ink,
@@ -1873,24 +1942,19 @@ fn log_fraction(min: f64, max: f64, value: f64) -> f64 {
     }
 }
 
-/// The values under a log ramp: its two ends, and each power of ten between
-/// them that stands clear of its neighbours ([`kept_labels`]), each centred under
+/// The values under a ramp that names more than its ends: each of `values`, by
+/// its place along the ramp from 0 to 1, low first, that stands clear of its neighbours ([`kept_labels`]), each centred under
 /// its place on the ramp and kept inside the ramp's own extent.
-fn below_log_values(
+fn below_values(
     painter: &egui::Painter,
     ramp: egui::Rect,
-    (min, max): (f64, f64),
-    ticks: &[f64],
-    font: &egui::FontId,
-    ink: egui::Color32,
-    tick: Option<f32>,
+    values: &[(f64, f64)],
+    at: &BelowRamp<'_>,
 ) {
-    let mut values = vec![(0.0, min)];
-    values.extend(ticks.iter().map(|v| (log_fraction(min, max, *v), *v)));
-    values.push((1.0, max));
+    let (font, ink, tick) = (at.font, at.ink, at.tick);
     let galleys: Vec<_> = values
         .iter()
-        .map(|(_, v)| text_ink::fit(painter, &format_domain(*v), font.clone(), ramp.width(), ink))
+        .map(|(_, v)| text_ink::fit(painter, &at.words.text(*v), font.clone(), ramp.width(), ink))
         .collect();
     let last = values.len() - 1;
     let spans: Vec<(f32, f32)> = values
@@ -1969,7 +2033,8 @@ fn draw_block(
     let block_width = if options.width.is_some() {
         max_width.max(0.0)
     } else {
-        (block_width_of(legend, name) + tick_room(legend, options)).min(max_width.max(0.0))
+        (block_width_in(legend, name, &options.words) + tick_room(legend, options))
+            .min(max_width.max(0.0))
     };
     let label_room = (block_width - swatch - spacing::ICON_LABEL_GAP).max(0.0);
     let value_room = (block_width - swatch - side_gap(options.tick_size)).clamp(0.0, LABEL_COLUMN);
@@ -2076,6 +2141,7 @@ fn draw_block(
                 ink,
                 label_room: value_room,
                 tick,
+                words: &options.words,
                 tall,
             };
             used_bottom = used_bottom.max(number_legend(
@@ -2104,6 +2170,7 @@ fn draw_block(
                 ink,
                 label_room: value_room,
                 tick,
+                words: &options.words,
                 tall,
             };
             used_bottom = used_bottom.max(number_legend(
@@ -2128,6 +2195,33 @@ fn draw_block(
                 ink,
                 label_room: value_room,
                 tick,
+                words: &options.words,
+                tall,
+            };
+            used_bottom = used_bottom.max(number_legend(
+                painter, origin, bottom, &values, &style, parts,
+            ));
+        }
+        LegendSpec::Curved { curve, stops } => {
+            // The pivot is drawn by a place of its own.
+            let inner = if curve.pivot.is_some() {
+                Vec::new()
+            } else {
+                curve.named_between()
+            };
+            let values = RampValues {
+                stops,
+                max: curve.max,
+                pivot: curve.pivot,
+                min: curve.min,
+                ticks: &inner,
+            };
+            let style = ValueStyle {
+                font: &font,
+                ink,
+                label_room: value_room,
+                tick,
+                words: &options.words,
                 tall,
             };
             used_bottom = used_bottom.max(number_legend(
@@ -2140,6 +2234,7 @@ fn draw_block(
                 ink,
                 label_room: value_room,
                 tick,
+                words: &options.words,
                 tall,
             };
             used_bottom = used_bottom.max(steps_legend(
@@ -2179,6 +2274,8 @@ struct ValueStyle<'a> {
     /// The legend's `tickSize:`: the length of the tick drawn from the ramp
     /// or steps to each value, which stands that much further off.
     tick: Option<f32>,
+    /// How its values are written.
+    words: &'a LegendWords,
     /// Whether the legend writes a `height:`, so its ramp or steps run the
     /// room's height and do not stop at [`RAMP_HEIGHT`].
     tall: bool,
@@ -2188,7 +2285,7 @@ impl ValueStyle<'_> {
     fn fit(&self, painter: &egui::Painter, value: f64) -> std::sync::Arc<egui::Galley> {
         text_ink::fit(
             painter,
-            &format_domain(value),
+            &self.words.text(value),
             self.font.clone(),
             self.label_room,
             self.ink,
@@ -2656,6 +2753,7 @@ mod tests {
             domain_max: 120.0,
             range_start: 240.0,
             range_end: 0.0,
+            tuning: Default::default(),
         }
     }
 
@@ -2772,6 +2870,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: 0.0,
                 range_end: 100.0,
+                tuning: Default::default(),
             },
         );
         assert_eq!(LegendSpec::from_scales(&scales), None);

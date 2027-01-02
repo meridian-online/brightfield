@@ -8,13 +8,3 @@
   mosaic: currentColor
   brightfield: the mark's default colour
   cause: inherited-colour
-- layer: 3
-  at: plot 1, mark 3 (dot), tip
-  mosaic: 'true'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
-  at: plot 1, mark 3 (dot), title
-  mosaic: '3231 values, 1920 different: Washington x31, Franklin x26, Jefferson x26'
-  brightfield: not read
-  cause: mark-options

@@ -948,6 +948,7 @@ fn day_axis_scene(
         range_start,
         range_end,
         padding: 0.1,
+        spacing: None,
     };
     let ticks = brightfield_render::axis::compute_ticks(&scale, 5);
     let mut scene = vello::Scene::new();

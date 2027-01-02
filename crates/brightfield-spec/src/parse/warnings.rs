@@ -235,13 +235,13 @@ pub enum ParseWarning {
     /// A plot-level tick-count attribute (`xTicks`, `yTicks`) carried a value
     /// that is not a literal whole number from 1 to
     /// [`crate::layout::MAX_TICK_COUNT`] — zero, a negative or fractional
-    /// number, a count past the bound, or a non-numeric value. Mosaic also
-    /// takes an interval or a list of tick values at these keys; a build that
-    /// does not read those names them here too. The axis degrades to its
+    /// number, a count past the bound, or a value that is no number and no list
+    /// of tick values. Mosaic also takes an interval at these keys, which this
+    /// build does not read and names here too. The axis degrades to its
     /// default count, and this names the key so an author sees the typo rather
     /// than silently losing the count (axis tick-count round).
     ///
-    /// [`crate::layout::tick_count_target`] is the sole judge of what is valid,
+    /// [`crate::layout::read_axis_ticks`] is the sole judge of what is valid,
     /// so a form a later build reads narrows this warning in the same edit.
     InvalidTickCount {
         /// The offending attribute key.
@@ -291,6 +291,19 @@ pub enum ParseWarning {
         attribute: String,
     },
 
+    /// A plot-level setting of a scale (`xRange`, `yClamp`, `padding`), an axis
+    /// (`xTickSize`, `yAxis`, `axis`) or the frame (`aspectRatio`, `clip`,
+    /// `margins`) carried a value it does not take, so the plot is drawn as it is
+    /// without the key. [`crate::layout::plot_setting_needs`] is the sole judge.
+    InvalidScaleSetting {
+        /// The offending attribute key.
+        attribute: String,
+        /// What the author wrote, on one line.
+        value: String,
+        /// What the setting takes, as the sentence says it.
+        needs: String,
+    },
+
     /// A plot, or `plotDefaults:`, set `regions` to something other than
     /// `off`. `regions: off` is the Brightfield extension that turns a plot's
     /// region outlines and names off, and it is the only value written, since
@@ -313,15 +326,11 @@ pub enum ParseWarning {
     },
 
     /// A plot, or `plotDefaults:`, set an axis attribute Mosaic's schema
-    /// declares and this build does not read: `xTickRotate`, `yAxis`,
-    /// `xLabelAnchor`, or one of the bare names that carry no `x` or `y` of their
-    /// own (`axis`, `align`, `padding`, `facetGrid`, `facetLabel`, and `xyDomain`
-    /// set to Mosaic's `Fixed`, which this build does not read; two numbers it does).
-    /// The plot draws as it does without the key. This names the key and the
+    /// declares and this build does not read. The plot draws as it does without the key. This names the key and the
     /// plot that carries it, so an author can tell a gap in Brightfield from a
     /// typing mistake and trust the rest of the chart.
     ///
-    /// [`crate::axis_vocabulary::unread_axis_entries`] is the sole judge, so
+    /// [`crate::axis_vocabulary::unread_axis_attributes`] is the sole judge, so
     /// a resolver that learns a name narrows this warning in the same edit.
     UnreadAxisAttribute {
         /// The attribute key, as written.
@@ -332,7 +341,7 @@ pub enum ParseWarning {
     },
 
     /// A plot attribute Mosaic's schema declares, that is not an axis's and
-    /// that no resolver reads: `opacityClamp`, `facetMargin`. The plot draws as
+    /// that no resolver reads: `lengthClamp`, `projectionRotate`. The plot draws as
     /// a file without it. [`crate::support::is_unread_plot_setting`] is the
     /// judge.
     UnreadPlotSetting {
@@ -544,10 +553,10 @@ pub enum ParseWarning {
     },
 
     /// A plot's `xScale` or `yScale` named a scale this build does not draw:
-    /// `sqrt`, `pow`, `band`, a wrong-case `LOG`. The axis draws linear, so the
+    /// `identity`, `band`, a wrong-case `LOG`. The axis draws linear, so the
     /// picture differs from the file, and this names the key, the word and the
     /// plot so an author sees why. A lifted `$param` is read through its
-    /// declared value, so a param holding `sqrt` is named as a literal is; a
+    /// declared value, so a param holding `identity` is named as a literal is; a
     /// `$param` that declares no value names no scale and says nothing.
     ///
     /// Raised by analysis, after the whole spec is built, because a `$param`
@@ -804,13 +813,54 @@ pub enum ParseWarning {
         /// How many the split asks for.
         total: usize,
     },
+
+    /// A density is split by more values than it draws apart, so the values past
+    /// the first of them are drawn together as one.
+    ///
+    /// Raised by composition, which is where the values and the size of the
+    /// mark's cells are both known.
+    GroupsDrawnTogether {
+        /// The mark's name (`raster`, `densityY`).
+        mark: String,
+        /// How many values are drawn on their own.
+        own: usize,
+        /// How many values there are.
+        total: usize,
+        /// Whether larger cells would leave room for more of them.
+        cells: bool,
+    },
+
+    /// A setting of a plot's whole frame (`aspectRatio` or `clip`) that
+    /// this plot cannot act on.
+    ///
+    /// Raised by composition, which is where the plot's scales are known.
+    FrameSettingUnused {
+        /// The attribute key.
+        attribute: String,
+        /// The chart's label, as [`crate::layout::chart_label`] gives it: `None`
+        /// for a file's one unnamed chart.
+        plot: Option<String>,
+        /// What stands in its way, after "has no effect".
+        because: String,
+    },
 }
 
 /// The axis a plot attribute belongs to, as a reader sees it: `xTicks` is the
 /// horizontal axis's and `yTicks` the vertical's. A key for both (`xyDomain`)
-/// or for neither (`grid`, `inset`) is the plain "axis".
+/// or for neither (`grid`, `inset`) is the plain "axis". Small charts have an axis
+/// of names for their columns (`fx`) and one for their rows (`fy`).
 fn axis_name(attribute: &str) -> &'static str {
-    if attribute.starts_with("xy") {
+    if attribute.starts_with("fx") {
+        "small charts' column axis"
+    } else if attribute.starts_with("fy") {
+        "small charts' row axis"
+    } else if attribute.starts_with("facet") {
+        "small charts' axis"
+    } else if attribute.starts_with("color") {
+        "colour legend"
+    } else if attribute.starts_with("opacity") {
+        "opacity legend"
+    } else if attribute.starts_with("xy") {
         "axis"
     } else if attribute.starts_with('x') {
         "horizontal axis"
@@ -827,10 +877,115 @@ fn label_words(attribute: &str) -> (String, &'static str) {
     match attribute {
         "title" => ("title".to_string(), "left it out"),
         "colorLabel" => ("colour legend title".to_string(), "used the column's name"),
+        "opacityLabel" => ("opacity legend title".to_string(), "used the column's name"),
+        "rLabel" => ("radius name".to_string(), "used the column's name"),
         other => (
             format!("{} title", axis_name(other)),
-            "used the column's name",
+            if other.starts_with('f') {
+                "left it out"
+            } else {
+                "used the column's name"
+            },
         ),
+    }
+}
+
+/// What an axis setting sets, after the axis's own name.
+fn axis_setting_words(setting: &str) -> &'static str {
+    match setting {
+        "Axis" => "position",
+        "TickSpacing" => "tick spacing",
+        "TickSize" => "tick length",
+        "TickPadding" => "tick label gap",
+        "TickRotate" => "tick label rotation",
+        "Line" => "line setting",
+        "LabelAnchor" => "title position",
+        "LabelArrow" => "title arrow",
+        _ => "title offset",
+    }
+}
+
+/// What a scale, axis or frame setting sets, as the start of a sentence.
+fn scale_setting_words(attribute: &str) -> String {
+    if let Some(setting) = crate::layout::positional_axis_setting(attribute) {
+        return format!(
+            "The {} {}",
+            axis_name(attribute),
+            axis_setting_words(setting)
+        );
+    }
+    match attribute {
+        "axis" => return "The chart's axis position".to_string(),
+        "aspectRatio" => return "The chart's aspect ratio".to_string(),
+        "clip" => return "The chart's clip setting".to_string(),
+        "margins" => return "The chart's margins".to_string(),
+        key if crate::layout::PROJECTION_INSET_KEYS.contains(&key) => {
+            return "The map's inset".to_string();
+        }
+        "projectionDomain" => return "The area the map is fitted to".to_string(),
+        "projectionParallels" => return "The map's pair of parallels".to_string(),
+        "facetGrid" | "facetLabel" | "fxGrid" | "fyGrid" | "fxLabel" | "fyLabel" | "fxTicks"
+        | "fyTicks" | "fxTickFormat" | "fyTickFormat" | "fxReverse" | "fyReverse" => {
+            let part = match attribute
+                .trim_start_matches("facet")
+                .trim_start_matches(['f', 'x', 'y'])
+            {
+                "Grid" => "gridlines",
+                "Label" => "title",
+                "Ticks" => "ticks",
+                "TickFormat" => "tick format",
+                _ => "reversal",
+            };
+            return format!("The {} {part}", axis_name(attribute));
+        }
+        "fxDomain" => return "The small charts' list of columns".to_string(),
+        "fyDomain" => return "The small charts' list of rows".to_string(),
+        key if key.starts_with("fxInset") || key.starts_with("fyInset") => {
+            return format!("The {} inset", axis_name(attribute));
+        }
+        key if key.starts_with("facetMargin") => {
+            return "The small charts' margin".to_string();
+        }
+        _ => {}
+    }
+    if let Some((scale, setting)) = crate::layout::ramp_setting(attribute) {
+        let scale = match scale {
+            "color" => "colour",
+            "r" => "dot size",
+            other => other,
+        };
+        let words = match setting {
+            "Base" => "log base",
+            "Clamp" => "clamp setting",
+            "Constant" => "symlog constant",
+            "Exponent" => "power exponent",
+            "Interpolate" => "mixing setting",
+            "Nice" => "rounding setting",
+            "Percent" => "percent setting",
+            "Reverse" => "reversal",
+            "Scale" => return format!("The {scale} scale"),
+            "Symmetric" => "evening setting",
+            "TickFormat" => "tick format",
+            _ => "start-at-zero setting",
+        };
+        return format!("The {scale} {words}");
+    }
+    let words = match crate::layout::positional_scale_setting(attribute) {
+        Some("Range") => "range",
+        Some("Clamp") => "clamp setting",
+        Some("Round") => "rounding setting",
+        Some("Percent") => "percent setting",
+        Some("Base") => "log base",
+        Some("Constant") => "symlog constant",
+        Some("Exponent") => "power exponent",
+        Some("Padding") => "band padding",
+        Some("PaddingInner") => "inner band padding",
+        Some("PaddingOuter") => "outer band padding",
+        _ => "band alignment",
+    };
+    match attribute {
+        "padding" | "align" => format!("The chart's {words}"),
+        _ => format!("The {} {words}", axis_name(attribute)),
     }
 }
 
@@ -1008,8 +1163,8 @@ impl fmt::Display for ParseWarning {
             }
             Self::InvalidTickCount { attribute } => write!(
                 f,
-                "The {} tick count (`{attribute}`) needs a whole number from 1 to {}, so \
-                 Brightfield used the default tick count.",
+                "The {} tick count (`{attribute}`) needs a whole number from 1 to {} or a list \
+                 of values, so Brightfield used the default tick count.",
                 axis_name(attribute),
                 crate::layout::MAX_TICK_COUNT
             ),
@@ -1030,6 +1185,15 @@ impl fmt::Display for ParseWarning {
                 "The {} direction setting (`{attribute}`) must be true or false, so Brightfield \
                  ignored it.",
                 axis_name(attribute)
+            ),
+            Self::InvalidScaleSetting {
+                attribute,
+                value,
+                needs,
+            } => write!(
+                f,
+                "{} (`{attribute}: {value}`) needs {needs}, so Brightfield ignored it.",
+                scale_setting_words(attribute)
             ),
             Self::InvalidRegionsSwitch { value } => write!(
                 f,
@@ -1068,6 +1232,21 @@ impl fmt::Display for ParseWarning {
                     f,
                     "The setting `{setting}` tells a web browser how to draw, so it changes \
                      nothing here."
+                ),
+                ExceptionReason::NoEffect => write!(
+                    f,
+                    "The setting `{setting}` changes nothing in a Mosaic chart, so it changes \
+                     nothing here."
+                ),
+                ExceptionReason::NoEffectOnAxis => write!(
+                    f,
+                    "The setting `{setting}` changes nothing on the axis or grid mark that sets \
+                     it in a Mosaic chart, so it changes nothing here."
+                ),
+                ExceptionReason::NoRows => write!(
+                    f,
+                    "The setting `{setting}` acts on a mark's rows, and the mark that sets it \
+                     draws none of its own, so it was not used."
                 ),
                 ExceptionReason::Typeface => write!(
                     f,
@@ -1214,10 +1393,35 @@ impl fmt::Display for ParseWarning {
                 "Filtering from a chart split into small charts (`{interactor}`) is not \
                  available yet."
             ),
+            Self::FrameSettingUnused {
+                attribute,
+                plot,
+                because,
+            } => write!(
+                f,
+                "{}The `{attribute}` setting has no effect {because}, so Brightfield ignored it.",
+                chart_prefix(plot.as_deref())
+            ),
             Self::SmallChartsLeftOut { drawn, total } => write!(
                 f,
                 "Only the first {drawn} of {total} small charts fit. Make the chart larger, or \
                  split it by a column with fewer values."
+            ),
+            Self::GroupsDrawnTogether {
+                mark,
+                own,
+                total,
+                cells,
+            } => write!(
+                f,
+                "Only the first {own} of the {total} values that split `{mark}` are drawn on \
+                 their own, and the rest are drawn together. Split it by a column with fewer \
+                 values{}.",
+                if *cells {
+                    ", or give it larger cells with `pixelSize`"
+                } else {
+                    ""
+                }
             ),
             Self::PicturesLeftOut {
                 missing,
@@ -1381,14 +1585,19 @@ mod tests {
             W::InvalidAxisReverseSwitch {
                 attribute: s("xReverse"),
             },
+            W::InvalidScaleSetting {
+                attribute: s("xBase"),
+                value: s("1"),
+                needs: s("a number above zero other than 1"),
+            },
             W::InvalidRegionsSwitch { value: s("on") },
             W::RegionsOnPlotDefaults { value: s("off") },
             W::UnreadAxisAttribute {
-                attribute: s("xTickRotate"),
+                attribute: s("fxTickRotate"),
                 plot: ChartRef::Named(s("Chart 2")),
             },
             W::UnreadPlotSetting {
-                attribute: s("opacityClamp"),
+                attribute: s("lengthClamp"),
                 plot: ChartRef::Named(s("Chart 2")),
             },
             W::SettingLeftOut {
@@ -1439,7 +1648,7 @@ mod tests {
             },
             W::UndrawnScale {
                 attribute: s("yScale"),
-                value: s("sqrt"),
+                value: s("identity"),
                 plot: chart(),
                 banded: false,
             },
@@ -1463,9 +1672,20 @@ mod tests {
                 total: 40,
                 untrusted: false,
             },
+            W::FrameSettingUnused {
+                attribute: s("aspectRatio"),
+                plot: chart(),
+                because: s("on a chart that sets its height"),
+            },
             W::SmallChartsLeftOut {
                 drawn: 12,
                 total: 40,
+            },
+            W::GroupsDrawnTogether {
+                mark: s("raster"),
+                own: 12,
+                total: 40,
+                cells: true,
             },
             W::UnconsumedMarkOption {
                 mark: s("areaY"),
@@ -1505,7 +1725,7 @@ mod tests {
         let mut all = one_of_each();
         let kinds: std::collections::HashSet<_> = all.iter().map(std::mem::discriminant).collect();
         assert_eq!(kinds.len(), all.len(), "a variant is listed twice");
-        assert_eq!(all.len(), 52, "one of each variant");
+        assert_eq!(all.len(), 55, "one of each variant");
         // A sentence of its own, for the same variant.
         let untrusted = ParseWarning::PicturesLeftOut {
             missing: 40,
@@ -1574,7 +1794,7 @@ mod tests {
         let scale = |plot: Option<&str>| {
             ParseWarning::UndrawnScale {
                 attribute: s("yScale"),
-                value: s("sqrt"),
+                value: s("identity"),
                 plot: plot.map(s),
                 banded: false,
             }
@@ -1582,7 +1802,7 @@ mod tests {
         };
         assert_eq!(
             scale(None),
-            "The vertical axis scale (`yScale: sqrt`) is not supported yet, so Brightfield drew \
+            "The vertical axis scale (`yScale: identity`) is not supported yet, so Brightfield drew \
              it as a linear scale."
         );
         assert_eq!(scale(Some("Revenue")), format!("Revenue: {}", scale(None)));
@@ -1601,8 +1821,8 @@ mod tests {
         assert_eq!(
             said("xTicks"),
             format!(
-                "The horizontal axis tick count (`xTicks`) needs a whole number from 1 to {}, so \
-                 Brightfield used the default tick count.",
+                "The horizontal axis tick count (`xTicks`) needs a whole number from 1 to {} or \
+                 a list of values, so Brightfield used the default tick count.",
                 crate::layout::MAX_TICK_COUNT
             )
         );

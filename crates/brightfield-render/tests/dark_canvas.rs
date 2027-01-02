@@ -175,6 +175,7 @@ fn selection_scene(ink: ChartInk) -> Scene {
             domain_max: 10.0,
             range_start: 40.0,
             range_end: 340.0,
+            tuning: Default::default(),
         },
     );
     let mut scene = Scene::new();

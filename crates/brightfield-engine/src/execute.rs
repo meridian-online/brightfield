@@ -2044,6 +2044,11 @@ plot:
             .collect();
         assert_eq!(bar_rows(&mut session), expected);
         assert!(session.unsampled_mark_facts(0).is_none());
+        // One that reads out its rows has the same totals to end at.
+        let mut session = bar_session(&BARS.replace("fill: c", "fill: c\n    tip: true"));
+        assert_eq!(bar_rows(&mut session).len(), 4_096, "no rate, every row");
+        session.set_sample(SampleRate::from_exponent(4));
+        assert_eq!(bar_rows(&mut session), expected);
     }
 
     /// A bar over many rows takes no part in choosing the page's rate: beside

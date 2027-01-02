@@ -31,7 +31,7 @@ and 10⁷ rows (columns are pure functions of the row index via DuckDB `hash()`
 — no RNG; the files regenerate on demand into `.data/`, which is gitignored):
 
 - **brush-density** — a raw dot scatter carrying an interval brush, beside a
-  `densityX` that re-aggregates the full table on every brush step. The
+  `densityY` that re-aggregates the full table on every brush step. The
   aggregating shape: the picture stays O(bins) while the data path scales
   with rows. Its brushed column (`value_a`) is ~unique per row — the shape
   where the pre-aggregation layer's first cut (raw-valued active dimensions)

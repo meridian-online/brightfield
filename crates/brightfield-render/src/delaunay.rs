@@ -129,6 +129,31 @@ impl Delaunay {
         path
     }
 
+    /// The three points of each triangle.
+    pub(crate) fn triangles(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        self.triangles
+            .chunks_exact(3)
+            .filter(|t| !t.contains(&EMPTY))
+            .map(|t| [t[0], t[1], t[2]])
+    }
+
+    /// The points round the outside, in order.
+    pub(crate) fn hull(&self) -> &[usize] {
+        &self.hull
+    }
+
+    /// The point nearest `(x, y)`, looked for from point `from` outward.
+    pub(crate) fn find(&self, x: f64, y: f64, from: usize) -> usize {
+        let mut at = from;
+        loop {
+            let nearer = self.step(at, x, y);
+            if nearer == at || nearer == from {
+                return nearer;
+            }
+            at = nearer;
+        }
+    }
+
     /// The convex hull of the points as a closed path.
     #[must_use]
     pub fn hull_path(&self) -> BezPath {

@@ -596,6 +596,29 @@ fn a_new_column_on_colour_takes_a_set_domain_out_and_re_reads_the_pivot() {
         plot.attributes.get("colorPivot"),
         Some(&number_value(auto_pivot(age)))
     );
+
+    // A scale in percent holds its pivot in percent.
+    put_setting(
+        &mut opened.spec,
+        &opened.hero,
+        "colorPercent",
+        &SpecValue::Null,
+        &SettingWrite::Value(SpecValue::Bool(true)),
+    )
+    .unwrap();
+    put_colour(
+        &mut opened.spec,
+        &opened.hero,
+        "median_income",
+        &opened.table,
+    )
+    .unwrap();
+    put_colour(&mut opened.spec, &opened.hero, "house_age", &opened.table).unwrap();
+    let plot = plot_at_path(&opened.spec, &opened.hero.0).unwrap();
+    assert_eq!(
+        plot.attributes.get("colorPivot"),
+        Some(&number_value(auto_pivot(age) * 100.0))
+    );
 }
 
 /// The diverging scale's own keys after `number` is on colour and stepped to

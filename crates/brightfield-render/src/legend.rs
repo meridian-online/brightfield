@@ -53,9 +53,10 @@ const BAR_SAMPLES: usize = 48;
 pub fn colour_legend_size(colour_scale: &Scale) -> Option<(f64, f64)> {
     match colour_scale {
         Scale::Colour { .. } => swatch_legend_size(colour_scale),
-        Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::LogSequential { .. } => {
-            sequential_legend_size(colour_scale)
-        }
+        Scale::Sequential { .. }
+        | Scale::Diverging { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Ramp(_) => sequential_legend_size(colour_scale),
         Scale::Quantile { .. } => steps_legend_size(colour_scale),
         _ => None,
     }
@@ -129,6 +130,7 @@ pub fn sequential_legend_size(scale: &Scale) -> Option<(f64, f64)> {
             domain_max,
             ..
         } => (*domain_min, *domain_max),
+        Scale::Ramp(ramp) => (ramp.curve.min, ramp.curve.max),
         _ => return None,
     };
     let max_label = ramp_labels(scale, dmin, dmax)
@@ -143,18 +145,24 @@ pub fn sequential_legend_size(scale: &Scale) -> Option<(f64, f64)> {
 /// The labels beside a gradient bar, as `(fraction up the bar from its foot,
 /// value)`, low first. A linear ramp names its two ends and its middle. A
 /// logarithmic one names its two ends and each power of ten between them that
-/// stands clear of both, since its middle value is not the middle of its bar.
+/// stands clear of both, since its middle value is not the middle of its bar. One
+/// the plot's settings bend names what its curve does
+/// ([`crate::scale::RampCurve::named`]), clear of its ends in the same way.
 fn ramp_labels(scale: &Scale, dmin: f64, dmax: f64) -> Vec<(f64, f64)> {
-    if !matches!(scale, Scale::LogSequential { .. }) {
-        return vec![(0.0, dmin), (0.5, (dmin + dmax) / 2.0), (1.0, dmax)];
-    }
-    let clear = (f64::from(LABEL_SIZE) + 2.0) / BAR_HEIGHT;
-    let mut labels = vec![(0.0, dmin)];
-    labels.extend(
-        scale
+    let between: Vec<(f64, f64)> = match scale {
+        Scale::Ramp(ramp) => ramp.curve.named_between(),
+        Scale::LogSequential { .. } => scale
             .log_decades()
             .into_iter()
             .filter_map(|v| scale.log_fraction(v).map(|t| (t, v)))
+            .collect(),
+        _ => vec![(0.5, (dmin + dmax) / 2.0)],
+    };
+    let clear = (f64::from(LABEL_SIZE) + 2.0) / BAR_HEIGHT;
+    let mut labels = vec![(0.0, dmin)];
+    labels.extend(
+        between
+            .into_iter()
             .filter(|(t, _)| *t >= clear && *t <= 1.0 - clear),
     );
     labels.push((1.0, dmax));
@@ -165,7 +173,9 @@ fn ramp_labels(scale: &Scale, dmin: f64, dmax: f64) -> Vec<(f64, f64)> {
 /// log ramp is linear in the logarithm, so its slice at `t` is the value that
 /// far along that.
 fn bar_value_at(scale: &Scale, dmin: f64, dmax: f64, t: f64) -> f64 {
-    if matches!(scale, Scale::LogSequential { .. }) && dmin > 0.0 {
+    if let Scale::Ramp(ramp) = scale {
+        ramp.curve.value_at(t)
+    } else if matches!(scale, Scale::LogSequential { .. }) && dmin > 0.0 {
         (dmin.ln() + t * (dmax.ln() - dmin.ln())).exp()
     } else {
         dmin + t * (dmax - dmin)
@@ -286,9 +296,10 @@ pub fn render_colour_legend_at_selected(
         Scale::Colour { .. } => {
             render_swatch_legend_at(scene, box_x, box_y, colour_scale, selected, hovered, ink)
         }
-        Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::LogSequential { .. } => {
-            render_sequential_legend_at(scene, box_x, box_y, colour_scale, ink)
-        }
+        Scale::Sequential { .. }
+        | Scale::Diverging { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Ramp(_) => render_sequential_legend_at(scene, box_x, box_y, colour_scale, ink),
         Scale::Quantile { .. } => render_steps_legend_at(scene, box_x, box_y, colour_scale, ink),
         _ => {}
     }
@@ -417,6 +428,7 @@ pub fn render_sequential_legend_at(
             domain_max,
             ..
         } => (*domain_min, *domain_max),
+        Scale::Ramp(ramp) => (ramp.curve.min, ramp.curve.max),
         _ => return,
     };
     let Some((box_width, box_height)) = sequential_legend_size(scale) else {
@@ -610,6 +622,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
 
         let mut scene = Scene::new();
@@ -654,6 +667,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         render_colour_legend_at(&mut scene, 10.0, 10.0, &linear, ChartInk::LIGHT);
         assert_eq!(
@@ -708,6 +722,7 @@ mod tests {
             domain_max: 1.0,
             range_start: 0.0,
             range_end: 1.0,
+            tuning: Default::default(),
         };
         render_sequential_legend_at(&mut scene2, 10.0, 10.0, &linear, ChartInk::LIGHT);
         assert_eq!(
@@ -723,6 +738,7 @@ mod tests {
             range_start: 0.0,
             range_end: 10.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(sequential_legend_size(&band).is_none());
 
@@ -790,6 +806,7 @@ mod tests {
             range_start: 0.0,
             range_end: 10.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(swatch_entry_rects(0.0, 0.0, &band).is_empty());
     }

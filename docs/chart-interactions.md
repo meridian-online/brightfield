@@ -27,6 +27,7 @@ How the interactions a chart's file declares choose rows or navigate views, what
 - **Published selections and linked plots.** `x:` and `y:` bind each active axis to a selection (declared or implicit `intersect`); `xfield:` and `yfield:` override the column named in the published interval clause (`x`/`y` channel of the nearest prior mark otherwise). A computed channel is published as its expression. Any plot whose pan or zoom interactor names the same selection follows that selection's interval on settle, and any mark with `filterBy:` on that selection narrows to it. Publishing from one linked plot retracts any sibling pan or zoom contributor's stale clause on that selection so linked views replace the shared viewport instead of intersecting stale ones.
 - **Reset view vs Clear selection.** **Reset view** (`0`) clears all navigation extents and all pan or zoom selection clauses, restoring every linked view without clearing brushes. **Clear selection** (`Escape`) clears brushes and clicks without resetting panned or zoomed views.
 - **No brush wash.** Pan and zoom clauses represent the active viewport rather than a selected sub-region, so `ink_committed_selections` draws no brush band for them.
+- **The scale decides what a pixel is worth.** A pan or zoom reads its new ends back through the axis's own scale, so a pan on a log axis multiplies both ends by one ratio, and the value under the pointer stays under it on a log, symlog or power axis as it does on a linear one. A clamped axis (`xClamp: true`) moves past its ends as any other does, because the clamp holds values and not the view. A brush or a hover on a clamped axis stops at the axis's ends.
 - **Undeclared plots.** A plot that declares no pan or zoom interactor keeps Brightfield's built-in navigation (secondary drag, wheel zoom, keyboard pan/zoom under the view's axis lock) and publishes nothing.
 
 ## Picking from what is drawn
@@ -36,6 +37,19 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 - **Nearest.** `nearestX` counts the distance along y at a hundredth, and `nearestY` the distance along x. `maxRadius` is 40 pixels unless the file sets it. The last of several equally near rows wins. The distance is to where the axes put the row, as Mosaic measures it, so a mark moved by `dx` or `dy` is still hovered at its data. The exception is a label placed by `frameAnchor` or at a number written in the file: the distance is to the middle of the label as it is printed. A click and a region follow the shape as it is drawn.
 - **Occlusion is ignored.** A click tries the interaction's own mark, whatever is painted over it.
 
+## What a resting pointer reads out
+
+Most charts have a readout with nothing written for it. A mark's `title`, `tip` and `channels` say what it holds, and are read for every mark but the specialist ones, a `raster` and a `heatmap`. `spec/src/layout/tip.rs` reads them, `render/src/mark/tip_rows.rs` keeps the rows and places a mark drew, and `shell/src/pipeline/tips.rs` finds the row and words its lines. No query runs.
+
+- **`tip`** reads out the row nearest the pointer, within 40 pixels or the tip's own `maxRadius`. `x` and `y` count the other direction at a hundredth. A rule, a tick, a bar and an area take the direction Observable Plot gives them when `tip: true` is written. An area is measured to the middle of its band and a bar to the middle of its box. Of several marks with tips, the nearest row's is shown. `tip: false` turns a mark's own readout off.
+- **`title`** is shown by itself, with no other line. With a `tip` it is the nearest row's. Without one it is that of the shape the pointer is over, and a line or an area is one shape, named by its first row. It names a column, except on a `frame`, where it is the words themselves. A frame's tip is at its middle.
+- **`channels`** adds a line for each name and column. On a mark with no readout and no `tip`, they bring up a tip of their own, since a name written for the readout is a request for one. Plot shows nothing there. Mosaic's format takes a map written on the mark, so one held by a `$param` is not read and a note says so.
+- **The order of the lines** is the channels the tip's `format` names, then `channels`, then the mark's own. `format` takes `null` or `false` to leave a channel out, or a number or date format. A radius goes by the plot's `rLabel`.
+- **A mark drawn from groups** has only the columns it is grouped by, so a `title` or a `channels` column becomes one of them (`sql/src/readout_keys.rs`), as in Mosaic: a bar of a sum is split into a piece for each title.
+- **A density, a contour and a fitted line** have no rows, so the tip reads the place on the curve, the cell or the line, its density where it has one, and the columns of its group. A title can name only those columns, and `channels` is named in a note.
+- **The names of small charts** are marks too. An `axisFx` or `axisFy` reads out at its labels and a `gridFx` or `gridFy` along its lines, from the last row of the panel named. Written with no `data` they have no rows, and a note says so.
+- **Named when it cannot act.** A note names a readout option on any other mark of a chart split into small charts, one for a column the mark's rows do not hold, an `rLabel` no tip shows, and the parts of `tip` that only place its box.
+
 ## Clauses
 
 - One value on one field, or several, makes a `Point`, the clause a click on a bar has always made, so what is served from a pre-aggregated table still is. Several fields, or a null among the values, make a `PointSet`.
@@ -44,6 +58,7 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 - **Under `select: single`** one clause stands. A new one replaces it whoever made it, and clearing removes whichever stands. So where one click both clears and chooses, the clears are applied first. Shift adds to it even when another plot chose it.
 - **A selection the file does not declare** is made by being named, whether an interaction, an input, a legend or a `filterBy` names it, and combines its clauses as `intersect`, as in Mosaic. One lookup (`selection_node`) answers for a declared and an undeclared name, and filtering, highlighting, the pre-computed summaries and the selection readout all ask it, so the readout says what the SQL does. A `filterBy` on one nothing publishes to filters nothing, and a `filterBy` on a plain value is still refused. An interaction whose name nothing declares, filters by or highlights on gets a note.
 - **The grid's `where` and the Columns tab's condition** reach an undeclared selection that a `filterBy` reads, as they reach a declared `crossfilter` or `intersect`. One that only a highlight reads is left alone, since those conditions would grey a chart instead of filtering it.
+- **A highlight dims rows, and keeps them.** `select: highlight` draws the rows its selection leaves out in the style it writes, or at a fifth of their opacity (`pipeline/highlight.rs`). It acts on a mark that draws one shape for each row, whatever order `sort` puts them in, and a bar that counts or adds up its rows shows the selected part instead.
 - **A nearest pick on a plain value** sets it to the row's value, or to a list when several channels are named. Leaving the plot keeps the value and clears a selection.
 
 ## When it publishes
@@ -59,8 +74,9 @@ No query runs to find what is under the pointer. `PlotHandle.gestures` carries a
 - **A click on an earlier mark that draws the same columns chooses its value**, where Mosaic clears (DEV-0023). A bar drawn behind its own filtered part is one bar to a reader, and the part that shows is where they click.
 - **Linked plots follow a pan or zoom when it settles**, not during it (DEV-0024). The plot under the pointer moves with every step while DuckDB queries once at settle.
 - **A plot that declares no pan or zoom can still be panned and zoomed** (DEV-0025). Brightfield offers local view navigation on every continuous chart and publishes nothing for it.
+- **A brush starts anywhere inside the plot's frame** (DEV-0033), where Mosaic keeps it to the ranges the file writes (`xRange`, `yRange`). A side past the end of the axis reads the value the scale gives that pixel, so the brush keeps the rows drawn there. On a clamped axis it reads the end's value, and rows past the end are left out.
 
-All four are in `DEVIATIONS.md`.
+All five are in `DEVIATIONS.md`.
 
 The selection options `empty`, `cross` and `include` are not applied yet when a selection's clauses are combined. That is work still to do and not a ruling, and the recorded differences cite it as a gap (`docs/mosaic-side-by-side.md`).
 

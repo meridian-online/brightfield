@@ -2,7 +2,7 @@
 # as the cause of recorded differences. A gap is work still to do. A difference that is meant is a
 # deviation in deviations.yaml.
 - id: density-curves
-  missing: The marks densityX and densityY are not drawn.
+  missing: 'The check holds the cells a density curve is counted in, which start and end half a cell inside the axis, where Mosaic''s side holds the 1,024 places of each smoothed curve. A curve that is stacked changes here and not in Mosaic''s rows.'
 - id: marks-outside-a-plot
   missing: A mark written outside a plot is not drawn.
 - id: mark-options
@@ -18,11 +18,11 @@
 - id: hexagons
   missing: Hexagons sit on a different lattice from Mosaic's, and the axes widen to hold them where Mosaic clips them.
 - id: grid-colours
-  missing: 'The colour of a raster, heatmap, contour or density mark is not split by a column or drawn on the scale the spec asks for.'
+  missing: 'The colour of a raster, heatmap or contour is drawn on a linear scale that starts at the least cell holding rows, and not on the scale the spec asks for. Its opacity has no scale.'
 - id: scale-options
-  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster. A colour scale does not start at zero for `colorZero`.
-- id: scale-types
-  missing: No radius scale is made for a hexbin mark, because its `r` channel is not read.
+  missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
+- id: density-units
+  missing: "The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. With `rDomain` and `rRange` left alone the dots are as large against each other as Mosaic's. An `rDomain` is written in Mosaic's unit and read in Brightfield's, so the dots of a chart that sets one are of other sizes."
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection
@@ -31,15 +31,17 @@
   missing: The y axis does not reach over a fitted line's confidence band.
 - id: empty-bin
   missing: Rows with no value in a binned column are left out, where Mosaic returns a bin with no ends for them and draws nothing.
-- id: slider-density
-  missing: A slider that sets a mark's option does not change the mark.
 - id: category-order
-  missing: A colour scale holds the categories drawn, where Mosaic's holds every category.
-- id: shared-counts
-  missing: A density mark counts each row in one cell, where Mosaic shares it between the four nearest and loses a little at the edges.
+  missing: 'A colour scale holds the categories drawn, where Mosaic''s holds every category, and no value as one of them.'
 - id: rows-past-a-limit
   missing: The check cannot compare a chart sorted to its top few after a brush, or click a bar in it that is not drawn. What it holds of Mosaic's side counts every bar, drawn or not, and Brightfield keeps the ones it draws.
 - id: errorbar-sort-and-ci
   missing: Errorbar sorting orders bands by the group mean rather than the upper interval end, and a confidence-level slider updates the mark's recorded option where the capture leaves its rows unchanged.
 - id: param-date-constant
   missing: A dataless mark driven by a date parameter reports its exact timestamp or ISO date and updates on hover, where the capture rounds the constant or leaves the dataless mark unchanged.
+- id: smoothing-width
+  missing: Brightfield makes room for axis titles and tick labels beside the plot, so a bandwidth in pixels smooths over a little more of the data than it does in Mosaic, and the highest place is a little lower.
+- id: filled-cells
+  missing: The check holds the cells that hold rows, and Brightfield fills the cells between them as it draws, where Mosaic's side holds the filled ones and leaves out a cell whose value is 0. It has no total to compare for a cell that is not a count.
+- id: line-rounding
+  missing: The densest cell of a dense line can differ from Mosaic's in the sixth figure. Where the two part has not been traced.

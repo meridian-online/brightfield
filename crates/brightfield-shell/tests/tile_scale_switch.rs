@@ -873,6 +873,7 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
         domain_max,
         range_start,
         range_end,
+        ..
     }) = live.doc().composed.plots[population].scales.get(Channel::X)
     else {
         panic!(

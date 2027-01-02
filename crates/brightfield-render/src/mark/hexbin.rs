@@ -1,14 +1,16 @@
 //! Hexbin mark renderer (`hexbin` pointy-top hexagonal density bins).
 
 use arrow::record_batch::RecordBatch;
-use kurbo::BezPath;
+use kurbo::{Affine, BezPath};
 use peniko::Color;
 use vello::Scene;
 
 use crate::channel::{Channel, ChannelMap};
 use crate::paint::Paint;
 use crate::scale::{merge_linear_scale, HexLattice, Scale, ScaleSet, SequentialScheme};
+use crate::symbol::{symbol_path, Symbol};
 
+use super::dot::{placed_symbol_path, DotRadius, DotRotate, DotSymbol};
 use super::outline::{augment_stroke_ramp, is_filled, outline_stroke, Outline};
 use super::raster::{merge_measured_ramp, RASTER_MIN_T};
 use super::{column_as_f64, FillColour, HighlightState, MarkRenderer};
@@ -47,6 +49,9 @@ pub(super) const HEX_Y1_COL: &str = "__bf_hex_y1";
 /// scheme rides `MarkInput::renderer_override` (live-rebuild parity). A missing
 /// or non-continuous Fill scale falls back to alpha-on-default-blue (floored at
 /// `RASTER_MIN_T` so the sparsest hex stays visible).
+///
+/// `type: circle` (or `dot`) draws a circle half a `binWidth` in radius on each
+/// centre in place of the hexagon.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HexbinRenderer {
     /// The continuous colour scheme (default viridis).
@@ -65,6 +70,77 @@ impl HexbinRenderer {
             (cx - dx, cy - dy / 2.0),
             (cx - dx, cy + dy / 2.0),
         ]
+    }
+}
+
+/// The shapes of a hexbin whose file writes an `r`, a `rotate` or a `symbol`: each
+/// is a dot at its hexagon's middle.
+pub(super) struct HexDots<'a> {
+    /// The radius asked for, or `None` for one that fills the hexagon's width.
+    radius: Option<DotRadius<'a>>,
+    rotate: DotRotate,
+    /// The shape `type` names, or `None` for the one `symbol` does.
+    shape: Option<Symbol>,
+    symbols: DotSymbol<'a>,
+}
+
+impl<'a> HexDots<'a> {
+    /// `None` for a hexbin that does not write one of them, which fills its hexagons.
+    pub(super) fn of(
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        scales: &'a ScaleSet,
+    ) -> Option<Self> {
+        let options = channel_map.specialist();
+        let sized = channel_map.has(Channel::R) || channel_map.literal(Channel::R).is_some();
+        let shape = match options.text("type") {
+            Some("dot") => None,
+            Some("circle") => Some(Symbol::Circle),
+            _ => Some(Symbol::Hexagon),
+        };
+        let asked = sized
+            || channel_map.style().rotate.is_some()
+            || shape.is_none() && options.wrote("symbol");
+        asked.then(|| Self {
+            radius: sized.then(|| DotRadius::of(scales, channel_map, batch)),
+            rotate: DotRotate::of(channel_map, batch),
+            shape,
+            symbols: DotSymbol::of(scales, channel_map, batch, false),
+        })
+    }
+
+    /// The rows in the order they are drawn: the largest first where `r` is a
+    /// channel, as Observable Plot draws dots, unless the mark writes an order.
+    fn order(dots: Option<&Self>, rows: usize, channel_map: &ChannelMap) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..rows).collect();
+        let style = channel_map.style();
+        if let Some(radius) = dots.and_then(|dots| dots.radius.as_ref()) {
+            if radius.is_channel() && style.sort.is_none() && !style.reverse {
+                let size = |row: &usize| radius.radius(*row).unwrap_or(0.0);
+                order.sort_by(|a, b| size(b).total_cmp(&size(a)));
+            }
+        }
+        order
+    }
+
+    /// The dot of `row` about `(x, y)`, where a hexagon is `half` pixels from its
+    /// middle to its side.
+    pub(super) fn path(&self, row: usize, (x, y): (f64, f64), half: f64) -> Option<BezPath> {
+        let radius = match &self.radius {
+            Some(radius) => radius.radius(row)?,
+            None => half,
+        };
+        let symbol = match self.shape {
+            Some(shape) => shape,
+            None => self.symbols.at(row)?,
+        };
+        Some(placed_symbol_path(
+            symbol,
+            radius,
+            x,
+            y,
+            self.rotate.at(row),
+        ))
     }
 }
 
@@ -110,6 +186,7 @@ impl MarkRenderer for HexbinRenderer {
                 | Scale::Diverging { .. }
                 | Scale::Quantized { .. }
                 | Scale::LogSequential { .. }
+                | Scale::Ramp(_)
                 | Scale::Quantile { .. }),
             ) => Some(scale),
             _ => None,
@@ -120,7 +197,11 @@ impl MarkRenderer for HexbinRenderer {
         let outline = Outline::of(scales, channel_map, batch);
         let categories = FillColour::of(scales, channel_map, batch);
 
-        for i in 0..batch.num_rows() {
+        let drawn_as = channel_map.specialist().text("type");
+        let round = matches!(drawn_as, Some("circle" | "dot"));
+        let dots = HexDots::of(batch, channel_map, scales);
+
+        for i in HexDots::order(dots.as_ref(), batch.num_rows(), channel_map) {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
                 (x_vals[i], y_vals[i], dx_vals[i], dy_vals[i])
             else {
@@ -148,6 +229,16 @@ impl MarkRenderer for HexbinRenderer {
                 continue;
             }
             path.close_path();
+            let (x, y) = (x_scale.map_f64(cx), y_scale.map_f64(cy));
+            let radius = (x_scale.map_f64(cx + dx) - x).abs();
+            if let Some(dots) = &dots {
+                let Some(dot) = dots.path(i, (x, y), radius) else {
+                    continue;
+                };
+                path = dot;
+            } else if round {
+                path = Affine::translate((x, y)) * symbol_path(Symbol::Circle, radius);
+            }
 
             let value = fill_vals.as_ref().and_then(|v| v[i]);
             let colour = match (fill_ramp, value) {
@@ -621,6 +712,7 @@ mod tests {
                     domain_max: 5.0,
                     range_start: 0.0,
                     range_end: 100.0,
+                    tuning: Default::default(),
                 },
             );
         }

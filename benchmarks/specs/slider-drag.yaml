@@ -41,7 +41,7 @@ data:
     file: __DATA_PARQUET__
 hconcat:
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: t, filterBy: $range }
         x: value_c
       - select: intervalX
@@ -49,7 +49,7 @@ hconcat:
     width: 440
     height: 300
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: t, filterBy: $range }
         x: value_a
     width: 440

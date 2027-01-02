@@ -8,11 +8,15 @@
 
 use std::path::PathBuf;
 
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::SqlPredicate;
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_vello_only;
 use brightfield_shell::navigation::{pan, AxisLock, AxisRefusal};
 use brightfield_shell::pipeline::{Composed, LiveDashboard};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_sql::ir::ScalarValue;
 
 use crate::support::harness::said;
 
@@ -232,19 +236,396 @@ fn a_split_chart_offers_no_gesture_that_would_read_the_wrong_place() {
         .is_empty());
     assert!(said(&whole).is_empty(), "{:?}", said(&whole));
 
-    let split = dots("fx: g", brush);
-    let plot = &split.plots[0];
-    assert!(plot.gestures.is_empty() && plot.hover.is_none());
-    let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
-    assert_eq!(
-        refused,
-        [("x", AxisRefusal::Split), ("y", AxisRefusal::Split)]
-    );
-    let lines = said(&split);
+    // The settings that move or reorder the small charts change none of it.
+    for settings in [
+        "",
+        "\nfxReverse: true\nfxPadding: 0.3\nfacetMargin: 50",
+        "\nfxDomain: [west, none, north]\nfxRange: [600, 60]\nfxAxis: bottom",
+    ] {
+        let split = dots("fx: g", &format!("{brush}{settings}"));
+        let plot = &split.plots[0];
+        assert!(plot.gestures.is_empty() && plot.hover.is_none());
+        let refused = pan(&plot.scales, AxisLock::Both, 5.0, 0.0).refused;
+        assert_eq!(
+            refused,
+            [("x", AxisRefusal::Split), ("y", AxisRefusal::Split)]
+        );
+        let lines = said(&split);
+        assert!(
+            lines.len() == 1 && lines[0].contains("`intervalX`"),
+            "{lines:?}"
+        );
+    }
+}
+
+/// **`fxReverse` draws the small charts from the last value to the first, each
+/// with its own rows.**
+#[test]
+fn reversed_small_charts_keep_their_own_rows() {
+    let picture = Picture::of(dots("fx: g", "fxReverse: true"), "reversed");
+    let [west, south, north] = [0, 1, 2].map(|i| picture.red(i, 3));
+    assert!(inked(&west, 0.88, 0.06) && !inked(&west, 0.06, 0.06));
+    assert!(inked(&south, 0.27, 0.27) && !inked(&south, 0.88, 0.94));
+    assert!(inked(&north, 0.06, 0.06) && inked(&north, 0.88, 0.94));
+}
+
+/// **`fxDomain: Fixed` keeps the small charts of the first draw while another
+/// chart's brush empties two of them.** Without it the one left fills the chart.
+#[test]
+fn a_fixed_set_of_small_charts_outlasts_a_filter() {
+    for (attrs, keeps) in [("fxDomain: Fixed", true), ("", false)] {
+        let spec = DOTS
+            .replace("{ from: pts }", "{ from: pts, filterBy: $brush }")
+            .replace("SPLIT", "fx: g")
+            .replace("ATTRS", attrs)
+            + "params: { brush: { select: crossfilter } }\nxDomain: [0, 100]\nyDomain: [0, 100]\n";
+        let mut live = LiveDashboard::load_str(&spec, None).expect("the spec loads");
+        live.present().expect("the first draw");
+        let filtered = live
+            .apply(Interaction::Select {
+                name: "brush".to_string(),
+                contributor: ComponentPath("elsewhere".to_string()),
+                predicate: SqlPredicate::Interval {
+                    column: "b".to_string(),
+                    lo: ScalarValue::Float(20.0),
+                    hi: ScalarValue::Float(30.0),
+                    meta: None,
+                },
+            })
+            .expect("the brush draws again");
+        assert!(said(&filtered).is_empty(), "{:?}", said(&filtered));
+        let picture = Picture::of(filtered, "fixed");
+        let [first, middle, last] = [0, 1, 2].map(|i| picture.red(i, 3));
+        assert!(last.is_empty(), "south's dot is on the left of its chart");
+        if keeps {
+            assert!(first.is_empty() && inked(&middle, 0.27, 0.25), "{middle:?}");
+        } else {
+            assert!(middle.is_empty() && !first.is_empty(), "{first:?}");
+        }
+    }
+}
+
+/// **A `facetAnchor` with no small charts to choose from is named**, and one
+/// that has them is not.
+#[test]
+fn a_facet_anchor_on_a_whole_chart_is_named() {
+    let anchored = "facetAnchor: top";
+    assert!(said(&dots(&format!("fx: g\n    {anchored}"), "")).is_empty());
+    let lines = said(&dots(anchored, ""));
     assert!(
-        lines.len() == 1 && lines[0].contains("`intervalX`"),
+        lines.len() == 1
+            && lines[0].contains("`facetAnchor`")
+            && lines[0].contains("on a chart with no small charts"),
         "{lines:?}"
     );
+}
+
+/// **A setting of a side the chart is not split along, one a mark draws instead,
+/// and a title's place with no title are each named; the ones that act are not.**
+#[test]
+fn a_facet_setting_with_nothing_to_act_on_is_named() {
+    for attrs in [
+        "fxAxis: bottom\nfxTickRotate: 45\nfxLabel: Region\nfxLabelAnchor: left",
+        "facetGrid: true\nfacetMargin: 40\nfxPadding: 0.2\nfxInset: 5\nfxDomain: [south]",
+        "fyLabel: null\nfyGrid: false",
+        "padding: 0.3\nalign: 0",
+        // Panels held on the chart, and as many as fit, are the setting at work.
+        "fxInset: -20\nfxPaddingOuter: 1",
+        "fxPaddingOuter: 1\nfxAlign: 0\nfxRound: true",
+    ] {
+        let lines = said(&dots("fx: g", attrs));
+        assert!(lines.is_empty(), "`{attrs}`: {lines:?}");
+    }
+    // The chart's `padding` still has nothing to space where it is whole, and a
+    // value a setting does not take is named for that alone.
+    assert_eq!(said(&dots("fillOpacity: 0.5", "padding: 0.3")).len(), 1);
+    for refused in [
+        "fxTickSize: big",
+        "fxTicks: big",
+        "fyTickFormat: \"~~\"",
+        "fxGrid: 3",
+        "facetGrid: 3",
+        "fyReverse: 3",
+        "fxLabel: 42",
+        "facetLabel: 42",
+    ] {
+        let lines = said(&dots("fillOpacity: 0.5", refused));
+        assert!(
+            lines.len() == 1 && !lines[0].contains("no small charts"),
+            "`{refused}`: {lines:?}"
+        );
+    }
+    let names = "\n  - { mark: axisFx }";
+    for (marks, attrs, key, because) in [
+        (
+            "",
+            "fyTickSize: 4",
+            "fyTickSize",
+            "on small charts with no rows",
+        ),
+        ("", "fxLabelOffset: 9", "fxLabelOffset", "without `fxLabel`"),
+        (
+            "\n  - { mark: axisX, select: last }",
+            "",
+            "select",
+            "on an axis or grid mark with no `data`",
+        ),
+        (
+            "\n  - { mark: axisX, data: [20, 60], interval: 5 }",
+            "",
+            "interval",
+            "on an axis or grid mark with `data`",
+        ),
+        (
+            names,
+            "fxTickSize: 4",
+            "fxTickSize",
+            "where an `axisFx` mark draws the axis",
+        ),
+        (
+            names,
+            "fxTickFormat: '.2f'",
+            "fxTickFormat",
+            "where an `axisFx` mark draws the axis",
+        ),
+        (
+            names,
+            "fxTicks: 2",
+            "fxTicks",
+            "where an `axisFx` mark draws the axis",
+        ),
+        (
+            names,
+            "fxTickSpacing: 300",
+            "fxTickSpacing",
+            "where an `axisFx` mark draws the axis",
+        ),
+    ] {
+        let lines = said(&dots(&format!("fx: g{marks}"), attrs));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains(because),
+            "`{attrs}`: {lines:?}"
+        );
+    }
+    // The gridlines of `fxGrid` still follow the ticks the mark's names do not.
+    for ticks in ["fxTicks: 2", "fxTickSpacing: 300"] {
+        let lines = said(&dots(
+            &format!("fx: g{names}"),
+            &format!("fxGrid: true\n{ticks}"),
+        ));
+        assert!(lines.is_empty(), "`{ticks}`: {lines:?}");
+    }
+}
+
+/// **An option of an axis or grid mark that another of its options, its rows or
+/// its axis leaves with nothing to do is named**, and one that acts is not.
+#[test]
+fn an_axis_mark_option_with_nothing_to_act_on_is_named() {
+    let over = "data: { from: pts }";
+    for (split, mark) in [
+        ("fx: g", "axisX, interval: 20".to_string()),
+        ("fx: g", "axisX, ticks: 3".to_string()),
+        ("fx: g", "axisX, ticks: [20, 60], text: [p, q]".to_string()),
+        ("fx: g", format!("axisX, {over}, x: a, text: g")),
+        ("fx: a", "axisFx, interval: 25".to_string()),
+        // No column of the rows places these ticks.
+        ("fx: g", format!("axisX, {over}, x: null, ticks: 3")),
+        ("fx: g", format!("axisX, {over}, x: 5, tickSpacing: 90")),
+        ("fx: g", "axisX, data: [10, 20], x: 5, ticks: 3".to_string()),
+        (
+            "fx: g",
+            "gridX, data: [10, 20], x: 5, interval: 20".to_string(),
+        ),
+        (
+            "fx: g",
+            format!("axisFx, {over}, fx: g, facet: null, ticks: [north]"),
+        ),
+    ] {
+        let lines = said(&dots(&format!("{split}\n  - {{ mark: {mark} }}"), ""));
+        assert!(lines.is_empty(), "`{mark}`: {lines:?}");
+    }
+    let steps = "where the axis has no such steps";
+    let rows = "on an axis or grid mark with `data`";
+    let listed = "on an axis mark whose `data` is a list of values";
+    let days = "data: [{ date: '2024-02-01' }, { date: '2024-04-01' }]";
+    for (split, mark, key, because) in [
+        (
+            "fx: g",
+            "axisX, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "gridX, interval: 0.0001".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fillOpacity: 0.5",
+            "axisY, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "axisFx, interval: month".to_string(),
+            "interval",
+            steps,
+        ),
+        (
+            "fx: g",
+            "axisX, interval: 5, ticks: [20]".to_string(),
+            "interval",
+            "beside `ticks`",
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: a, ticks: 3"),
+            "ticks",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: a, tickSpacing: 90"),
+            "tickSpacing",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisFx, {over}, fx: g, ticks: [north]"),
+            "ticks",
+            rows,
+        ),
+        ("fx: g", format!("axisX, {days}, ticks: 2"), "ticks", rows),
+        (
+            "fx: g",
+            "axisFx, data: [north], ticks: [west]".to_string(),
+            "ticks",
+            rows,
+        ),
+        (
+            "fx: g",
+            "axisX, data: [10, 20], text: g".to_string(),
+            "text",
+            listed,
+        ),
+        (
+            "fx: g",
+            "axisFx, data: [north], text: g".to_string(),
+            "text",
+            listed,
+        ),
+        (
+            "fx: g",
+            format!("axisX, {days}, interval: month"),
+            "interval",
+            rows,
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, x: null, text: g"),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
+        (
+            "fx: g",
+            "axisX, text: km".to_string(),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
+        (
+            "fx: g",
+            format!("axisX, {over}, text: g"),
+            "text",
+            "on an axis mark whose rows place no ticks",
+        ),
+    ] {
+        let lines = said(&dots(&format!("{split}\n  - {{ mark: {mark} }}"), ""));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains(because),
+            "`{mark}`: {lines:?}"
+        );
+    }
+}
+
+/// **A `padding` that a side's own inner padding stands in for is not blamed**
+/// for the spacing that does not fit.
+#[test]
+fn only_the_padding_that_is_used_is_named() {
+    for (split, attrs) in [
+        ("fx: g", "fxPadding: 0.2\nfxPaddingInner: 1"),
+        // The plot's `padding` still spaces the rows.
+        ("fx: g\n    fy: g", "padding: 0.2\nfxPaddingInner: 1"),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert!(
+            lines.len() == 1 && lines[0].contains("`fxPaddingInner`"),
+            "`{attrs}`: {lines:?}"
+        );
+    }
+}
+
+/// **A spacing, an inset or a range that would leave no room for a small chart is
+/// named**, since the chart is drawn without it.
+#[test]
+fn a_spacing_too_wide_for_the_chart_is_named() {
+    for (split, attrs, key) in [
+        ("fx: g", "fxPaddingInner: 1", "fxPaddingInner"),
+        ("fx: g", "fxPaddingOuter: 100", "fxPaddingOuter"),
+        ("fx: g", "fxPadding: 900", "fxPadding"),
+        ("fx: g", "padding: 900", "padding"),
+        ("fx: g", "fxInset: 5000", "fxInset"),
+        ("fx: g", "fxInsetRight: 5000", "fxInsetRight"),
+        ("fx: g", "fxRange: [0, 5]", "fxRange"),
+        ("fy: g", "fyPaddingInner: 1", "fyPaddingInner"),
+        ("fy: g", "fyInsetTop: 5000", "fyInsetTop"),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert!(
+            lines.len() == 1
+                && lines[0].contains(&format!("`{key}`"))
+                && lines[0].contains("where the small charts would not fit"),
+            "`{attrs}`: {lines:?}"
+        );
+    }
+}
+
+/// **Where a padding does not fit, the alignment and the rounding written beside
+/// it are not used either, and are named with it.**
+#[test]
+fn what_is_dropped_with_a_padding_is_named_with_it() {
+    for (split, attrs, keys) in [
+        (
+            "fx: g",
+            "fxPaddingInner: 1\nfxAlign: 0\nfxRound: true",
+            ["fxPaddingInner", "fxAlign", "fxRound"],
+        ),
+        (
+            "fy: g",
+            "fyPadding: 900\nfyAlign: 1\nfyRound: true",
+            ["fyPadding", "fyAlign", "fyRound"],
+        ),
+        (
+            "fx: g",
+            "padding: 900\nalign: 0\nfxRound: true",
+            ["padding", "align", "fxRound"],
+        ),
+    ] {
+        let lines = said(&dots(split, attrs));
+        assert_eq!(lines.len(), 3, "`{attrs}`: {lines:?}");
+        for key in keys {
+            assert!(
+                lines.iter().any(|line| line.contains(&format!("`{key}`"))
+                    && line.contains("where the small charts would not fit")),
+                "`{key}`: {lines:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -276,19 +657,26 @@ fn small_charts_that_do_not_fit_are_counted_in_a_note() {
 /// the chart is drawn whole.
 #[test]
 fn a_split_that_is_not_drawn_is_named() {
-    let kde = DOTS
-        .replace("mark: dot", "mark: heatmap")
-        .replace("fill: red\n    r: 6\n    SPLIT", "fx: g")
-        .replace("ATTRS", "");
-    let composed = compose(&kde);
-    assert!(!composed.plots[0].scales.is_split());
-    let lines = said(&composed);
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("`fx`") && l.contains("`heatmap`")),
-        "{lines:?}"
-    );
+    // A heatmap is one picture with no rows to split, and a contour could be split
+    // but is not yet, so the second note names the mark.
+    for (mark, words) in [
+        ("heatmap", ["`fx`", "not used"]),
+        ("contour", ["`fx`", "`contour`"]),
+    ] {
+        let kde = DOTS
+            .replace("mark: dot", &format!("mark: {mark}"))
+            .replace("fill: red\n    r: 6\n    SPLIT", "fx: g")
+            .replace("ATTRS", "");
+        let composed = compose(&kde);
+        assert!(!composed.plots[0].scales.is_split());
+        let lines = said(&composed);
+        assert!(
+            lines
+                .iter()
+                .any(|line| words.iter().all(|word| line.contains(word))),
+            "{mark}: {lines:?}"
+        );
+    }
 }
 
 /// A layer split by a column its data lacks draws nothing and is named, both

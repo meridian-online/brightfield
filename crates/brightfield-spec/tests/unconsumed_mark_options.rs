@@ -154,7 +154,7 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 /// which is why omitting a key that IS read produces a *false* one.
 ///
 /// One mark, two options, both real knobs on a density mark. `bins` is
-/// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `curve` is not named
+/// named in `CONSUMED_MARK_OPTION_KEYS` and stays silent; `lineHeight` is not named
 /// and warns. Nothing else about them differs — so a reader who reaches for
 /// "when in doubt, leave it off and let it warn" is choosing to tell an author
 /// their working instruction has no effect. Verify instead: `rg` the key
@@ -164,17 +164,56 @@ fn an_unimplemented_mark_does_not_itemise_its_options() {
 fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     let found = unconsumed(
         "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    bins: 20\n    \
-         curve: monotone-x\n",
+         lineHeight: 2\n",
     );
     assert!(
         !found.contains("densityY:bins"),
         "`bins` is a listed reader and must stay silent: {found:?}"
     );
     assert!(
-        found.contains("densityY:curve"),
-        "`curve` has no reader and must warn — the diagnostic follows list \
+        found.contains("densityY:lineHeight"),
+        "`lineHeight` has no reader and must warn: the diagnostic follows list \
          membership and nothing else: {found:?}"
     );
+}
+
+/// A summary on a density's `r` is not drawn, and is not named twice over. A
+/// count is named as a map is, by the option and by the part inside it.
+#[test]
+fn a_summary_that_sizes_a_density_is_not_named_twice_over() {
+    for (size, count) in [
+        ("{ avg: a }", 1),
+        ("{ count: }", 2),
+        ("{ sql: avg(a) }", 1),
+        ("{ sql: a + 1 }", 0),
+        ("{ param: by }", 0),
+    ] {
+        let source = format!(
+            "params: {{ by: density }}\nplot:\n  - mark: density\n    data: {{ from: t }}\n    x: a\n    y: b\n    type: dot\n    r: {size}\n"
+        );
+        let parsed = parse_spec(&source, Format::Yaml).expect("parses");
+        assert_eq!(
+            parsed.warnings.len(),
+            count,
+            "{size}: {:?}",
+            parsed.warnings
+        );
+    }
+}
+
+/// A curve is split by a column its query is told of by name, so a param on its
+/// `z` splits nothing and is reported.
+#[test]
+fn a_param_on_a_curves_z_is_named() {
+    let of = |mark: &str, z: &str| {
+        unconsumed(&format!(
+            "params: {{ p: c }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: a\n    \
+             y: b\n    z: {z}\n"
+        ))
+    };
+    assert!(of("densityY", "$p").contains("densityY:z"));
+    assert!(!of("densityY", "c").contains("densityY:z"));
+    assert!(!of("lineY", "$p").contains("lineY:z"));
 }
 
 /// Every shipped example must stay clean. These are the specs the product
@@ -347,15 +386,26 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
         ))
     };
     assert_eq!(on("areaY", "y1: c, y2: d"), BTreeSet::new());
-    assert!(on("densityX", "fill: red").contains("densityX:y"));
-    assert!(on("heatmap", "bandwidth: 15").contains("heatmap:bandwidth"));
-    assert!(on("raster", "fill: red").contains("raster:fill"));
+    assert!(on("densityX", "fill: red").contains("densityX:x"));
+    assert!(on("density", "type: text").contains("density:type"));
+    assert!(on("densityY", "type: textY").contains("densityY:type"));
+    assert!(on("hexbin", "type: text").contains("hexbin:type"));
+    assert!(on("hexbin", "fill: a").contains("hexbin:fill"));
     assert!(on("contour", "strokeWidth: n").contains("contour:strokeWidth"));
     assert!(on("contour", "opacity: n").contains("contour:opacity"));
     assert!(on("regressionY", "opacity: n").contains("regressionY:opacity"));
-    assert!(on("hexbin", "fill: red").contains("hexbin:fill"));
     for (mark, options) in [
         ("raster", "fill: density"),
+        ("raster", "fill: red, bandwidth: 4, pixelSize: 3, pad: 0"),
+        ("raster", "fill: c, interpolate: nearest"),
+        (
+            "heatmap",
+            "fill: { sum: c }, bandwidth: 15, width: 30, height: 20",
+        ),
+        ("heatmap", "fill: red"),
+        ("contour", "fill: density, fillOpacity: 0.5, bandwidth: 15"),
+        ("density", "type: hexagon, pad: 1"),
+        ("hexbin", "fill: red, type: circle"),
         ("hexbin", "fill: { count: }"),
         ("rect", "x1: c, y1: d"),
         ("contour", "thresholds: 5"),
@@ -365,5 +415,182 @@ fn an_option_a_mark_passes_over_is_named_on_that_mark() {
         ("dot", "opacity: n"),
     ] {
         assert_eq!(on(mark, options), BTreeSet::new(), "{mark} {options}");
+    }
+}
+
+/// What an axis or grid mark does with an option is said on that mark: one that
+/// draws is not named, one that draws nothing in Mosaic either has a note of its
+/// own, and a shape nothing reads is named.
+#[test]
+fn an_axis_marks_options_are_read_or_said() {
+    let spec = |mark: &str, options: &str| {
+        format!("plot:\n  - {{ mark: {mark}, data: {{ from: t }}, {options} }}\n")
+    };
+    let silent = |mark: &str, options: &str| {
+        let out = parse_spec(&spec(mark, options), Format::Yaml).expect("spec parses");
+        let notes = out.warnings.iter().filter_map(|w| match w {
+            ParseWarning::SettingLeftOut { setting, .. } => Some(setting.clone()),
+            _ => None,
+        });
+        notes.collect::<Vec<_>>()
+    };
+    for (mark, options, left_out) in [
+        ("axisX", "marker: dot", Some("marker")),
+        ("axisFy", "markerEnd: dot", Some("markerEnd")),
+        ("gridX", "marker: dot", None),
+        ("gridFx", "markerStart: dot", None),
+        ("gridFy", "select: last", Some("select")),
+        ("gridFy", "sort: n", Some("sort")),
+        ("gridFy", "reverse: true", Some("reverse")),
+        ("axisFy", "select: last, sort: n, reverse: true, z: g", None),
+        ("axisX", "interval: 5", None),
+        ("axisX", "text: label", None),
+        ("axisX", "text: [a, b]", None),
+        ("axisX", "text: null", None),
+        ("axisX", "filter: { sql: n > 1 }, facetAnchor: top", None),
+    ] {
+        let expected: Vec<String> = left_out.map(str::to_string).into_iter().collect();
+        assert_eq!(silent(mark, options), expected, "{mark} {options}");
+        assert_eq!(
+            unconsumed(&spec(mark, options)),
+            BTreeSet::new(),
+            "{mark} {options}"
+        );
+    }
+    assert!(unconsumed(&spec("axisX", "text: 5")).contains("axisX:text"));
+    assert!(unconsumed(&spec("gridX", "text: label")).contains("gridX:text"));
+}
+
+/// A `frame` is put in a panel by a value, and a word that is no anchor is named.
+#[test]
+fn a_panel_is_named_by_a_value_or_an_anchor() {
+    let on = |options: &str| unconsumed(&format!("plot:\n  - {{ mark: frame, {options} }}\n"));
+    for options in ["fx: a, fy: 3", "facetAnchor: top-left", "facetAnchor: null"] {
+        assert_eq!(on(options), BTreeSet::new(), "{options}");
+    }
+    assert!(on("fx: [a]").contains("frame:fx"));
+    assert!(on("facetAnchor: middle").contains("frame:facetAnchor"));
+}
+
+/// A density, and the marks drawn on the same grid, name an option whose value
+/// they do not take, written out or held by a `$param`, and take the values
+/// beside it.
+#[test]
+fn a_density_names_an_option_whose_value_it_does_not_take() {
+    let cases: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "heatmap",
+            "interpolate",
+            &["cubic", "3"],
+            &["none", "linear", "nearest", "Barycentric", "random-walk"],
+        ),
+        ("contour", "interpolate", &["cubic"], &["linear"]),
+        (
+            "rasterTile",
+            "interpolate",
+            &["nearest"],
+            &["none", "linear"],
+        ),
+        (
+            "densityY",
+            "normalize",
+            &["z", "2"],
+            &["true", "false", "none", "sum", "max"],
+        ),
+        ("densityX", "normalize", &["z"], &["sum"]),
+        ("denseLine", "normalize", &["max"], &["true", "false", "0"]),
+        ("denseLine", "pixelSize", &["abc", "[3]"], &["0", "-2"]),
+        ("rasterTile", "width", &["abc", ".inf"], &["0", "true"]),
+        ("rasterTile", "pad", &["abc", "true"], &["-2", "0"]),
+        ("densityY", "stack", &["'yes'", "1"], &["true", "false"]),
+        (
+            "raster",
+            "pixelSize",
+            &["abc", "0", "-2", "'3'", ".inf"],
+            &["0.5", "3"],
+        ),
+        ("heatmap", "width", &["'30'", "0", ".nan"], &["30"]),
+        ("density", "height", &["'30'"], &["30"]),
+        (
+            "heatmap",
+            "bandwidth",
+            &[".inf", "-4", "wide"],
+            &["0", "12.5"],
+        ),
+        ("densityY", "bandwidth", &[".inf", "-4"], &["0", "12.5"]),
+        ("denseLine", "bandwidth", &["-4"], &["3"]),
+        ("raster", "pad", &["-1", "'1'"], &["0", "1"]),
+        ("densityY", "bins", &["many", "0"], &["200"]),
+        ("heatmap", "bins", &["many", "0"], &["20"]),
+        ("raster", "thresholds", &["many", "0"], &["20"]),
+        ("contour", "bins", &["many"], &["20"]),
+        ("contour", "thresholds", &["many", "-3"], &["6"]),
+        (
+            "rasterTile",
+            "origin",
+            &["4", "[a, b]", "[]"],
+            &["[0, 1.5]", "[1]", "[1, 2, 3]", "[5, '3']"],
+        ),
+        (
+            "densityY",
+            "type",
+            &["text", "areaX"],
+            &["areaY", "lineY", "dot", "circle", "hexagon"],
+        ),
+        (
+            "densityX",
+            "type",
+            &["text", "areaY"],
+            &["areaX", "lineX", "dot", "circle", "hexagon"],
+        ),
+        ("density", "type", &["text"], &["cell"]),
+        ("hexbin", "type", &["cell"], &["circle"]),
+    ];
+    let named = |mark: &str, key: &str, value: &str, held: bool| {
+        let (params, written) = if held {
+            (format!("params:\n  p: {value}\n"), "$p")
+        } else {
+            (String::new(), value)
+        };
+        let source = format!(
+            "{params}plot:\n- {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, {key}: {written} }}\n"
+        );
+        unconsumed(&source).contains(&format!("{mark}:{key}"))
+    };
+    for &(mark, key, refused, taken) in cases {
+        for held in [false, true] {
+            for value in refused {
+                assert!(
+                    named(mark, key, value, held),
+                    "{mark} {key}: {value}, held {held}"
+                );
+            }
+            // The number of cells is read as the file writes it.
+            let counted = key == "bins" || (mark, key) == ("raster", "thresholds");
+            for value in taken.iter().filter(|_| !(held && counted)) {
+                assert!(
+                    !named(mark, key, value, held),
+                    "{mark} {key}: {value}, held {held}"
+                );
+            }
+        }
+    }
+    for mark in ["densityY", "raster", "contour"] {
+        assert!(named(mark, "bins", "200", true), "{mark}");
+    }
+    // DuckDB reads no list that holds a number and a word that spells none.
+    for held in ["[5, x]", "[.inf]", "[3, .inf]"] {
+        assert!(named("rasterTile", "origin", held, true), "{held}");
+    }
+    // A word is no number in the file, and is one where a param holds it.
+    for (mark, key, value) in [
+        ("rasterTile", "origin", "['3', '4']"),
+        ("rasterTile", "height", "'3'"),
+        ("denseLine", "pad", "'3'"),
+        ("denseLine", "normalize", "'false'"),
+        ("denseLine", "normalize", "'0.0'"),
+    ] {
+        assert!(named(mark, key, value, false), "{mark} {key}");
+        assert!(!named(mark, key, value, true), "{mark} {key}");
     }
 }

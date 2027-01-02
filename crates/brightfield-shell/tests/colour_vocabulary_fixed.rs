@@ -59,6 +59,7 @@ fn ramp_ends(composed: &Composed, channel: Channel) -> (f64, f64) {
             domain_max,
             ..
         }) => (*domain_min, *domain_max),
+        Some(Scale::Ramp(ramp)) => (ramp.curve.min, ramp.curve.max),
         other => panic!("{channel:?} is not a number ramp: {other:?}"),
     }
 }
@@ -97,6 +98,21 @@ fn a_fixed_colour_domain_keeps_the_first_draws_ends_across_a_sweep() {
         "fixture check: the first draw spans every row"
     );
     assert_eq!(after, before, "the ends of the first draw hold");
+}
+
+/// The plot's other colour settings move the held ends once: a sweep does not
+/// round or even them a second time.
+#[test]
+fn a_fixed_domain_the_settings_move_holds_across_a_sweep() {
+    for keys in [
+        "colorNice: 5",
+        "colorScale: diverging\n    colorPivot: 4.3\n    colorNice: 10",
+        "colorScale: diverging-symlog\n    colorPivot: 4.3\n    colorNice: 7",
+    ] {
+        let (before, after) = ends_across_a_sweep(&format!("colorDomain: Fixed\n    {keys}"));
+        assert_ne!(before, (1.0, 15.0), "{keys}: fixture check, the ends move");
+        assert_eq!(after, before, "{keys}");
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ use super::shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LineAnchor, MarkStackOffset,
     Marker, RowSelect, SortSpec, StackOrder, SymbolOrColumn, TextAnchorWord, TextOverflow,
 };
+use super::{resolve_mark_clip, FacetAnchor, PlotClip};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::computed_column;
 use crate::vocab::MarkKind;
@@ -211,6 +212,45 @@ pub struct MarkStyle {
     pub precision: Option<f64>,
     /// `select:` per-group row picker (`first`, `last`, `minX`, `maxX`, `minY`, `maxY`).
     pub select: Option<RowSelect>,
+    /// `facetAnchor:`: which of a split plot's panels the mark is drawn in.
+    pub facet_anchor: Option<FacetAnchor>,
+    /// `clip:`, which stands over the plot's.
+    pub clip: Option<PlotClip>,
+}
+
+/// Whether `key`, which is `sort` or `reverse`, puts the rows a mark of `kind`
+/// draws in order, the last of them on top. A line, an area and a bar are not
+/// here: they join or stack their rows, and order them as they do.
+#[must_use]
+pub fn mark_kind_orders_rows(kind: MarkKind, key: &str) -> bool {
+    let apart = matches!(
+        kind,
+        MarkKind::Dot
+            | MarkKind::DotX
+            | MarkKind::DotY
+            | MarkKind::Circle
+            | MarkKind::Text
+            | MarkKind::TextX
+            | MarkKind::TextY
+            | MarkKind::RuleX
+            | MarkKind::RuleY
+            | MarkKind::TickX
+            | MarkKind::TickY
+            | MarkKind::Cell
+            | MarkKind::CellX
+            | MarkKind::CellY
+            | MarkKind::Link
+            | MarkKind::Arrow
+            | MarkKind::Geo
+            | MarkKind::Hexbin
+    );
+    match key {
+        // A rectangle's `reverse` turns its stack.
+        "sort" => apart || matches!(kind, MarkKind::Rect | MarkKind::RectX | MarkKind::RectY),
+        // An error bar's `sort` orders its bands.
+        "reverse" => apart || matches!(kind, MarkKind::ErrorbarX | MarkKind::ErrorbarY),
+        _ => false,
+    }
 }
 
 /// Whether `kind` accepts the six row-picking `select:` modes (`first`, `last`,
@@ -242,6 +282,20 @@ pub fn mark_kind_row_selects(kind: MarkKind) -> bool {
             | MarkKind::Arrow
             | MarkKind::ErrorbarX
             | MarkKind::ErrorbarY
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::Area
+            | MarkKind::AreaX
+            | MarkKind::AreaY
+            | MarkKind::Line
+            | MarkKind::LineX
+            | MarkKind::LineY
+            | MarkKind::Geo
+            | MarkKind::Hexbin
     )
 }
 
@@ -390,6 +444,8 @@ impl MarkStyle {
                 SpecValue::String(s) => RowSelect::from_wire(s),
                 _ => None,
             }),
+            facet_anchor: value("facetAnchor").and_then(FacetAnchor::read),
+            clip: resolve_mark_clip(mark, params),
         }
     }
 
@@ -471,6 +527,7 @@ pub fn paint_option_reads(key: &str, value: &SpecValue) -> Option<bool> {
         "ci" => number(value).is_some_and(|c| (0.0..1.0).contains(&c)),
         "precision" => number(value).is_some_and(|p| p > 0.0),
         "select" => matches!(value, SpecValue::String(s) if RowSelect::from_wire(s).is_some()),
+        "facetAnchor" => FacetAnchor::read(value).is_some(),
         _ => return None,
     })
 }

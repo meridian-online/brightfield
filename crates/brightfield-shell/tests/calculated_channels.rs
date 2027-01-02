@@ -51,7 +51,7 @@ fn titles(mark: &str) -> (Option<String>, Option<String>) {
         panic!("the plot's first item is its mark");
     };
     let map = ChannelMap::from_mark_in_spec(drawn, Some(plot), &parsed.params);
-    let titles = resolve_titles(plot, &[&map]);
+    let titles = resolve_titles(plot, &[&map], (true, true));
     (titles.x, titles.y)
 }
 

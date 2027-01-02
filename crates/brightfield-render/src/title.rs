@@ -10,7 +10,8 @@
 
 use brightfield_spec::ast::PlotNode;
 use brightfield_spec::layout::{
-    resolve_axis_titles, resolve_plot_stack_offset, AxisTitle, StackOffset,
+    resolve_axis_titles, resolve_plot_stack_offset, title_bands, AxesSettings, AxisTitle,
+    StackOffset,
 };
 
 use crate::channel::{Channel, ChannelMap};
@@ -36,6 +37,19 @@ impl ResolvedTitles {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.x.is_none() && self.y.is_none() && self.plot.is_none()
+    }
+
+    /// These titles with each axis's kept only where it stands in the row or
+    /// column a count of the rows past an end is drawn in: below the plot for x,
+    /// up its left side for y.
+    #[must_use]
+    pub fn beside_counts(&self, axes: &AxesSettings) -> Self {
+        let bands = title_bands(axes, (self.x.is_some(), self.y.is_some()));
+        Self {
+            x: self.x.clone().filter(|_| bands.bottom > 0.0),
+            y: self.y.clone().filter(|_| bands.left > 0.0),
+            plot: self.plot.clone(),
+        }
     }
 }
 
@@ -84,38 +98,46 @@ const SHARE_TITLE: &str = "Share";
 /// plain `x`/`y` column), an augment-only axis, and an axis bound only to a
 /// reserved lowerer output ([`RESERVED_COLUMN_PREFIX`]) each name no field, so
 /// `Derive` yields `None` — except [`COUNT_COLUMN`], which names a quantity
-/// rather than a field and titles its axis [`COUNT_TITLE`].
+/// rather than a field and titles its axis [`COUNT_TITLE`]. A derived title of
+/// a percent axis ends in `(%)`, where `numbers` says the axis is one of numbers.
 fn resolve_axis(
     decision: &AxisTitle,
     channel: Channel,
     maps: &[&ChannelMap],
     offset: StackOffset,
+    numbers: bool,
 ) -> Option<String> {
     match decision {
         AxisTitle::Override(s) => Some(s.clone()),
         AxisTitle::Suppress => None,
         AxisTitle::Derive => maps.iter().find_map(|m| {
             let col = m.get(channel)?;
+            let percent = |label: String| match channel {
+                _ if !numbers => label,
+                Channel::X if m.axis_tuning().0.tuning.percent => format!("{label} (%)"),
+                Channel::Y if m.axis_tuning().1.tuning.percent => format!("{label} (%)"),
+                _ => label,
+            };
             // A stack measured against its own total is a share, whatever its
             // segments add up. Any other calculated axis says what it is of.
             let is_share =
                 STACK_TOP_COLUMNS.contains(&col) && matches!(offset, StackOffset::Normalize);
             if let Some(label) = m.computed_label(channel).filter(|_| !is_share) {
-                return Some(match label {
+                return Some(percent(match label {
                     "count" => COUNT_TITLE.to_string(),
                     label => label.to_string(),
-                });
+                }));
             }
             if col == COUNT_COLUMN {
-                return Some(COUNT_TITLE.to_string());
+                return Some(percent(COUNT_TITLE.to_string()));
             }
             if STACK_TOP_COLUMNS.contains(&col) {
-                return Some(match offset {
+                return Some(percent(match offset {
                     StackOffset::Normalize => SHARE_TITLE.to_string(),
                     StackOffset::None => COUNT_TITLE.to_string(),
-                });
+                }));
             }
-            (!col.starts_with(RESERVED_COLUMN_PREFIX)).then(|| col.to_string())
+            (!col.starts_with(RESERVED_COLUMN_PREFIX)).then(|| percent(col.to_string()))
         }),
     }
 }
@@ -123,14 +145,19 @@ fn resolve_axis(
 /// Resolve a plot's [`ResolvedTitles`] from its attributes + the mark channel
 /// maps. The Override/Suppress/Derive decision comes from the pure spec resolver
 /// ([`resolve_axis_titles`]); the Derive field name and the plot title text are
-/// filled in here.
+/// filled in here. `numbers` says whether x is an axis of numbers, and y
+/// ([`crate::scene::axes_of_numbers`]): one of names or dates is not in percent.
 #[must_use]
-pub fn resolve_titles(plot: &PlotNode, channel_maps: &[&ChannelMap]) -> ResolvedTitles {
+pub fn resolve_titles(
+    plot: &PlotNode,
+    channel_maps: &[&ChannelMap],
+    numbers: (bool, bool),
+) -> ResolvedTitles {
     let decided = resolve_axis_titles(plot);
     let offset = resolve_plot_stack_offset(plot);
     ResolvedTitles {
-        x: resolve_axis(&decided.x, Channel::X, channel_maps, offset),
-        y: resolve_axis(&decided.y, Channel::Y, channel_maps, offset),
+        x: resolve_axis(&decided.x, Channel::X, channel_maps, offset, numbers.0),
+        y: resolve_axis(&decided.y, Channel::Y, channel_maps, offset, numbers.1),
         plot: decided.plot,
     }
 }
@@ -155,8 +182,13 @@ const _: () = assert!(PLOT_TITLE_BAND == HEADING_SIZE as f64 + 14.0);
 /// second line there ([`crate::axis::heading_lines`]) grows the top by that
 /// line's height too.
 #[must_use]
-pub fn grow_margins_at(base: Margins, titles: &ResolvedTitles, width: f64) -> Margins {
-    let mut grown = grow_margins(base, titles);
+pub fn grow_margins_at(
+    base: Margins,
+    titles: &ResolvedTitles,
+    axes: &AxesSettings,
+    width: f64,
+) -> Margins {
+    let mut grown = grow_margins(base, titles, axes);
     if let Some(title) = titles.plot.as_deref() {
         let lines = crate::axis::heading_lines(title, crate::axis::plot_title_width(width))
             .lines
@@ -167,23 +199,25 @@ pub fn grow_margins_at(base: Margins, titles: &ResolvedTitles, width: f64) -> Ma
 }
 
 /// Grow the base margins to reserve a fixed band for each present title: a
-/// [`TITLE_BAND`] left for a y-title and bottom for an x-title, and a
-/// [`PLOT_TITLE_BAND`] top for a plot title.
-/// Absent titles leave that side at its base (Observable-default) value; the
-/// right margin never grows. Both layout models feed this the same base +
+/// [`TITLE_BAND`] on the side an axis title stands ([`title_bands`]), left for y
+/// and below for x where the plot moves neither, and a [`PLOT_TITLE_BAND`] top
+/// for a plot title.
+/// Absent titles leave that side at its base (Observable-default) value. Both layout models feed this the same base +
 /// titles, so their grown margins agree per-side.
 #[must_use]
-pub fn grow_margins(base: Margins, titles: &ResolvedTitles) -> Margins {
+pub fn grow_margins(base: Margins, titles: &ResolvedTitles, axes: &AxesSettings) -> Margins {
+    let bands = title_bands(axes, (titles.x.is_some(), titles.y.is_some()));
     Margins {
-        left: base.left + if titles.y.is_some() { TITLE_BAND } else { 0.0 },
-        bottom: base.bottom + if titles.x.is_some() { TITLE_BAND } else { 0.0 },
+        left: base.left + bands.left,
+        bottom: base.bottom + bands.bottom,
         top: base.top
+            + bands.top
             + if titles.plot.is_some() {
                 PLOT_TITLE_BAND
             } else {
                 0.0
             },
-        right: base.right,
+        right: base.right + bands.right,
     }
 }
 
@@ -192,6 +226,11 @@ mod tests {
     use super::*;
     use brightfield_spec::ast::{PlotNode, SpecValue};
     use indexmap::IndexMap;
+
+    /// The titles of a plot whose two axes are of numbers.
+    fn resolve_titles(plot: &PlotNode, channel_maps: &[&ChannelMap]) -> ResolvedTitles {
+        super::resolve_titles(plot, channel_maps, (true, true))
+    }
 
     fn plot_with(attrs: &[(&str, SpecValue)]) -> PlotNode {
         let mut attributes = IndexMap::new();
@@ -347,18 +386,19 @@ mod tests {
             y: Some("y".into()),
             plot: Some("p".into()),
         };
-        let g = grow_margins(base, &all);
+        let unmoved = AxesSettings::default();
+        let g = grow_margins(base, &all, &unmoved);
         assert!((g.left - (base.left + TITLE_BAND)).abs() < f64::EPSILON);
         assert!((g.bottom - (base.bottom + TITLE_BAND)).abs() < f64::EPSILON);
         assert!((g.top - (base.top + PLOT_TITLE_BAND)).abs() < f64::EPSILON);
         assert!(
             (g.right - base.right).abs() < f64::EPSILON,
-            "right never grows"
+            "no title stands at the right"
         );
 
         // No titles → margins unchanged (an untitled plot is byte-identical).
         let none = ResolvedTitles::default();
-        let g0 = grow_margins(base, &none);
+        let g0 = grow_margins(base, &none, &unmoved);
         assert!((g0.left - base.left).abs() < f64::EPSILON);
         assert!((g0.bottom - base.bottom).abs() < f64::EPSILON);
         assert!((g0.top - base.top).abs() < f64::EPSILON);

@@ -116,6 +116,7 @@ impl AdvisoryKind {
             | ParseWarning::InvalidGridSwitch { .. }
             | ParseWarning::InvalidAxisEndSwitch { .. }
             | ParseWarning::InvalidAxisReverseSwitch { .. }
+            | ParseWarning::InvalidScaleSetting { .. }
             | ParseWarning::InvalidRegionsSwitch { .. }
             | ParseWarning::RegionsOnPlotDefaults { .. }
             | ParseWarning::UnreadAxisAttribute { .. }
@@ -128,6 +129,7 @@ impl AdvisoryKind {
             | ParseWarning::AxisEndsOnFixedAxis { .. }
             | ParseWarning::AxisEndsThroughZeroOnLog { .. }
             | ParseWarning::AxisAttributeUnderProjection { .. }
+            | ParseWarning::FrameSettingUnused { .. }
             | ParseWarning::UnreadColourKey { .. }
             | ParseWarning::UndrawnScale { .. }
             | ParseWarning::UnknownProjection { .. }
@@ -157,6 +159,7 @@ impl AdvisoryKind {
             | ParseWarning::ColourNameShadowsColumn { .. }
             | ParseWarning::BrushOnSplitPlot { .. }
             | ParseWarning::SmallChartsLeftOut { .. }
+            | ParseWarning::GroupsDrawnTogether { .. }
             | ParseWarning::MarkDrewNothing { .. }
             // Left out on purpose, so not a setting that failed to be used.
             | ParseWarning::SettingLeftOut { .. } => Self::DrawingNote,
@@ -521,11 +524,13 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::InvalidGridSwitch { attribute }
         | ParseWarning::InvalidAxisEndSwitch { attribute }
         | ParseWarning::InvalidAxisReverseSwitch { attribute }
+        | ParseWarning::InvalidScaleSetting { attribute, .. }
         | ParseWarning::InvalidTickFormat { attribute, .. }
         | ParseWarning::UnreadDateDirective { attribute, .. }
         | ParseWarning::TickFormatOnWrongAxis { attribute, .. }
         | ParseWarning::AxisAttributeOnWrongAxis { attribute, .. }
         | ParseWarning::AxisAttributeUnderProjection { attribute, .. }
+        | ParseWarning::FrameSettingUnused { attribute, .. }
         | ParseWarning::UnreadColourKey { attribute, .. }
         | ParseWarning::UndrawnScale { attribute, .. }
         | ParseWarning::UnreadAxisEnds { attribute, .. }
@@ -541,6 +546,7 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         }
         ParseWarning::AspectRatioWithProjection { mark }
         | ParseWarning::MarkCannotProject { mark, .. }
+        | ParseWarning::GroupsDrawnTogether { mark, .. }
         | ParseWarning::MarkDrewNothing { mark, .. } => mark.clone(),
         ParseWarning::PicturesLeftOut { .. } => "image".to_string(),
         ParseWarning::IntervalBrushUnderCurvedProjection { interactor, .. }
@@ -565,6 +571,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::UnconsumedSort { .. }
         | ParseWarning::AspectRatioWithProjection { .. }
         | ParseWarning::MarkCannotProject { .. }
+        | ParseWarning::GroupsDrawnTogether { .. }
         | ParseWarning::MarkDrewNothing { .. }
         | ParseWarning::PicturesLeftOut { .. }
         | ParseWarning::HighlightOnAggregate { .. }
@@ -594,6 +601,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::InvalidGridSwitch { .. }
         | ParseWarning::InvalidAxisEndSwitch { .. }
         | ParseWarning::InvalidAxisReverseSwitch { .. }
+        | ParseWarning::InvalidScaleSetting { .. }
         | ParseWarning::InvalidRegionsSwitch { .. }
         | ParseWarning::RegionsOnPlotDefaults { .. }
         | ParseWarning::InvalidTickFormat { .. }
@@ -601,6 +609,7 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::TickFormatOnWrongAxis { .. }
         | ParseWarning::AxisAttributeOnWrongAxis { .. }
         | ParseWarning::AxisAttributeUnderProjection { .. }
+        | ParseWarning::FrameSettingUnused { .. }
         | ParseWarning::UnreadColourKey { .. }
         | ParseWarning::UndrawnScale { .. }
         | ParseWarning::ColoursRepeat { .. }
@@ -705,7 +714,7 @@ mod tests {
     fn dfconf_an_undrawn_scale_is_an_advisory_headlined_by_its_key() {
         let d = diagnose(
             "data:\n  t: { file: t.parquet }\nplot:\n  - mark: dot\n    data: { from: t }\n    \
-             x: a\n    y: b\nyScale: sqrt\n",
+             x: a\n    y: b\nyScale: identity\n",
         );
         assert!(d.blocking().is_empty(), "{:?}", d.lines());
         let advisory = d.advisory();
@@ -713,7 +722,7 @@ mod tests {
         assert_eq!(advisory[0].wire_name, "yScale");
         assert_eq!(advisory[0].surface, "plot");
         assert!(
-            advisory[0].message.contains("`yScale: sqrt`"),
+            advisory[0].message.contains("`yScale: identity`"),
             "{}",
             advisory[0].message
         );
@@ -1129,7 +1138,7 @@ mod tests {
     fn a_load_with_other_advisories_has_no_repeat_note() {
         let crossed = ParseWarning::UndrawnScale {
             attribute: "xScale".to_string(),
-            value: "pow".to_string(),
+            value: "utc".to_string(),
             plot: Some("plot 1".to_string()),
             banded: false,
         };

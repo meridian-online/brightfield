@@ -2,7 +2,7 @@
 
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, Circle, Shape as _};
 use peniko::Color;
 use vello::Scene;
 
@@ -11,7 +11,7 @@ use crate::paint::Paint;
 use crate::pick::{self, Element};
 use crate::scale::{merge_linear_scale, ColourScale, Scale, ScaleSet, SequentialScheme};
 
-use super::dot::number_ramp_for;
+use super::dot::{number_ramp_for, DotRadius};
 use super::outline::{augment_stroke_ramp, Outline};
 use super::projection::Projection;
 use super::{column_as_f64, column_as_string, FillColour, HighlightState, MarkRenderer};
@@ -640,7 +640,8 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// each feature — a numeric fill through the sequential ramp (choropleth), else
 /// the categorical colour path; a mark with NO fill strokes a basemap outline.
 ///
-/// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). The
+/// It draws the shapes of a Polygon or a MultiPolygon, and the places of a Point
+/// or a MultiPoint as circles whose radius is the mark's `r`. Lines are not drawn. The
 /// `highlight` arg is ignored, so a selection dims no shape; a layer that
 /// reads one through `filterBy:` is re-queried under it instead, and a click
 /// on a shape is hit-tested through [`GeoFeatures`].
@@ -680,7 +681,8 @@ pub(crate) fn geo_projected_bbox(
     let (mut umin, mut umax) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
     for geom in geoms.iter().flatten() {
-        for ring in parse_geojson_rings(geom) {
+        let Geometry { rings, points } = parse_geojson(geom);
+        for ring in rings.into_iter().chain([points]) {
             for (lon, lat) in ring {
                 let Some((u, v)) = projection.project(lon, lat) else {
                     continue;
@@ -737,6 +739,7 @@ impl MarkRenderer for GeoRenderer {
             Some(
                 scale @ (Scale::Sequential { .. }
                 | Scale::LogSequential { .. }
+                | Scale::Ramp(_)
                 | Scale::Quantile { .. }),
             ) => Some(scale),
             _ => None,
@@ -744,10 +747,11 @@ impl MarkRenderer for GeoRenderer {
         let paint = Paint::of(channel_map, batch, kurbo::Stroke::new(GEO_STROKE_WIDTH));
         let fill_colour = FillColour::of(scales, channel_map, batch);
 
-        for (row, geom) in geoms.iter().enumerate() {
-            let Some(path) = geom
+        let radius = PointRadius::of(batch, channel_map, scales);
+        for row in radius.order(geoms.len(), channel_map) {
+            let Some(path) = geoms[row]
                 .as_deref()
-                .and_then(|text| feature_path(text, projection, x_scale, y_scale))
+                .and_then(|text| feature_path(text, projection, x_scale, y_scale, radius.at(row)))
             else {
                 continue;
             };
@@ -881,6 +885,7 @@ impl MarkRenderer for GeoRenderer {
                             domain_max: hi,
                             range_start: range.0,
                             range_end: range.1,
+                            tuning: crate::scale::Tuning::PLAIN,
                         },
                     );
                 }
@@ -900,9 +905,40 @@ impl MarkRenderer for GeoRenderer {
     }
 }
 
+/// How large a point is drawn: the mark's `r`, or Observable Plot's three pixels.
+struct PointRadius<'a>(DotRadius<'a>);
+
+impl<'a> PointRadius<'a> {
+    fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &'a ScaleSet) -> Self {
+        let written = channel_map.has(Channel::R) || channel_map.literal(Channel::R).is_some();
+        Self(if written {
+            DotRadius::of(scales, channel_map, batch)
+        } else {
+            DotRadius::Constant(3.0)
+        })
+    }
+
+    fn at(&self, row: usize) -> Option<f64> {
+        self.0.radius(row)
+    }
+
+    /// The rows in the order they are drawn: the largest radius first where `r` is
+    /// a channel, unless the mark writes an order of its own.
+    fn order(&self, rows: usize, channel_map: &ChannelMap) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..rows).collect();
+        let style = channel_map.style();
+        if self.0.is_channel() && style.sort.is_none() && !style.reverse {
+            let size = |row: &usize| self.at(*row).unwrap_or(0.0);
+            order.sort_by(|a, b| size(b).total_cmp(&size(a)));
+        }
+        order
+    }
+}
+
 /// The pixel path of one feature's GeoJSON text `text`, each ring projected
-/// through `projection` and mapped through the plot's scales, or `None` when
-/// the text holds no ring this build draws. What [`GeoRenderer::render`] fills
+/// through `projection` and mapped through the plot's scales, and each point a
+/// circle of `radius` pixels, or `None` for text with no shape or place to draw.
+/// What [`GeoRenderer::render`] fills
 /// or strokes, and what [`GeoFeatures::geo_feature_at`] tests a pointer
 /// against, so a click lands on the shape that is drawn.
 fn feature_path(
@@ -910,12 +946,19 @@ fn feature_path(
     projection: Projection,
     x_scale: &Scale,
     y_scale: &Scale,
+    radius: Option<f64>,
 ) -> Option<BezPath> {
-    let rings = parse_geojson_rings(text);
-    if rings.is_empty() {
+    let Geometry { rings, points } = parse_geojson(text);
+    if rings.is_empty() && (points.is_empty() || radius.is_none()) {
         return None;
     }
     let mut path = BezPath::new();
+    for (lon, lat) in points {
+        if let (Some((u, v)), Some(radius)) = (projection.project(lon, lat), radius) {
+            let middle = (x_scale.map_f64(u), y_scale.map_f64(v));
+            path.extend(Circle::new(middle, radius).path_elements(0.1));
+        }
+    }
     for ring in &rings {
         // A ring is drawn whole or not at all. A projection with a
         // horizon (orthographic, gnomonic) has no position for a vertex
@@ -965,17 +1008,27 @@ pub struct GeoFeatures {
 }
 
 impl GeoFeatures {
-    /// The features of `batch` as `channel_map` and `scales` draw them. Empty
+    /// The features of `batch` as `channel_map` and `scales` draw them: those its
+    /// `filter` and `select` leave, in the order its `sort` and `reverse` ask for
+    /// (`the_shapes_hit_are_the_ones_drawn_in_the_order_they_are_drawn`). Empty
     /// when the plot has no positional scales or the batch no geometry.
     #[must_use]
     pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
-        let filter_mask = match channel_map.filter_column() {
-            Some(col) => match super::row_filter_mask(batch, col) {
-                Some(mask) => Some(mask),
-                None => return Self::default(),
-            },
-            None => None,
-        };
+        match super::filter_rows_for_mark(batch, channel_map) {
+            super::MarkFilterRows::Unfiltered => Self::placed(batch, channel_map, scales),
+            super::MarkFilterRows::MissingColumn(_) => Self::default(),
+            super::MarkFilterRows::Filtered { batch, rows } => {
+                let mut kept = Self::placed(&batch, channel_map, scales);
+                for (row, _) in &mut kept.paths {
+                    *row = rows[*row];
+                }
+                kept
+            }
+        }
+    }
+
+    /// The features of a `batch` that holds the rows drawn already, in their order.
+    pub(super) fn placed(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
         let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
             return Self::default();
@@ -984,18 +1037,16 @@ impl GeoFeatures {
             return Self::default();
         };
         let projection = channel_map.projection().unwrap_or_default();
+        let radius = PointRadius::of(batch, channel_map, scales);
         let moved = Affine::translate((channel_map.style().dx, channel_map.style().dy));
-        let paths = geoms
-            .iter()
-            .enumerate()
-            .filter_map(|(row, geom)| {
-                if filter_mask.as_ref().is_some_and(|m| !m[row]) {
-                    return None;
-                }
-                let text = geom.as_deref()?;
+        let paths = radius
+            .order(geoms.len(), channel_map)
+            .into_iter()
+            .filter_map(|row| {
+                let text = geoms[row].as_deref()?;
                 Some((
                     row,
-                    moved * feature_path(text, projection, x_scale, y_scale)?,
+                    moved * feature_path(text, projection, x_scale, y_scale, radius.at(row))?,
                 ))
             })
             .collect();
@@ -1117,40 +1168,58 @@ fn build_geo_fill_ramp(
     );
 }
 
-/// Parse one GeoJSON geometry string into a list of rings, each a `Vec` of
-/// `(lon, lat)`. A `Polygon` yields its rings; a `MultiPolygon` yields every
-/// sub-polygon's rings flattened (all drawn into one feature [`BezPath`]); a
-/// `Feature` is unwrapped to its geometry. Non-Polygon geometries
-/// (Point/LineString) and malformed JSON yield an empty list — the v1 contract
-/// is Polygon / MultiPolygon only.
-fn parse_geojson_rings(text: &str) -> Vec<Vec<(f64, f64)>> {
+/// What of a GeoJSON geometry is drawn, in degrees of longitude and latitude.
+#[derive(Default)]
+struct Geometry {
+    rings: Vec<Vec<(f64, f64)>>,
+    points: Vec<(f64, f64)>,
+}
+
+/// Parse one GeoJSON geometry string. A `Polygon` yields its rings; a
+/// `MultiPolygon` yields its polygons' rings flattened, drawn into one feature
+/// [`BezPath`]; a `Point` and a `MultiPoint` yield their places; a
+/// `Feature` is unwrapped to its geometry. A line and malformed JSON
+/// are not drawn.
+fn parse_geojson(text: &str) -> Geometry {
+    let mut found = Geometry::default();
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
+        return found;
     };
     let mut geom = &value;
     if geom.get("type").and_then(|t| t.as_str()) == Some("Feature") {
         match geom.get("geometry") {
             Some(g) => geom = g,
-            None => return Vec::new(),
+            None => return found,
         }
     }
     let ty = geom.get("type").and_then(|t| t.as_str()).unwrap_or("");
     let Some(coords) = geom.get("coordinates") else {
-        return Vec::new();
+        return found;
     };
-    let mut rings = Vec::new();
+    let rings = &mut found.rings;
     match ty {
-        "Polygon" => collect_polygon_rings(coords, &mut rings),
+        "Polygon" => collect_polygon_rings(coords, rings),
         "MultiPolygon" => {
             if let Some(polys) = coords.as_array() {
                 for poly in polys {
-                    collect_polygon_rings(poly, &mut rings);
+                    collect_polygon_rings(poly, rings);
                 }
             }
         }
+        "Point" => found.points.extend(position(coords)),
+        "MultiPoint" => {
+            let places = coords.as_array().into_iter().flatten();
+            found.points.extend(places.filter_map(position));
+        }
         _ => {}
     }
-    rings
+    found
+}
+
+/// One GeoJSON position as `(lon, lat)`.
+fn position(written: &serde_json::Value) -> Option<(f64, f64)> {
+    let pair = written.as_array()?;
+    Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))
 }
 
 /// Append each ring of a GeoJSON Polygon `coordinates` (an array of rings, each
@@ -1165,15 +1234,7 @@ fn collect_polygon_rings(coords: &serde_json::Value, out: &mut Vec<Vec<(f64, f64
             continue;
         };
         let mut r = Vec::with_capacity(points.len());
-        for p in points {
-            if let Some(pair) = p.as_array() {
-                if pair.len() >= 2 {
-                    if let (Some(lon), Some(lat)) = (pair[0].as_f64(), pair[1].as_f64()) {
-                        r.push((lon, lat));
-                    }
-                }
-            }
-        }
+        r.extend(points.iter().filter_map(position));
         if r.len() >= 2 {
             out.push(r);
         }
@@ -1187,7 +1248,9 @@ mod tests {
     use arrow::array::{Array, Float64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
+    use brightfield_spec::ast::Component;
     use brightfield_spec::vocab::MarkKind;
+    use brightfield_spec::{parse_spec, Format};
     use peniko::Color;
     use vello::Scene;
 
@@ -1196,7 +1259,8 @@ mod tests {
 
     use super::super::dot::DotRenderer;
     use super::super::{count_scene_paths, parse_colour_literal, parse_css_hex};
-    use super::{build_geo_fill_ramp, parse_geojson_rings, GeoFeatures, GeoRenderer, MarkRenderer};
+    use super::{build_geo_fill_ramp, parse_geojson, GeoFeatures, GeoRenderer, MarkRenderer};
+    use kurbo::{BezPath, Shape as _};
 
     /// A one-square-polygon batch, optionally with a numeric `rate` fill column.
     fn geo_batch(geoms: Vec<&str>, fill: Option<Vec<f64>>) -> RecordBatch {
@@ -1248,6 +1312,49 @@ mod tests {
         assert_eq!(features.geo_feature_at(px(15.0, 5.0)), Some(0));
     }
 
+    /// A shape that `select` leaves out is under no pointer, and where two overlap
+    /// the one `sort` and `reverse` draw on top is hit. Both readers of a map's
+    /// shapes find the same rows in the same order.
+    #[test]
+    fn the_shapes_hit_are_the_ones_drawn_in_the_order_they_are_drawn() {
+        const OVER: &str =
+            r#"{"type":"Polygon","coordinates":[[[5,0],[15,0],[15,10],[5,10],[5,0]]]}"#;
+        let batch = geo_batch(vec![SQUARE, OVER, SQUARE], Some(vec![2.0, 3.0, 1.0]));
+        for (options, drawn, over) in [
+            ("", vec![0, 1, 2], Some(2)),
+            ("reverse: true,", vec![2, 1, 0], Some(0)),
+            ("sort: rate,", vec![2, 0, 1], Some(1)),
+            ("sort: rate, reverse: true,", vec![1, 0, 2], Some(2)),
+            ("select: first,", vec![0], Some(0)),
+            ("select: last,", vec![2], Some(2)),
+            ("select: first, reverse: true,", vec![2], Some(2)),
+        ] {
+            let text = format!("plot:\n- {{ mark: geo, {options} data: {{ from: t }} }}\n");
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let Some(Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+            let (x_range, y_range) = ((0.0, 600.0), (400.0, 0.0));
+            let mut scales = infer_scales(&batch, &map, x_range, y_range);
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &map, x_range, y_range);
+            let at = kurbo::Point::new(
+                scales.get(Channel::X).expect("x").map_f64(7.0),
+                scales.get(Channel::Y).expect("y").map_f64(5.0),
+            );
+            let found = GeoFeatures::of(&batch, &map, &scales);
+            let rows: Vec<usize> = found.paths.iter().map(|(row, _)| *row).collect();
+            assert_eq!(rows, drawn, "{options}");
+            assert_eq!(found.geo_feature_at(at), over, "{options}");
+            let listed = super::super::elements(MarkKind::Geo, &batch, &map, &scales);
+            let listed: Vec<usize> = listed.iter().map(|element| element.row).collect();
+            assert_eq!(listed, drawn, "{options}");
+        }
+    }
+
     #[test]
     fn augment_scales_aspect_fits_and_suppresses_frame() {
         let batch = geo_batch(vec![SQUARE], None);
@@ -1264,12 +1371,14 @@ mod tests {
                 domain_max: xd1,
                 range_start: xr0,
                 range_end: xr1,
+                ..
             }),
             Some(Scale::Linear {
                 domain_min: yd0,
                 domain_max: yd1,
                 range_start: yr0,
                 range_end: yr1,
+                ..
             }),
         ) = (scales.get(Channel::X), scales.get(Channel::Y))
         else {
@@ -1337,20 +1446,72 @@ mod tests {
         );
     }
 
+    /// A place is a circle of the mark's `r`, three pixels unless it says, and is
+    /// under the pointer where it is drawn. A row of several places has a circle
+    /// at each.
+    #[test]
+    fn a_place_is_a_circle_as_large_as_its_r() {
+        let places = vec![
+            r#"{"type":"Point","coordinates":[0,0]}"#,
+            r#"{"type":"MultiPoint","coordinates":[[10,10],[4,8]]}"#,
+        ];
+        let batch = geo_batch(places, Some(vec![1.0, 4.0]));
+        // Each row's circles, as how many and how wide the first is.
+        let circles = |map: &ChannelMap| -> Vec<(usize, usize, f64)> {
+            let (x_range, y_range) = ((0.0, 400.0), (300.0, 0.0));
+            let mut scales = infer_scales(&batch, map, x_range, y_range);
+            GeoRenderer::default().augment_scales(&mut scales, &batch, map, x_range, y_range);
+            let found = GeoFeatures::of(&batch, map, &scales);
+            let at = kurbo::Point::new(
+                scales.get(Channel::X).expect("x").map_f64(10.0),
+                scales.get(Channel::Y).expect("y").map_f64(10.0),
+            );
+            assert_eq!(found.geo_feature_at(at), Some(1));
+            let size = |path: &BezPath| {
+                let first = path.elements().iter().skip(1);
+                let first = first.take_while(|part| !matches!(part, kurbo::PathEl::MoveTo(_)));
+                let start = path.elements()[..1].iter().chain(first).copied();
+                start.collect::<BezPath>().bounding_box().width().round()
+            };
+            let starts = |path: &BezPath| {
+                let parts = path.elements().iter();
+                parts
+                    .filter(|p| matches!(p, kurbo::PathEl::MoveTo(_)))
+                    .count()
+            };
+            let paths = found.paths.iter();
+            paths
+                .map(|(row, path)| (*row, starts(path), size(path)))
+                .collect()
+        };
+        let mut map = ChannelMap::new();
+        assert_eq!(circles(&map), [(0, 1, 6.0), (1, 2, 6.0)]);
+        map.insert_literal(Channel::R, 8.0);
+        assert_eq!(circles(&map), [(0, 1, 16.0), (1, 2, 16.0)]);
+        // By a column, an area for each value, and the largest is drawn first.
+        let mut map = ChannelMap::new();
+        map.insert(Channel::R, "rate".to_string());
+        let sized = circles(&map);
+        assert_eq!([sized[0].0, sized[1].0], [1, 0]);
+        assert!(sized[0].2 > 1.5 * sized[1].2, "{sized:?}");
+    }
+
     #[test]
     fn geo_multipolygon_and_malformed_geojson_are_handled() {
         // MultiPolygon parses to multiple rings; malformed / non-polygon yields
         // an empty ring set (the feature draws nothing, no panic).
         let multi = r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,0]]],[[[2,2],[3,2],[3,3],[2,2]]]]}"#;
-        assert_eq!(parse_geojson_rings(multi).len(), 2, "two sub-polygon rings");
-        assert!(parse_geojson_rings("not json").is_empty());
+        assert_eq!(parse_geojson(multi).rings.len(), 2, "two sub-polygon rings");
+        assert!(parse_geojson("not json").rings.is_empty());
         assert!(
-            parse_geojson_rings(r#"{"type":"Point","coordinates":[0,0]}"#).is_empty(),
-            "a Point is not a v1 geometry"
+            parse_geojson(r#"{"type":"LineString","coordinates":[[0,0],[1,1]]}"#)
+                .rings
+                .is_empty(),
+            "a line is not drawn"
         );
         // A Feature is unwrapped to its geometry.
         let feature = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]},"properties":{}}"#;
-        assert_eq!(parse_geojson_rings(feature).len(), 1);
+        assert_eq!(parse_geojson(feature).rings.len(), 1);
     }
 
     /// A one-row-per-point batch of `longitude` / `latitude`.
@@ -1421,6 +1582,7 @@ mod tests {
             x: true,
             y: false,
             colour: false,
+            ..FixedDomains::default()
         });
 
         let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
@@ -1613,6 +1775,7 @@ mod tests {
                 domain_max: -40.0,
                 range_start: x_range.0,
                 range_end: x_range.1,
+                tuning: Default::default(),
             },
         );
         GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);

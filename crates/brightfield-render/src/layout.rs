@@ -3,7 +3,7 @@
 //! Uses a fixed margin model with Observable Plot defaults.
 
 use brightfield_spec::layout::{
-    SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT,
+    FrameSides, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT, DEFAULT_MARGIN_RIGHT,
     DEFAULT_MARGIN_TOP,
 };
 
@@ -14,6 +14,9 @@ pub struct ChartLayout {
     pub width: f64,
     /// Total height of the chart element in pixels.
     pub height: f64,
+    /// The width of the tile the chart stands in, which its heading is set
+    /// across: wider than `width` where an `aspectRatio` drew the chart narrower.
+    pub heading_width: f64,
     /// Margins around the plot area.
     pub margins: Margins,
     /// Per-side pixel insets pulled off the positional scale RANGES (the
@@ -127,6 +130,17 @@ fn vertical_margin_budget(height: f64, floors: f64) -> f64 {
 pub fn margin_floors_fit(height: f64, top_floor: f64, bottom_floor: f64) -> bool {
     let floors = top_floor + bottom_floor;
     !height.is_finite() || height <= 0.0 || floors <= vertical_margin_budget(height, floors)
+}
+
+impl From<FrameSides> for Margins {
+    fn from(sides: FrameSides) -> Self {
+        Self {
+            top: sides.top,
+            right: sides.right,
+            bottom: sides.bottom,
+            left: sides.left,
+        }
+    }
 }
 
 impl Margins {
@@ -317,6 +331,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins: Margins::default(),
             insets: Insets::default(),
         }
@@ -327,6 +342,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins,
             insets: Insets::default(),
         }
@@ -339,6 +355,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins: Margins::default(),
             insets,
         }
@@ -359,6 +376,7 @@ impl ChartLayout {
         Self {
             width,
             height,
+            heading_width: width,
             margins,
             insets,
         }

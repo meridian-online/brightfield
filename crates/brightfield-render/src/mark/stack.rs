@@ -610,34 +610,31 @@ impl RowSortKeys {
         })
     }
 
+    /// The order of rows `a` and `b`. One with no value comes last whichever way
+    /// the rest run.
     pub(super) fn cmp_rows(&self, a: usize, b: usize) -> std::cmp::Ordering {
-        let ord = if let Some(nums) = &self.numbers {
-            match (
-                nums.get(a).copied().flatten(),
-                nums.get(b).copied().flatten(),
-            ) {
-                (Some(x), Some(y)) => x.total_cmp(&y),
+        fn compare<T>(
+            a: Option<T>,
+            b: Option<T>,
+            descending: bool,
+            by: impl Fn(&T, &T) -> std::cmp::Ordering,
+        ) -> std::cmp::Ordering {
+            match (a, b) {
+                (Some(x), Some(y)) if descending => by(&y, &x),
+                (Some(x), Some(y)) => by(&x, &y),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             }
+        }
+        if let Some(nums) = &self.numbers {
+            let at = |row: usize| nums.get(row).copied().flatten();
+            compare(at(a), at(b), self.descending, f64::total_cmp)
         } else if let Some(labels) = &self.labels {
-            match (
-                labels.get(a).and_then(|v| v.as_deref()),
-                labels.get(b).and_then(|v| v.as_deref()),
-            ) {
-                (Some(x), Some(y)) => x.cmp(y),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
+            let at = |row: usize| labels.get(row).and_then(|v| v.as_deref());
+            compare(at(a), at(b), self.descending, |x, y| x.cmp(y))
         } else {
             std::cmp::Ordering::Equal
-        };
-        if self.descending {
-            ord.reverse()
-        } else {
-            ord
         }
     }
 }
@@ -857,6 +854,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -866,6 +864,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         scales.set_navigated_axes(true, true);
@@ -890,6 +889,7 @@ mod tests {
                 domain_max: 8.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         widen_interval_axis(&mut unnavigated, &batch, &cm, Channel::Y, (200.0, 0.0));
@@ -1213,17 +1213,17 @@ mod tests {
         use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
         use crate::ink::ChartInk;
         use crate::layout::ChartLayout;
-        use crate::mark::area::{AreaAxis, AreaRenderer};
-        use crate::mark::bar::{bar_spans_for_mark, BarAxis, BarRenderer};
-        use crate::mark::MarkRenderer;
+        use crate::mark::bar::bar_spans_for_mark;
+        use crate::mark::{default_renderers, find_renderer};
         use crate::scale::{ColourOverride, PinnedDomains};
         use crate::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
         use crate::title::ResolvedTitles;
         use arrow::array::{Float64Array, StringArray};
         use arrow::datatypes::{DataType, Field, Schema};
         use brightfield_spec::ast::Component;
-        use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+        use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
         use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_spec::vocab::MarkKind;
         use brightfield_sql::collect_marks;
         use std::sync::Arc;
 
@@ -1260,7 +1260,9 @@ mod tests {
             "plot:\n  - { mark: barY, data: { from: t }, x: cat, y: val, fill: series, fx: region, order: sum }\n",
         );
 
-        let bar_renderer = BarRenderer { axis: BarAxis::Y };
+        // The renderers a chart is drawn with, and not the bare ones inside them.
+        let registry = default_renderers();
+        let bar_renderer = find_renderer(&registry, MarkKind::BarY).expect("a bar");
         let rank = bar_renderer
             .plot_stack_series_rank(&bar_batch, &bar_cm)
             .expect("plot-wide rank for order: sum");
@@ -1288,7 +1290,7 @@ mod tests {
         let entry = ChartData {
             batch: &bar_batch,
             channel_map: &bar_cm,
-            renderer: &bar_renderer,
+            renderer: bar_renderer,
             layout: panel_layout,
             view_extent: None,
             highlight: None,
@@ -1300,9 +1302,8 @@ mod tests {
             titles: &ResolvedTitles::default(),
             domains: &UnsampledDomains::default(),
             pins: &PinnedDomains::default(),
-            tick_counts: TickCounts::default(),
-            tick_formats: &TickFormats::default(),
-            grid: GridLines::default(),
+            axes: &AxesSettings::default(),
+            clip: None,
             axis_ends: AxisEnds::default(),
             axis_reverse: AxisReverse::default(),
             colour_override: &ColourOverride::default(),
@@ -1349,7 +1350,7 @@ mod tests {
         let area_cm = parse_cm(
             "plot:\n  - { mark: areaY, data: { from: t }, x: x, y: y, fill: s, fx: panel, offset: wiggle }\n",
         );
-        let area_renderer = AreaRenderer { axis: AreaAxis::Y };
+        let area_renderer = find_renderer(&registry, MarkKind::AreaY).expect("an area");
         let area_values = FacetValues::of(
             [(&area_batch, area_cm.facets())],
             &MeasuredFacets::default(),
@@ -1359,7 +1360,7 @@ mod tests {
         let area_entry = ChartData {
             batch: &area_batch,
             channel_map: &area_cm,
-            renderer: &area_renderer,
+            renderer: area_renderer,
             layout: area_grid.panel_layout(0, 0),
             view_extent: None,
             highlight: None,

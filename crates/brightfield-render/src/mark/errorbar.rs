@@ -169,7 +169,8 @@ pub(super) fn errorbar_segments(
         .zip(cross_scale)
         .and_then(|(col, scale)| position_keys(batch, col, scale));
     let cross_mid = cross_scale
-        .map(|s| f64::midpoint(s.range_start(), s.range_end()))
+        .and_then(|_| scales.axis_run(cross_ch))
+        .map(|(a, b)| f64::midpoint(a, b))
         .or_else(|| {
             scales.plot_frame().map(|(x0, x1, y0, y1)| match axis {
                 ErrorbarAxis::X => f64::midpoint(y0, y1),
@@ -450,6 +451,7 @@ mod tests {
                 domain_max: 1.5,
                 range_start: 40.0,
                 range_end: 440.0,
+                tuning: Default::default(),
             },
         );
         ErrorbarRenderer {

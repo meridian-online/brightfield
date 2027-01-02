@@ -13,15 +13,24 @@
 //! proportion to their intrinsic sizes.
 
 mod axis;
+mod axis_settings;
 mod colour;
+mod density;
+mod density_option;
 mod facet;
+mod facet_settings;
 mod filter;
 mod frame;
+mod mark_frame;
 mod mark_style;
 mod placed;
 mod projection;
+mod projection_shape;
+mod ramp_settings;
 mod scale;
+mod scale_settings;
 mod shape_words;
+mod tip;
 
 use indexmap::IndexMap;
 
@@ -33,12 +42,19 @@ use crate::vocab::{InputKind, LegendChannel};
 
 pub use axis::{
     axis_end_switch, axis_reverse_switch, grid_switch, param_held_axis_warnings, read_domains_in,
-    read_tick_format, resolve_axis_ends, resolve_axis_ends_in, resolve_axis_reverse,
-    resolve_axis_reverse_in, resolve_domains, resolve_fixed_domains, resolve_grid_lines,
-    resolve_grid_lines_in, resolve_tick_counts, resolve_tick_counts_in, resolve_tick_formats,
-    resolve_tick_formats_in, tick_count_target, AxisEnd, AxisEnds, AxisFormat, AxisReverse,
-    DomainReading, DomainReadings, FixedDomains, GridLines, TickCounts, TickFormatReading,
-    TickFormats, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
+    read_tick_format, refused_setting_warning, resolve_axis_ends, resolve_axis_ends_in,
+    resolve_axis_reverse, resolve_axis_reverse_in, resolve_domains, resolve_fixed_domains,
+    resolve_grid_lines, resolve_grid_lines_in, resolve_tick_counts, resolve_tick_counts_in,
+    resolve_tick_formats, resolve_tick_formats_in, tick_count_target, AxisEnd, AxisEnds,
+    AxisFormat, AxisReverse, DomainReading, DomainReadings, FixedDomains, GridLines, TickCounts,
+    TickFormatReading, TickFormats, DEFAULT_TICK_COUNT, MAX_TICK_COUNT,
+};
+use axis_settings::plot_clip;
+pub use axis_settings::{
+    axis_setting_needs, margins_beside, plot_setting_needs, positional_axis_setting,
+    read_axes_settings, read_axis_mark_settings, read_axis_settings, read_axis_ticks,
+    resolve_aspect_ratio_in, resolve_plot_clip_in, title_bands, AxesSettings, AxisSettings,
+    AxisSide, AxisTicks, FrameSides, PlotClip, TickValue, DEFAULT_TICK_PADDING, DEFAULT_TICK_SIZE,
 };
 pub use colour::{
     colour_domain, colour_pivot, colour_range, colour_reverse_switch, param_held_colour_warnings,
@@ -49,24 +65,38 @@ pub use colour::{
     ColourScaleReading, ColourSchemeReading, ColourStepsReading, DEFAULT_COLOUR_STEPS,
     DEFAULT_QUANTILE_STEPS, DRAWN_COLOUR_SCALES, DRAWN_COLOUR_SCHEMES, MAX_COLOUR_STEPS,
 };
+pub use density::{
+    curve_bins, density_groups, density_in_pixels, grid_defaults, GridDefaults, CURVE_OPTION_KEYS,
+    DENSITY_WORD, GRID_OPTION_KEYS,
+};
+pub use density_option::{
+    density_option_is_refused, density_option_takes, held_option, idle_density_options,
+    FILLING_WORDS,
+};
 pub(crate) use facet::named_mark_facets;
 pub use facet::{
-    mark_kind_splits, plot_can_split, plot_is_split, resolve_mark_facets, MarkFacets,
-    FACET_OPTION_KEYS,
+    mark_kind_splits, mark_kind_takes_facet_anchor, plot_can_split, plot_is_split,
+    resolve_mark_facets, FacetAnchor, MarkFacets, FACET_OPTION_KEYS,
+};
+pub use facet_settings::{
+    is_facet_setting, read_facet_settings, FacetSettings, FacetSideSettings, FacetValue,
 };
 pub use filter::{
-    mark_is_aggregating, mark_kind_filters, resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN,
-    MARK_FILTER_KEY,
+    group_filter_column, mark_is_aggregating, mark_kind_filters, mark_kind_works_out_points,
+    resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN, MARK_FILTER_KEY,
 };
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,
-    resolve_colour_label, resolve_plot_insets, resolve_plot_margins, resolve_plot_title, AxisTitle,
-    AxisTitles, FrameAnchor, SideInsets, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT,
-    DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, TITLE_BAND,
+    resolve_colour_label, resolve_opacity_label, resolve_plot_insets, resolve_plot_margins,
+    resolve_plot_margins_in, resolve_plot_title, resolve_projection_insets, AxisTitle, AxisTitles,
+    FrameAnchor, SideInsets, SideMargins, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_LEFT,
+    DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_TOP, PLOT_TITLE_BAND, PROJECTION_INSET_KEYS, TITLE_BAND,
 };
+pub use mark_frame::{mark_kind_clips, resolve_mark_clip};
 pub use mark_style::{
-    mark_kind_row_selects, mark_row_select, paint_option_reads, read_sort_spec, read_stack_offset,
-    read_stack_order, BlendMode, LineCap, LineJoin, MarkStyle, NumberOrColumn, Series,
+    mark_kind_orders_rows, mark_kind_row_selects, mark_row_select, paint_option_reads,
+    read_sort_spec, read_stack_offset, read_stack_order, BlendMode, LineCap, LineJoin, MarkStyle,
+    NumberOrColumn, Series,
 };
 pub use placed::{
     below_legends, below_legends_with, collect_input_nodes, collect_legend_nodes,
@@ -78,15 +108,30 @@ pub use placed::{
 pub use projection::{
     resolve_geometry_column, resolve_projection, ResolvedProjection, DEFAULT_GEOMETRY_COLUMN,
 };
+pub use projection_shape::{
+    read_geojson, resolve_projection_domain, resolve_projection_parallels, takes_parallels,
+    GeoShape, Position, PROJECTION_SHAPE_KEYS,
+};
+pub use ramp_settings::{
+    ramp_setting, ramp_setting_needs, read_ramp_settings, ColourMix, RampSettings,
+};
 pub use scale::{
     plot_scale_key, read_plot_scales_in, resolve_plot_scales, resolve_plot_scales_in,
     resolve_plot_stack_offset, PlotAxis, PlotScaleReadings, PlotScales, ScaleReading, ScaleType,
     StackOffset, STACK_OFFSET_KEY,
 };
+pub use scale_settings::{
+    data_domains_in, positional_scale_setting, read_scale_settings, resolve_plot_curves_in,
+    scale_setting_needs, PlotCurves, ScaleCurve, ScaleSettings,
+};
 pub use shape_words::{
     ArrowSweep, Curve, FontStyle, FontWeight, FrameEdge, Interval, LabelAnchor, LabelArrow,
     LineAnchor, MarkStackOffset, Marker, RowSelect, SortSpec, StackOrder, Symbol, SymbolOrColumn,
     TextAnchorWord, TextOverflow, TimeIntervalUnit,
+};
+pub(crate) use tip::unread_tip_parts;
+pub use tip::{
+    mark_kind_reads_out, MarkReadout, MarkTip, TipFormat, READOUT_OPTION_KEYS, TIP_RADIUS,
 };
 
 // ---------------------------------------------------------------------------
@@ -600,6 +645,12 @@ fn input_widget_height(input: &Input) -> f64 {
         }
         _ => DEFAULT_INPUT_HEIGHT,
     }
+}
+
+/// The width and height a plot declares, the defaults where it declares none.
+#[must_use]
+pub fn declared_plot_size(plot: &PlotNode) -> (f64, f64) {
+    (plot_width(plot), plot_height(plot))
 }
 
 /// Extract a plot's width from its attributes, falling back to the default.
@@ -1825,101 +1876,101 @@ vconcat:
     #[test]
     fn a_spec_with_no_plot_defaults_resolves_the_same_plot_attributes_and_fixed_domains_as_before()
     {
-        const BASELINE: &str = r#"aeromagnetic-survey.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: true } {"colorScale": String("diverging"), "colorDomain": String("Fixed")}
-airline-travelers.yaml::root FixedDomains { x: false, y: false, colour: false } {"yGrid": Bool(true), "yLabel": String("↑ Travelers per day"), "yTickFormat": String("s")}
-area-sine.yaml::root/vconcat[0] FixedDomains { x: false, y: true, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(180)}
-area-sine.yaml::root/vconcat[2] FixedDomains { x: false, y: true, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(180)}
-area-sine.yaml::root/vconcat[4] FixedDomains { x: false, y: true, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(90)}
-athlete-birth-waffle.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"xLabel": Null, "xTickSize": Integer(0), "xTickFormat": String("d")}
-athlete-height.yaml::root/hconcat[0]/vconcat[1] FixedDomains { x: false, y: true, colour: false } {"name": String("heights"), "xDomain": Array([Float(1.5), Float(2.1)]), "yDomain": String("Fixed"), "yGrid": Bool(true), "yLabel": Null, "marginTop": Integer(5), "marginLeft": Integer(105), "marginRight": Integer(30), "height": Integer(420)}
-athletes.yaml::root/hconcat[0]/vconcat[2] FixedDomains { x: false, y: false, colour: true } {"xyDomain": String("Fixed"), "colorDomain": String("Fixed"), "margins": Object({"left": Integer(35), "top": Integer(20), "right": Integer(1)}), "width": Integer(570), "height": Integer(350)}
-axes.yaml::root FixedDomains { x: false, y: false, colour: false } {"xDomain": Array([Integer(0), Integer(100)]), "yDomain": Array([Integer(0), Integer(100)]), "xInsetLeft": Integer(36), "marginLeft": Integer(0), "marginRight": Integer(35), "width": Integer(680)}
-bias.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"width": Integer(680), "height": Integer(200)}
-contours.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"xAxis": String("bottom"), "xLabelAnchor": String("center"), "yAxis": String("right"), "yLabelAnchor": String("center"), "margins": Object({"top": Integer(5), "bottom": Integer(30), "left": Integer(5), "right": Integer(50)}), "width": Integer(700), "height": Integer(480)}
-crossfilter.yaml::root/vconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
-crossfilter.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
-cumulative-precipitation.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xScale": String("band"), "xTickFormat": String("%b"), "xLabel": Null, "yLabel": String("Monthly precipitation (mm)"), "yGrid": Bool(true), "width": Integer(680), "height": Integer(200)}
-cumulative-precipitation.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"xTickFormat": String("%b"), "xLabel": Null, "yLabel": String("Cumulative precipitation (mm)"), "yGrid": Bool(true), "yZero": Bool(true), "width": Integer(680), "height": Integer(240)}
-density-groups.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"marginLeft": Integer(50), "height": Integer(200)}
-density1d.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"yAxis": Null, "xDomain": String("Fixed"), "width": Integer(600), "marginLeft": Integer(10), "height": Integer(200)}
-density1d.yaml::root/vconcat[2] FixedDomains { x: true, y: false, colour: false } {"yAxis": Null, "xScale": String("log"), "xDomain": String("Fixed"), "width": Integer(600), "marginLeft": Integer(10), "height": Integer(200)}
-density2d.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"rRange": Array([Integer(0), Integer(16)]), "xAxis": String("bottom"), "xLabelAnchor": String("center"), "yAxis": String("right"), "yLabelAnchor": String("center"), "margins": Object({"top": Integer(5), "bottom": Integer(30), "left": Integer(5), "right": Integer(50)}), "width": Integer(700), "height": Integer(480)}
-driving-shifts.yaml::root FixedDomains { x: false, y: false, colour: false } {"inset": Integer(10), "grid": Bool(true), "xLabel": String("Miles driven (per person-year)"), "yLabel": String("Cost of gasoline ($ per gallon)")}
-earthquakes-feed.yaml::root FixedDomains { x: false, y: false, colour: false } {"margin": Integer(2), "projectionType": String("equirectangular")}
-earthquakes-globe.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"margin": Integer(10), "style": String("overflow: visible;"), "projectionType": String("orthographic"), "projectionRotate": Param(ParamRef("rotate"))}
-facet-interval.yaml::root/hconcat[0] FixedDomains { x: true, y: true, colour: false } {"name": String("plot"), "grid": Bool(true), "marginRight": Integer(60), "xDomain": String("Fixed"), "yDomain": String("Fixed"), "fxDomain": String("Fixed"), "fyDomain": String("Fixed"), "fxLabel": Null, "fyLabel": Null}
-flights-10m.yaml::root/vconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-10m.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-10m.yaml::root/vconcat[2] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-200k.yaml::root/vconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-200k.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-200k.yaml::root/vconcat[2] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-density.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"colorScale": String("symlog"), "colorScheme": String("ylgnbu"), "xAxis": String("top"), "xLabelAnchor": String("center"), "xZero": Bool(true), "yAxis": String("right"), "yLabelAnchor": String("center"), "marginTop": Integer(30), "marginLeft": Integer(5), "marginRight": Integer(40), "width": Integer(700), "height": Integer(500)}
-flights-hexbin.yaml::root/vconcat[1]/hconcat[0] FixedDomains { x: true, y: false, colour: false } {"margins": Object({"left": Integer(5), "right": Integer(5), "top": Integer(30), "bottom": Integer(0)}), "xDomain": String("Fixed"), "xAxis": String("top"), "yAxis": Null, "xLabelAnchor": String("center"), "width": Integer(605), "height": Integer(70)}
-flights-hexbin.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"name": String("hexbins"), "colorScheme": String("ylgnbu"), "colorScale": Param(ParamRef("scale")), "margins": Object({"left": Integer(5), "right": Integer(0), "top": Integer(0), "bottom": Integer(5)}), "xAxis": Null, "yAxis": Null, "xyDomain": String("Fixed"), "width": Integer(600), "height": Integer(455)}
-flights-hexbin.yaml::root/vconcat[2]/hconcat[1] FixedDomains { x: false, y: false, colour: false } {"margins": Object({"left": Integer(0), "right": Integer(50), "top": Integer(4), "bottom": Integer(5)}), "yDomain": Array([Integer(-60), Integer(180)]), "xAxis": Null, "yAxis": String("right"), "yLabelAnchor": String("center"), "width": Integer(80), "height": Integer(455)}
-gaia.yaml::root/hconcat[0]/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xyDomain": String("Fixed"), "colorScale": Param(ParamRef("scaleType")), "colorScheme": String("viridis"), "width": Integer(440), "height": Integer(250), "marginLeft": Integer(25), "marginTop": Integer(20), "marginRight": Integer(1)}
-gaia.yaml::root/hconcat[0]/vconcat[1]/hconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "yScale": Param(ParamRef("scaleType")), "yGrid": Bool(true), "width": Integer(220), "height": Integer(120), "marginLeft": Integer(65)}
-gaia.yaml::root/hconcat[0]/vconcat[1]/hconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "yScale": Param(ParamRef("scaleType")), "yGrid": Bool(true), "width": Integer(220), "height": Integer(120), "marginLeft": Integer(65)}
-gaia.yaml::root/hconcat[2] FixedDomains { x: false, y: false, colour: false } {"xyDomain": String("Fixed"), "colorScale": Param(ParamRef("scaleType")), "colorScheme": String("viridis"), "yReverse": Bool(true), "width": Integer(230), "height": Integer(370), "marginLeft": Integer(25), "marginTop": Integer(20), "marginRight": Integer(1)}
-line-density.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"colorScheme": Param(ParamRef("schemeColor")), "colorScale": Param(ParamRef("scaleColor")), "yLabel": String("Close (Normalized) ↑"), "yNice": Bool(true), "margins": Object({"left": Integer(30), "top": Integer(20), "right": Integer(0)}), "width": Integer(680), "height": Integer(240)}
-line-density.yaml::root/vconcat[3] FixedDomains { x: false, y: false, colour: false } {"colorScheme": Param(ParamRef("schemeColor")), "colorScale": Param(ParamRef("scaleColor")), "yLabel": String("Close (Unnormalized) ↑"), "yNice": Bool(true), "margins": Object({"left": Integer(30), "top": Integer(20), "right": Integer(0)}), "width": Integer(680), "height": Integer(240)}
-line-multi-series.yaml::root FixedDomains { x: false, y: false, colour: false } {"marginLeft": Integer(24), "xLabel": Null, "xTicks": Integer(10), "yLabel": String("Unemployment (%)"), "yGrid": Bool(true), "style": String("overflow: visible;"), "width": Integer(680)}
-line.yaml::root FixedDomains { x: false, y: false, colour: false } {"width": Integer(680), "height": Integer(200)}
-linear-regression-10m.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: true } {"xDomain": Array([Integer(0), Integer(24)]), "yDomain": Array([Integer(-60), Integer(180)]), "colorScale": String("symlog"), "colorScheme": String("blues"), "colorDomain": String("Fixed")}
-linear-regression.yaml::root FixedDomains { x: false, y: false, colour: true } {"xyDomain": String("Fixed"), "colorDomain": String("Fixed")}
-moving-average.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("day"), "width": Integer(680), "height": Integer(300)}
-normalize.yaml::root FixedDomains { x: false, y: false, colour: false } {"yScale": String("log"), "yDomain": Array([Float(0.2), Integer(6)]), "yGrid": Bool(true), "xLabel": Null, "yLabel": Null, "yTickFormat": String("%"), "width": Integer(680), "height": Integer(400), "marginRight": Integer(35)}
-nyc-taxi-rides.yaml::root/vconcat[0]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"width": Integer(335), "height": Integer(550), "margin": Integer(0), "xAxis": Null, "yAxis": Null, "xDomain": Array([Float(975000.0), Float(1005000.0)]), "yDomain": Array([Float(190000.0), Float(240000.0)]), "colorScale": String("symlog"), "colorScheme": String("blues")}
-nyc-taxi-rides.yaml::root/vconcat[0]/hconcat[2] FixedDomains { x: false, y: false, colour: false } {"width": Integer(335), "height": Integer(550), "margin": Integer(0), "xAxis": Null, "yAxis": Null, "xDomain": Array([Float(975000.0), Float(1005000.0)]), "yDomain": Array([Float(190000.0), Float(240000.0)]), "colorScale": String("symlog"), "colorScheme": String("oranges")}
-nyc-taxi-rides.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"yTickFormat": String("s"), "xLabel": String("Pickup Hour →"), "width": Integer(680), "height": Integer(100)}
-observable-latency.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: true } {"colorDomain": String("Fixed"), "colorScheme": String("observable10"), "opacityDomain": Array([Integer(0), Integer(25)]), "opacityClamp": Bool(true), "yScale": String("log"), "yLabel": String("↑ Duration (ms)"), "yDomain": Array([Float(0.5), Integer(10000)]), "yTickFormat": String("s"), "xScale": String("utc"), "xLabel": Null, "xDomain": Array([Integer(1706227200000), Integer(1706832000000)]), "width": Integer(680), "height": Integer(300), "margins": Object({"left": Integer(35), "top": Integer(20), "bottom": Integer(30), "right": Integer(20)})}
-observable-latency.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: true } {"colorDomain": String("Fixed"), "xLabel": String("Routes by Total Requests"), "xTickFormat": String("s"), "yLabel": Null, "width": Integer(680), "height": Integer(300), "marginTop": Integer(5), "marginLeft": Integer(220), "marginBottom": Integer(35)}
-overview-detail.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"width": Integer(680), "height": Integer(200)}
-overview-detail.yaml::root/vconcat[1] FixedDomains { x: false, y: true, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(200)}
-pan-zoom.yaml::root/hconcat[0]/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"width": Integer(320), "height": Integer(240)}
-pan-zoom.yaml::root/hconcat[0]/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"width": Integer(320), "height": Integer(240)}
-pan-zoom.yaml::root/hconcat[2]/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"width": Integer(320), "height": Integer(240)}
-pan-zoom.yaml::root/hconcat[2]/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"width": Integer(320), "height": Integer(240)}
-population-arrows.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"name": String("arrows"), "grid": Bool(true), "inset": Integer(10), "xScale": String("log"), "xLabel": String("Population →"), "yLabel": String("↑ Inequality"), "yTicks": Integer(4), "colorScheme": String("BuRd"), "colorTickFormat": String("+f")}
-presidential-opinion.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xInset": Integer(20), "xLabel": String("First inauguration date →"), "yInsetTop": Integer(4), "yGrid": Bool(true), "yLabel": String("↑ Opinion (%)"), "yTickFormat": String("+f")}
-protein-design.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: false, y: false, colour: true } {"width": Integer(600), "height": Integer(55), "xAxis": Null, "yAxis": Null, "xDomain": Param(ParamRef("plddt_domain")), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme")), "marginLeft": Integer(40), "marginRight": Integer(0), "marginTop": Integer(0), "marginBottom": Integer(0)}
-protein-design.yaml::root/vconcat[3]/hconcat[0] FixedDomains { x: false, y: false, colour: true } {"name": String("scatter"), "opacityDomain": Array([Integer(0), Integer(2)]), "opacityClamp": Bool(true), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme")), "xDomain": Param(ParamRef("plddt_domain")), "yDomain": Param(ParamRef("pae_domain")), "xLabelAnchor": String("center"), "yLabelAnchor": String("center"), "marginTop": Integer(0), "marginLeft": Integer(40), "marginRight": Integer(0), "width": Integer(600), "height": Integer(450)}
-protein-design.yaml::root/vconcat[3]/hconcat[1] FixedDomains { x: false, y: false, colour: true } {"width": Integer(55), "height": Integer(450), "xAxis": Null, "yAxis": Null, "marginTop": Integer(0), "marginLeft": Integer(0), "marginRight": Integer(0), "yDomain": Param(ParamRef("pae_domain")), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme"))}
-region-tests.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"marginLeft": Integer(24), "xLabel": Null, "xTicks": Integer(10), "xLine": Bool(true), "yLine": Bool(true), "yLabel": String("Unemployment (%)"), "yGrid": Bool(true), "marginRight": Integer(0)}
-region-tests.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"margin": Integer(2), "projectionType": String("equirectangular")}
-region-tests.yaml::root/vconcat[4] FixedDomains { x: false, y: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
-seattle-temp.yaml::root FixedDomains { x: false, y: false, colour: false } {"xTickFormat": String("%b"), "yLabel": String("Temperature Range (°C)"), "width": Integer(680), "height": Integer(300)}
-sketch-aggregates.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("Height (m) →"), "yLabel": String("↑ Athletes"), "width": Integer(700), "height": Integer(150)}
-sketch-aggregates.yaml::root/vconcat[1]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("Median weight (kg) →"), "yLabel": Null, "marginLeft": Integer(110), "width": Integer(350), "height": Integer(500)}
-sketch-aggregates.yaml::root/vconcat[1]/hconcat[1] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("Distinct nationalities →"), "yLabel": Null, "marginLeft": Integer(110), "width": Integer(350), "height": Integer(500)}
-sorted-bars.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("Gold Medals"), "yLabel": String("Nationality"), "yLabelAnchor": String("top"), "marginTop": Integer(15)}
-symbols.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"name": String("stroked"), "grid": Bool(true), "xLabel": String("Body mass (g) →"), "yLabel": String("↑ Flipper length (mm)")}
-symbols.yaml::root/vconcat[4]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"name": String("filled"), "grid": Bool(true), "xLabel": String("Body mass (g) →"), "yLabel": String("↑ Flipper length (mm)")}
-triangle-wave.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"xLabel": Null, "width": Integer(680), "height": Integer(150)}
-triangle-wave.yaml::root/vconcat[2] FixedDomains { x: false, y: true, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(150)}
-triangle-wave.yaml::root/vconcat[4] FixedDomains { x: false, y: true, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(150)}
-unemployment.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"name": String("county-map"), "margin": Integer(0), "colorScale": String("quantile"), "colorN": Integer(9), "colorScheme": String("blues"), "projectionType": String("albers-usa")}
-us-county-map.yaml::root FixedDomains { x: false, y: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
-us-state-map.yaml::root FixedDomains { x: false, y: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
-voronoi.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"inset": Integer(10), "width": Integer(680)}
-walmart-openings.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"margin": Integer(0), "fyLabel": Null, "projectionType": String("albers")}
-weather.yaml::root/vconcat[0]/hconcat[0] FixedDomains { x: false, y: false, colour: false } {"xyDomain": String("Fixed"), "xTickFormat": String("%b"), "colorDomain": Param(ParamRef("domain")), "colorRange": Param(ParamRef("colors")), "rDomain": String("Fixed"), "rRange": Array([Integer(2), Integer(10)]), "width": Integer(680), "height": Integer(300)}
-weather.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "yDomain": Param(ParamRef("domain")), "yLabel": Null, "colorDomain": Param(ParamRef("domain")), "colorRange": Param(ParamRef("colors")), "width": Integer(680)}
-wind-map.yaml::root/vconcat[1] FixedDomains { x: false, y: false, colour: false } {"name": String("wind-map"), "lengthScale": String("identity"), "colorZero": Bool(true), "inset": Integer(10), "aspectRatio": Integer(1), "width": Integer(680)}
-window-frame.yaml::root FixedDomains { x: false, y: false, colour: false } {"yLabel": String("Close"), "width": Integer(680), "height": Integer(200)}
-wnba-shots.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: true } {"name": String("shot-chart"), "xAxis": Null, "yAxis": Null, "margin": Integer(5), "xDomain": Array([Integer(0), Integer(50)]), "yDomain": Array([Integer(0), Integer(40)]), "colorDomain": String("Fixed"), "colorScheme": String("YlOrRd"), "colorScale": String("linear"), "colorLabel": String("Avg. Shot Value"), "rScale": String("log"), "rRange": Array([Integer(3), Integer(9)]), "rLabel": String("Shot Count"), "aspectRatio": Integer(1), "width": Integer(510)}
-crossfilter.yaml::root/vconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
-crossfilter.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
-facet-interval.yaml::root/hconcat[0] FixedDomains { x: true, y: true, colour: false } {"name": String("plot"), "grid": Bool(true), "marginRight": Integer(60), "xDomain": String("Fixed"), "yDomain": String("Fixed"), "fxDomain": String("Fixed"), "fyDomain": String("Fixed"), "fxLabel": Null, "fyLabel": Null}
-flights-200k.yaml::root/vconcat[0] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-200k.yaml::root/vconcat[1] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-flights-200k.yaml::root/vconcat[2] FixedDomains { x: true, y: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
-line.yaml::root FixedDomains { x: false, y: false, colour: false } {"width": Integer(680), "height": Integer(200)}
-overview-detail.yaml::root/vconcat[0] FixedDomains { x: false, y: false, colour: false } {"width": Integer(680), "height": Integer(200)}
-overview-detail.yaml::root/vconcat[1] FixedDomains { x: false, y: true, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(200)}
-seattle-temp.yaml::root FixedDomains { x: false, y: false, colour: false } {"xTickFormat": String("%b"), "yLabel": String("Temperature Range (°C)"), "width": Integer(680), "height": Integer(300)}
-sorted-bars.yaml::root/vconcat[2] FixedDomains { x: false, y: false, colour: false } {"xLabel": String("Gold Medals"), "yLabel": String("Nationality"), "yLabelAnchor": String("top"), "marginTop": Integer(15)}"#;
+        const BASELINE: &str = r#"aeromagnetic-survey.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"colorScale": String("diverging"), "colorDomain": String("Fixed")}
+airline-travelers.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"yGrid": Bool(true), "yLabel": String("↑ Travelers per day"), "yTickFormat": String("s")}
+area-sine.yaml::root/vconcat[0] FixedDomains { x: false, y: true, fx: false, fy: false, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(180)}
+area-sine.yaml::root/vconcat[2] FixedDomains { x: false, y: true, fx: false, fy: false, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(180)}
+area-sine.yaml::root/vconcat[4] FixedDomains { x: false, y: true, fx: false, fy: false, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(90)}
+athlete-birth-waffle.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": Null, "xTickSize": Integer(0), "xTickFormat": String("d")}
+athlete-height.yaml::root/hconcat[0]/vconcat[1] FixedDomains { x: false, y: true, fx: false, fy: false, colour: false } {"name": String("heights"), "xDomain": Array([Float(1.5), Float(2.1)]), "yDomain": String("Fixed"), "yGrid": Bool(true), "yLabel": Null, "marginTop": Integer(5), "marginLeft": Integer(105), "marginRight": Integer(30), "height": Integer(420)}
+athletes.yaml::root/hconcat[0]/vconcat[2] FixedDomains { x: true, y: true, fx: false, fy: false, colour: true } {"xyDomain": String("Fixed"), "colorDomain": String("Fixed"), "margins": Object({"left": Integer(35), "top": Integer(20), "right": Integer(1)}), "width": Integer(570), "height": Integer(350)}
+axes.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xDomain": Array([Integer(0), Integer(100)]), "yDomain": Array([Integer(0), Integer(100)]), "xInsetLeft": Integer(36), "marginLeft": Integer(0), "marginRight": Integer(35), "width": Integer(680)}
+bias.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(680), "height": Integer(200)}
+contours.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xAxis": String("bottom"), "xLabelAnchor": String("center"), "yAxis": String("right"), "yLabelAnchor": String("center"), "margins": Object({"top": Integer(5), "bottom": Integer(30), "left": Integer(5), "right": Integer(50)}), "width": Integer(700), "height": Integer(480)}
+crossfilter.yaml::root/vconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
+crossfilter.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
+cumulative-precipitation.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xScale": String("band"), "xTickFormat": String("%b"), "xLabel": Null, "yLabel": String("Monthly precipitation (mm)"), "yGrid": Bool(true), "width": Integer(680), "height": Integer(200)}
+cumulative-precipitation.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xTickFormat": String("%b"), "xLabel": Null, "yLabel": String("Cumulative precipitation (mm)"), "yGrid": Bool(true), "yZero": Bool(true), "width": Integer(680), "height": Integer(240)}
+density-groups.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"marginLeft": Integer(50), "height": Integer(200)}
+density1d.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"yAxis": Null, "xDomain": String("Fixed"), "width": Integer(600), "marginLeft": Integer(10), "height": Integer(200)}
+density1d.yaml::root/vconcat[2] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"yAxis": Null, "xScale": String("log"), "xDomain": String("Fixed"), "width": Integer(600), "marginLeft": Integer(10), "height": Integer(200)}
+density2d.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"rRange": Array([Integer(0), Integer(16)]), "xAxis": String("bottom"), "xLabelAnchor": String("center"), "yAxis": String("right"), "yLabelAnchor": String("center"), "margins": Object({"top": Integer(5), "bottom": Integer(30), "left": Integer(5), "right": Integer(50)}), "width": Integer(700), "height": Integer(480)}
+driving-shifts.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"inset": Integer(10), "grid": Bool(true), "xLabel": String("Miles driven (per person-year)"), "yLabel": String("Cost of gasoline ($ per gallon)")}
+earthquakes-feed.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(2), "projectionType": String("equirectangular")}
+earthquakes-globe.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(10), "style": String("overflow: visible;"), "projectionType": String("orthographic"), "projectionRotate": Param(ParamRef("rotate"))}
+facet-interval.yaml::root/hconcat[0] FixedDomains { x: true, y: true, fx: true, fy: true, colour: false } {"name": String("plot"), "grid": Bool(true), "marginRight": Integer(60), "xDomain": String("Fixed"), "yDomain": String("Fixed"), "fxDomain": String("Fixed"), "fyDomain": String("Fixed"), "fxLabel": Null, "fyLabel": Null}
+flights-10m.yaml::root/vconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-10m.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-10m.yaml::root/vconcat[2] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-200k.yaml::root/vconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-200k.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-200k.yaml::root/vconcat[2] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-density.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"colorScale": String("symlog"), "colorScheme": String("ylgnbu"), "xAxis": String("top"), "xLabelAnchor": String("center"), "xZero": Bool(true), "yAxis": String("right"), "yLabelAnchor": String("center"), "marginTop": Integer(30), "marginLeft": Integer(5), "marginRight": Integer(40), "width": Integer(700), "height": Integer(500)}
+flights-hexbin.yaml::root/vconcat[1]/hconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"margins": Object({"left": Integer(5), "right": Integer(5), "top": Integer(30), "bottom": Integer(0)}), "xDomain": String("Fixed"), "xAxis": String("top"), "yAxis": Null, "xLabelAnchor": String("center"), "width": Integer(605), "height": Integer(70)}
+flights-hexbin.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: true, y: true, fx: false, fy: false, colour: false } {"name": String("hexbins"), "colorScheme": String("ylgnbu"), "colorScale": Param(ParamRef("scale")), "margins": Object({"left": Integer(5), "right": Integer(0), "top": Integer(0), "bottom": Integer(5)}), "xAxis": Null, "yAxis": Null, "xyDomain": String("Fixed"), "width": Integer(600), "height": Integer(455)}
+flights-hexbin.yaml::root/vconcat[2]/hconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margins": Object({"left": Integer(0), "right": Integer(50), "top": Integer(4), "bottom": Integer(5)}), "yDomain": Array([Integer(-60), Integer(180)]), "xAxis": Null, "yAxis": String("right"), "yLabelAnchor": String("center"), "width": Integer(80), "height": Integer(455)}
+gaia.yaml::root/hconcat[0]/vconcat[0] FixedDomains { x: true, y: true, fx: false, fy: false, colour: false } {"xyDomain": String("Fixed"), "colorScale": Param(ParamRef("scaleType")), "colorScheme": String("viridis"), "width": Integer(440), "height": Integer(250), "marginLeft": Integer(25), "marginTop": Integer(20), "marginRight": Integer(1)}
+gaia.yaml::root/hconcat[0]/vconcat[1]/hconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "yScale": Param(ParamRef("scaleType")), "yGrid": Bool(true), "width": Integer(220), "height": Integer(120), "marginLeft": Integer(65)}
+gaia.yaml::root/hconcat[0]/vconcat[1]/hconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "yScale": Param(ParamRef("scaleType")), "yGrid": Bool(true), "width": Integer(220), "height": Integer(120), "marginLeft": Integer(65)}
+gaia.yaml::root/hconcat[2] FixedDomains { x: true, y: true, fx: false, fy: false, colour: false } {"xyDomain": String("Fixed"), "colorScale": Param(ParamRef("scaleType")), "colorScheme": String("viridis"), "yReverse": Bool(true), "width": Integer(230), "height": Integer(370), "marginLeft": Integer(25), "marginTop": Integer(20), "marginRight": Integer(1)}
+line-density.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"colorScheme": Param(ParamRef("schemeColor")), "colorScale": Param(ParamRef("scaleColor")), "yLabel": String("Close (Normalized) ↑"), "yNice": Bool(true), "margins": Object({"left": Integer(30), "top": Integer(20), "right": Integer(0)}), "width": Integer(680), "height": Integer(240)}
+line-density.yaml::root/vconcat[3] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"colorScheme": Param(ParamRef("schemeColor")), "colorScale": Param(ParamRef("scaleColor")), "yLabel": String("Close (Unnormalized) ↑"), "yNice": Bool(true), "margins": Object({"left": Integer(30), "top": Integer(20), "right": Integer(0)}), "width": Integer(680), "height": Integer(240)}
+line-multi-series.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"marginLeft": Integer(24), "xLabel": Null, "xTicks": Integer(10), "yLabel": String("Unemployment (%)"), "yGrid": Bool(true), "style": String("overflow: visible;"), "width": Integer(680)}
+line.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(680), "height": Integer(200)}
+linear-regression-10m.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"xDomain": Array([Integer(0), Integer(24)]), "yDomain": Array([Integer(-60), Integer(180)]), "colorScale": String("symlog"), "colorScheme": String("blues"), "colorDomain": String("Fixed")}
+linear-regression.yaml::root FixedDomains { x: true, y: true, fx: false, fy: false, colour: true } {"xyDomain": String("Fixed"), "colorDomain": String("Fixed")}
+moving-average.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("day"), "width": Integer(680), "height": Integer(300)}
+normalize.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"yScale": String("log"), "yDomain": Array([Float(0.2), Integer(6)]), "yGrid": Bool(true), "xLabel": Null, "yLabel": Null, "yTickFormat": String("%"), "width": Integer(680), "height": Integer(400), "marginRight": Integer(35)}
+nyc-taxi-rides.yaml::root/vconcat[0]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(335), "height": Integer(550), "margin": Integer(0), "xAxis": Null, "yAxis": Null, "xDomain": Array([Float(975000.0), Float(1005000.0)]), "yDomain": Array([Float(190000.0), Float(240000.0)]), "colorScale": String("symlog"), "colorScheme": String("blues")}
+nyc-taxi-rides.yaml::root/vconcat[0]/hconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(335), "height": Integer(550), "margin": Integer(0), "xAxis": Null, "yAxis": Null, "xDomain": Array([Float(975000.0), Float(1005000.0)]), "yDomain": Array([Float(190000.0), Float(240000.0)]), "colorScale": String("symlog"), "colorScheme": String("oranges")}
+nyc-taxi-rides.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"yTickFormat": String("s"), "xLabel": String("Pickup Hour →"), "width": Integer(680), "height": Integer(100)}
+observable-latency.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"colorDomain": String("Fixed"), "colorScheme": String("observable10"), "opacityDomain": Array([Integer(0), Integer(25)]), "opacityClamp": Bool(true), "yScale": String("log"), "yLabel": String("↑ Duration (ms)"), "yDomain": Array([Float(0.5), Integer(10000)]), "yTickFormat": String("s"), "xScale": String("utc"), "xLabel": Null, "xDomain": Array([Integer(1706227200000), Integer(1706832000000)]), "width": Integer(680), "height": Integer(300), "margins": Object({"left": Integer(35), "top": Integer(20), "bottom": Integer(30), "right": Integer(20)})}
+observable-latency.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"colorDomain": String("Fixed"), "xLabel": String("Routes by Total Requests"), "xTickFormat": String("s"), "yLabel": Null, "width": Integer(680), "height": Integer(300), "marginTop": Integer(5), "marginLeft": Integer(220), "marginBottom": Integer(35)}
+overview-detail.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(680), "height": Integer(200)}
+overview-detail.yaml::root/vconcat[1] FixedDomains { x: false, y: true, fx: false, fy: false, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(200)}
+pan-zoom.yaml::root/hconcat[0]/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(320), "height": Integer(240)}
+pan-zoom.yaml::root/hconcat[0]/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(320), "height": Integer(240)}
+pan-zoom.yaml::root/hconcat[2]/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(320), "height": Integer(240)}
+pan-zoom.yaml::root/hconcat[2]/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(320), "height": Integer(240)}
+population-arrows.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"name": String("arrows"), "grid": Bool(true), "inset": Integer(10), "xScale": String("log"), "xLabel": String("Population →"), "yLabel": String("↑ Inequality"), "yTicks": Integer(4), "colorScheme": String("BuRd"), "colorTickFormat": String("+f")}
+presidential-opinion.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xInset": Integer(20), "xLabel": String("First inauguration date →"), "yInsetTop": Integer(4), "yGrid": Bool(true), "yLabel": String("↑ Opinion (%)"), "yTickFormat": String("+f")}
+protein-design.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"width": Integer(600), "height": Integer(55), "xAxis": Null, "yAxis": Null, "xDomain": Param(ParamRef("plddt_domain")), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme")), "marginLeft": Integer(40), "marginRight": Integer(0), "marginTop": Integer(0), "marginBottom": Integer(0)}
+protein-design.yaml::root/vconcat[3]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"name": String("scatter"), "opacityDomain": Array([Integer(0), Integer(2)]), "opacityClamp": Bool(true), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme")), "xDomain": Param(ParamRef("plddt_domain")), "yDomain": Param(ParamRef("pae_domain")), "xLabelAnchor": String("center"), "yLabelAnchor": String("center"), "marginTop": Integer(0), "marginLeft": Integer(40), "marginRight": Integer(0), "width": Integer(600), "height": Integer(450)}
+protein-design.yaml::root/vconcat[3]/hconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"width": Integer(55), "height": Integer(450), "xAxis": Null, "yAxis": Null, "marginTop": Integer(0), "marginLeft": Integer(0), "marginRight": Integer(0), "yDomain": Param(ParamRef("pae_domain")), "colorDomain": String("Fixed"), "colorScheme": Param(ParamRef("scheme"))}
+region-tests.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"marginLeft": Integer(24), "xLabel": Null, "xTicks": Integer(10), "xLine": Bool(true), "yLine": Bool(true), "yLabel": String("Unemployment (%)"), "yGrid": Bool(true), "marginRight": Integer(0)}
+region-tests.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(2), "projectionType": String("equirectangular")}
+region-tests.yaml::root/vconcat[4] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
+seattle-temp.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xTickFormat": String("%b"), "yLabel": String("Temperature Range (°C)"), "width": Integer(680), "height": Integer(300)}
+sketch-aggregates.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("Height (m) →"), "yLabel": String("↑ Athletes"), "width": Integer(700), "height": Integer(150)}
+sketch-aggregates.yaml::root/vconcat[1]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("Median weight (kg) →"), "yLabel": Null, "marginLeft": Integer(110), "width": Integer(350), "height": Integer(500)}
+sketch-aggregates.yaml::root/vconcat[1]/hconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("Distinct nationalities →"), "yLabel": Null, "marginLeft": Integer(110), "width": Integer(350), "height": Integer(500)}
+sorted-bars.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("Gold Medals"), "yLabel": String("Nationality"), "yLabelAnchor": String("top"), "marginTop": Integer(15)}
+symbols.yaml::root/vconcat[2]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"name": String("stroked"), "grid": Bool(true), "xLabel": String("Body mass (g) →"), "yLabel": String("↑ Flipper length (mm)")}
+symbols.yaml::root/vconcat[4]/hconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"name": String("filled"), "grid": Bool(true), "xLabel": String("Body mass (g) →"), "yLabel": String("↑ Flipper length (mm)")}
+triangle-wave.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": Null, "width": Integer(680), "height": Integer(150)}
+triangle-wave.yaml::root/vconcat[2] FixedDomains { x: false, y: true, fx: false, fy: false, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(150)}
+triangle-wave.yaml::root/vconcat[4] FixedDomains { x: false, y: true, fx: false, fy: false, colour: true } {"yDomain": String("Fixed"), "colorDomain": String("Fixed"), "xLabel": Null, "width": Integer(680), "height": Integer(150)}
+unemployment.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"name": String("county-map"), "margin": Integer(0), "colorScale": String("quantile"), "colorN": Integer(9), "colorScheme": String("blues"), "projectionType": String("albers-usa")}
+us-county-map.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
+us-state-map.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(0), "projectionType": String("albers")}
+voronoi.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"inset": Integer(10), "width": Integer(680)}
+walmart-openings.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"margin": Integer(0), "fyLabel": Null, "projectionType": String("albers")}
+weather.yaml::root/vconcat[0]/hconcat[0] FixedDomains { x: true, y: true, fx: false, fy: false, colour: false } {"xyDomain": String("Fixed"), "xTickFormat": String("%b"), "colorDomain": Param(ParamRef("domain")), "colorRange": Param(ParamRef("colors")), "rDomain": String("Fixed"), "rRange": Array([Integer(2), Integer(10)]), "width": Integer(680), "height": Integer(300)}
+weather.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "yDomain": Param(ParamRef("domain")), "yLabel": Null, "colorDomain": Param(ParamRef("domain")), "colorRange": Param(ParamRef("colors")), "width": Integer(680)}
+wind-map.yaml::root/vconcat[1] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"name": String("wind-map"), "lengthScale": String("identity"), "colorZero": Bool(true), "inset": Integer(10), "aspectRatio": Integer(1), "width": Integer(680)}
+window-frame.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"yLabel": String("Close"), "width": Integer(680), "height": Integer(200)}
+wnba-shots.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: true } {"name": String("shot-chart"), "xAxis": Null, "yAxis": Null, "margin": Integer(5), "xDomain": Array([Integer(0), Integer(50)]), "yDomain": Array([Integer(0), Integer(40)]), "colorDomain": String("Fixed"), "colorScheme": String("YlOrRd"), "colorScale": String("linear"), "colorLabel": String("Avg. Shot Value"), "rScale": String("log"), "rRange": Array([Integer(3), Integer(9)]), "rLabel": String("Shot Count"), "aspectRatio": Integer(1), "width": Integer(510)}
+crossfilter.yaml::root/vconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
+crossfilter.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "xLabelAnchor": String("center"), "yTickFormat": String("s"), "height": Integer(200)}
+facet-interval.yaml::root/hconcat[0] FixedDomains { x: true, y: true, fx: true, fy: true, colour: false } {"name": String("plot"), "grid": Bool(true), "marginRight": Integer(60), "xDomain": String("Fixed"), "yDomain": String("Fixed"), "fxDomain": String("Fixed"), "fyDomain": String("Fixed"), "fxLabel": Null, "fyLabel": Null}
+flights-200k.yaml::root/vconcat[0] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Arrival Delay (min)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-200k.yaml::root/vconcat[1] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Departure Time (hour)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+flights-200k.yaml::root/vconcat[2] FixedDomains { x: true, y: false, fx: false, fy: false, colour: false } {"xDomain": String("Fixed"), "xLabel": String("Flight Distance (miles)"), "yTickFormat": String("s"), "width": Integer(600), "height": Integer(200)}
+line.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(680), "height": Integer(200)}
+overview-detail.yaml::root/vconcat[0] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"width": Integer(680), "height": Integer(200)}
+overview-detail.yaml::root/vconcat[1] FixedDomains { x: false, y: true, fx: false, fy: false, colour: false } {"yDomain": String("Fixed"), "width": Integer(680), "height": Integer(200)}
+seattle-temp.yaml::root FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xTickFormat": String("%b"), "yLabel": String("Temperature Range (°C)"), "width": Integer(680), "height": Integer(300)}
+sorted-bars.yaml::root/vconcat[2] FixedDomains { x: false, y: false, fx: false, fy: false, colour: false } {"xLabel": String("Gold Medals"), "yLabel": String("Nationality"), "yLabelAnchor": String("top"), "marginTop": Integer(15)}"#;
 
         let vendored =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/mosaic-specs/yaml");

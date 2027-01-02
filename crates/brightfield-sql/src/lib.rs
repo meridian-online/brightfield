@@ -15,6 +15,7 @@ pub mod clause;
 pub(crate) mod computed;
 pub mod conform;
 pub mod cube;
+mod density_curve;
 pub mod emit;
 pub mod error;
 
@@ -25,6 +26,7 @@ pub mod lower;
 pub mod navigation_filter_pass;
 pub mod passes;
 pub mod pixel_grid;
+pub mod readout_keys;
 pub mod regions;
 pub mod render;
 pub(crate) mod source;

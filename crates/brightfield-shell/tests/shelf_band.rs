@@ -1305,18 +1305,21 @@ fn the_cell_of_an_axis_of_names_or_dates_carries_band_or_time_and_no_dot() {
         range_start: 0.0,
         range_end: 100.0,
         padding: 0.1,
+        spacing: None,
     };
     let dates = Scale::Time {
         domain_min_us: 0,
         domain_max_us: 86_400_000_000,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     };
     let numbers = Scale::Linear {
         domain_min: 0.0,
         domain_max: 10.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     };
     let frame = stage.draw(&mut band_drawn_with("", names.clone(), dates.clone()));
     for (channel, said) in [
@@ -1488,16 +1491,18 @@ fn a_cell_carries_the_warning_triangle_while_a_row_warns_and_putting_the_scale_b
         domain_max: 10.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     };
     let log = Scale::Log {
         domain_min: 1.0,
         domain_max: 1000.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     };
     let y = ShelfChannel::Y.index();
     for (what, mut band) in [
-        ("`yScale: sqrt`", band_with("yScale: sqrt")),
+        ("`yScale: identity`", band_with("yScale: identity")),
         (
             "`yZero: true` on a log axis",
             band_drawn_with("yZero: true", linear(), log),

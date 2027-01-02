@@ -544,6 +544,7 @@ fn values_top_down(legend: &LegendSpec) -> Vec<f64> {
         LegendSpec::Diverging {
             min, max, pivot, ..
         } => vec![*max, *pivot, *min],
+        LegendSpec::Curved { curve, .. } => vec![curve.max, curve.min],
         LegendSpec::Steps { edges, .. } => edges.iter().rev().copied().collect(),
         LegendSpec::Categorical { .. } | LegendSpec::Symbols { .. } => {
             panic!("a number fill draws a ramp")

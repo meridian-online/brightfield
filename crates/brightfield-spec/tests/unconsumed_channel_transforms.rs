@@ -263,8 +263,8 @@ fn a_histogram_computes_whatever_splits_it() {
 }
 
 /// A mark that reads the rows themselves cannot take a value of a group of
-/// them, on any channel but the one it groups for: a hexbin's or a raster's
-/// fill.
+/// them, on any channel but the one it groups for: a hexbin's, a raster's or a
+/// heatmap's fill.
 #[test]
 fn an_aggregate_on_a_mark_that_reads_the_rows_still_speaks() {
     let over = |mark: &str| {
@@ -277,7 +277,7 @@ fn an_aggregate_on_a_mark_that_reads_the_rows_still_speaks() {
         ("mark: raster\n  x: { max: v }\n  y: w", "x:max"),
         ("mark: contour\n  x: v\n  y: { sum: w }", "y:sum"),
         (
-            "mark: heatmap\n  x: v\n  y: w\n  fill: { avg: z }",
+            "mark: contour\n  x: v\n  y: w\n  fill: { avg: z }",
             "fill:avg",
         ),
         ("mark: hexbin\n  x: { sum: v }\n  y: w", "x:sum"),
@@ -292,6 +292,7 @@ fn an_aggregate_on_a_mark_that_reads_the_rows_still_speaks() {
         "mark: hexbin\n  x: v\n  y: w\n  fill: { median: z }",
         "mark: raster\n  x: v\n  y: w\n  fill: { argmax: [z, v] }",
         "mark: heatmap\n  x: v\n  y: w\n  fill: { count: }",
+        "mark: heatmap\n  x: v\n  y: w\n  fill: { avg: z }",
         "mark: text\n  x: { sum: gold }\n  y: nationality",
         "mark: barX\n  x: { sum: gold }\n  y: nationality\n  fill: sport",
         // A column measured against itself is a group and its own measure.

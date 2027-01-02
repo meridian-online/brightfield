@@ -1,10 +1,35 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: densityY (missing y)'
+  at: plot 1, mark 1 (densityY), x
+  mosaic: 3072 values, 13.1 to 21.5, sum 53145.6
+  brightfield: 121 values, 13.1041 to 21.4959, sum 2100.31 (#5d2ffa0d)
+  cause: density-curves
+- layer: 3
+  at: plot 1, mark 1 (densityY), fill
+  mosaic: '3072 values, 3 different: Adelie x1024, Chinstrap x1024, Gentoo x1024'
+  brightfield: '121 values, 3 different: Adelie x49, Gentoo x39, Chinstrap x33 (#b2ff1ff6)'
+  cause: density-curves
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear 13.1 to 21.5
+  brightfield: linear 13.1041 to 21.4959
+  cause: density-curves
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 52.8508
+  brightfield: linear 0 to 52.6363
+  cause: smoothing-width
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 1 (densityY), x
+  mosaic: 3072 values, 13.1 to 21.5, sum 53145.6
+  brightfield: 121 values, 13.1041 to 21.4959, sum 2100.31 (#5d2ffa0d)
   cause: density-curves
 - layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
+  at: input 1 (menu), choose, plot 1 mark 1 (densityY), fill
+  mosaic: '3072 values, 3 different: Adelie x1024, Chinstrap x1024, Gentoo x1024'
+  brightfield: '121 values, 3 different: Adelie x49, Gentoo x39, Chinstrap x33 (#b2ff1ff6)'
+  cause: density-curves
+- layer: 4
+  at: input 2 (menu), choose, plot 1 mark 1 (densityY)
+  mosaic: as it opened
+  brightfield: changed, 121 rows
   cause: density-curves

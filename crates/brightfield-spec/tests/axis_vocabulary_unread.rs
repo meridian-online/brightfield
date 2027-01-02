@@ -23,9 +23,10 @@ use brightfield_spec::axis_vocabulary::{
     SCHEMA_AXIS_ATTRIBUTES,
 };
 use brightfield_spec::layout::{
-    chart_label, collect_plot_nodes, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
-    resolve_domains, resolve_fixed_domains, resolve_grid_lines, resolve_plot_insets,
-    resolve_plot_scales, resolve_tick_counts, resolve_tick_formats,
+    chart_label, collect_plot_nodes, read_axes_settings, read_facet_settings, read_scale_settings,
+    resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles, resolve_domains,
+    resolve_fixed_domains, resolve_grid_lines, resolve_plot_insets, resolve_plot_scales,
+    resolve_tick_counts, resolve_tick_formats,
 };
 use brightfield_spec::support::exception_for;
 use brightfield_spec::{
@@ -42,10 +43,11 @@ fn vendored_schema() -> serde_json::Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?} is not JSON: {e}"))
 }
 
-/// **The names are the vendored schema's: removing one from the file stops
-/// the warning for it, and leaves every other name's warning standing.**
+/// **The names are the vendored schema's: a name added to the file is one the
+/// parser would warn for, since nothing reads it, and a name removed from it is
+/// not.**
 #[test]
-fn removing_a_name_from_the_vendored_schema_stops_its_warning() {
+fn a_name_added_to_the_vendored_schema_is_unread_and_a_removed_one_is_not() {
     let mut schema = vendored_schema();
     let from_file =
         schema_axis_attribute_names(&schema).expect("the schema declares plot attributes");
@@ -53,35 +55,27 @@ fn removing_a_name_from_the_vendored_schema_stops_its_warning() {
         from_file, SCHEMA_AXIS_ATTRIBUTES,
         "the list the parser warns from is the list the vendored schema declares"
     );
-    assert!(
-        from_file.iter().any(|n| n == "xTickRotate"),
-        "the schema carries `xTickRotate`, the attribute this test removes"
-    );
-
     let names: Vec<&str> = from_file.iter().map(String::as_str).collect();
-    assert_eq!(
-        unread_axis_attributes(["xTickRotate", "yAxis"], &names),
-        ["xTickRotate", "yAxis"],
-        "both are schema axis attributes no resolver reads"
-    );
+    let written = ["fxFlavour", "xFlavour", "fyAxis"];
+    assert!(unread_axis_attributes(written, &names).is_empty());
 
     for definition in ["PlotAttributes", "Plot"] {
-        schema["definitions"][definition]["properties"]
+        let properties = schema["definitions"][definition]["properties"]
             .as_object_mut()
-            .unwrap_or_else(|| panic!("`definitions.{definition}.properties` is an object"))
-            .remove("xTickRotate")
-            .unwrap_or_else(|| panic!("`{definition}` declares `xTickRotate`"));
+            .unwrap_or_else(|| panic!("`definitions.{definition}.properties` is an object"));
+        properties.insert("fxFlavour".to_string(), serde_json::json!({}));
+        properties
+            .remove("xAxis")
+            .unwrap_or_else(|| panic!("`{definition}` declares `xAxis`"));
     }
     let edited = schema_axis_attribute_names(&schema).expect("the edited schema still parses");
     let edited: Vec<&str> = edited.iter().map(String::as_str).collect();
     assert_eq!(
-        unread_axis_attributes(["xTickRotate", "yAxis"], &edited),
-        ["yAxis"],
-        "a name the schema no longer declares is not warned about; the others still are"
+        unread_axis_attributes(written, &edited),
+        ["fxFlavour"],
+        "a name the schema gains is warned about until a resolver reads it"
     );
-    let mut expected = names.clone();
-    expected.retain(|n| *n != "xTickRotate");
-    assert_eq!(edited, expected, "the edit removed one name and no other");
+    assert!(!edited.contains(&"xAxis"), "a removed name is on no list");
 }
 
 /// **The parser warns from the schema's list: a plot that sets every schema
@@ -150,9 +144,10 @@ fn a_facet_axis_attribute_the_schema_declares_is_an_axis_attribute() {
             SCHEMA_AXIS_ATTRIBUTES.contains(&name.as_str()),
             "the schema declares `{name}`, a facet axis's, and the list leaves it out"
         );
-        assert!(
-            !READ_AXIS_ATTRIBUTES.contains(&name.as_str()),
-            "no resolver reads `{name}`"
+        assert_eq!(
+            READ_AXIS_ATTRIBUTES.contains(&name.as_str()),
+            exception_for(name).is_none(),
+            "`{name}` is read, or left out on purpose"
         );
     }
     // The names that only start the way a facet axis's does, and the ones that
@@ -173,38 +168,6 @@ fn a_facet_axis_attribute_the_schema_declares_is_an_axis_attribute() {
     }
 }
 
-/// **A plot that sets a facet-axis attribute the schema declares is told about
-/// it, a `null` included, as an `x` or `y` name set to `null` is; a name that
-/// starts as a facet axis's does and is not in the schema is not.**
-#[test]
-fn a_facet_axis_attribute_is_named_whatever_it_is_set_to_and_an_undeclared_name_is_not() {
-    let warned = |attrs: &str| -> Vec<String> {
-        let out = parse_spec(&probe_spec(attrs), Format::Yaml).expect("the spec parses");
-        out.warnings
-            .iter()
-            .filter_map(|w| match w {
-                ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                    assert_eq!(*plot, ChartRef::ThisChart, "the file's one unnamed chart");
-                    Some(attribute.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(warned("fxLabel: Region\n"), ["fxLabel"]);
-    assert_eq!(warned("fyTickFormat: '%b'\n"), ["fyTickFormat"]);
-    assert_eq!(
-        warned("fxLabel: null\n"),
-        ["fxLabel"],
-        "a `null` is named, as `yAxis: null` is"
-    );
-    assert_eq!(warned("yAxis: null\n"), ["yAxis"]);
-    assert!(
-        warned("fxFlavour: 1\nfyBogus: 1\nfxyDomain: Fixed\n").is_empty(),
-        "a name the schema does not declare is not an axis attribute, however it starts"
-    );
-}
-
 /// The schema's axis attributes that carry no `x` or `y` before a capital
 /// letter, so that a rule counting a name by those letters leaves them out: the
 /// pair of axes at once (`axis`, `xyDomain`), a band axis's spacing (`padding`,
@@ -218,98 +181,22 @@ const BARE_AXIS_ATTRIBUTES: [&str; 6] = [
     "facetLabel",
 ];
 
-/// **Five of the six bare axis attributes the schema declares are attributes no
-/// resolver reads, and a plot that sets one is told about it, whatever it is set
-/// to.** `padding: 0.2` is told, as is a `null`, an array and a lifted `$param`;
-/// a name that only resembles one, and is not in the schema, is not. The sixth,
-/// `xyDomain`, is read as two numbers, and is told about when it is Mosaic's
-/// `Fixed`, which the vendored specs write, and for no other value.
+/// **The bare names are axis attributes and are read, and a name that only
+/// resembles an axis attribute is neither named nor counted as one.**
 #[test]
-fn a_bare_axis_attribute_no_resolver_reads_is_named_whatever_it_is_set_to() {
-    let schema = vendored_schema();
-    let declared = schema["definitions"]["PlotAttributes"]["properties"]
-        .as_object()
-        .expect("the schema declares plot attributes");
+fn the_bare_names_are_axis_attributes_and_a_name_like_one_is_not() {
     for name in BARE_AXIS_ATTRIBUTES {
-        assert!(declared.contains_key(name), "the schema declares `{name}`");
-        assert!(
-            SCHEMA_AXIS_ATTRIBUTES.contains(&name),
-            "the list leaves out `{name}`, which the schema declares"
-        );
-        assert_eq!(
-            READ_AXIS_ATTRIBUTES.contains(&name),
-            name == "xyDomain",
-            "`{name}` is read when it is `xyDomain` and by no resolver otherwise"
-        );
+        assert!(SCHEMA_AXIS_ATTRIBUTES.contains(&name), "`{name}`");
+        assert!(READ_AXIS_ATTRIBUTES.contains(&name), "`{name}`");
     }
-
-    let warned = |attrs: &str| -> Vec<String> {
+    for attrs in [
+        "fxyDomain: Fixed\nxyDomains: Fixed\npaddings: 0.2\n",
+        "fxFlavour: 1\nfyBogus: 1\n",
+    ] {
         let out = parse_spec(&probe_spec(attrs), Format::Yaml).expect("the spec parses");
-        out.warnings
-            .iter()
-            .filter_map(|w| match w {
-                ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                    assert_eq!(*plot, ChartRef::ThisChart, "the file's one unnamed chart");
-                    Some(attribute.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    for name in BARE_AXIS_ATTRIBUTES
-        .into_iter()
-        .filter(|n| *n != "xyDomain")
-    {
-        for value in ["Fixed", "null", "[0, 10]", "0.2", "$p", "both"] {
-            assert_eq!(
-                warned(&format!("{name}: {value}\n")),
-                [name],
-                "`{name}: {value}` is named once"
-            );
-        }
+        let named = |w: &ParseWarning| matches!(w, ParseWarning::UnreadAxisAttribute { .. });
+        assert!(!out.warnings.iter().any(named), "{:?}", out.warnings);
     }
-    assert_eq!(
-        warned("xyDomain: Fixed\n"),
-        ["xyDomain"],
-        "`xyDomain: Fixed` is a request no resolver reads, and is named once"
-    );
-    for value in ["[0, 10]", "null", "[100, 0]"] {
-        assert!(
-            warned(&format!("xyDomain: {value}\n")).is_empty(),
-            "`xyDomain: {value}` is read, or refused by a warning of its own, and not named as unread"
-        );
-    }
-    assert!(
-        warned("fxyDomain: Fixed\nxyDomains: Fixed\npaddings: 0.2\n").is_empty(),
-        "a name the schema does not declare is not named, however it resembles one"
-    );
-}
-
-/// **Under `plotDefaults:` a bare axis attribute is named once, for the block,
-/// and not again at each plot that inherits it.**
-#[test]
-fn a_bare_axis_attribute_under_plot_defaults_is_named_once_for_the_block() {
-    let spec = "plotDefaults:\n  xyDomain: Fixed\n  padding: 0.2\nparams:\n  p: 1\ndata:\n  t:\n    - { a: 1, b: 2 }\nvconcat:\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n  - plot:\n      - { mark: dot, data: { from: t }, x: a, y: b }\n";
-    let out = parse_spec(spec, Format::Yaml).expect("the spec parses");
-    let mut named: Vec<(ChartRef, String)> = out
-        .warnings
-        .iter()
-        .filter_map(|w| match w {
-            ParseWarning::UnreadAxisAttribute { attribute, plot } => {
-                Some((plot.clone(), attribute.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    named.sort();
-    assert_eq!(
-        named,
-        [
-            (ChartRef::PlotDefaults, "padding".to_string()),
-            (ChartRef::PlotDefaults, "xyDomain".to_string())
-        ],
-        "each is named once, under `plotDefaults`, and by no plot that inherits it"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +225,13 @@ fn resolved(plot: &PlotNode) -> String {
             resolve_axis_ends(plot),
             resolve_axis_reverse(plot),
             resolve_plot_scales(plot),
+            // What the newer settings are read as, together: a tuple is printed
+            // whole only up to a dozen parts.
+            (
+                ["x", "y"].map(|axis| read_scale_settings(plot, &Default::default(), axis)),
+                read_axes_settings(plot, &Default::default()),
+                read_facet_settings(plot, &Default::default()),
+            ),
         )
     )
 }
@@ -362,6 +256,9 @@ const PROBE_VALUES: &[&str] = &[
     "[0, 10]",
     "null",
     "''",
+    "both",
+    "center",
+    "up",
 ];
 
 /// **`READ_AXIS_ATTRIBUTES` is what the layout resolvers read: a name on it
@@ -417,32 +314,11 @@ const ROOT_BLOCKS: &[&str] = &["meta", "data", "params", "config", "plotDefaults
 /// the author wrote it.
 type RawAttributes = Vec<(String, serde_yaml::Value)>;
 
-/// Whether what a spec wrote makes `key` an axis attribute brightfield reads: a
-/// name on `READ_AXIS_ATTRIBUTES`, except `xyDomain` set to Mosaic's `Fixed`,
-/// which no resolver reads and the parser names. The value is the author's,
-/// taken from the raw document and not from the parser being tested.
-fn read_as_written(key: &str, value: &serde_yaml::Value) -> bool {
-    READ_AXIS_ATTRIBUTES.contains(&key) && !(key == "xyDomain" && value.as_str() == Some("Fixed"))
-}
-
 /// The distinct axis attributes the vendored corpus sets that brightfield does
-/// not read, as they stood when this was written. A vendor bump, a schema bump
-/// or a resolver that learns one of them changes this list in the same edit; a
-/// walk that read no plot at all fails on it rather than passing over nothing.
-const UNREAD_IN_CORPUS: &[&str] = &[
-    "fxDomain",
-    "fxLabel",
-    "fyDomain",
-    "fyLabel",
-    "xAxis",
-    "xLabelAnchor",
-    "xLine",
-    "xTickSize",
-    "xyDomain",
-    "yAxis",
-    "yLabelAnchor",
-    "yLine",
-];
+/// not read, as they stood when this was written. A vendor or schema bump
+/// changes this list in the same edit. A walk that read no plot at all fails on
+/// the count of read attributes it found, not on this.
+const UNREAD_IN_CORPUS: &[&str] = &[];
 
 /// **Across the vendored corpus, a warning names each axis attribute a spec
 /// carries that brightfield does not read, with the plot that carries it, and
@@ -503,11 +379,11 @@ fn each_unread_axis_attribute_in_the_corpus_is_named_and_no_read_one_is() {
 
         let mut expected: Vec<(ChartRef, String)> = Vec::new();
         for (plot, attrs) in &carriers {
-            for (key, value) in attrs
+            for (key, _) in attrs
                 .iter()
                 .filter(|(k, _)| SCHEMA_AXIS_ATTRIBUTES.contains(&k.as_str()))
             {
-                if read_as_written(key, value) {
+                if READ_AXIS_ATTRIBUTES.contains(&key.as_str()) {
                     carried_read += 1;
                 } else {
                     expected.push((plot.clone(), key.clone()));
@@ -531,7 +407,7 @@ fn each_unread_axis_attribute_in_the_corpus_is_named_and_no_read_one_is() {
             .collect();
         for (_, attribute) in &warned {
             assert!(
-                !READ_AXIS_ATTRIBUTES.contains(&attribute.as_str()) || attribute == "xyDomain",
+                !READ_AXIS_ATTRIBUTES.contains(&attribute.as_str()),
                 "{name}: `{attribute}` is read, and was warned about"
             );
         }

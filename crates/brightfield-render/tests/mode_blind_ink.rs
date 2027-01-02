@@ -192,6 +192,7 @@ fn linear(domain: (f64, f64), range: (f64, f64)) -> Scale {
         domain_max: domain.1,
         range_start: range.0,
         range_end: range.1,
+        tuning: Default::default(),
     }
 }
 
@@ -204,6 +205,7 @@ fn band(range: (f64, f64)) -> Scale {
         range_start: range.0,
         range_end: range.1,
         padding: 0.1,
+        spacing: None,
     }
 }
 
@@ -710,7 +712,7 @@ fn every_facet_axis_and_grid_mark_repaints_when_the_mode_changes() {
     use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
     use brightfield_render::title::ResolvedTitles;
     use brightfield_spec::ast::Component;
-    use brightfield_spec::layout::{AxisEnds, AxisReverse, GridLines, TickCounts, TickFormats};
+    use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
     use brightfield_spec::parse::{parse_spec, Format};
     use brightfield_sql::collect_marks;
 
@@ -786,9 +788,8 @@ fn every_facet_axis_and_grid_mark_repaints_when_the_mode_changes() {
                 titles: &ResolvedTitles::default(),
                 domains: &UnsampledDomains::default(),
                 pins: &PinnedDomains::default(),
-                tick_counts: TickCounts::default(),
-                tick_formats: &TickFormats::default(),
-                grid: GridLines::default(),
+                axes: &AxesSettings::default(),
+                clip: None,
                 axis_ends: AxisEnds::default(),
                 axis_reverse: AxisReverse::default(),
                 colour_override: &ColourOverride::default(),

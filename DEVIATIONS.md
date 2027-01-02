@@ -87,9 +87,10 @@ Observable Plot's own domain, which sets the axis's ends from the first
 render whatever the rows span.
 
 
-**Brightfield behaviour.** `Fixed` is read from a plot's own `xDomain` and `yDomain` — which now
+**Brightfield behaviour.** `Fixed` is read from a plot's own `xDomain` and `yDomain`, and from
+`xyDomain` for an axis that writes no domain of its own. That
 includes whatever `plotDefaults` set and the plot itself left unset,
-merged in at parse time before this reading runs — and the capture
+merged in at parse time before this reading runs. The capture
 moment is Mosaic's: the pin is taken from the scales the plot's FIRST
 composition drew against, so a plot whose first render is already
 filtered pins the filtered domain. The pin holds the domain through a
@@ -111,19 +112,17 @@ were absent and the warning banner names the key and the value as
 written. A `$param` the file never declares, or one that holds a
 selection, holds no value and is read as an absent key. Two numbers on
 a date axis or an axis of names change nothing there, and the banner
-says so; `xNice` or `xZero` beside two numbers on a linear, log or
-symlog axis leave the ends as written, and the banner says so.
+says so; `xNice` or `xZero` beside two numbers on a linear, power, log
+or symlog axis leave the ends as written, and the banner says so.
 A row past an end the file wrote is counted at that end, for a dot
 (DEV-0015).
 
-Three positions are still NOT read, and a spec using one gets a domain
-inferred from the rows it is currently drawing: `Fixed` at the
-`xyDomain` both-axes shorthand, the facet axes `fxDomain` /
-`fyDomain`, and any spelling of `Fixed` other than the exact string.
-The warning banner names `xyDomain: Fixed` and `fxDomain` /
-`fyDomain` as keys this build does not read (DEV-0014 for `xyDomain`);
-a spelling of `Fixed` that is not the exact string is named as not
-being two numbers.
+`fxDomain` and `fyDomain` hold the small charts of the first draw in the
+same way, or list the values that have one (DEV-0021).
+
+A spelling of `Fixed` other than the exact string is not read: the domain
+is inferred from the rows the plot is currently drawing, and the warning
+banner names the value as not being two numbers.
 
 One brightfield-local rule sits on top: pan and zoom are offered on
 any plot with a continuous positional scale, and an axis the reader
@@ -135,15 +134,6 @@ until the navigation is reset.
 rather than improved on: resolving an unfiltered extent instead would
 make a spec render differently here than in Mosaic, which is the one
 thing `Fixed` exists to prevent.
-
-The remaining unread positions are scoped by what the renderer can act
-on rather than by what the parser accepts: a split plot draws a panel
-for each value its rows hold and nothing yet holds a panel whose rows
-have gone, so `fxDomain` / `fyDomain` are named (DEV-0021). `plotDefaults`
-no longer belongs on this list — it reaches a plot's attributes as a
-whole, key-agnostic bag rather than a chosen few, so `Fixed` written
-there is read exactly like a value the plot set itself, not one key
-honoured while the rest of the block stayed dark.
 
 Navigation takes precedence because the two instructions come from
 different people about different events. `Fixed` is the author saying
@@ -184,6 +174,14 @@ own extent query so a dropped row cannot set the low edge either.
 `symlog` is NOT rebased: it takes d3's own transform, natural logarithm
 included, because the renderer's symlog arm uses exactly that and the
 two have to agree for a bar to stand on its edge.
+
+A base the file writes (`xBase: 2`) is the base the bins are cut in,
+as it is in Mosaic. Only the unwritten base differs.
+
+On a `symlog` axis in percent (`xPercent: true`) the constant is over
+the numbers the axis shows, for the axis and for the bins alike. Mosaic
+cuts the bins with the constant over the column's numbers and draws the
+axis with it over a hundred times those, so its bars differ in width.
 
 
 **Rationale.** The log scale normalises by its own domain span, so `ln` and `log10`
@@ -419,35 +417,6 @@ had nothing to act on.
 
 **Conformance layers suppressed:** 3
 
-## DEV-0014 — plot attributes — `axis`, `facetGrid`, `facetLabel`, `padding`, `align` and `xyDomain` set to `Fixed`, named rather than read
-
-**Mosaic behaviour.** Mosaic hands these plot attributes to Observable Plot. `axis` places the
-implicit axis on a side of the frame or on both sides, and `null`
-suppresses it. `padding` and `align` space the bands of an ordinal axis.
-`xyDomain` sets the x and y scale domains, and `Fixed` there fixes both
-after the first render. `facetGrid` and `facetLabel` set the default
-gridlines and label of the facet axes.
-
-
-**Brightfield behaviour.** The plot is drawn as the same file draws it without the key, and the
-warning banner names the key as one this build does not read, with the
-key first and then the plot, whatever it is set to, except `xyDomain`
-set to two numbers, which is read (DEV-0005): of the three values
-`xyDomain` takes it is `Fixed` that is named. A key set under
-`plotDefaults` is named once, there, and not at each plot that inherits
-it. `xDomain: Fixed` and `yDomain: Fixed` are read (DEV-0005), and
-`xyDomain: Fixed` is not.
-
-
-**Rationale.** The schema rule that decides which plot attributes are axis attributes
-counted a name by an `x` or `y` before a capital letter, so these six were
-neither read nor named: a chart that set one differed from its file and
-the explorer was told nothing. They are named until a chart needs one
-read, which is a change of its own.
-
-
-**Conformance layers suppressed:** 3
-
 ## DEV-0015 — axes — a count of the rows past an end the file fixed (`xDomain`, `yDomain`, `xyDomain` as two numbers)
 
 **Mosaic behaviour.** Mosaic hands two numbers at `xDomain`, `yDomain` or `xyDomain` to
@@ -570,17 +539,25 @@ reason DEV-0005 gives for the positional pins.
 
 ## DEV-0021 — small multiples — a plot split by `fx` and `fy` on its marks
 
-**Mosaic behaviour.** Mosaic hands `fx` and `fy` to Observable Plot on any mark. Plot draws a panel for each value, shares x and y between them, draws a mark that names neither in every panel, and labels the split with the column's name. Brushes, highlights and tips work in each panel. `fxDomain: Fixed` and `fyDomain: Fixed` keep the panels while a filter empties some of them, and `facetGrid`, `facetLabel` and the other `fx` and `fy` attributes style the split.
+**Mosaic behaviour.** Mosaic hands `fx` and `fy` to Observable Plot on any mark. Plot draws a panel for each value, shares x and y between them, draws a mark that names neither in every panel, and labels the split with the column's name. Brushes, highlights and tips work in each panel.
+
+Panels stand a tenth of a step apart. A name may run over its neighbour or off the chart, and where the plot's own axis is put on the same side the two are drawn over each other. A `facetMargin` wider than the plot's margin moves the panels' sizes and not their places, so the last ones run past the chart's own margin. `fxTicks` and `fxTickSpacing` choose no names unless `fxTicks` is a list.
 
 
-**Brightfield behaviour.** Dot, line, area, bar, cell, rect, rule and text marks are split. Panels share x and y, and a mark that names neither column, or sets `facet: null`, is drawn whole in every panel. A mark of another kind is drawn whole in every panel and its `fx` or `fy` is named as not supported yet, as are both on a plot with a map projection or a `geo`, `hexbin` or `hexgrid` mark, which is not split.
+**Brightfield behaviour.** Dot, line, area, bar, cell, rect, rule, tick, link, arrow, error bar, text, waffle, hexagon, vector, spike, Voronoi, Delaunay, hull and regression marks are split, as are frames, axes and grids. Panels share x and y, and a mark that names neither column, or sets `facet: null`, is drawn whole in every panel, empty ones included, unless its `facetAnchor` says which. An axis mark with no `facetAnchor` and no rows of its own stands along the whole edge of the grid, and not beside the last panel with rows. A mark of another kind is drawn whole in every panel. The `fx` or `fy` of a `raster` or a `heatmap` is named as acting on rows the mark does not draw (DEV-0040), and that of any other as not supported yet. A plot with a map projection or a `geo`, `hexbin` or `hexgrid` mark is not split, and a note names both keys.
 
-Panels run in ascending order of the value. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows, and the column's own name is not drawn. Panels too small to read are left out and a note counts them. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
+Panels run in ascending order of the value, or in the order `fxDomain` lists. Rows with no value have a panel of their own, last. Each panel has a hairline outline, a combination no row holds included, with the values' names above the columns and at the right of the rows. The column's own name is not drawn; `fxLabel`, `fyLabel` and `facetLabel` write a title. A split bar's `sort` with a `limit` keeps that many bands, ranked by their largest value in any panel.
 
-Brushes and clicks, pan and zoom, the hover readout and named regions are off on a split plot. A brush or click is named in a note, and a pan or zoom says why it did not move. A filter from another plot does narrow a split one, and a panel it empties is dropped, since `fxDomain: Fixed` and `fyDomain: Fixed` are named rather than read, as the other `fx`, `fy` and `facet` attributes are.
+A plot that sets no padding, `Align` or `Round` for its panels has gaps of a tenth of a panel, no less than 8 pixels and no more than 24. One that sets any has them where Plot puts them, unrounded unless `fxRound` is `true`. Panels too small to read are left out and a note counts them. A range or an inset is kept on the chart, and one that leaves no room for a panel to be read, or a padding that does, is not used and is named in a note. A `frame` whose `fx` or `fy` is a number is drawn in the panel of the same name when the rows hold text, where Plot makes a second panel.
+
+Names stand clear of the plot's own axis on the same side, and a name too long for its place is cut short. `facetMargin` settings are the least room the panels leave round them. A number in `fxTicks`, and `fxTickSpacing`, thin the names as they do an `axisFx` mark's.
+
+Brushes and clicks, pan and zoom, the hover readout and named regions are off on a split plot. A brush or click is named in a note, and a pan or zoom says why it did not move. A filter from another plot does narrow a split one, and a panel it empties is dropped unless `fxDomain` or `fyDomain` is `Fixed` or lists it.
 
 
 **Rationale.** A split chart is read by comparing panels on one pair of scales, and that part is drawn as Mosaic draws it. What reads a pointer back into data needs to know which panel it is over, so it is refused until it does, because a brush that filtered by the wrong panel's rows would look like it had worked.
+
+A name drawn over an axis or off the chart cannot be read, so the names give way.
 
 
 **Affected specs:** facet-interval.yaml
@@ -707,5 +684,161 @@ Brushes and clicks, pan and zoom, the hover readout and named regions are off on
 
 
 **Rationale.** An app from the Mac App Store may not download code to run.
+
+
+## DEV-0032 — selections: a brush, pan or zoom on an axis in percent (`xPercent`, `yPercent`)
+
+**Mosaic behaviour.** Mosaic reads the ends of a brush, a pan or a zoom off an axis in percent as the numbers the axis shows, a hundred times the column's own, and filters the column by them. A brush from 20% to 40% keeps the rows from 20 to 40.
+
+
+**Brightfield behaviour.** The ends are the column's own numbers. A brush from 20% to 40% keeps the rows from 0.2 to 0.4, which are the rows under it.
+
+
+**Rationale.** A selection keeps what it is drawn over, on an axis in percent as on any other.
+
+
+## DEV-0033 — selections: where a brush can be drawn on a plot that writes a range (`xRange`, `yRange`)
+
+**Mosaic behaviour.** Mosaic keeps a brush inside the ranges of the plot's x and y scales, so a brush cannot start in the room a narrow range leaves beside the axis.
+
+
+**Brightfield behaviour.** A brush can start and end anywhere inside the plot's frame. A side past the end of the axis stands on the value the scale gives that pixel, or on the end of the domain where the axis is clamped.
+
+
+**Rationale.** Rows past the ends of a written domain are drawn in that room, and a brush drawn over them keeps them.
+
+
+## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, a margin on a mark, and `frameAnchor` on a density or a `hexbin`
+
+**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked. A `margin`, `marginTop`, `marginRight`, `marginBottom` or `marginLeft` on a mark is never used: `DEFAULT_ATTRIBUTES` in Mosaic's `plot.js` writes four margins on every plot, and those stand over what a mark asks for. A `frameAnchor` places a mark that lacks an x or a y, and `Density1DMark.js`, `Density2DMark.js` and `HexbinMark.js` give each place they draw both.
+
+
+**Brightfield behaviour.** The chart is drawn as it is without them, and a note names each one a file sets, once.
+
+
+**Rationale.** The chart is Mosaic's own. The note tells an author who expected a line that none is coming.
+
+
+## DEV-0035 — `text` naming a column on an axis mark whose rows place no ticks
+
+**Mosaic behaviour.** Mosaic hands `text` to Observable Plot, which reads the column from the mark's rows. An axis mark with no `data`, or whose `data` is a list of values, has no such column, so its ticks are drawn with no labels.
+
+
+**Brightfield behaviour.** The ticks keep the labels they would have without `text`, and a note says `text` was not used. An axis mark over a table that names no column for its ticks is drawn the same way. A list of texts is still given to the ticks in order.
+
+
+**Rationale.** An axis with no labels cannot be read, and a file that names a column there has most likely left out its `data` or its `x`.
+
+
+## DEV-0036 — values past the ends of a colour or opacity scale (`colorClamp`, `opacityClamp`)
+
+**Mosaic behaviour.** Mosaic runs a colour or opacity scale on past its ends unless `colorClamp` or `opacityClamp` is `true`. Under a `colorRange` a value past the domain is drawn in a colour past the range's last, and under a named scheme it wears the scheme's end.
+
+
+**Brightfield behaviour.** A value past an end is drawn as the end is, whether or not the clamp is written. `colorClamp: false` beside a `colorRange`, and `opacityClamp: false` beside an `opacityRange`, run the scale on past its ends as Mosaic does. With no range written, `false` changes nothing and a note says so.
+
+
+**Rationale.** A colour past the ends of a legend is one the legend does not show, so a reader cannot look it up. A file that wants it says so.
+
+
+## DEV-0037 — maps fitted to an area (`projectionDomain`) whose edges curve
+
+**Mosaic behaviour.** Mosaic hands the area to Observable Plot, which fits the map to the points it would draw of each edge, thinned to what shows at the size it first draws the map. An edge that bulges past its corners can stand a little outside the frame, and well outside on a conic map with written parallels, which is first drawn very small.
+
+
+**Brightfield behaviour.** The map is fitted to the curve of each edge, so the whole area is in the frame. Where no edge bulges past its corners the two are the same.
+
+
+**Rationale.** An author who writes an area means all of it to show.
+
+
+## DEV-0038 — the whole globe on a `conic-conformal` map that writes `projectionParallels`
+
+**Mosaic behaviour.** Mosaic hands the parallels to Observable Plot, which fits the map to the outline of the whole globe. The pole opposite the cone stands thousands of times further away than the land does, so every place is drawn on one point.
+
+
+**Brightfield behaviour.** The map keeps the frame it has with no parallels written, so the places stay apart. A `projectionDomain` is fitted as it is on any other map.
+
+
+**Rationale.** A map drawn on one point shows nothing.
+
+
+## DEV-0039 — `densityX` and `densityY` over an axis drawn on a log scale
+
+**Mosaic behaviour.** Mosaic smooths the counts over places evenly spaced in the logarithm, and then draws them at places evenly spaced in the data. A peak is drawn to the right of the rows that make it.
+
+
+**Brightfield behaviour.** Each place of the curve is drawn where the rows it was counted from are.
+
+
+**Rationale.** A curve whose peak stands away from its rows misreads the data.
+
+
+## DEV-0040 — `title`, `tip`, `channels`, `sort`, `reverse`, `select`, `filter`, `fx`, `fy` and `facet` on a `raster` or a `heatmap`; `channels`, `sort`, `reverse`, `select` and `filter` on a fitted line or a `frame`; and `channels` on a density or a `contour`
+
+**Mosaic behaviour.** None of them has an effect of its own. One that names a column also splits a raster's cells by it, and draws one picture over another.
+
+
+**Brightfield behaviour.** They are not used, and a note names each one.
+
+
+**Rationale.** The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
+
+
+## DEV-0041 — `fill` on a `line`, `lineX`, `lineY` or `link` with no `fillOpacity`
+
+**Mosaic behaviour.** Mosaic hands `fill` to Observable Plot, which fills the shape the line encloses and draws no line unless a `stroke` is written too. A `fill` naming a column splits a line into one shape for each value.
+
+
+**Brightfield behaviour.** With no `fillOpacity`, no shape is filled. A `fill` that is a colour, with no `stroke` beside it, is the colour of the line. A `fill` beside a `stroke` is not used: the line has the `stroke`'s colour, except that where the `stroke` names a column and a row has no value in it, that row takes the `fill`. A `fill` naming a column colours each `link` by its row, and is not used on a `line`, `lineX` or `lineY`, which is neither coloured nor split by it. A `stroke` written as `currentColor`, as a function such as `rgb(1, 2, 3)` or through a parameter is not read, and counts as not written. A `fill` written as a function or through a parameter is not used, and one of `currentColor` is the line's own default colour. A note names each `fill` that is not used. `fill: none`, or a hex colour with no opacity such as `#0000`, changes nothing, except that a row with no value in the `stroke`'s column is then not drawn.
+
+With a `fillOpacity`, the shape is filled at that opacity, a column splits a line into shapes as it does in Mosaic, and the line is drawn only where a `stroke` names its colour. A `fill` of `currentColor` fills nothing, and a note names it. A note names a `fillOpacity` with no `fill`.
+
+
+**Rationale.** A line written with a `fill` is nearly always meant as a line in that colour, and a solid shape across the chart hides what is under it. An author who writes an opacity for the fill is asking for the shape.
+
+
+## DEV-0042 — a `raster`, `heatmap`, `contour`, `density`, `densityX` or `densityY` split by a column with very many values, and a `denseLine` or a `rasterTile` split into more cells than can be held at once
+
+**Mosaic behaviour.** Mosaic draws a picture or a curve for each value, however many there are.
+
+
+**Brightfield behaviour.** A density draws up to a hundred values apart, or fewer where its cells are so many that a hundred grids of them would not fit in memory. The values past that are added together and drawn as the last one. A `denseLine` and a `rasterTile` have the limit on memory alone. A note says how many values were drawn on their own. A `densityX` or a `densityY` is not split by the column it takes its values from, where Mosaic draws a curve for each of them.
+
+
+**Rationale.** A column with that many values holds measurements and not kinds, and a grid for each of them could fill the machine's memory. No row is left out.
+
+
+## DEV-0043 — `interpolate` as `nearest`, `barycentric` or `random-walk` on a `raster`, `heatmap`, `contour` or `density`
+
+**Mosaic behaviour.** Mosaic hands each cell that holds rows to Observable Plot by its corner, so the values filled in between stand half a cell away from the rows they come from.
+
+
+**Brightfield behaviour.** Each is handed over by its middle, and a cell that holds rows keeps its own value.
+
+
+**Rationale.** A filled picture lines up with the one that is not filled.
+
+
+## DEV-0044 — `filter` by a column on a `densityX` or `densityY`, `sort` by a column a density or a `contour` is not split by, and `sort` or `select` by a place on x or y on a `contour`
+
+**Mosaic behaviour.** These marks draw rows Mosaic works out, which hold the columns the mark is split by and no others (`Density1DMark.js`, `Density2DMark.js` and `ContourMark.js`). Observable Plot is asked for a column that is not there, or for the place of a shape that has none, and the whole chart fails.
+
+
+**Brightfield behaviour.** A filter column splits the curve, as it already splits a `density` in Mosaic, and the curves it does not hold for are left out. The `sort` and the `select` are not used, and a note names each.
+
+
+**Rationale.** The chart is drawn, and the filter does what it says.
+
+
+## DEV-0045 — the labels of the ticks an axis mark's `data` places, with no `text`
+
+**Mosaic behaviour.** An axis mark with `data` has a tick for each row or each value of a list. Mosaic hands Observable Plot the rows of a table as a count and a column, so Plot has no value to label a tick with and writes `NaN` at each. A list is labelled with its own numbers on an axis in percent too: 0.25 stands at 25% and reads 0, since Plot rounds it as it would the axis's 0 to 100.
+
+
+**Brightfield behaviour.** Each tick reads the value it stands at, in the numbers its axis shows: 0.25 reads 25 on an axis in percent. The ticks stand where Mosaic's do. A `ticks` list and an `interval` are in percent there, as in Mosaic.
+
+
+**Rationale.** A label says where its tick stands, and one axis writes its numbers in one way.
 
 

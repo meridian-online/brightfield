@@ -367,7 +367,7 @@ fn an_aggregating_plot_is_not_sampled_however_many_rows_it_summarises() {
       SELECT (i * 7919 % 1009) / 10.0 AS a
       FROM range({}) AS t(i)
 plot:
-  - mark: densityX
+  - mark: densityY
     data: {{ from: points }}
     x: a
 width: {W}
@@ -1119,6 +1119,8 @@ fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
         ("linear", ""),
         ("steps", "colorScale: quantize\ncolorN: 4\n"),
         ("log", "colorScale: log\n"),
+        ("symlog", "colorScale: symlog\ncolorConstant: 20\n"),
+        ("nice", "colorNice: true\ncolorZero: true\n"),
     ] {
         let (dir, spec) = fixture(&format!("ramp-{tag}"), &heat_scatter(6_400, keys));
         let path = spec.to_str().expect("utf-8 path");
@@ -1132,7 +1134,8 @@ fn a_sampled_colour_ramp_and_its_steps_are_the_complete_renders() {
         match (tag, scale) {
             ("linear", Scale::Sequential { .. })
             | ("steps", Scale::Quantized { .. })
-            | ("log", Scale::LogSequential { .. }) => {}
+            | ("log", Scale::LogSequential { .. })
+            | ("symlog" | "nice", Scale::Ramp(_)) => {}
             (_, other) => panic!("{tag}: fixture check, got {other:?}"),
         }
         assert_eq!(scale.domain_max(), Some(5000.0), "{tag}: fixture check");
@@ -1167,6 +1170,60 @@ fn a_sampled_dots_outline_ramp_is_the_complete_renders() {
         assert_eq!(ramp(&sampled), ramp(&complete), "{channel:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **So has the fill of a shape a line makes**, which is on a ramp once a
+/// `fillOpacity` asks for the shape. A column with no pair of ends refuses the
+/// sample there too, and one on a `fill` the line does not use does not.
+#[test]
+fn a_sampled_lines_fill_ramp_is_the_complete_renders() {
+    let ends = "    x1: spread\n    y1: depth\n    x2: depth\n    y2: spread\n";
+    for mark in ["line", "link"] {
+        let source = |filled: bool| {
+            let source = heat_scatter(6_400, "").replace("mark: dot", &format!("mark: {mark}"));
+            let source = if mark == "link" {
+                source.replace("    x: spread\n    y: depth\n", ends)
+            } else {
+                source
+            };
+            if filled {
+                source.replace("    fill: heat\n", "    fill: heat\n    fillOpacity: 0.4\n")
+            } else {
+                source
+            }
+        };
+        let sample = |tag: &str, source: &str| {
+            let (dir, spec) = fixture(&format!("ramp-{mark}-{tag}"), source);
+            let path = spec.to_str().expect("utf-8 path");
+            let complete = compose_spec_sampled(path, None).expect("compose complete");
+            let sampled = compose_spec_sampled(path, SampleRate::from_modulus(64));
+            let _ = std::fs::remove_dir_all(&dir);
+            (complete, sampled)
+        };
+        let (complete, sampled) = sample("filled", &source(true));
+        let sampled = sampled.unwrap_or_else(|e| panic!("{mark}: {e}"));
+        assert!(sampled.plots[0].sample.is_some(), "{mark}: fixture check");
+        let whole = fill_scale(&complete);
+        assert!(
+            matches!(whole, Scale::Sequential { .. }) && whole.domain_max() == Some(5000.0),
+            "{mark}: fixture check, got {whole:?}"
+        );
+        assert_eq!(
+            format!("{:?}", fill_scale(&sampled)),
+            format!("{whole:?}"),
+            "{mark}"
+        );
+
+        let endless = |filled| source(filled).replace("5000.0", "'infinity'::DOUBLE");
+        let (_, refused) = sample("infinite", &endless(true));
+        let refused = refused.err().unwrap_or_else(|| panic!("{mark}: refused"));
+        assert!(
+            refused.contains("fill is") && refused.contains("extent was not measured"),
+            "{mark}: {refused}"
+        );
+        let (_, unused) = sample("unused", &endless(false));
+        assert!(unused.is_ok(), "{mark}: {:?}", unused.err());
+    }
 }
 
 /// **A thinned dot layer beside a hexbin coloured by its counts opens**, and

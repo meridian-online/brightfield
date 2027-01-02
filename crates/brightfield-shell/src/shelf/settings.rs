@@ -16,18 +16,20 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
-    colour_domain, read_colour_scale, read_domains_in, read_plot_scales_in, read_tick_format,
-    resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles, resolve_colour_pivot,
-    resolve_colour_range, resolve_colour_reverse, resolve_colour_scale_diverging,
-    resolve_colour_scale_log, resolve_colour_scale_quantile, resolve_colour_scale_quantize,
-    resolve_colour_scheme_name, resolve_colour_steps, resolve_grid_lines, resolve_tick_counts,
-    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, DomainReading, PlotAxis,
-    ScaleReading, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS,
-    DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
+    colour_domain, literal_attribute, read_colour_scale, read_domains_in, read_plot_scales_in,
+    read_ramp_settings, read_tick_format, resolve_axis_ends, resolve_axis_reverse,
+    resolve_axis_titles, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scale_quantize, resolve_colour_scheme_name, resolve_colour_steps,
+    resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle, ColourDomain,
+    ColourScaleReading, DomainReading, PlotAxis, ScaleReading, ScaleType, TickFormatReading,
+    DEFAULT_COLOUR_STEPS, DEFAULT_QUANTILE_STEPS, DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS,
+    MAX_TICK_COUNT,
 };
 use brightfield_spec::number_format::NumberFormat;
 use brightfield_spec::vocab::{mark_option_is_consumed_by, MarkKind};
 use brightfield_workbench::channel::ShelfChannel;
+use indexmap::IndexMap;
 
 use super::{binding, Binding, ShelfChannels, AN_EXPRESSION};
 use crate::shelf_edit::{
@@ -278,26 +280,33 @@ impl RangeFacts {
     }
 }
 
-/// The two numbers an axis was drawn over, for a scale that has them.
+/// The two numbers an axis was drawn over, for a scale that has them, as its
+/// file writes them: in percent on a percent axis.
 fn drawn_ends(scale: &Scale) -> Option<Ends> {
-    match scale {
-        Scale::Linear {
-            domain_min,
-            domain_max,
-            ..
-        }
-        | Scale::Log {
-            domain_min,
-            domain_max,
-            ..
-        }
-        | Scale::Symlog {
-            domain_min,
-            domain_max,
-            ..
-        } => Ends::new(*domain_min, *domain_max),
-        _ => None,
+    let (lo, hi) = scale.number_domain()?;
+    let shown = if scale.tuning().is_some_and(|tuning| tuning.percent) {
+        100.0
+    } else {
+        1.0
+    };
+    Ends::new(as_shown(lo, shown), as_shown(hi, shown))
+}
+
+/// How many times the data's numbers a file's `colorDomain` and `colorPivot`
+/// are: a hundred on a colour scale in percent.
+pub(crate) fn colour_shown(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> f64 {
+    read_ramp_settings(plot, params, "color").shown()
+}
+
+/// The data's `value` as its file writes it, `shown` times as large, without
+/// the last digits a product in floating point adds.
+pub(crate) fn as_shown(value: f64, shown: f64) -> f64 {
+    if shown == 1.0 {
+        return value;
     }
+    format!("{:.13e}", value * shown)
+        .parse()
+        .unwrap_or(value * shown)
 }
 
 /// The name of the ticks row, which is found by typing it.
@@ -996,6 +1005,9 @@ pub struct RowEdit {
 /// The scale names a scale row steps through, in the order `l` steps them.
 pub const SCALE_STEPS: [&str; 3] = ["linear", "log", "symlog"];
 
+/// The scales a file can name that the strip leaves out.
+const POWER_SCALES: [&str; 2] = ["pow", "sqrt"];
+
 /// The plot attribute `row` of `axis` is written under, as Mosaic spells it, for
 /// the rows a step, a typed value or a `⌫` writes: title, scale, format, ticks,
 /// grid, zero and reverse of an axis, and scheme and reverse of colour. The
@@ -1089,7 +1101,7 @@ impl SettingRow {
     /// A row muted only because the shelf leaves the file's own word as written
     /// (a `$param`) does not warn: the chart draws what the
     /// file asks, and the shelf just does not offer that word. One whose word the
-    /// chart cannot draw (`colorScale: symlog`, or `log` on a hexbin) warns by its
+    /// chart cannot draw (`colorScale: threshold`, or `log` on a hexbin) warns by its
     /// `drawn_instead`.
     #[must_use]
     pub fn warns(&self) -> bool {
@@ -1117,16 +1129,23 @@ impl SettingRow {
                 }),
                 SCALE_ROW if self.linear_only_scale => {
                     (SCALE_STEPS.contains(&self.value.as_str()) && self.value != SCALE_STEPS[0])
-                        || self.drawn_instead.is_some()
+                        || self.steps_only_to_linear()
                 }
                 SCALE_ROW => {
-                    SCALE_STEPS.contains(&self.value.as_str()) || self.drawn_instead.is_some()
+                    SCALE_STEPS.contains(&self.value.as_str()) || self.steps_only_to_linear()
                 }
                 SUMMARY_ROW | FORMAT_ROW | GRID_ROW | ZERO_ROW | REVERSE_ROW | SCHEME_ROW
                 | LEGEND_ROW => true,
                 DOMAIN_ROW => matches!(self.value.as_str(), AUTO | FIXED_DOMAIN),
                 _ => false,
             }
+    }
+
+    /// Whether the scale the file names stands off the strip a scale row steps
+    /// through: a power scale, which the strip does not offer, or a name this
+    /// build cannot draw.
+    fn steps_only_to_linear(&self) -> bool {
+        self.drawn_instead.is_some() || POWER_SCALES.contains(&self.value.as_str())
     }
 
     /// Whether `Enter` opens a field on this row: the rows that take typed text,
@@ -1224,14 +1243,14 @@ impl SettingRow {
         }
         if self.name == SCALE_ROW && self.linear_only_scale {
             // On a zero-baseline value axis, only linear is offered; when a
-            // hand-written file sets log, symlog, or an undrawn scale, stepping
-            // either way returns it to linear.
+            // hand-written file sets log, symlog, a power scale or an undrawn
+            // one, stepping either way returns it to linear.
             return (by != 0 && self.value != SCALE_STEPS[0])
                 .then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
-        if self.name == SCALE_ROW && self.drawn_instead.is_some() {
-            // A name this build cannot draw stands before the first step: `l`
-            // reaches linear, and `h` has nowhere to go.
+        if self.name == SCALE_ROW && self.steps_only_to_linear() {
+            // A scale off the strip stands before its first step: `l` reaches
+            // linear, and `h` has nowhere to go.
             return (by > 0).then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
         if self.name == SCALE_ROW {
@@ -1359,8 +1378,8 @@ pub struct SettingRow {
     /// of the axes leave `None`.
     pub colour: Option<ColourScaleFacts>,
     /// What the chart draws in place of the value the row reads, where the
-    /// value is one the file sets and brightfield cannot draw: `yScale: sqrt`
-    /// reads `sqrt` and draws `linear`. The row and its cell carry the warning
+    /// value is one the file sets and brightfield cannot draw: `yScale: identity`
+    /// reads `identity` and draws `linear`. The row and its cell carry the warning
     /// mark, and the foot says what is drawn instead. `None` where the chart
     /// draws what the row reads.
     pub drawn_instead: Option<&'static str>,
@@ -1994,6 +2013,9 @@ fn colour_rows(
         .and_then(SequentialScheme::from_wire)
         .unwrap_or_default();
     let reverse = resolve_colour_reverse(plot, &spec.params);
+    // The file writes its pivot and ends in percent on a scale in percent, so the
+    // rows show the chart's numbers and the column's the same way.
+    let shown = colour_shown(plot, &spec.params);
     let names = matches!(drawn.get(Channel::Fill), Some(Scale::Colour { .. }));
     let row = |name, value, set, says, reason| SettingRow {
         name,
@@ -2031,6 +2053,10 @@ fn colour_rows(
     let files_quantize = resolve_colour_scale_quantize(plot, &spec.params);
     let files_quantile = resolve_colour_scale_quantile(plot, &spec.params);
     let files_log = resolve_colour_scale_log(plot, &spec.params);
+    let files_bent = matches!(
+        literal_attribute(plot, &spec.params, "colorScale"),
+        Some(SpecValue::String(name)) if matches!(name.as_str(), "pow" | "sqrt" | "symlog")
+    );
     let diverging = diverging_applies && files_diverging;
     let quantize = steps_applies && files_quantize;
     let quantile = log_quantile_applies && files_quantile;
@@ -2038,11 +2064,15 @@ fn colour_rows(
     let undrawn_here = bound
         && ((!diverging_applies && files_diverging)
             || (!steps_applies && files_quantize)
-            || (!log_quantile_applies && (files_quantile || files_log)));
+            || (!log_quantile_applies && (files_quantile || files_log))
+            || (!log_quantile_applies && !steps_applies && files_bent));
     let drawn_pivot = match drawn.get(Channel::Fill) {
         Some(Scale::Diverging { pivot, .. }) => Some(*pivot),
+        Some(Scale::Ramp(ramp)) => ramp.curve.pivot,
         _ => None,
-    };
+    }
+    .map(|pivot| as_shown(pivot, shown));
+    let columns_pivot = moments.map(|moments| as_shown(auto_pivot(moments), shown));
     let written_pivot = resolve_colour_pivot(plot, &spec.params);
     let facts = ColourScaleFacts {
         pivot: diverging.then(|| written_pivot.or(drawn_pivot)).flatten(),
@@ -2050,9 +2080,9 @@ fn colour_rows(
         // pivot it drew is the auto one: nothing in the file is the analyst's
         // beyond the scale.
         auto_pivot: if diverging && written_pivot.is_none() {
-            drawn_pivot.or_else(|| moments.map(auto_pivot))
+            drawn_pivot.or(columns_pivot)
         } else {
-            moments.map(auto_pivot).or(drawn_pivot)
+            columns_pivot.or(drawn_pivot)
         },
         // Colours the file writes set a stepped scale's count, so there is no
         // count to show, compare or type. A quantile scale samples them.
@@ -2100,7 +2130,7 @@ fn colour_rows(
     } else {
         "linear"
     };
-    // A word the file writes that no renderer here draws, such as `symlog`,
+    // A word the file writes that no renderer here draws, such as `threshold`,
     // draws the linear ramp: the row keeps the file's word and warns. A `$param`
     // is judged by the value it holds now.
     let undrawn = bound
@@ -2249,13 +2279,15 @@ fn colour_rows(
                 domain_max,
                 ..
             },
-        ) => Ends::new(*domain_min, *domain_max),
+        ) => Some((*domain_min, *domain_max)),
+        Some(Scale::Ramp(ramp)) => Some((ramp.curve.min, ramp.curve.max)),
         Some(Scale::Quantile { thresholds, .. }) => thresholds
             .first()
             .zip(thresholds.last())
-            .and_then(|(lo, hi)| Ends::new(*lo, *hi)),
+            .map(|(lo, hi)| (*lo, *hi)),
         _ => None,
-    };
+    }
+    .and_then(|(lo, hi)| Ends::new(as_shown(lo, shown), as_shown(hi, shown)));
     let domain = SettingRow {
         by_name: true,
         kind: SettingKind::Typed,
@@ -2703,6 +2735,7 @@ fn axis_phrase(scale: &Scale) -> &'static str {
     match scale {
         Scale::Log { .. } => "a log axis",
         Scale::Symlog { .. } => "a symlog axis",
+        Scale::Pow { .. } => "a power axis",
         Scale::Time { .. } => "a time axis",
         Scale::Band { .. } => match axis_kind(scale) {
             Some(AxisKind::Date) => "an axis of days",
@@ -2735,10 +2768,10 @@ fn ticks_reason(scale: &Scale) -> String {
 }
 
 /// Why zero does not move the ends of `scale`, an axis `axis_ends_apply` has
-/// judged one it does not: a linear axis's alone.
+/// judged one it does not: a linear or power axis's alone.
 fn zero_reason(scale: &Scale) -> String {
     format!(
-        "Only a linear axis reaches zero, and this is {}",
+        "Only a linear or power axis reaches zero, and this is {}",
         axis_phrase(scale)
     )
 }

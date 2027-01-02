@@ -1,0 +1,54 @@
+meta:
+  title: Density options
+  description: |
+    The same rows drawn three ways by the options of the density marks: a
+    heatmap with two pixel cells smoothed by 12 pixels, filled contour bands,
+    and a stacked curve for each part of the day, which its `title` names under
+    a resting pointer.
+
+      cargo run -p brightfield-shell -- examples/density-options.yaml
+data:
+  visits:
+    query: >
+      SELECT
+        (['Morning', 'Midday', 'Evening'])[1 + i % 3] AS part,
+        8 + 4 * (i % 3) + 2 * sin(i * 1.7) + 1.5 * cos(i * 0.61) AS hour,
+        20 + 9 * (i % 3) + 12 * sin(i * 0.83) + 6 * cos(i * 2.3) AS minutes
+      FROM range(900) AS t(i)
+vconcat:
+  - hconcat:
+      - plot:
+          - mark: heatmap
+            data: { from: visits }
+            x: hour
+            y: minutes
+            bandwidth: 12
+            pixelSize: 2
+          - legend: color
+        colorScheme: blues
+        width: 440
+        height: 300
+      - plot:
+          - mark: contour
+            data: { from: visits }
+            x: hour
+            y: minutes
+            fill: density
+            bandwidth: 16
+            thresholds: 8
+          - legend: color
+        colorScheme: blues
+        width: 440
+        height: 300
+  - plot:
+      - mark: densityY
+        data: { from: visits }
+        x: hour
+        fill: part
+        title: part
+        bandwidth: 14
+        stack: true
+      - legend: color
+    yLabel: Visits an hour
+    width: 880
+    height: 240

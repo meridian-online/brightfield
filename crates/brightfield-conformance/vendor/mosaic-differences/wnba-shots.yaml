@@ -4,15 +4,10 @@
   brightfield: nothing written, nothing set
   cause: hexagons
 - layer: 3
-  at: plot 1, mark 3 (hexbin), tip
-  mosaic: '{"format":{"x":false,"y":false}}'
-  brightfield: not read
-  cause: mark-options
-- layer: 3
   at: plot 1, mark 3 (hexbin), r
   mosaic: 663 values, 1 to 1745, sum 32943
-  brightfield: not read
-  cause: scale-types
+  brightfield: 272 values, 1 to 2868, sum 32943 (#8c15173f)
+  cause: hexagons
 - layer: 3
   at: plot 1, mark 3 (hexbin), x
   mosaic: 663 values, -0.45 to 50.85, sum 16602.8
@@ -31,13 +26,13 @@
 - layer: 3
   at: plot 1, r scale
   mosaic: log 1 to 1745
-  brightfield: none
-  cause: scale-types
+  brightfield: log 1 to 2868
+  cause: hexagons
 - layer: 4
   at: input 1 (menu), choose, plot 1 mark 3 (hexbin), r
   mosaic: 392 values, 1 to 156, sum 2747
-  brightfield: not read
-  cause: scale-types
+  brightfield: 159 values, 1 to 304, sum 2747 (#98b0f140)
+  cause: hexagons
 - layer: 4
   at: input 1 (menu), choose, plot 1 mark 3 (hexbin), x
   mosaic: 392 values, 0.45 to 50.85, sum 9849.6
@@ -56,8 +51,8 @@
 - layer: 4
   at: input 2 (menu), choose, plot 1 mark 3 (hexbin), r
   mosaic: 172 values, 1 to 35, sum 612
-  brightfield: not read
-  cause: scale-types
+  brightfield: 94 values, 1 to 66, sum 612 (#4a2f237c)
+  cause: hexagons
 - layer: 4
   at: input 2 (menu), choose, plot 1 mark 3 (hexbin), x
   mosaic: 172 values, 1.35 to 49.05, sum 4338

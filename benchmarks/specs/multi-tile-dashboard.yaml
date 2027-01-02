@@ -1,6 +1,6 @@
 # Compiled-in 5-tile synthetic dashboard for `brightfield-bench --suite dashboards`.
 #
-# Five distinct mark kinds (`rectY`, `barX`, `hexbin`, `densityX`, `barY`) linked
+# Five distinct mark kinds (`rectY`, `barX`, `hexbin`, `densityY`, `barY`) linked
 # through a single crossfilter selection (`$sel`). Every tile aggregates in
 # DuckDB so the scene stays bounded at both 100,000 and 1,000,000 rows while
 # exercising multi-tile open, crossfilter propagation, tile focus/return, and
@@ -71,7 +71,7 @@ vconcat:
         height: 240
   - hconcat:
       - plot:
-          - mark: densityX
+          - mark: densityY
             data: { from: t, filterBy: $sel }
             x: value_b
         title: Density of value_b

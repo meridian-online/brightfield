@@ -76,12 +76,25 @@ pub fn read_colour_scheme(value: &SpecValue) -> ColourSchemeReading {
 }
 
 /// The names a plot's `colorScale` can give and be drawn in: the straight ramp,
-/// the one that diverges about a pivot, the one that steps in equal widths
-/// (`quantize`, with `colorN`), the one that runs along the logarithm (`log`),
-/// and the one that steps at the data's own quantiles (`quantile`, with
-/// `colorN`). Any other Mosaic scale type (`symlog`, `diverging-log`) is drawn
-/// as `linear`, and the parser names it.
-pub const DRAWN_COLOUR_SCALES: [&str; 5] = ["linear", "diverging", "quantize", "log", "quantile"];
+/// the ones that run along a power, a square root, a logarithm or a symmetric
+/// logarithm, each of them diverging about a pivot, the one that steps in equal
+/// widths (`quantize`, with `colorN`), and the one that steps at the data's own
+/// quantiles (`quantile`, with `colorN`). Any other Mosaic scale type
+/// (`threshold`, `cyclical`) is drawn as `linear`, and the parser names it.
+pub const DRAWN_COLOUR_SCALES: [&str; 12] = [
+    "linear",
+    "pow",
+    "sqrt",
+    "log",
+    "symlog",
+    "diverging",
+    "diverging-pow",
+    "diverging-sqrt",
+    "diverging-log",
+    "diverging-symlog",
+    "quantize",
+    "quantile",
+];
 
 /// What a plot's `colorScale` value is, to the parser that warns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +148,8 @@ pub fn resolve_colour_scale_diverging(
     plot: &PlotNode,
     params: &IndexMap<String, ParamNode>,
 ) -> bool {
-    resolve_colour_scale_name(plot, params) == Some("diverging")
+    resolve_colour_scale_name(plot, params)
+        .is_some_and(|name| name.starts_with("diverging") && DRAWN_COLOUR_SCALES.contains(&name))
 }
 
 /// Whether a plot's `colorScale` draws in steps: the literal `quantize`, or a

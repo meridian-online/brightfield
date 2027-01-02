@@ -1,7 +1,7 @@
 //! Scale types, `ScaleSet`, math helpers, and child modules for anchoring,
 //! colour schemes, scale inference, and domain pinning.
 //!
-//! Supports linear, log, symlog, sqrt, band, time, categorical colour,
+//! Supports linear, log, symlog, power, sqrt, band, time, categorical colour,
 //! sequential, diverging, quantized, and quantile scales.
 
 use std::borrow::Cow;
@@ -13,14 +13,17 @@ use crate::ink::ChartInk;
 mod anchor;
 mod colour;
 mod infer;
+mod mix;
 mod pin;
+mod ramp;
+mod tuning;
 
 pub(crate) use anchor::anchor_scale;
 pub use anchor::anchor_scales;
 use colour::folds_into_other;
 pub use colour::{
     diverging_pivot, diverging_scale, diverging_stops, is_harbour_palette, is_own_diverging_range,
-    own_diverging_range, ColourScale, SequentialScheme, OTHER_CATEGORY,
+    own_diverging_range, ColourScale, DivergingEnds, SequentialScheme, OTHER_CATEGORY,
 };
 #[cfg(test)]
 pub(crate) use infer::decimal_twin_batch;
@@ -28,12 +31,17 @@ pub use infer::{
     as_scale_type, infer_scales, infer_scales_in, infer_scales_multi, infer_scales_multi_in,
     merge_linear_scale, positional_axis_class, AxisClass,
 };
-pub(crate) use infer::{decimal128_as_f64, decimal_column_as_f64, merge_cell_extent, union_scales};
+pub(crate) use infer::{
+    decimal128_as_f64, decimal_column_as_f64, fit_density_radii, merge_cell_extent, union_scales,
+};
 pub use pin::{
     apply_colour_override, apply_colour_pin, apply_pinned_domains, log_ends_refused,
     written_domain_applies, written_ends_apply, ColourOverride, ColourPin, PinnedDomain,
     PinnedDomains,
 };
+pub(crate) use ramp::tunes;
+pub use ramp::{apply_ramp_settings, Ramp, RampCurve};
+pub use tuning::{AxisTuning, BandSpacing, BandWords, Tuning};
 
 /// Put a colour scale's category list into the order that fixes each category's
 /// palette slot: ascending by the category's own text.
@@ -106,6 +114,7 @@ pub enum Scale {
         domain_max: f64,
         range_start: f64,
         range_end: f64,
+        tuning: Tuning,
     },
     /// Logarithmic scale: maps `[min, max]` onto the pixel range through
     /// `log`, the way d3's `scaleLog` and therefore Mosaic's `log` do.
@@ -120,9 +129,10 @@ pub enum Scale {
         domain_max: f64,
         range_start: f64,
         range_end: f64,
+        tuning: Tuning,
     },
     /// Symmetric-log scale: `sign(v) * ln(1 + |v| / C)` with `C` =
-    /// [`SYMLOG_CONSTANT`], which is d3's `scaleSymlog` and Mosaic's `symlog`.
+    /// [`SYMLOG_CONSTANT`] unless the plot writes one, which is d3's `scaleSymlog` and Mosaic's `symlog`.
     ///
     /// Logarithmic away from the origin and linear through it, so zero and
     /// negative values keep a position — the difference from [`Scale::Log`],
@@ -132,13 +142,27 @@ pub enum Scale {
         domain_max: f64,
         range_start: f64,
         range_end: f64,
+        tuning: Tuning,
+    },
+    /// Power scale: `sign(v) * |v|^e`, which is d3's `scalePow` and, with an
+    /// exponent of one half, its `scaleSqrt`. The domain is in data units.
+    Pow {
+        domain_min: f64,
+        domain_max: f64,
+        range_start: f64,
+        range_end: f64,
+        tuning: Tuning,
     },
     /// Categorical band scale: maps discrete categories to equal-width bands.
     Band {
         categories: Vec<String>,
         range_start: f64,
         range_end: f64,
+        /// The gap between two bands as a share of the step, half of it before
+        /// the first band and after the last.
         padding: f64,
+        /// The spacing the plot writes, in place of `padding`.
+        spacing: Option<BandSpacing>,
     },
     /// Time scale: maps [min_us, max_us] microsecond timestamps to pixel range.
     Time {
@@ -146,6 +170,7 @@ pub enum Scale {
         domain_max_us: i64,
         range_start: f64,
         range_end: f64,
+        tuning: Tuning,
     },
     /// Colour scale: maps categories to colours from a palette.
     Colour {
@@ -224,6 +249,10 @@ pub enum Scale {
         /// of that many rows or fewer keeps each at weight one.
         values: Vec<(f64, f64)>,
     },
+    /// A ramp a plot's own settings bend: along a power or a symmetric logarithm,
+    /// with its ends carried to zero or to round numbers, or with its colours
+    /// mixed or run past its ends as the plot asks.
+    Ramp(Ramp),
     /// Square-root scale for radial encodings (`r` on `dot`), so a circle's
     /// visual area is proportional to its data value (Observable Plot default).
     ///
@@ -238,6 +267,9 @@ pub enum Scale {
         /// Whether the domain or output range was inferred from the drawn rows
         /// (true unless both `rDomain` and `rRange` were written explicitly).
         anchored_to_data: bool,
+        /// The curve over the same domain that the plot's own radius settings
+        /// ask for, in place of the square root.
+        bent: Option<RampCurve>,
     },
     /// Categorical symbol scale mapping discrete values to dot shapes.
     Symbol {
@@ -254,37 +286,25 @@ pub enum Scale {
 /// another layer's.
 pub const QUANTILE_KEPT: usize = 65_536;
 
-/// d3's `scaleSymlog().constant()` default, and the one Mosaic inherits by
-/// never setting it. A spec has no key for it, so it is a constant here rather
-/// than a field on [`Scale::Symlog`] — which is also what lets a symlog scale
-/// share its match arms with a log one.
+/// d3's `scaleSymlog().constant()` default, which a plot that writes no
+/// `xConstant` or `yConstant` keeps.
 pub const SYMLOG_CONSTANT: f64 = 1.0;
 
 /// `ln(value)`, with `floor` standing in for anything at or below zero.
 ///
 /// A logarithm is undefined there. The binning layer drops those rows before
 /// a scale ever sees them (Mosaic's own treatment), so this is the answer to
-/// "what if one arrives anyway", and the answer is the domain's low end — a
-/// pixel at the axis's start rather than a NaN that silently removes a bar.
+/// "what if one arrives anyway", and the answer is the domain's low end: a
+/// pixel at the axis's start rather than a NaN that silently removes a bar. A
+/// value above zero and below the low end has a place of its own, past the start.
 fn log_of(value: f64, floor: f64) -> f64 {
-    let floor = if floor > 0.0 {
-        floor
+    if value > 0.0 {
+        value.ln()
+    } else if floor > 0.0 {
+        floor.ln()
     } else {
-        f64::MIN_POSITIVE
-    };
-    value.max(floor).ln()
-}
-
-/// d3's symlog forward transform: `sign(v) * ln(1 + |v| / C)`.
-fn symlog_of(value: f64) -> f64 {
-    let sign = if value < 0.0 { -1.0 } else { 1.0 };
-    sign * (1.0 + value.abs() / SYMLOG_CONSTANT).ln()
-}
-
-/// d3's symlog inverse: `sign(t) * C * (e^|t| - 1)`.
-fn symlog_inverse(t: f64) -> f64 {
-    let sign = if t < 0.0 { -1.0 } else { 1.0 };
-    sign * SYMLOG_CONSTANT * (t.abs().exp() - 1.0)
+        f64::MIN_POSITIVE.ln()
+    }
 }
 
 /// Signed square root: `sign(v) * sqrt(|v|)`, matching `d3.scaleSqrt`.
@@ -366,14 +386,27 @@ fn step_edge(min: f64, max: f64, k: usize, n: usize) -> f64 {
 }
 
 impl Scale {
-    /// Map a numeric value to a pixel position (linear and time scales).
+    /// Map a numeric value to a pixel position (continuous scales). A value past
+    /// an end is held at that end under [`Tuning::clamp`], and the position is
+    /// a whole pixel under [`Tuning::round`].
     pub fn map_f64(&self, value: f64) -> f64 {
+        let Some(tuning) = self.tuning() else {
+            return self.place(value);
+        };
+        let ends = self.domain_min().zip(self.domain_max());
+        let value = ends.map_or(value, |(lo, hi)| tuning.hold(value, lo, hi));
+        tuning.place(self.place(value))
+    }
+
+    /// [`Scale::map_f64`] before the clamp and the rounding.
+    fn place(&self, value: f64) -> f64 {
         match self {
             Self::Log {
                 domain_min,
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => interpolate(
                 log_of(value, *domain_min),
                 log_of(*domain_min, *domain_min),
@@ -386,10 +419,24 @@ impl Scale {
                 domain_max,
                 range_start,
                 range_end,
+                tuning,
             } => interpolate(
-                symlog_of(value),
-                symlog_of(*domain_min),
-                symlog_of(*domain_max),
+                tuning.symlog(value),
+                tuning.symlog(*domain_min),
+                tuning.symlog(*domain_max),
+                *range_start,
+                *range_end,
+            ),
+            Self::Pow {
+                domain_min,
+                domain_max,
+                range_start,
+                range_end,
+                tuning,
+            } => interpolate(
+                tuning.pow(value),
+                tuning.pow(*domain_min),
+                tuning.pow(*domain_max),
                 *range_start,
                 *range_end,
             ),
@@ -398,6 +445,7 @@ impl Scale {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 if (domain_max - domain_min).abs() < f64::EPSILON {
                     return (*range_start + *range_end) / 2.0;
@@ -410,6 +458,7 @@ impl Scale {
                 domain_max_us,
                 range_start,
                 range_end,
+                ..
             } => {
                 let span = (*domain_max_us - *domain_min_us) as f64;
                 if span.abs() < f64::EPSILON {
@@ -418,6 +467,12 @@ impl Scale {
                 let t = (value - *domain_min_us as f64) / span;
                 range_start + t * (range_end - range_start)
             }
+            Self::Sqrt {
+                range_start,
+                range_end,
+                bent: Some(curve),
+                ..
+            } => range_start + curve.fraction(value) * (range_end - range_start),
             Self::Sqrt {
                 domain_min,
                 domain_max,
@@ -519,6 +574,7 @@ impl Scale {
                     ((value.ln() - domain_min.ln()) / span).clamp(0.0, 1.0),
                 )
             }
+            Self::Ramp(ramp) => ramp.colour(value),
             Self::Quantized { colours, .. } | Self::Quantile { colours, .. } => {
                 match self.step_of(value) {
                     Some(step) => colours[step],
@@ -830,16 +886,23 @@ impl Scale {
 
     /// Map a pixel position back to a data value (inverse of `map_f64`).
     ///
-    /// Returns `Some` for continuous scales (Linear, Time), `None` for discrete
+    /// A pixel past an end of the range reads as that end under
+    /// [`Tuning::clamp`].
+    ///
+    /// Returns `Some` for continuous scales, `None` for discrete
     /// scales (Band, Colour) where continuous inversion is undefined.
     /// For Time scales, the returned f64 represents microsecond timestamp.
     pub fn inverse_f64(&self, pixel: f64) -> Option<f64> {
+        let pixel = self.tuning().map_or(pixel, |tuning| {
+            tuning.hold(pixel, self.range_start(), self.range_end())
+        });
         match self {
             Self::Linear {
                 domain_min,
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 let range_span = range_end - range_start;
                 if range_span.abs() < f64::EPSILON {
@@ -853,6 +916,7 @@ impl Scale {
                 domain_max_us,
                 range_start,
                 range_end,
+                ..
             } => {
                 let range_span = range_end - range_start;
                 if range_span.abs() < f64::EPSILON {
@@ -867,6 +931,7 @@ impl Scale {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 let lo = log_of(*domain_min, *domain_min);
                 let hi = log_of(*domain_max, *domain_min);
@@ -877,16 +942,22 @@ impl Scale {
                 domain_max,
                 range_start,
                 range_end,
+                tuning,
             } => {
-                let lo = symlog_of(*domain_min);
-                let hi = symlog_of(*domain_max);
-                Some(symlog_inverse(interpolate(
-                    pixel,
-                    *range_start,
-                    *range_end,
-                    lo,
-                    hi,
-                )))
+                let lo = tuning.symlog(*domain_min);
+                let hi = tuning.symlog(*domain_max);
+                Some(tuning.symlog_inverse(interpolate(pixel, *range_start, *range_end, lo, hi)))
+            }
+            Self::Pow {
+                domain_min,
+                domain_max,
+                range_start,
+                range_end,
+                tuning,
+            } => {
+                let lo = tuning.pow(*domain_min);
+                let hi = tuning.pow(*domain_max);
+                Some(tuning.pow_inverse(interpolate(pixel, *range_start, *range_end, lo, hi)))
             }
             Self::Band { .. }
             | Self::Colour { .. }
@@ -894,6 +965,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Sqrt { .. }
             | Self::Symbol { .. } => None,
@@ -903,60 +975,8 @@ impl Scale {
     /// Map a category to a band centre position.
     pub fn map_category(&self, category: &str) -> Option<f64> {
         match self {
-            Self::Band {
-                categories,
-                range_start,
-                range_end,
-                padding,
-            } => {
-                let idx = categories.iter().position(|c| c == category)?;
-                let n = categories.len() as f64;
-                let total_range = range_end - range_start;
-                let band_width = total_range / n;
-                let padded_start = range_start + band_width * *padding / 2.0;
-                Some(padded_start + band_width * idx as f64 + band_width * (1.0 - *padding) / 2.0)
-            }
-            _ => None,
-        }
-    }
-
-    /// Get the band width for bar rendering.
-    pub fn band_width(&self) -> Option<f64> {
-        match self {
-            Self::Band {
-                categories,
-                range_start,
-                range_end,
-                padding,
-            } => {
-                let n = categories.len() as f64;
-                if n == 0.0 {
-                    return None;
-                }
-                let total_range = range_end - range_start;
-                let band_width = total_range / n;
-                Some(band_width * (1.0 - padding))
-            }
-            _ => None,
-        }
-    }
-
-    /// Non-negative pixel distance between adjacent band centres on a
-    /// categorical band scale, or `None` for non-band or empty scales.
-    #[must_use]
-    pub fn band_step(&self) -> Option<f64> {
-        match self {
-            Self::Band {
-                categories,
-                range_start,
-                range_end,
-                ..
-            } => {
-                let n = categories.len() as f64;
-                if n == 0.0 {
-                    return None;
-                }
-                Some((range_end - range_start).abs() / n)
+            Self::Band { categories, .. } => {
+                self.band_centre(categories.iter().position(|c| c == category)?)
             }
             _ => None,
         }
@@ -1084,12 +1104,14 @@ impl Scale {
             Self::Linear { domain_min, .. }
             | Self::Log { domain_min, .. }
             | Self::Symlog { domain_min, .. }
+            | Self::Pow { domain_min, .. }
             | Self::Sqrt { domain_min, .. } => Some(*domain_min),
             Self::Time { domain_min_us, .. } => Some(*domain_min_us as f64),
             Self::Sequential { domain_min, .. }
             | Self::Diverging { domain_min, .. }
             | Self::LogSequential { domain_min, .. }
             | Self::Quantized { domain_min, .. } => Some(*domain_min),
+            Self::Ramp(ramp) => Some(ramp.curve.min),
             Self::Quantile { thresholds, .. } => thresholds.first().copied(),
             _ => None,
         }
@@ -1102,12 +1124,14 @@ impl Scale {
             Self::Linear { domain_max, .. }
             | Self::Log { domain_max, .. }
             | Self::Symlog { domain_max, .. }
+            | Self::Pow { domain_max, .. }
             | Self::Sqrt { domain_max, .. } => Some(*domain_max),
             Self::Time { domain_max_us, .. } => Some(*domain_max_us as f64),
             Self::Sequential { domain_max, .. }
             | Self::Diverging { domain_max, .. }
             | Self::LogSequential { domain_max, .. }
             | Self::Quantized { domain_max, .. } => Some(*domain_max),
+            Self::Ramp(ramp) => Some(ramp.curve.max),
             Self::Quantile { thresholds, .. } => thresholds.last().copied(),
             _ => None,
         }
@@ -1119,6 +1143,7 @@ impl Scale {
             Self::Linear { range_start, .. }
             | Self::Log { range_start, .. }
             | Self::Symlog { range_start, .. }
+            | Self::Pow { range_start, .. }
             | Self::Sqrt { range_start, .. }
             | Self::Band { range_start, .. }
             | Self::Time { range_start, .. } => *range_start,
@@ -1128,6 +1153,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Symbol { .. } => 0.0,
         }
@@ -1139,6 +1165,7 @@ impl Scale {
             Self::Linear { range_end, .. }
             | Self::Log { range_end, .. }
             | Self::Symlog { range_end, .. }
+            | Self::Pow { range_end, .. }
             | Self::Sqrt { range_end, .. }
             | Self::Band { range_end, .. }
             | Self::Time { range_end, .. } => *range_end,
@@ -1148,6 +1175,7 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
+            | Self::Ramp(_)
             | Self::Quantile { .. }
             | Self::Symbol { .. } => 0.0,
         }
@@ -1170,71 +1198,7 @@ impl Scale {
     /// as it is.
     #[must_use]
     pub fn reversed(&self) -> Self {
-        match self.clone() {
-            Self::Linear {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            } => Self::Linear {
-                domain_min,
-                domain_max,
-                range_start: range_end,
-                range_end: range_start,
-            },
-            Self::Log {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            } => Self::Log {
-                domain_min,
-                domain_max,
-                range_start: range_end,
-                range_end: range_start,
-            },
-            Self::Symlog {
-                domain_min,
-                domain_max,
-                range_start,
-                range_end,
-            } => Self::Symlog {
-                domain_min,
-                domain_max,
-                range_start: range_end,
-                range_end: range_start,
-            },
-            Self::Band {
-                categories,
-                range_start,
-                range_end,
-                padding,
-            } => Self::Band {
-                categories,
-                range_start: range_end,
-                range_end: range_start,
-                padding,
-            },
-            Self::Time {
-                domain_min_us,
-                domain_max_us,
-                range_start,
-                range_end,
-            } => Self::Time {
-                domain_min_us,
-                domain_max_us,
-                range_start: range_end,
-                range_end: range_start,
-            },
-            other @ (Self::Colour { .. }
-            | Self::Sequential { .. }
-            | Self::Diverging { .. }
-            | Self::Quantized { .. }
-            | Self::LogSequential { .. }
-            | Self::Quantile { .. }
-            | Self::Sqrt { .. }
-            | Self::Symbol { .. }) => other,
-        }
+        self.with_range(self.range_end(), self.range_start())
     }
 
     /// This colour scale run the other way, as a plot's `colorReverse: true`
@@ -1301,6 +1265,10 @@ impl Scale {
                     colours,
                 }
             }
+            Self::Ramp(mut ramp) => {
+                ramp.stops.reverse();
+                Self::Ramp(ramp)
+            }
             Self::LogSequential {
                 domain_min,
                 domain_max,
@@ -1328,6 +1296,7 @@ impl Scale {
             other @ (Self::Linear { .. }
             | Self::Log { .. }
             | Self::Symlog { .. }
+            | Self::Pow { .. }
             | Self::Band { .. }
             | Self::Time { .. }
             | Self::Sqrt { .. }
@@ -1372,12 +1341,17 @@ pub struct ScaleSet {
     geo_extent: Option<crate::mark::GeoExtent>,
     shape_frame: Option<(f64, f64, f64, f64)>,
     plot_frame: Option<(f64, f64, f64, f64)>,
-    tile_width: Option<f64>,
+    plot_runs: Option<((f64, f64), (f64, f64))>,
+    tile: Option<(f64, f64)>,
     navigated: bool,
     navigated_axes: (bool, bool),
     view_extent_axes: (bool, bool),
     split: bool,
     hex_lattice: Option<HexLattice>,
+    /// What the layers' `r` columns hold, and the densities their dots are sized
+    /// by, which the one radius scale is over.
+    column_radii: Vec<f64>,
+    density_radii: Vec<f64>,
 }
 
 /// The hexagon lattice a hexbin layer binned its rows on, in DATA units: the
@@ -1434,6 +1408,11 @@ impl ScaleSet {
         self.navigated_axes = (true, true);
     }
 
+    /// Forget the densities dots are sized by, before the marks are fitted again.
+    pub(crate) fn forget_density_radii(&mut self) {
+        self.density_radii.clear();
+    }
+
     /// Record which positional axes `(x, y)` carry an installed pan/zoom extent.
     pub fn set_navigated_axes(&mut self, x: bool, y: bool) {
         self.navigated = true;
@@ -1486,12 +1465,15 @@ impl ScaleSet {
             geo_extent: None,
             shape_frame: None,
             plot_frame: None,
-            tile_width: None,
+            plot_runs: None,
+            tile: None,
             navigated: false,
             navigated_axes: (false, false),
             view_extent_axes: (false, false),
             split: false,
             hex_lattice: None,
+            column_radii: Vec::new(),
+            density_radii: Vec::new(),
         }
     }
 
@@ -1545,6 +1527,27 @@ impl ScaleSet {
         });
     }
 
+    /// The pixels `channel`'s axis runs over, low end first: its scale's range,
+    /// or the plot's own where the plot writes a range for the scale. A mark
+    /// drawn across the whole plot spans these, since a written range moves
+    /// values and not the frame.
+    #[must_use]
+    pub fn axis_run(&self, channel: Channel) -> Option<(f64, f64)> {
+        let own = match channel {
+            Channel::X => self.plot_runs.map(|(x, _)| x),
+            Channel::Y => self.plot_runs.map(|(_, y)| y),
+            _ => None,
+        };
+        let scale = self.get(channel)?;
+        Some(own.unwrap_or((scale.range_start(), scale.range_end())))
+    }
+
+    /// Record the plot's own x and y runs, for a plot that writes a range
+    /// ([`Self::axis_run`]).
+    pub fn set_plot_runs(&mut self, x: (f64, f64), y: (f64, f64)) {
+        self.plot_runs = Some((x, y));
+    }
+
     /// The plot's inner frame `(left, right, top, bottom)` in plot-local logical
     /// pixels, set when scales are inferred from a layout. Used by marks anchored
     /// to the frame itself (`text` with `frameAnchor`) when an axis has no scale,
@@ -1567,12 +1570,19 @@ impl ScaleSet {
     /// margin is wide.
     #[must_use]
     pub fn tile_width(&self) -> Option<f64> {
-        self.tile_width
+        self.tile.map(|(width, _)| width)
     }
 
-    /// Record the full logical tile width ([`Self::tile_width`]).
-    pub fn set_tile_width(&mut self, width: f64) {
-        self.tile_width = Some(width);
+    /// The whole tile's width and height, in the pixels of
+    /// [`Self::plot_frame`]: what an axis title stands inside.
+    #[must_use]
+    pub fn tile(&self) -> Option<(f64, f64)> {
+        self.tile
+    }
+
+    /// Record the tile's width and height ([`Self::tile`]).
+    pub fn set_tile(&mut self, width: f64, height: f64) {
+        self.tile = Some((width, height));
     }
 
     /// Record the plot's projection and the geographic extent its projected
@@ -1618,6 +1628,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         assert!((scale.map_f64(0.0) - 0.0).abs() < f64::EPSILON);
         assert!((scale.map_f64(50.0) - 250.0).abs() < f64::EPSILON);
@@ -1662,6 +1673,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         let inv_min = scale.inverse_f64(0.0).expect("linear should return Some");
         let inv_max = scale.inverse_f64(500.0).expect("linear should return Some");
@@ -1676,6 +1688,7 @@ mod tests {
             domain_max: 100.0,
             range_start: 0.0,
             range_end: 500.0,
+            tuning: Default::default(),
         };
         let inv_mid = scale.inverse_f64(250.0).expect("linear should return Some");
         assert!((inv_mid - 50.0).abs() < f64::EPSILON);
@@ -1688,6 +1701,7 @@ mod tests {
             domain_max: 90.0,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         };
         let value = 55.0;
         let pixel = scale.map_f64(value);
@@ -1702,6 +1716,7 @@ mod tests {
             domain_max_us: 4_000_000,
             range_start: 0.0,
             range_end: 300.0,
+            tuning: Default::default(),
         };
         let inv = scale.inverse_f64(100.0).expect("time should return Some");
         // At 1/3 of the range => 1/3 of domain span
@@ -1716,6 +1731,7 @@ mod tests {
             range_start: 0.0,
             range_end: 200.0,
             padding: 0.1,
+            spacing: None,
         };
         assert!(scale.inverse_f64(100.0).is_none());
     }
@@ -1736,6 +1752,7 @@ mod tests {
             range_start: 0.0,
             range_end: 300.0,
             padding: 0.1,
+            spacing: None,
         };
         let a_pos = scale.map_category("a").expect("a should map");
         let b_pos = scale.map_category("b").expect("b should map");
@@ -1971,24 +1988,28 @@ mod tests {
                 domain_max: 12.0,
                 range_start: start,
                 range_end: end,
+                tuning: Default::default(),
             },
             Scale::Log {
                 domain_min: 1.0,
                 domain_max: 1000.0,
                 range_start: start,
                 range_end: end,
+                tuning: Default::default(),
             },
             Scale::Symlog {
                 domain_min: -5.0,
                 domain_max: 50.0,
                 range_start: start,
                 range_end: end,
+                tuning: Default::default(),
             },
             Scale::Time {
                 domain_min_us: 1_000_000,
                 domain_max_us: 9_000_000,
                 range_start: start,
                 range_end: end,
+                tuning: Default::default(),
             },
         ];
         for scale in positional {
@@ -2029,6 +2050,7 @@ mod tests {
             range_start: start,
             range_end: end,
             padding: 0.2,
+            spacing: None,
         };
         let flipped = band.reversed();
         for name in ["a", "b", "c"] {
@@ -2150,6 +2172,7 @@ mod tests {
                     x: false,
                     y: false,
                     colour: true,
+                    ..FixedDomains::default()
                 },
             );
             pins
@@ -2217,6 +2240,7 @@ mod tests {
                 x: false,
                 y: false,
                 colour: true,
+                ..FixedDomains::default()
             },
         );
         let mut later = ScaleSet::new();

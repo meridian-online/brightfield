@@ -1,20 +1,30 @@
 - layer: 3
   at: plot 1, mark 1 (raster), x cells
-  mosaic: 0.00338678 wide
-  brightfield: 0.0196433 wide
-  cause: cell-size
+  mosaic: 202300 values, 0 to 579, sum 58532400
+  brightfield: 4015 values, 0 to 579, sum 1180170 (#f6bea7ed)
+  cause: filled-cells
 - layer: 3
   at: plot 1, mark 1 (raster), y cells
-  mosaic: 0.00261583 wide
-  brightfield: 0.0091554 wide
-  cause: cell-size
+  mosaic: 202300 values, 0 to 349, sum 35320000
+  brightfield: 4015 values, 0 to 349, sum 717597 (#e0d54855)
+  cause: filled-cells
 - layer: 3
   at: plot 1, color scale
   mosaic: diverging -414 to 414
   brightfield: linear -161 to 414
   cause: grid-colours
 - layer: 4
-  at: input 1 (menu), choose, plot 1 mark 1 (raster)
-  mosaic: changed
-  brightfield: as it opened
-  cause: mark-options
+  at: input 1 (menu), choose, plot 1 mark 1 (raster), x cells
+  mosaic: 4001 values, 0 to 579, sum 1175360
+  brightfield: 4015 values, 0 to 579, sum 1180170 (#f6bea7ed)
+  cause: filled-cells
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 1 (raster), y cells
+  mosaic: 4001 values, 0 to 349, sum 715325
+  brightfield: 4015 values, 0 to 349, sum 717597 (#e0d54855)
+  cause: filled-cells
+- layer: 4
+  at: input 1 (menu), choose, plot 1 mark 1 (raster), total
+  mosaic: '53841'
+  brightfield: no count to compare
+  cause: filled-cells

@@ -36,6 +36,10 @@ pub enum ScaleType {
     /// `sign(v) * log1p(|v| / C)` — logarithmic away from the origin and
     /// linear through it, so a column holding a zero keeps that row.
     Symlog,
+    /// `sign(v) * |v|^e`, the exponent [`super::ScaleCurve`] carries.
+    Pow,
+    /// [`ScaleType::Pow`] with an exponent of one half.
+    Sqrt,
 }
 
 impl ScaleType {
@@ -46,6 +50,8 @@ impl ScaleType {
             Self::Linear => "linear",
             Self::Log => "log",
             Self::Symlog => "symlog",
+            Self::Pow => "pow",
+            Self::Sqrt => "sqrt",
         }
     }
 
@@ -61,6 +67,8 @@ impl ScaleType {
             "linear" => Some(Self::Linear),
             "log" => Some(Self::Log),
             "symlog" => Some(Self::Symlog),
+            "pow" => Some(Self::Pow),
+            "sqrt" => Some(Self::Sqrt),
             _ => None,
         }
     }
@@ -205,11 +213,11 @@ pub enum ScaleReading {
     #[default]
     Default,
     /// The file sets a transform this build draws and that differs from the
-    /// default: `log` or `symlog`. A file that names `linear` reads as
+    /// default: `log`, `symlog`, `pow` or `sqrt`. A file that names `linear` reads as
     /// [`ScaleReading::Default`] instead.
     Set(ScaleType),
-    /// The file names a scale this build does not draw — `sqrt`, `pow`,
-    /// `band`, a wrong-case `LOG` — as written. The axis draws as
+    /// The file names a scale this build does not draw (`band`, `point`, a
+    /// wrong-case `LOG`), as written. The axis draws as
     /// [`ScaleReading::Default`] does.
     Undrawn(String),
 }
@@ -242,7 +250,7 @@ impl ScaleReading {
     }
 
     /// The reading of one scale name, as [`ScaleType::from_wire`] judges it.
-    fn of_name(name: &str) -> Self {
+    pub(super) fn of_name(name: &str) -> Self {
         match ScaleType::from_wire(name) {
             Some(ScaleType::Linear) => Self::Default,
             Some(scale) => Self::Set(scale),
@@ -325,8 +333,7 @@ pub fn read_plot_scales_in(
 /// [`super::resolve_plot_insets`]: it says what the author asked for and holds no
 /// opinion about what a renderer or a lowerer then does with it.
 ///
-/// Three values are read — `linear`, `log`, `symlog`, the set
-/// [`ScaleType::from_wire`] holds. A name outside that set leaves the axis
+/// The names read are the set [`ScaleType::from_wire`] holds. A name outside that set leaves the axis
 /// linear, which `an_unknown_scale_name_degrades_to_linear` holds over a list
 /// of near-misses; it is the same degradation an unreadable `xDomain` takes,
 /// since a name this build cannot draw is not a reason to draw nothing. The
@@ -409,7 +416,7 @@ mod tests {
     /// nothing, and the degradation is per axis.
     #[test]
     fn an_unknown_scale_name_degrades_to_linear() {
-        for name in ["band", "sqrt", "LOG", "", "pow"] {
+        for name in ["band", "identity", "LOG", "", "utc"] {
             let p = plot_with(&[("xScale", SpecValue::String(name.to_string()))]);
             assert!(
                 resolve_plot_scales(&p).is_linear(),
@@ -475,27 +482,27 @@ mod tests {
         assert_eq!(read.scales().y, ScaleType::Linear);
     }
 
-    /// `yScale: sqrt`, written literally or through a `$param` holding it,
-    /// reads as the default linear and carries the word `sqrt`; a `$param`
+    /// `yScale: identity`, written literally or through a `$param` holding it,
+    /// reads as the default linear and carries the word `identity`; a `$param`
     /// nobody declared carries no word.
     #[test]
     fn an_undrawn_scale_name_reads_as_default_and_carries_the_word() {
-        let literal = read_scales(&[("yScale", scale_word("sqrt"))]);
+        let literal = read_scales(&[("yScale", scale_word("identity"))]);
         assert_eq!(literal.y.scale(), ScaleType::Linear, "drawn linear");
         assert!(!literal.y.is_set(), "it reads as the default");
-        assert_eq!(literal.y.undrawn(), Some("sqrt"));
+        assert_eq!(literal.y.undrawn(), Some("identity"));
         assert_eq!(literal.x.undrawn(), None, "x is unaffected by y's key");
 
         let p = plot_with(&[("yScale", SpecValue::Param(ParamRef::new("s")))]);
         let mut params = IndexMap::new();
         params.insert(
             "s".to_string(),
-            ParamNode::Value(SpecValue::String("sqrt".to_string())),
+            ParamNode::Value(SpecValue::String("identity".to_string())),
         );
         let through = read_plot_scales_in(&p, &params);
         assert_eq!(through.y.scale(), ScaleType::Linear);
         assert!(!through.y.is_set());
-        assert_eq!(through.y.undrawn(), Some("sqrt"));
+        assert_eq!(through.y.undrawn(), Some("identity"));
 
         let undeclared = read_plot_scales_in(&p, &IndexMap::new());
         assert_eq!(undeclared.y, ScaleReading::Default);
@@ -510,7 +517,7 @@ mod tests {
     /// near-misses the degradation test lists, and a wrong-case `LOG`.
     #[test]
     fn every_name_from_wire_refuses_is_carried_as_written() {
-        for name in ["band", "sqrt", "LOG", "", "pow"] {
+        for name in ["band", "identity", "LOG", "", "utc"] {
             let read = read_scales(&[("xScale", scale_word(name))]);
             assert_eq!(read.x.undrawn(), Some(name), "xScale: {name:?}");
             assert_eq!(read.x.scale(), ScaleType::Linear, "xScale: {name:?}");
@@ -521,7 +528,7 @@ mod tests {
     /// draw a scale the record did not read.
     #[test]
     fn the_resolved_scales_are_the_records_scales() {
-        for (x, y) in [("log", "sqrt"), ("symlog", "linear"), ("pow", "log")] {
+        for (x, y) in [("log", "identity"), ("symlog", "linear"), ("utc", "log")] {
             let p = plot_with(&[("xScale", scale_word(x)), ("yScale", scale_word(y))]);
             assert_eq!(
                 resolve_plot_scales_in(&p, &IndexMap::new()),

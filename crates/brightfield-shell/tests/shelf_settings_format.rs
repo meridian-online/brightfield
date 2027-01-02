@@ -85,6 +85,7 @@ fn drawn_to(domain_max: f64) -> ScaleSet {
             domain_max,
             range_start: 40.0,
             range_end: 600.0,
+            tuning: Default::default(),
         },
     );
     set

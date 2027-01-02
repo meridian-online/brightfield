@@ -1,7 +1,7 @@
 //! 1D and 2D density mark renderers and shared KDE grid.
 
 use arrow::record_batch::RecordBatch;
-use kurbo::{BezPath, Circle};
+use kurbo::{BezPath, Circle, Rect};
 use peniko::Color;
 use vello::Scene;
 
@@ -9,10 +9,15 @@ use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
 use crate::paint::Paint;
-use crate::scale::{merge_cell_extent, Scale, ScaleSet};
+use crate::scale::{fit_density_radii, merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
+use super::density_curve::{curves, fit_height, in_pixels};
+use super::grid_field::{by_density, draw_points, frame_size, pixel_fields, pixel_grids, Field};
+use super::grid_order::{arranged, GridCell};
 use super::outline::outline_stroke;
+use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
 use super::raster::bin_step;
+use super::tip_rows::TipCell;
 use super::{column_as_f64, HighlightState, MarkRenderer, DENSITY_COUNT_COL, DOT_RADIUS};
 
 /// The colours a density is filled and outlined with. One that names a stroke
@@ -28,15 +33,14 @@ fn inks(channel_map: &ChannelMap, ink: ChartInk) -> (Option<Color>, Option<Color
     (fill, stroke)
 }
 
-/// Which axis carries the density curve.
-///
-/// `DensityX` plots density along x as a function of x; the curve fills
-/// downward from the density baseline. `DensityY` plots density along y.
+/// Which axis the values of a 1D density are measured along. The curve rises
+/// along the other, which is the one the mark is named for: `densityY` measures
+/// x, and `densityX` measures y.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DensityAxis {
-    /// Density on x — peak height encoded in y.
+    /// Values along x, the curve rising along y.
     X,
-    /// Density on y — peak height encoded in x.
+    /// Values along y, the curve rising along x.
     Y,
 }
 
@@ -51,8 +55,15 @@ pub enum DensityAxis {
 /// Gaussian KDE is evaluated over a fixed grid via `kde_1d_weighted` (robust to
 /// the gapped, non-uniform centres a GROUP BY leaves behind), then drawn as a
 /// filled path against a synthesised normalised density axis.
+///
+/// A file that writes `bandwidth`, `normalize`, `stack`, `offset` or `type`, or
+/// that splits the mark by a column, is drawn Mosaic's curve instead: see
+/// `density_curve`.
+#[derive(Debug, Clone, Copy)]
 pub struct Density1DRenderer {
     pub axis: DensityAxis,
+    /// The colours of curves split by a number.
+    pub scheme: SequentialScheme,
 }
 
 /// Read a 1D density mark's occupied `(centre, count)` pairs from `batch`,
@@ -77,6 +88,136 @@ fn density_1d_weighted_pairs(batch: &RecordBatch, bin_col: &str) -> Option<Vec<(
     }
 }
 
+/// The curve of a 1D density that writes none of Mosaic's options: the places it
+/// is worked out at, and its height at each as a share of its highest. `None`
+/// for rows that make no curve.
+fn plain_curve(pairs: &[(f64, f64)]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let bandwidth = silverman_1d_weighted(pairs);
+    if bandwidth <= 0.0 {
+        return None;
+    }
+    let lo = pairs.first().unwrap().0;
+    let hi = pairs.last().unwrap().0;
+    if hi <= lo {
+        return None;
+    }
+
+    // Evaluate the KDE on a fixed uniform grid. A GROUP BY density query
+    // returns only the OCCUPIED buckets, so the bin centres are gapped /
+    // non-uniform whenever the data has gaps; summing the weighted kernel
+    // directly (rather than convolving a histogram, which assumes a dense
+    // uniform grid) is robust to that: see `kde_1d_weighted`. The grid
+    // extends ±3σ past the data (matching the bin axis widened in
+    // `augment_scales`) so the curve tapers to ~0 at the tails.
+    let pad = DENSITY_TAIL_SIGMAS * bandwidth;
+    let g_lo = lo - pad;
+    let g_hi = hi + pad;
+    const GRID: usize = 192;
+    let grid: Vec<f64> = (0..GRID)
+        .map(|i| g_lo + (g_hi - g_lo) * (i as f64) / ((GRID - 1) as f64))
+        .collect();
+    let density = kde_1d_weighted(pairs, bandwidth, &grid);
+
+    let max_density = density.iter().cloned().fold(0.0_f64, f64::max);
+    if max_density <= 0.0 {
+        return None;
+    }
+    let heights = density.iter().map(|d| d / max_density).collect();
+    Some((grid, heights))
+}
+
+/// The rows of a plain curve for a readout: its value and its height at each
+/// place it is drawn at.
+pub(super) fn plain_curve_rows(
+    axis: DensityAxis,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let channel = match axis {
+        DensityAxis::X => Channel::X,
+        DensityAxis::Y => Channel::Y,
+    };
+    plain_curve(&density_1d_weighted_pairs(
+        batch,
+        channel_map.get(channel)?,
+    )?)
+}
+
+/// The cells a 2D density draws a point on, for a readout.
+pub(super) fn density_cells(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+) -> Option<Vec<TipCell>> {
+    let options = channel_map.specialist();
+    let pad = options
+        .number("pad")
+        .unwrap_or_else(|| options.grid().map_or(0.0, |grid| grid.pad));
+    let cells = grid_cells(batch, channel_map, scales, pad, None)?;
+    let most = cells.iter().map(|cell| cell.density).fold(0.0, f64::max);
+    let drawn = |(_, cell): &(usize, &TipCell)| cell.density / most > 0.01;
+    // The place in `cells` stands for the grid, which the order does not ask for.
+    let held = cells.iter().enumerate().filter(drawn);
+    let held = held.map(|(field, cell)| GridCell {
+        field,
+        row: cell.row,
+        place: cell.place,
+        density: cell.density,
+    });
+    let shown = arranged(held.collect(), batch, channel_map);
+    Some(shown.iter().map(|cell| cells[cell.field]).collect())
+}
+
+/// The cells of a 2D density's grids that hold anything, in pixels, whether it is counted into
+/// cells sized in pixels, `pad` of them past the axis, or into a hundred each way.
+pub(super) fn grid_cells(
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+    scales: &ScaleSet,
+    pad: f64,
+    bandwidth: Option<f64>,
+) -> Option<Vec<TipCell>> {
+    let mut found = Vec::new();
+    let mut take = |row: usize, xs: &[f64], ys: &[f64], values: &[f64]| {
+        let pitch = |places: &[f64]| match places {
+            [first, second, ..] => (second - first).abs(),
+            _ => 2.0 * DOT_RADIUS,
+        };
+        let size = (pitch(xs), pitch(ys));
+        // Neither readout reads a cell with nothing in it, and most of the cells
+        // of a split density are that.
+        let held = values.iter().enumerate().filter(|(_, v)| **v > 0.0);
+        for (at, density) in held {
+            let centre = (xs[at % xs.len()], ys[at / xs.len()]);
+            found.push(TipCell {
+                row,
+                place: (at % xs.len(), at / xs.len()),
+                area: Rect::from_center_size(centre, size),
+                density: *density,
+            });
+        }
+    };
+    if is_grid(batch) {
+        let offset = if pad == 0.0 { 0.5 } else { 0.0 };
+        let grids = pixel_grids(batch, channel_map, frame_size(scales)?);
+        for field in pixel_fields(&grids, batch, scales, pad, offset) {
+            take(field.row, &field.xs, &field.ys, field.values);
+        }
+        return Some(found);
+    }
+    let (x_col, y_col) = (channel_map.get(Channel::X)?, channel_map.get(Channel::Y)?);
+    let steps = kde_cell_steps(channel_map, scales);
+    let grid = build_kde_grid_with_steps(batch, x_col, y_col, bandwidth, steps)?;
+    let place = |channel, centres: &[f64]| -> Option<Vec<f64>> {
+        let scale = scales.get(channel)?;
+        Some(centres.iter().map(|v| scale.map_f64(*v)).collect())
+    };
+    let xs = place(Channel::X, &grid.x_centres)?;
+    let ys = place(Channel::Y, &grid.y_centres)?;
+    take(0, &xs, &ys, &grid.density);
+    Some(found)
+}
+
 /// KDE evaluation extends this many bandwidths past the data extremes — the
 /// kernel's ±3σ truncation support — so the density curve tapers to ~0 at the
 /// tails rather than dropping in a vertical cliff at the data min/max. `render`
@@ -84,6 +225,10 @@ fn density_1d_weighted_pairs(batch: &RecordBatch, bin_col: &str) -> Option<Vec<(
 const DENSITY_TAIL_SIGMAS: f64 = 3.0;
 
 impl MarkRenderer for Density1DRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -92,6 +237,14 @@ impl MarkRenderer for Density1DRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        if in_pixels(self.axis, batch, channel_map) {
+            if let Some(made) = curves(self.axis, batch, channel_map, scales) {
+                let scales = made.scales.as_ref().unwrap_or(scales);
+                made.renderer
+                    .render(scene, &made.rows, &made.channels, scales, None);
+            }
+            return;
+        }
         // Bin column is the axis specified by the renderer; count is the
         // density-mapped channel.
         let (bin_channel, density_channel) = match self.axis {
@@ -119,36 +272,10 @@ impl MarkRenderer for Density1DRenderer {
             Some(p) => p,
             None => return,
         };
-        let bandwidth = silverman_1d_weighted(&pairs);
-        if bandwidth <= 0.0 {
+        let Some((grid, heights)) = plain_curve(&pairs) else {
             return;
-        }
-        let lo = pairs.first().unwrap().0;
-        let hi = pairs.last().unwrap().0;
-        if hi <= lo {
-            return;
-        }
-
-        // Evaluate the KDE on a fixed uniform grid. A GROUP BY density query
-        // returns only the OCCUPIED buckets, so the bin centres are gapped /
-        // non-uniform whenever the data has gaps; summing the weighted kernel
-        // directly (rather than convolving a histogram, which assumes a dense
-        // uniform grid) is robust to that — see `kde_1d_weighted`. The grid
-        // extends ±3σ past the data (matching the bin axis widened in
-        // `augment_scales`) so the curve tapers to ~0 at the tails.
-        let pad = DENSITY_TAIL_SIGMAS * bandwidth;
-        let g_lo = lo - pad;
-        let g_hi = hi + pad;
-        const GRID: usize = 192;
-        let grid: Vec<f64> = (0..GRID)
-            .map(|i| g_lo + (g_hi - g_lo) * (i as f64) / ((GRID - 1) as f64))
-            .collect();
-        let density = kde_1d_weighted(&pairs, bandwidth, &grid);
-
-        let max_density = density.iter().cloned().fold(0.0_f64, f64::max);
-        if max_density <= 0.0 {
-            return;
-        }
+        };
+        let (g_lo, g_hi) = (grid[0], grid[grid.len() - 1]);
 
         // Density 0 renders at the density-axis baseline; density max near the
         // far end of the axis range.
@@ -159,8 +286,7 @@ impl MarkRenderer for Density1DRenderer {
         let mut path = BezPath::new();
         for (i, &centre) in grid.iter().enumerate() {
             let bin_pixel = bin_scale.map_f64(centre);
-            let normalised = density[i] / max_density;
-            let dens_pixel = baseline_pixel + normalised * pixel_height;
+            let dens_pixel = baseline_pixel + heights[i] * pixel_height;
             let (px, py) = match self.axis {
                 DensityAxis::X => (bin_pixel, dens_pixel),
                 DensityAxis::Y => (dens_pixel, bin_pixel),
@@ -203,6 +329,12 @@ impl MarkRenderer for Density1DRenderer {
             DensityAxis::X => (Channel::X, x_range, Channel::Y, y_range),
             DensityAxis::Y => (Channel::Y, y_range, Channel::X, x_range),
         };
+        if in_pixels(self.axis, batch, channel_map) {
+            let channels = self.ramp_channels();
+            fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
+            fit_height(self.axis, scales, batch, channel_map, density_range);
+            return;
+        }
 
         // Widen the bin axis to the padded KDE domain (±3σ past the data,
         // matching `render`'s grid) so the tapered tails are on-plot rather than
@@ -231,6 +363,7 @@ impl MarkRenderer for Density1DRenderer {
                     domain_max: 1.0,
                     range_start: density_range.0,
                     range_end: density_range.1,
+                    tuning: crate::scale::Tuning::PLAIN,
                 },
             );
         }
@@ -464,9 +597,21 @@ pub(crate) fn build_kde_grid_with_steps(
 /// The lowerer emits `(x_bin, y_bin, count)`; this renderer reconstructs the
 /// rectangular histogram via the shared crate-private `build_kde_grid` helper
 /// and draws a circle per cell with alpha proportional to normalised density.
-pub struct Density2DRenderer;
+///
+/// A file that sizes its cells in pixels is drawn from the grid Mosaic counts,
+/// with a set of points for each group its `fill` or `stroke` names. `type:`
+/// says what each point is: a circle, a hexagon or the whole cell.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Density2DRenderer {
+    /// The colours of groups split by a number.
+    pub scheme: SequentialScheme,
+}
 
 impl MarkRenderer for Density2DRenderer {
+    fn ramp_channels(&self) -> &'static [Channel] {
+        &[Channel::Fill, Channel::Stroke]
+    }
+
     fn render(
         &self,
         scene: &mut Scene,
@@ -475,6 +620,20 @@ impl MarkRenderer for Density2DRenderer {
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
+        let options = channel_map.specialist();
+        if is_grid(batch) {
+            let Some(frame) = frame_size(scales) else {
+                return;
+            };
+            let pad = options
+                .number("pad")
+                .unwrap_or_else(|| options.grid().map_or(0.0, |grid| grid.pad));
+            let offset = if pad == 0.0 { 0.5 } else { 0.0 };
+            let grids = pixel_grids(batch, channel_map, frame);
+            let fields = pixel_fields(&grids, batch, scales, pad, offset);
+            draw_points(scene, batch, channel_map, scales, &fields);
+            return;
+        }
         let x_col = match channel_map.get(Channel::X) {
             Some(c) => c,
             None => return,
@@ -498,6 +657,24 @@ impl MarkRenderer for Density2DRenderer {
             None => return,
         };
 
+        let shaped = ["r", "rotate", "symbol", "sort", "reverse", "select"]
+            .iter()
+            .any(|key| options.wrote(key));
+        if shaped || matches!(options.text("type"), Some("hexagon" | "cell")) {
+            let place = |scale: &Scale, centres: &[f64]| -> Vec<f64> {
+                centres.iter().map(|v| scale.map_f64(*v)).collect()
+            };
+            let field = Field {
+                row: 0,
+                values: &grid.density,
+                xs: place(x_scale, &grid.x_centres),
+                ys: place(y_scale, &grid.y_centres),
+                edges: [0.0; 4],
+                scales: None,
+            };
+            draw_points(scene, batch, channel_map, scales, &[field]);
+            return;
+        }
         let (rows, cols) = (grid.rows(), grid.cols());
         let paint = Paint::of(channel_map, batch, outline_stroke());
         let radius = DOT_RADIUS.max(2.0);
@@ -521,6 +698,40 @@ impl MarkRenderer for Density2DRenderer {
             }
         }
     }
+    fn augment_scales(
+        &self,
+        scales: &mut ScaleSet,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+    ) {
+        if is_grid(batch) {
+            fit_axes(scales, batch, channel_map, x_range, y_range);
+        }
+        let channels = self.ramp_channels();
+        fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
+        if !by_density(channel_map, Channel::R) {
+            return;
+        }
+        let values: Vec<f64> = if is_grid(batch) {
+            let frame = ((x_range.1 - x_range.0).abs(), (y_range.1 - y_range.0).abs());
+            let grids = pixel_grids(batch, channel_map, frame);
+            let values = grids.iter().flat_map(|grid| grid.cells.clone()).collect();
+            channel_map.specialist().held().keep(batch, frame, grids);
+            values
+        } else {
+            let (Some(x), Some(y)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
+            else {
+                return;
+            };
+            let steps = kde_cell_steps(channel_map, scales);
+            build_kde_grid_with_steps(batch, x, y, None, steps)
+                .map(|grid| grid.density)
+                .unwrap_or_default()
+        };
+        fit_density_radii(scales, values, channel_map);
+    }
 }
 
 #[cfg(test)]
@@ -536,7 +747,7 @@ mod tests {
     use crate::channel::{Channel, ChannelMap};
     use crate::ink::ChartInk;
     use crate::kde::kde_2d;
-    use crate::scale::{infer_scales, Scale};
+    use crate::scale::{infer_scales, Scale, SequentialScheme};
 
     use super::super::{count_scene_paths, DENSITY_COUNT_COL};
     use super::{
@@ -564,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn density1d_x_renders_filled_path() {
+    fn density1d_over_x_renders_filled_path() {
         let batch = density_1d_batch();
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "x_bin".to_string());
@@ -573,6 +784,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::X,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -616,6 +828,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::X,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -632,8 +845,8 @@ mod tests {
     }
 
     #[test]
-    fn density1d_y_renders_filled_path() {
-        // For DensityY, y is the binned axis; x is density magnitude.
+    fn density1d_over_y_renders_filled_path() {
+        // y is the binned axis; x is density magnitude.
         let schema = Arc::new(Schema::new(vec![
             Field::new("y_bin", DataType::Float64, false),
             Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
@@ -653,6 +866,7 @@ mod tests {
         let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
         let renderer = Density1DRenderer {
             axis: DensityAxis::Y,
+            scheme: SequentialScheme::default(),
         };
         renderer.augment_scales(&mut scales, &batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
@@ -705,7 +919,7 @@ mod tests {
         let scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
 
         let mut scene = Scene::new();
-        let renderer = Density2DRenderer;
+        let renderer = Density2DRenderer::default();
         renderer.render(&mut scene, &batch, &cm, &scales, None);
         // The spec requires one circle per non-empty cell. With a 3×3 grid
         // of all-positive counts, the renderer must produce at least 9 fills.

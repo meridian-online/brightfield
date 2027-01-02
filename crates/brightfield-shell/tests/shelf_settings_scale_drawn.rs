@@ -50,6 +50,7 @@ fn linear() -> Scale {
         domain_max: 10.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -59,6 +60,7 @@ fn time() -> Scale {
         domain_max_us: 86_400_000_000,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -68,6 +70,7 @@ fn names() -> Scale {
         range_start: 0.0,
         range_end: 100.0,
         padding: 0.1,
+        spacing: None,
     }
 }
 

@@ -776,7 +776,7 @@ params:
 data:
   events_base: { query: "SELECT (i % 200) AS x, (i % 100) AS y FROM range(20000) t(i)" }
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: events_base, filterBy: $brush }
     x: x
 "#;
@@ -971,11 +971,11 @@ data:
   events_base: { query: "SELECT (i % 200) AS x, (i % 100) AS y FROM range(20000) t(i)" }
 vconcat:
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: events_base, filterBy: $brush }
         x: x
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: events_base }
         x: y
       - select: intervalX

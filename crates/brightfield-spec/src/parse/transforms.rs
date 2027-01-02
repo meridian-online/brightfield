@@ -4,7 +4,9 @@
 
 use crate::ast::{AggregateFunc, BinOperand, SpecValue};
 use crate::layout::NumberOrColumn;
-use crate::transform::{names_a_column, FIELD_CHANNELS, PLACING_CHANNELS};
+use crate::transform::{
+    names_a_column, text_aggregates, TransformKind, TransformName, FIELD_CHANNELS, PLACING_CHANNELS,
+};
 use crate::vocab::{is_colour_literal, MarkKind};
 
 use super::{dollar_ident, maybe_lift};
@@ -333,8 +335,8 @@ pub(super) fn mark_sort(kind: MarkKind, parent: &serde_yaml::Mapping) -> Option<
     })
 }
 
-/// Whether `parent`'s `sort:` option is a row-ordering specification that
-/// `area`, `areaX`, `areaY`, `line`, `lineX`, or `lineY` honours directly.
+/// Whether `parent`'s `sort:` option is a row-ordering specification that a mark
+/// of `kind` honours directly.
 pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping) -> bool {
     if !matches!(
         kind,
@@ -344,7 +346,17 @@ pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping)
             | MarkKind::Line
             | MarkKind::LineX
             | MarkKind::LineY
-    ) {
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
+    ) && !crate::layout::mark_kind_orders_rows(kind, "sort")
+        && !crate::layout::mark_kind_works_out_points(kind)
+    {
         return false;
     }
     let Some(raw) = parent.get(serde_yaml::Value::String("sort".to_string())) else {
@@ -703,6 +715,26 @@ fn names_a_transform(val: &serde_yaml::Value) -> bool {
     }))
 }
 
+/// Whether `val` is a transform that makes one value of many rows.
+fn names_a_summary(val: &serde_yaml::Value) -> bool {
+    let serde_yaml::Value::Mapping(map) = val else {
+        return false;
+    };
+    // Over a window each row keeps a value of its own.
+    if ["orderby", "partitionby", "rows", "range", "groups"]
+        .iter()
+        .any(|key| map.contains_key(key))
+    {
+        return false;
+    }
+    map.iter().any(|(key, value)| match key.as_str() {
+        Some("sql") => value.as_str().is_some_and(text_aggregates),
+        Some(key) => TransformName::from_wire(key)
+            .is_some_and(|name| name.kind() == TransformKind::Aggregate),
+        None => false,
+    })
+}
+
 /// Whether `val` asks a mark for what it draws without being asked: a raster
 /// or a heatmap filled by how many rows are in each cell. A summary of another
 /// kind has a diagnostic of its own, and is not named here either.
@@ -715,7 +747,7 @@ pub(super) fn is_drawn_unasked(mark_name: &str, key: &str, val: &serde_yaml::Val
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
 /// Whether a mark option value is written in a shape the renderer or hover
 /// readout actually reads, for keys whose consumption depends on value shape
-/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels` on `dot`, and
+/// (`dx`, `dy`, `inset`, `fontSize`, `opacity`, `r`, `channels`, and
 /// `shape` on the vector marks).
 /// Shapes the pipeline drops still emit `ParseWarning::UnconsumedMarkOption`.
 pub(super) fn consumed_option_shape_is_readable(
@@ -723,7 +755,7 @@ pub(super) fn consumed_option_shape_is_readable(
     key: &str,
     val: &serde_yaml::Value,
 ) -> bool {
-    if (mark_name, key) == ("dot", "channels") {
+    if key == "channels" {
         if maybe_lift(val).is_some() {
             return false;
         }
@@ -741,6 +773,34 @@ pub(super) fn consumed_option_shape_is_readable(
     // A split is by a column or a value of each row. `facet` is read where it says
     // whether the mark is split, and not where it says how (`exclude`, `super`).
     match key {
+        // A frame has no rows, and its title is its text. Any other mark's is a
+        // column or a value of each row.
+        "title" => {
+            return matches!(val, serde_yaml::Value::Null)
+                || val.as_str().is_some_and(|text| !text.is_empty())
+                || maybe_lift(val).is_some()
+                || (mark_name != "frame" && names_a_transform(val));
+        }
+        // A frame has no rows, and names the value of the panel it is drawn in.
+        "fx" | "fy" if mark_name == "frame" => {
+            return maybe_lift(val).is_none()
+                && match val {
+                    serde_yaml::Value::String(name) => !name.is_empty(),
+                    serde_yaml::Value::Bool(_) | serde_yaml::Value::Number(_) => true,
+                    _ => false,
+                }
+        }
+        // The texts of an axis's ticks are a column's or a list, and a value to
+        // set by hand is one text for them all.
+        "text" if mark_name.starts_with("axis") => {
+            return maybe_lift(val).is_none()
+                && (matches!(
+                    val,
+                    serde_yaml::Value::Null
+                        | serde_yaml::Value::Sequence(_)
+                        | serde_yaml::Value::String(_)
+                ) || names_a_transform(val))
+        }
         "fx" | "fy" => {
             return maybe_lift(val).is_none()
                 && (val.as_str().is_some_and(|s| !s.is_empty()) || names_a_transform(val))
@@ -753,13 +813,43 @@ pub(super) fn consumed_option_shape_is_readable(
         }
         _ => {}
     }
-    // A raster is coloured by a summary of each cell's rows, and not by one
-    // colour or by a column that splits them.
-    if (mark_name, key) == ("raster", "fill") {
-        return names_a_transform(val);
+    // A raster and a heatmap take one colour, a column that splits them or a
+    // summary of each cell's rows.
+    if matches!((mark_name, key), ("raster" | "heatmap", "fill")) {
+        return val.is_string() && maybe_lift(val).is_none() || names_a_transform(val);
+    }
+    // The query splits a curve by a column it is told of by name.
+    if key == "z" && matches!(mark_name, "densityX" | "densityY") && maybe_lift(val).is_some() {
+        return false;
+    }
+    // A density draws its own dots, and no summary of rows sizes one.
+    if mark_name == "density" && key == "r" && names_a_summary(val) {
+        return false;
     }
     if maybe_lift(val).is_some() {
         return true;
+    }
+    // The dots of a curve are not rows, so what sizes, turns or shapes them is one
+    // value for them all.
+    if matches!(mark_name, "densityX" | "densityY") {
+        match key {
+            "r" | "rotate" => return val.as_f64().is_some_and(f64::is_finite),
+            "symbol" => {
+                return val
+                    .as_str()
+                    .is_some_and(|name| crate::layout::Symbol::from_wire(name).is_some())
+            }
+            _ => {}
+        }
+    }
+    if key == "clip" {
+        return match val {
+            serde_yaml::Value::Null | serde_yaml::Value::Bool(_) => true,
+            serde_yaml::Value::String(word) => {
+                ["frame", "sphere"].contains(&word.to_ascii_lowercase().as_str())
+            }
+            _ => false,
+        };
     }
     // A paint, line, or text-style option has one reader, which says what it
     // takes. Text marks read their own `dx`/`dy` offsets below.
@@ -783,7 +873,7 @@ pub(super) fn consumed_option_shape_is_readable(
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
         );
         if names_a_transform(val) && (takes_a_column || matches!(key, "z" | "symbol" | "rotate")) {
-            return key == "z" || !summarises;
+            return key == "z" || !summarises || matches!(mark_name, "density" | "hexbin");
         }
         if summarises
             && takes_a_column
@@ -802,7 +892,7 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot" | "dotX" | "dotY" | "circle", "r") => {
+        ("dot" | "dotX" | "dotY" | "circle" | "density" | "hexbin" | "geo", "r") => {
             is_finite_number(val)
                 || matches!(val, serde_yaml::Value::String(_))
                 || names_a_transform(val)
@@ -922,12 +1012,16 @@ pub(super) fn consumed_option_shape_is_readable(
             | "round"
             | "rx"
             | "ry"
+            | "stack"
             | "unit",
         )
-        | ("denseLine" | "rasterTile", "width" | "height") => !names_a_transform(val),
-        // A hexbin is coloured by a summary of each hexagon's rows, and not by
-        // one colour or by a column that splits them.
-        ("hexbin", "fill") => !matches!(val, serde_yaml::Value::String(_)),
+        | (
+            "denseLine" | "rasterTile" | "raster" | "heatmap" | "contour" | "density",
+            "width" | "height",
+        ) => !names_a_transform(val),
+        // A hexbin takes one colour or a summary of each hexagon's rows, and not
+        // a column that splits them.
+        ("hexbin", "fill") => val.as_str().is_none_or(crate::vocab::is_colour_literal),
         (
             "dot" | "dotX" | "dotY" | "circle" | "text" | "textX" | "textY" | "axisX" | "axisY"
             | "axisFx" | "axisFy",

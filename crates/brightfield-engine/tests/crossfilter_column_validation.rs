@@ -51,7 +51,7 @@ hconcat:
 "#;
 
 /// The corrected spec: both plots read one source that exposes the brushed
-/// column. The producer brushes `b`; the subscriber is a `densityX` that bins
+/// column. The producer brushes `b`; the subscriber is a `densityY` that bins
 /// `a` and counts, so its plan decomposes into a data cube — the clause column
 /// `b` differs from the binned dimension `a`, the shape the cube layer serves.
 /// The source is a `query:` (schema not statically knowable), so the column
@@ -70,7 +70,7 @@ hconcat:
     - select: intervalX
       as: $brush
   - plot:
-    - mark: densityX
+    - mark: densityY
       data: { from: t, filterBy: $brush }
       x: a
 "#;

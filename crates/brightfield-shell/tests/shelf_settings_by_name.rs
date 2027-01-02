@@ -95,6 +95,7 @@ fn linear() -> Scale {
         domain_max: 10.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -104,6 +105,7 @@ fn log() -> Scale {
         domain_max: 1000.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -113,6 +115,7 @@ fn symlog() -> Scale {
         domain_max: 1000.0,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -122,6 +125,7 @@ fn time() -> Scale {
         domain_max_us: 86_400_000_000,
         range_start: 0.0,
         range_end: 100.0,
+        tuning: Default::default(),
     }
 }
 
@@ -131,6 +135,7 @@ fn names() -> Scale {
         range_start: 0.0,
         range_end: 100.0,
         padding: 0.1,
+        spacing: None,
     }
 }
 
@@ -140,6 +145,7 @@ fn days() -> Scale {
         range_start: 0.0,
         range_end: 100.0,
         padding: 0.1,
+        spacing: None,
     }
 }
 
@@ -726,16 +732,16 @@ fn the_values_stand_in_one_column_whichever_rows_a_query_leaves() {
 // ---------------------------------------------------------------------------
 
 /// **A scale the file names and brightfield cannot draw reads as the file writes
-/// it, set, and warns; the foot says the axis draws linear.** `yScale: sqrt`
-/// reads `sqrt` and not the linear it is drawn as, so the row the analyst edits
+/// it, set, and warns; the foot says the axis draws linear.** `yScale: identity`
+/// reads `identity` and not the linear it is drawn as, so the row the analyst edits
 /// shows the file asked for more. `l` steps it to linear, which writes the
 /// scale back and takes the warning away; `h` has nowhere to go. A scale
 /// brightfield draws does not warn.
 #[test]
 fn a_scale_brightfield_cannot_draw_reads_as_written_and_warns_with_a_foot_of_what_it_draws() {
     for (attrs, channel) in [
-        ("yScale: sqrt", ShelfChannel::Y),
-        ("xScale: pow", ShelfChannel::X),
+        ("yScale: identity", ShelfChannel::Y),
+        ("xScale: utc", ShelfChannel::X),
     ] {
         for drawn in [ScaleSet::new(), drawn_with(&linear())] {
             let row = row_of(attrs, &drawn, channel, SCALE_ROW);
@@ -765,12 +771,60 @@ fn a_scale_brightfield_cannot_draw_reads_as_written_and_warns_with_a_foot_of_wha
             assert_eq!(row.stepped(-1), None, "`h` has nowhere to go");
         }
     }
-    for attrs in ["", "yScale: linear", "yScale: log", "yScale: symlog"] {
+    for attrs in [
+        "",
+        "yScale: linear",
+        "yScale: log",
+        "yScale: symlog",
+        "yScale: pow",
+        "yScale: sqrt",
+    ] {
         let row = row_of(attrs, &ScaleSet::new(), ShelfChannel::Y, SCALE_ROW);
         assert!(
             !row.warns() && row.drawn_instead.is_none(),
             "`{attrs}` is a scale brightfield draws, and does not warn"
         );
+    }
+}
+
+/// **A power scale the file names steps to linear: with `l` on an axis that also
+/// offers log and symlog, and either way on the value axis of a bar, which
+/// offers linear alone.** An axis of names or dates still steps nowhere.
+#[test]
+fn a_power_scale_a_file_names_steps_back_to_linear() {
+    let to_linear = Some(SettingValue::Word("linear".to_string()));
+    for word in ["pow", "sqrt"] {
+        let row = row_of(
+            &format!("xScale: {word}"),
+            &ScaleSet::new(),
+            ShelfChannel::X,
+            SCALE_ROW,
+        );
+        assert_eq!(row.value, word);
+        assert!(row.steps(), "`{word}` steps");
+        assert_eq!(row.stepped(1), to_linear, "`{word}`");
+        assert_eq!(row.stepped(-1), None, "`{word}`");
+
+        let source = format!(
+            "data:\n  t:\n    - {{ a: 1 }}\nplot:\n  - {{ mark: barY, data: {{ from: t }}, x: a, y: a }}\nyScale: {word}\n"
+        );
+        let spec = parse_spec(&source, Format::Yaml)
+            .expect("the spec parses")
+            .spec;
+        let plot = plot_at_path(&spec, "root").expect("the spec's root is its plot");
+        let settings =
+            ChannelSettings::of_plot_drawn(&spec, plot, "root", &channels(), &ScaleSet::new());
+        let rows = settings.rows(ShelfChannel::Y);
+        let row = rows.iter().find(|r| r.name == SCALE_ROW).expect("a row");
+        assert_eq!(row.value, word);
+        assert!(row.steps(), "`{word}` steps on a bar");
+        assert_eq!(row.stepped(1), to_linear, "`{word}` on a bar");
+        assert_eq!(row.stepped(-1), to_linear, "`{word}` on a bar");
+    }
+    for scale in [names(), time()] {
+        let drawn = drawn_with(&scale);
+        let row = row_of("xScale: sqrt", &drawn, ShelfChannel::X, SCALE_ROW);
+        assert!(!row.steps() && row.stepped(1).is_none(), "{}", row.value);
     }
 }
 
@@ -818,7 +872,7 @@ fn a_set_row_that_does_not_apply_warns_and_the_scale_put_back_clears_it() {
 #[test]
 fn a_row_that_warns_draws_the_triangle_and_no_dot() {
     let stage = Stage::new(Mode::Light);
-    let mut list = list_with(ShelfChannel::Y, "yScale: sqrt", &drawn_with(&linear()));
+    let mut list = list_with(ShelfChannel::Y, "yScale: identity", &drawn_with(&linear()));
     let frame = stage.rest(&mut list);
     let scale = frame
         .drawn
@@ -837,7 +891,7 @@ fn a_row_that_warns_draws_the_triangle_and_no_dot() {
         stage.primary(),
         "the file's word is in full ink"
     );
-    assert_eq!(texts_in(&frame, scale.value_rect), vec!["sqrt"]);
+    assert_eq!(texts_in(&frame, scale.value_rect), vec!["identity"]);
 
     let mut list = list_with(ShelfChannel::Y, "yZero: true", &drawn_with(&linear()));
     let frame = stage.found(&mut list, "zero");

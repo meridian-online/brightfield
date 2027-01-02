@@ -679,14 +679,12 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `arrow`: `ARROW_KEYS` (`inset`, `insetStart`, `insetEnd`, `bend`, `sweep`,
 ///   `headAngle`, `headLength`) — read by `ArrowRenderer` via
 ///   `ChannelMap::inset` and `MarkStyle`.
-/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `channels`, `symbol`,
+/// - `dot`, `dotX`, `dotY`, `circle`: `DOT_KEYS` (`r`, `symbol`,
 ///   `rotate`, `frameAnchor`, `z`), `DOT_XY_KEYS` (`r`, `symbol`, `rotate`,
 ///   `frameAnchor`, `z`, `interval`), and `CIRCLE_KEYS` (`r`, `rotate`,
 ///   `frameAnchor`, `z`) — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` and `MarkStyle`, and
-///   drawn by `brightfield_render::mark::DotRenderer` (with `channels` read by
-///   `brightfield_shell::pipeline`'s hover layer as additional `(label, column)`
-///   pairs).
+///   drawn by `brightfield_render::mark::DotRenderer`.
 ///
 /// `fx`, `fy` and `facet` are the same three keys on each of the kinds
 /// [`crate::layout::mark_kind_splits`] names, and `filter` is read on each of
@@ -694,7 +692,15 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// [`mark_option_is_consumed_by`] asks those rather than listing them here kind
 /// by kind.
 pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
-    ("geo", &["tip"]),
+    ("raster", crate::layout::GRID_OPTION_KEYS),
+    ("heatmap", crate::layout::GRID_OPTION_KEYS),
+    ("contour", crate::layout::GRID_OPTION_KEYS),
+    ("density", crate::layout::GRID_OPTION_KEYS),
+    ("density", DOT_SHAPE_KEYS),
+    ("hexbin", DOT_SHAPE_KEYS),
+    ("geo", &["r"]),
+    ("densityX", crate::layout::CURVE_OPTION_KEYS),
+    ("densityY", crate::layout::CURVE_OPTION_KEYS),
     ("text", TEXT_KEYS),
     ("textX", TEXT_XY_KEYS),
     ("textY", TEXT_XY_KEYS),
@@ -757,8 +763,11 @@ const ERRORBAR_KEYS: &[&str] = &["ci", "marker", "markerStart", "markerMid", "ma
 /// Read by `RegressionRenderer` and `RegressionLowerer`.
 const REGRESSION_KEYS: &[&str] = &["ci", "precision", "z"];
 
+/// Read by the dots a `density` and a `hexbin` draw.
+const DOT_SHAPE_KEYS: &[&str] = &["r", "symbol", "rotate", "z"];
+
 /// Read by `DotRenderer` for `dot`.
-const DOT_KEYS: &[&str] = &["r", "channels", "symbol", "rotate", "frameAnchor", "z"];
+const DOT_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z"];
 
 /// Read by `DotRenderer` for `dotX` and `dotY`.
 const DOT_XY_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z", "interval"];
@@ -879,6 +888,9 @@ const AXIS_X_KEYS: &[&str] = &[
     "anchor",
     "color",
     "frameAnchor",
+    "interval",
+    "reverse",
+    "z",
     "inset",
     "insetTop",
     "insetBottom",
@@ -911,6 +923,9 @@ const AXIS_Y_KEYS: &[&str] = &[
     "anchor",
     "color",
     "frameAnchor",
+    "interval",
+    "reverse",
+    "z",
     "inset",
     "insetLeft",
     "insetRight",
@@ -942,6 +957,13 @@ const AXIS_Y_KEYS: &[&str] = &[
 const GRID_X_KEYS: &[&str] = &[
     "anchor",
     "color",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+    "reverse",
+    "z",
     "inset",
     "insetTop",
     "insetBottom",
@@ -953,6 +975,13 @@ const GRID_X_KEYS: &[&str] = &[
 const GRID_Y_KEYS: &[&str] = &[
     "anchor",
     "color",
+    "interval",
+    "marker",
+    "markerStart",
+    "markerMid",
+    "markerEnd",
+    "reverse",
+    "z",
     "inset",
     "insetLeft",
     "insetRight",
@@ -1127,41 +1156,63 @@ const PICTURES: [&str; 3] = ["image", "denseLine", "rasterTile"];
 /// The specialist marks that are one net of lines.
 const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
 
+/// Whether the mark named `mark` is drawn from points it works out itself.
+fn works_out_points(mark: &str) -> bool {
+    MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_works_out_points)
+}
+
 /// Whether the drawn mark `mark` passes over `key`, one of the keys
 /// [`CONSUMED_MARK_OPTION_KEYS`] or [`PAINT_OPTION_KEYS`] says marks read. The
 /// author of a file that sets one is told it had no effect.
 fn mark_passes_over(mark: &str, key: &str) -> bool {
     match key {
-        "sort" => !matches!(
+        "sort" => {
+            let apart = MarkKind::from_wire(mark)
+                .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key));
+            !apart
+                && !works_out_points(mark)
+                && !matches!(
+                    mark,
+                    "barX"
+                        | "barY"
+                        | "area"
+                        | "areaX"
+                        | "areaY"
+                        | "line"
+                        | "lineX"
+                        | "lineY"
+                        | "errorbarX"
+                        | "errorbarY"
+                        | "axisX"
+                        | "axisY"
+                        | "axisFx"
+                        | "axisFy"
+                        | "gridX"
+                        | "gridY"
+                )
+        }
+        // A `gridFx` or `gridFy` mark draws one line for each panel with rows,
+        // whichever of the rows it is.
+        "reverse" | "z" => matches!(mark, "gridFx" | "gridFy"),
+        "text" => !matches!(
             mark,
-            "barX"
-                | "barY"
-                | "area"
-                | "areaX"
-                | "areaY"
-                | "line"
-                | "lineX"
-                | "lineY"
-                | "errorbarX"
-                | "errorbarY"
+            "text" | "textX" | "textY" | "axisX" | "axisY" | "axisFx" | "axisFy"
         ),
-        "text" => !matches!(mark, "text" | "textX" | "textY"),
-        "type" => !matches!(mark, "regressionX" | "regressionY"),
+        "type" => !matches!(
+            mark,
+            "regressionX" | "regressionY" | "density" | "densityX" | "densityY" | "hexbin"
+        ),
         "stroke" => PICTURES.contains(&mark),
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
-        // A heatmap draws the count of rows in each cell, whatever `fill` asks for.
-        "fill" => matches!(mark, "heatmap" | "image"),
-        "fillOpacity" => matches!(
-            mark,
-            "line" | "lineX" | "lineY" | "link" | "contour" | "image"
-        ),
+        "fill" => mark == "image",
+        "fillOpacity" => mark == "image",
         // A picture has no fill or edge of its own.
         "paintOrder" => PICTURES.contains(&mark),
         _ if key.starts_with("stroke") => PICTURES.contains(&mark),
-        // Each bins the axis it is named for, and the counts make the other.
-        "x" => mark == "densityY",
-        "y" => mark == "densityX",
+        // Each rises along the axis it is named for, which the counts make.
+        "x" => mark == "densityX",
+        "y" => mark == "densityY",
         _ => false,
     }
 }
@@ -1169,8 +1220,10 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
 /// Whether a mark option key reaches a lowerer or a renderer on the mark named
 /// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], a key that kind reads
 /// of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]), a key that splits a
-/// kind which can be split ([`crate::layout::mark_kind_splits`]), or `filter`
-/// on a row-level kind ([`crate::layout::mark_kind_filters`]).
+/// kind which can be split ([`crate::layout::mark_kind_splits`]), `facetAnchor`
+/// on one a split plot can hold ([`crate::layout::mark_kind_takes_facet_anchor`]),
+/// `filter` on a row-level kind ([`crate::layout::mark_kind_filters`]), or one
+/// the readout under the pointer shows ([`crate::layout::mark_kind_reads_out`]).
 #[must_use]
 pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
     if mark_passes_over(mark, key) {
@@ -1183,10 +1236,18 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
         || MarkKind::from_wire(mark).is_some_and(|kind| mark_reads_style(kind, key))
         || (crate::layout::FACET_OPTION_KEYS.contains(&key)
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_splits))
+        || (key == "facetAnchor"
+            && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_takes_facet_anchor))
         || (key == crate::layout::MARK_FILTER_KEY
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
         || (key == "select"
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
+        || (matches!(key, "sort" | "reverse" | "select") && works_out_points(mark))
+        || MarkKind::from_wire(mark)
+            .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
+        || MarkKind::from_wire(mark)
+            .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key))
+        || (key == "clip" && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_clips))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -1657,7 +1718,17 @@ mod tests {
         assert!(mark_option_is_consumed_by("dot", "r"));
         assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
-        assert!(!mark_option_is_consumed_by("line", "channels"));
+        for (mark, key) in [
+            ("line", "channels"),
+            ("geo", "tip"),
+            ("barX", "title"),
+            ("axisFx", "title"),
+        ] {
+            assert!(mark_option_is_consumed_by(mark, key), "{mark} {key}");
+        }
+        for (mark, key) in [("image", "tip"), ("density", "channels")] {
+            assert!(!mark_option_is_consumed_by(mark, key), "{mark} {key}");
+        }
         for key in ["dx", "dy", "fontSize", "frameAnchor"] {
             assert!(mark_option_is_consumed_by("text", key));
         }
@@ -1675,7 +1746,8 @@ mod tests {
         assert!(mark_option_is_consumed_by("rectY", "x1"));
         assert!(mark_option_is_consumed_by("rectY", "y1"));
         assert!(mark_option_is_consumed_by("barX", "sort"));
-        assert!(!mark_option_is_consumed_by("dot", "sort"));
+        assert!(mark_option_is_consumed_by("dot", "sort"));
+        assert!(!mark_option_is_consumed_by("frame", "sort"));
     }
 
     /// verification: every variant of every Kind enum exposes an

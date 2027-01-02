@@ -1,25 +1,5 @@
 - layer: 3
-  at: plot 1, mark 1 (raster), imageRendering
-  mosaic: pixelated
-  brightfield: not read
-  cause: DEV-0027
-- layer: 3
-  at: plot 1, mark 1 (raster), x cells
-  mosaic: 0.165517 wide
-  brightfield: 0.24 wide
-  cause: cell-size
-- layer: 3
-  at: plot 1, mark 1 (raster), y cells
-  mosaic: 2.72727 wide
-  brightfield: 2.4 wide
-  cause: cell-size
-- layer: 3
-  at: plot 1, mark 1 (raster), total
-  mosaic: '19869'
-  brightfield: '20000'
-  cause: mark-options
-- layer: 3
   at: plot 1, color scale
   mosaic: symlog 0 to 42
-  brightfield: linear 1 to 54
+  brightfield: linear 1 to 42
   cause: grid-colours

@@ -973,3 +973,37 @@ hconcat:
     assert_eq!(stage.held("shared").len(), 1);
     assert!(close(domain(&stage, 1, Channel::X), p1_x_after_pan));
 }
+
+/// A drag on a log, a power or a clamped axis takes the value under the pointer
+/// with it, and what it publishes is the range the axis then shows.
+#[test]
+fn a_pan_on_a_tuned_axis_keeps_the_value_under_the_pointer() {
+    for settings in [
+        "xScale: log",
+        "xScale: pow\nxExponent: 2",
+        "xScale: symlog\nxConstant: 3",
+        "xClamp: true",
+        "xPercent: true",
+    ] {
+        let spec = format!(
+            "data:\n  t:\n  - {{ a: 4, b: 1 }}\n  - {{ a: 6, b: 2 }}\n  - {{ a: 9, b: 3 }}\n\
+             width: 400\nheight: 300\n{settings}\nplot:\n\
+             - {{ mark: dot, data: {{ from: t }}, x: a, y: b }}\n\
+             - {{ select: panX, x: $xs }}\n"
+        );
+        let mut stage = Stage::open(&spec);
+        let before = domain(&stage, 0, Channel::X);
+        let from = stage.at(0, On::Number(6.0), On::Number(2.0));
+        stage.drag(from, from + egui::vec2(24.0, 0.0));
+        let after = domain(&stage, 0, Channel::X);
+        assert!(after.0 < before.0, "{settings}: {before:?} to {after:?}");
+        let now = stage.at(0, On::Number(6.0), On::Number(2.0));
+        assert!(
+            (now.x - from.x - 24.0).abs() < 0.1,
+            "{settings}: 6 went from {} to {}",
+            from.x,
+            now.x
+        );
+        assert_eq!(stage.held("xs").len(), 1, "{settings}");
+    }
+}

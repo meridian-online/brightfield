@@ -1,10 +1,50 @@
 - layer: 3
-  at: example
-  mosaic: drawn
-  brightfield: 'not drawn: No marks rendered successfully. Mark 0 did not run: emit failed: unsupported mark kind: densityY (missing y); Mark 1 did not run: emit failed: unsupported mark kind: densityY (missing y)'
+  at: plot 1, mark 1 (densityY), x
+  mosaic: 1024 values, -58 to 180, sum 62464
+  brightfield: 232 values, -57.8838 to 179.884, sum 14936.9 (#85ee7227)
+  cause: density-curves
+- layer: 3
+  at: plot 1, x scale
+  mosaic: linear -58 to 180
+  brightfield: linear -57.8838 to 179.884
+  cause: density-curves
+- layer: 3
+  at: plot 1, y scale
+  mosaic: linear 0 to 6487.28
+  brightfield: linear 0 to 6432.01
+  cause: smoothing-width
+- layer: 3
+  at: plot 2, mark 1 (densityY), x
+  mosaic: 1024 values, 108 to 2298, sum 1231870
+  brightfield: 281 values, 108.161 to 2294.57, sum 212728 (#fa1c6fde)
+  cause: density-curves
+- layer: 3
+  at: plot 2, x scale
+  mosaic: log 108 to 2298
+  brightfield: log 108.161 to 2294.57
+  cause: density-curves
+- layer: 3
+  at: plot 2, y scale
+  mosaic: linear 0 to 285.359
+  brightfield: linear 0 to 283.965
+  cause: smoothing-width
+- layer: 4
+  at: plot 1, interactor 1, brush, plot 2 mark 1 (densityY), x
+  mosaic: 1024 values, 108 to 2298, sum 1231870
+  brightfield: 281 values, 108.161 to 2294.57, sum 212728 (#fa1c6fde)
   cause: density-curves
 - layer: 4
-  at: example
-  mosaic: 3 actions
-  brightfield: not drawn
+  at: plot 2, interactor 1, brush, plot 1 mark 1 (densityY), x
+  mosaic: 1024 values, -58 to 180, sum 62464
+  brightfield: 218 values, -37.8955 to 179.884, sum 15585 (#5d268a4d)
+  cause: density-curves
+- layer: 4
+  at: input 1 (slider), move to, plot 1 mark 1 (densityY), x
+  mosaic: 1024 values, -58 to 180, sum 62464
+  brightfield: 232 values, -57.8838 to 179.884, sum 14936.9 (#85ee7227)
+  cause: density-curves
+- layer: 4
+  at: input 1 (slider), move to, plot 2 mark 1 (densityY), x
+  mosaic: 1024 values, 108 to 2298, sum 1231870
+  brightfield: 281 values, 108.161 to 2294.57, sum 212728 (#fa1c6fde)
   cause: density-curves

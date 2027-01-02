@@ -42,6 +42,9 @@ pub(super) struct Walker {
     /// plot, regardless of where `plotDefaults:` sits in the file, so this
     /// is fully populated (or left empty) by the time a plot is walked.
     plot_defaults: PlotDefaults,
+    /// What each param holds as the file starts, for an option that is given
+    /// through one. Filled before the first mark is walked.
+    params: IndexMap<String, ParamNode>,
     /// The component path of the node being walked, one segment per level:
     /// `root`, then `vconcat[i]` / `hconcat[i]`. Joined with `/` it is the path
     /// [`crate::layout::collect_plot_nodes`] gives the same plot, so a warning
@@ -154,6 +157,9 @@ impl Walker {
                             });
                         }
                     }
+                    for (key, value) in defaults.iter() {
+                        self.warn_scale_setting(key, value);
+                    }
                     // `regions` is a plot's own key, so it is named and kept
                     // out of the bag each plot fills its unset keys from; the
                     // spec's own `plotDefaults:` keeps it as written.
@@ -166,8 +172,8 @@ impl Walker {
                     // An axis attribute no resolver reads is named here, once,
                     // for the same reason: each plot that inherits it would
                     // otherwise drop it in silence.
-                    for attribute in crate::axis_vocabulary::unread_axis_entries(
-                        defaults.iter().map(|(key, value)| (key.as_str(), value)),
+                    for attribute in crate::axis_vocabulary::unread_axis_attributes(
+                        defaults.iter().map(|(key, _)| key.as_str()),
                         crate::axis_vocabulary::SCHEMA_AXIS_ATTRIBUTES,
                     ) {
                         self.warnings.push(ParseWarning::UnreadAxisAttribute {
@@ -195,6 +201,7 @@ impl Walker {
             }
         }
 
+        self.params.clone_from(&spec.params);
         if !root_map.is_empty() {
             let root_value = serde_yaml::Value::Mapping(root_map);
             self.component_path.push("root".to_string());
@@ -628,12 +635,14 @@ impl Walker {
             if PLOT_COLOUR_KEYS.contains(&key.as_str()) {
                 self.warn_colour_key(&key, &value);
             }
-            // `log` and `quantile` are drawn by a dot, a geo mark and the
-            // specialist marks that take a dot's colours; a plot whose marks are
+            // `log`, `quantile`, a power, a symmetric logarithm and the scales
+            // that diverge along one of them are drawn by a dot and the specialist
+            // marks that take a dot's colours, and by a geo mark but for the
+            // diverging ones; a plot whose marks are
             // others (a raster, a heatmap, a cell, a hexbin) keeps
             // its linear ramp, so name the value there as before it was drawn.
             if key == "colorScale"
-                && matches!(&value, SpecValue::String(name) if name == "log" || name == "quantile")
+                && matches!(&value, SpecValue::String(name) if bends_a_colour_scale(name))
             {
                 let marks: Vec<MarkKind> = plot_items
                     .iter()
@@ -642,29 +651,34 @@ impl Walker {
                         _ => None,
                     })
                     .collect();
+                let hexbin_too = !matches!(&value, SpecValue::String(name)
+                    if name == "log" || name == "quantile" || name.starts_with("diverging"));
+                let diverges =
+                    matches!(&value, SpecValue::String(name) if name.starts_with("diverging"));
                 let draws = marks.iter().any(|k| {
-                    matches!(
-                        k,
-                        MarkKind::Dot
-                            | MarkKind::DotX
-                            | MarkKind::DotY
-                            | MarkKind::Circle
-                            | MarkKind::Geo
-                            | MarkKind::Hexagon
-                            | MarkKind::WaffleX
-                            | MarkKind::WaffleY
-                            | MarkKind::Vector
-                            | MarkKind::VectorX
-                            | MarkKind::VectorY
-                            | MarkKind::Spike
-                            | MarkKind::Voronoi
-                            | MarkKind::VoronoiMesh
-                            | MarkKind::DelaunayMesh
-                            | MarkKind::DelaunayLink
-                            | MarkKind::Hull
-                            | MarkKind::DenseLine
-                            | MarkKind::RasterTile
-                    )
+                    (hexbin_too && *k == MarkKind::Hexbin)
+                        || (!diverges && *k == MarkKind::Geo)
+                        || matches!(
+                            k,
+                            MarkKind::Dot
+                                | MarkKind::DotX
+                                | MarkKind::DotY
+                                | MarkKind::Circle
+                                | MarkKind::Hexagon
+                                | MarkKind::WaffleX
+                                | MarkKind::WaffleY
+                                | MarkKind::Vector
+                                | MarkKind::VectorX
+                                | MarkKind::VectorY
+                                | MarkKind::Spike
+                                | MarkKind::Voronoi
+                                | MarkKind::VoronoiMesh
+                                | MarkKind::DelaunayMesh
+                                | MarkKind::DelaunayLink
+                                | MarkKind::Hull
+                                | MarkKind::DenseLine
+                                | MarkKind::RasterTile
+                        )
                 });
                 if !marks.is_empty() && !draws {
                     self.warnings.push(ParseWarning::UnreadColourKey {
@@ -704,6 +718,7 @@ impl Walker {
                     attribute: key.clone(),
                 });
             }
+            self.warn_scale_setting(&key, &value);
             // A plot-level `projectionType` that names a projection v1 can't
             // render (or a non-string value) is not drawn through: a `geo` mark
             // falls back to the default equirectangular fit and a `dot` mark to
@@ -720,8 +735,8 @@ impl Walker {
         // The axis attributes this plot sets itself and no resolver reads,
         // taken before `plotDefaults:` fills in the rest: an inherited key was
         // named once, under `plotDefaults:`, and is not named again here.
-        let unread: Vec<String> = crate::axis_vocabulary::unread_axis_entries(
-            attributes.iter().map(|(key, value)| (key.as_str(), value)),
+        let unread: Vec<String> = crate::axis_vocabulary::unread_axis_attributes(
+            attributes.keys().map(String::as_str),
             crate::axis_vocabulary::SCHEMA_AXIS_ATTRIBUTES,
         )
         .into_iter()
@@ -735,6 +750,11 @@ impl Walker {
         for key in attributes.keys() {
             self.note_setting_left_out(key);
         }
+        let own_margins: Vec<String> = attributes
+            .keys()
+            .filter(|key| key.starts_with("margin"))
+            .cloned()
+            .collect();
         // `plotDefaults:` fills in whatever this plot left unset — key-agnostic,
         // the whole bag, not a chosen few — so a value already on the plot
         // always wins over the same key's default.
@@ -742,6 +762,13 @@ impl Walker {
             attributes
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
+        }
+        // A margin has two spellings, and the later in one block stands. The
+        // inherited ones go before the plot's own, whose sides then stand.
+        for (key, value) in self.plot_defaults.iter().rev() {
+            if key.starts_with("margin") && !own_margins.contains(key) {
+                attributes.shift_insert(0, key.clone(), value.clone());
+            }
         }
         let node = PlotNode {
             items: plot_items,
@@ -1161,6 +1188,7 @@ impl Walker {
             self.warn_unconsumed_mark_options(&mark, name, parent);
             if sort.is_none()
                 && !row_sort_is_readable(kind, parent)
+                && crate::support::mark_exception_for(name, "sort").is_none()
                 && parent.contains_key(serde_yaml::Value::String("sort".into()))
             {
                 self.warnings
@@ -1305,6 +1333,22 @@ impl Walker {
         }
     }
 
+    /// Raise [`ParseWarning::InvalidScaleSetting`] when `value` is no value the
+    /// scale, axis or frame setting `key` takes. A lifted `$param` is judged by what it holds,
+    /// in [`crate::layout::param_held_axis_warnings`].
+    fn warn_scale_setting(&mut self, key: &str, value: &SpecValue) {
+        if matches!(value, SpecValue::Param(_)) {
+            return;
+        }
+        if let Some(needs) = crate::layout::plot_setting_needs(key, value) {
+            self.warnings.push(ParseWarning::InvalidScaleSetting {
+                attribute: key.to_string(),
+                value: written_value_text(value),
+                needs: needs.to_string(),
+            });
+        }
+    }
+
     /// Raise [`ParseWarning::InvalidRegionsSwitch`] when a plot's `regions`
     /// value is not `off` (`an_unknown_regions_value_warns`).
     fn warn_regions_switch(&mut self, value: &SpecValue) {
@@ -1343,9 +1387,12 @@ impl Walker {
     /// Say, once in a file for each name, that a setting is left out on purpose
     /// ([`crate::support::exception_for`]).
     fn note_setting_left_out(&mut self, name: &str) {
-        let Some(reason) = crate::support::exception_for(name) else {
-            return;
-        };
+        if let Some(reason) = crate::support::exception_for(name) {
+            self.note_left_out(name, reason);
+        }
+    }
+
+    fn note_left_out(&mut self, name: &str, reason: crate::support::ExceptionReason) {
         let note = ParseWarning::SettingLeftOut {
             setting: name.to_string(),
             reason,
@@ -1393,11 +1440,13 @@ impl Walker {
             let named = val.get("sql").is_none()
                 && (RENDERED_CHANNEL_FIELDS.contains(&key)
                     || AGGREGATE_CHANNEL_FIELDS.contains(&key));
-            if (paints && summarised) || (ungrouped && !named) {
-                self.warnings.push(ParseWarning::UnconsumedMarkOption {
-                    mark: mark_name.to_string(),
-                    key: key.to_string(),
-                });
+            if (paints && summarised) || ungrouped {
+                if !named {
+                    self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                        mark: mark_name.to_string(),
+                        key: key.to_string(),
+                    });
+                }
                 continue;
             }
             // `mark` is the discriminator and `data` is lifted into MarkData;
@@ -1413,16 +1462,30 @@ impl Walker {
             } else {
                 crate::vocab::mark_option_is_consumed_by(mark_name, key)
                     && consumed_option_shape_is_readable(mark_name, key, val)
+                    && !crate::layout::density_option_is_refused(mark, key, &self.params)
             };
+            // A tip's own settings are read one by one.
+            if let ("tip", true, Some(ValueOrParamRef::Value(tip))) =
+                (key, consumed, mark.options.get(key))
+            {
+                for key in crate::layout::unread_tip_parts(tip) {
+                    self.warnings.push(ParseWarning::UnconsumedMarkOption {
+                        mark: mark_name.to_string(),
+                        key,
+                    });
+                }
+                continue;
+            }
+            let excepted = crate::support::mark_exception_for(mark_name, key);
             // `sort` has a diagnostic of its own, `UnconsumedSort`.
-            if matches!(key, "mark" | "data" | "sort")
+            if excepted.is_none() && matches!(key, "mark" | "data" | "sort")
                 || consumed
                 || is_drawn_unasked(mark_name, key, val)
             {
                 continue;
             }
-            if crate::support::exception_for(key).is_some() {
-                self.note_setting_left_out(key);
+            if let Some(reason) = excepted {
+                self.note_left_out(key, reason);
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {
@@ -1741,14 +1804,39 @@ impl Walker {
     }
 }
 
-/// The plot attributes that set an axis, colour-legend, or plot label.
-const PLOT_LABEL_KEYS: [&str; 4] = ["xLabel", "yLabel", "colorLabel", "title"];
+/// The plot attributes that set the label of an axis, a legend, a tip's radius or
+/// the plot.
+const PLOT_LABEL_KEYS: [&str; 9] = [
+    "xLabel",
+    "yLabel",
+    "fxLabel",
+    "fyLabel",
+    "facetLabel",
+    "colorLabel",
+    "opacityLabel",
+    "rLabel",
+    "title",
+];
 
 /// The plot attributes that set an axis's target tick count.
-const PLOT_TICK_COUNT_KEYS: [&str; 2] = ["xTicks", "yTicks"];
+const PLOT_TICK_COUNT_KEYS: [&str; 4] = ["xTicks", "yTicks", "fxTicks", "fyTicks"];
 
-/// The plot attributes that set an axis's tick format.
-const PLOT_TICK_FORMAT_KEYS: [&str; 2] = ["xTickFormat", "yTickFormat"];
+/// Whether `name` is a colour scale Brightfield draws that is neither straight
+/// nor stepped in equal widths.
+fn bends_a_colour_scale(name: &str) -> bool {
+    !matches!(name, "linear" | "diverging" | "quantize")
+        && crate::layout::DRAWN_COLOUR_SCALES.contains(&name)
+}
+
+/// The plot attributes that set the tick format of an axis or a legend.
+const PLOT_TICK_FORMAT_KEYS: [&str; 6] = [
+    "xTickFormat",
+    "yTickFormat",
+    "fxTickFormat",
+    "fyTickFormat",
+    "colorTickFormat",
+    "opacityTickFormat",
+];
 
 /// The plot attributes that set a colour, whose values
 /// [`ParseWarning::UnreadColourKey`] judges.
@@ -1761,8 +1849,8 @@ const PLOT_COLOUR_KEYS: [&str; 5] = [
 ];
 
 /// The plot attributes that switch gridlines on or off: the bare `grid` for
-/// both axes, and each axis's own key.
-const PLOT_GRID_KEYS: [&str; 3] = ["grid", "xGrid", "yGrid"];
+/// both axes, `facetGrid` for both sides of small charts, and each one's own key.
+const PLOT_GRID_KEYS: [&str; 6] = ["grid", "xGrid", "yGrid", "facetGrid", "fxGrid", "fyGrid"];
 
 /// The plot attributes that carry an axis to zero or to round ends: each
 /// axis's own `Zero` and `Nice` key.
@@ -1770,15 +1858,15 @@ const PLOT_AXIS_END_KEYS: [&str; 4] = ["xZero", "xNice", "yZero", "yNice"];
 
 /// The plot attributes that run an axis from high to low: each axis's own
 /// `Reverse` key.
-const PLOT_AXIS_REVERSE_KEYS: [&str; 2] = ["xReverse", "yReverse"];
+const PLOT_AXIS_REVERSE_KEYS: [&str; 4] = ["xReverse", "yReverse", "fxReverse", "fyReverse"];
 
 /// Whether a `xTicks` / `yTicks` value is one [`ParseWarning::InvalidTickCount`]
-/// should stay silent about: a valid target, as
-/// [`crate::layout::tick_count_target`] judges it, or a lifted `$param`, a
+/// should stay silent about: a count or a list of values, as
+/// [`crate::layout::read_axis_ticks`] judges it, or a lifted `$param`, a
 /// recorded deferral rather than a typo. Anything else is the malformed case
 /// the warning names.
 fn is_tick_count_or_deferred(value: &SpecValue) -> bool {
-    matches!(value, SpecValue::Param(_)) || crate::layout::tick_count_target(value).is_some()
+    matches!(value, SpecValue::Param(_)) || crate::layout::read_axis_ticks(value).is_some()
 }
 
 /// Whether a `grid` / `xGrid` / `yGrid` value is one
@@ -2033,6 +2121,23 @@ mod tests {
                     .iter()
                     .any(|w| matches!(w, ParseWarning::InvalidTickCount { .. })),
                 "`{ok}` must not warn; got {:?}",
+                o.warnings
+            );
+        }
+
+        // A list names the ticks themselves; one holding anything but numbers
+        // and words does not.
+        for (list, warns) in [("xTicks: [0, 50, a]", false), ("xTicks: [[1], 2]", true)] {
+            let src = format!(
+                "data:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n{list}\n"
+            );
+            let o = parse_spec(&src, Format::Yaml).expect("parses");
+            assert_eq!(
+                o.warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::InvalidTickCount { .. })),
+                warns,
+                "`{list}`: {:?}",
                 o.warnings
             );
         }
@@ -2864,8 +2969,7 @@ plot:
 
     /// **A `select: toggle` that names no channel is a click on a shape where
     /// the plot draws shapes, and is named as doing nothing on any other
-    /// plot.** The geo plot's `tip` is read too, so a choropleth parses clean;
-    /// the same two keys on a dot plot each earn their warning.
+    /// plot.** The geo plot's `tip` is read too, so a choropleth parses clean.
     #[test]
     fn a_toggle_on_a_plot_of_shapes_is_read_and_elsewhere_is_named() {
         let shapes = r#"
@@ -2896,7 +3000,6 @@ plot:
     data: { from: t }
     x: a
     y: b
-    tip: true
   - select: toggle
     as: $sel
 "#;
@@ -2909,14 +3012,6 @@ plot:
                     if interactor == "toggle" && channel == "channels"
             )),
             "{bindings:?}"
-        );
-        assert!(
-            out.warnings.iter().any(|w| matches!(
-                w,
-                ParseWarning::UnconsumedMarkOption { mark, key } if mark == "dot" && key == "tip"
-            )),
-            "{:?}",
-            out.warnings
         );
         assert!(crate::analysis::build_brushable_bindings(&out.spec).is_empty());
     }

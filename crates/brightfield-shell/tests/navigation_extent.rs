@@ -336,7 +336,7 @@ data:
   t:
     query: "SELECT CASE WHEN i < 90 THEN 0.0 ELSE 9.0 END AS v FROM range(100) t(i)"
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: t }
     x: v
     bins: 10
@@ -352,7 +352,7 @@ data:
   t:
     query: "SELECT (i % 10) * 1.0 AS v FROM range(100) t(i)"
 plot:
-  - mark: densityX
+  - mark: densityY
     data: { from: t }
     x: v
     bins: 10

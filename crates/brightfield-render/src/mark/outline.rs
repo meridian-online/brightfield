@@ -11,7 +11,8 @@ use crate::layout::Insets;
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
 use super::{
-    column_as_f64, column_as_string, HighlightState, Interpolation, MarkRenderer, StrokeColour,
+    column_as_f64, column_as_string, FillColour, HighlightState, Interpolation, MarkRenderer,
+    StrokeColour,
 };
 
 /// Whether the mark names an ink for `channel`: a column, or a colour other
@@ -37,6 +38,45 @@ pub fn mark_is_filled(channel_map: &ChannelMap, ink: ChartInk) -> bool {
     names_ink(channel_map, Channel::Fill, ink) || !names_ink(channel_map, Channel::Stroke, ink)
 }
 
+/// The fill of a mark usually drawn as a line alone, whose `fill` names an ink
+/// and whose `fillOpacity` says how solid it is. Without a `fillOpacity` the
+/// `fill` is the colour of the line.
+pub(super) struct ShapeFill<'a> {
+    /// A number column's ramp and its values.
+    ramp: Option<Ramped<'a>>,
+    colour: FillColour<'a>,
+}
+
+impl<'a> ShapeFill<'a> {
+    /// The fill of the shapes `channel_map` draws, or `None` where it draws lines.
+    pub(super) fn of(
+        scales: &'a ScaleSet,
+        channel_map: &ChannelMap,
+        batch: &'a RecordBatch,
+    ) -> Option<Self> {
+        fills_its_shape(channel_map, scales.ink()).then(|| Self {
+            ramp: ramp_of(Channel::Fill, scales, channel_map, batch),
+            colour: FillColour::of(scales, channel_map, batch),
+        })
+    }
+
+    /// The colour of `row`'s shape.
+    pub(super) fn colour(&self, row: usize) -> Color {
+        on_ramp(self.ramp.as_ref(), row).unwrap_or_else(|| self.colour.resolve(row))
+    }
+}
+
+/// Whether a mark usually drawn as a line alone fills the shape the line makes.
+pub(super) fn fills_its_shape(channel_map: &ChannelMap, ink: ChartInk) -> bool {
+    channel_map.style().fill_opacity.is_some() && names_ink(channel_map, Channel::Fill, ink)
+}
+
+/// Whether such a mark draws its line: one that fills its shape does where its
+/// `stroke` names an ink, as in Observable Plot.
+pub(super) fn strokes_its_line(channel_map: &ChannelMap, ink: ChartInk) -> bool {
+    !fills_its_shape(channel_map, ink) || names_ink(channel_map, Channel::Stroke, ink)
+}
+
 /// The line a filled shape is outlined with where the mark sets none: one
 /// pixel, with sharp corners, as Observable Plot's is.
 pub(super) fn outline_stroke() -> Stroke {
@@ -54,7 +94,7 @@ pub(super) fn ring_stroke() -> Stroke {
 /// The colours of a mark's stroke, for a mark whose `stroke` names one.
 pub(super) struct Outline<'a> {
     /// A number column's ramp and its values.
-    ramp: Option<(&'a Scale, Vec<Option<f64>>)>,
+    ramp: Option<Ramped<'a>>,
     colour: StrokeColour<'a>,
 }
 
@@ -75,12 +115,8 @@ impl<'a> Outline<'a> {
         channel_map: &ChannelMap,
         batch: &'a RecordBatch,
     ) -> Self {
-        let ramp = channel_map
-            .get(Channel::Stroke)
-            .zip(scales.get(Channel::Stroke).filter(|scale| is_ramp(scale)))
-            .and_then(|(column, ramp)| Some((ramp, column_as_f64(batch, column)?)));
         Self {
-            ramp,
+            ramp: ramp_of(Channel::Stroke, scales, channel_map, batch),
             colour: StrokeColour::of(scales, channel_map, batch),
         }
     }
@@ -88,16 +124,32 @@ impl<'a> Outline<'a> {
     /// The colour of `row`'s stroke. A NaN or an infinite value has no place on
     /// a ramp, and takes the colour a NULL does.
     pub(super) fn colour(&self, row: usize) -> Color {
-        self.ramp
-            .as_ref()
-            .and_then(|(ramp, values)| {
-                let value = values.get(row).copied().flatten()?;
-                value
-                    .is_finite()
-                    .then(|| Color::new(ramp.map_continuous(value)))
-            })
-            .unwrap_or_else(|| self.colour.resolve(row))
+        on_ramp(self.ramp.as_ref(), row).unwrap_or_else(|| self.colour.resolve(row))
     }
+}
+
+/// A number column's values, and the ramp they are coloured along.
+type Ramped<'a> = (&'a Scale, Vec<Option<f64>>);
+
+/// The ramp `channel` is coloured along, where it reads a number column.
+fn ramp_of<'a>(
+    channel: Channel,
+    scales: &'a ScaleSet,
+    channel_map: &ChannelMap,
+    batch: &RecordBatch,
+) -> Option<Ramped<'a>> {
+    let column = channel_map.get(channel)?;
+    let ramp = scales.get(channel).filter(|scale| is_ramp(scale))?;
+    Some((ramp, column_as_f64(batch, column)?))
+}
+
+/// The colour of `row` on `ramp`, where it has one and a finite value.
+fn on_ramp(ramp: Option<&Ramped<'_>>, row: usize) -> Option<Color> {
+    let (ramp, values) = ramp?;
+    let value = values.get(row).copied().flatten()?;
+    value
+        .is_finite()
+        .then(|| Color::new(ramp.map_continuous(value)))
 }
 
 fn is_ramp(scale: &Scale) -> bool {
@@ -107,6 +159,7 @@ fn is_ramp(scale: &Scale) -> bool {
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
+            | Scale::Ramp(_)
             | Scale::Quantile { .. }
     )
 }
@@ -124,10 +177,43 @@ pub(super) fn augment_stroke_ramp(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
 ) {
-    if channel_map.colour(Channel::Stroke).is_some() {
+    augment_ramp(Channel::Stroke, scheme, scales, batch, channel_map);
+}
+
+/// [`augment_stroke_ramp`] for the colours of a line: its `fill` too, where it
+/// fills its shape.
+pub(super) fn augment_line_ramps(
+    scheme: SequentialScheme,
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) {
+    augment_stroke_ramp(scheme, scales, batch, channel_map);
+    if fills_its_shape(channel_map, scales.ink()) {
+        augment_ramp(Channel::Fill, scheme, scales, batch, channel_map);
+    }
+}
+
+/// The channels [`augment_line_ramps`] builds a ramp under.
+pub(super) fn line_ramp_channels(channel_map: &ChannelMap) -> &'static [Channel] {
+    if channel_map.style().fill_opacity.is_some() {
+        &[Channel::Fill, Channel::Stroke]
+    } else {
+        &[Channel::Stroke]
+    }
+}
+
+fn augment_ramp(
+    channel: Channel,
+    scheme: SequentialScheme,
+    scales: &mut ScaleSet,
+    batch: &RecordBatch,
+    channel_map: &ChannelMap,
+) {
+    if channel_map.colour(channel).is_some() {
         return;
     }
-    let Some(column) = channel_map.get(Channel::Stroke) else {
+    let Some(column) = channel_map.get(channel) else {
         return;
     };
     if column_as_string(batch, column).is_some() {
@@ -145,7 +231,7 @@ pub(super) fn augment_stroke_ramp(
     if !(lo.is_finite() && hi.is_finite()) {
         return;
     }
-    let ramp = match scales.get(Channel::Stroke) {
+    let ramp = match scales.get(channel) {
         Some(Scale::Sequential {
             domain_min,
             domain_max,
@@ -162,7 +248,7 @@ pub(super) fn augment_stroke_ramp(
         },
         Some(_) => return,
     };
-    scales.insert(Channel::Stroke, ramp);
+    scales.insert(channel, ramp);
 }
 
 /// A mark whose number `stroke` column is coloured on a ramp in the plot's
@@ -170,11 +256,30 @@ pub(super) fn augment_stroke_ramp(
 pub(super) struct RampedStroke<R> {
     mark: R,
     scheme: SequentialScheme,
+    /// Whether the mark is a line that may fill its shape.
+    line: bool,
 }
 
 impl<R: MarkRenderer + Send + Sync + 'static> RampedStroke<R> {
     pub(super) fn boxed(mark: R, scheme: SequentialScheme) -> Box<dyn MarkRenderer + Send + Sync> {
-        Box::new(Self { mark, scheme })
+        Box::new(Self {
+            mark,
+            scheme,
+            line: false,
+        })
+    }
+
+    /// [`RampedStroke::boxed`] for a mark drawn as lines that fill their shape
+    /// where a `fillOpacity` says so.
+    pub(super) fn boxed_line(
+        mark: R,
+        scheme: SequentialScheme,
+    ) -> Box<dyn MarkRenderer + Send + Sync> {
+        Box::new(Self {
+            mark,
+            scheme,
+            line: true,
+        })
     }
 }
 
@@ -216,10 +321,19 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
             .render_interpolated(scene, batch, channel_map, scales, interpolation, highlight);
     }
 
-    /// The outline's ramp. The marks wrapped here fill along none
+    /// The outline's ramp. Of the marks wrapped here, one drawn as lines has a
+    /// `fill` ramp as well where it fills its shape
     /// (`a_renderer_names_the_channels_it_builds_a_ramp_under`).
     fn ramp_channels(&self) -> &'static [Channel] {
         &[Channel::Stroke]
+    }
+
+    fn ramp_channels_for_map(&self, channel_map: &ChannelMap) -> &'static [Channel] {
+        if self.line {
+            line_ramp_channels(channel_map)
+        } else {
+            self.ramp_channels()
+        }
     }
 
     fn zero_baseline_channel(&self) -> Option<Channel> {
@@ -228,6 +342,14 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
 
     fn zero_baseline_channel_for_map(&self, channel_map: &ChannelMap) -> Option<Channel> {
         self.mark.zero_baseline_channel_for_map(channel_map)
+    }
+
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        self.mark.plot_stack_series_rank(batch, channel_map)
     }
 
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
@@ -242,7 +364,11 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
-        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        if self.line {
+            augment_line_ramps(self.scheme, scales, batch, channel_map);
+        } else {
+            augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        }
         self.mark
             .augment_scales(scales, batch, channel_map, x_range, y_range);
     }

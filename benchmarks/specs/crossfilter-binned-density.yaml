@@ -31,7 +31,7 @@ hconcat:
     width: 440
     height: 300
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: t, filterBy: $brush }
         x: value_c
     width: 440

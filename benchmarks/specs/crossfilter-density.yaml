@@ -2,7 +2,7 @@
 # Parquet table.
 #
 # The left plot is a raw dot scatter carrying the interval brush; the right
-# plot is a `densityX` — the density lowerer equiwidth-bins and counts in
+# plot is a `densityY`: the density lowerer equiwidth-bins and counts in
 # DuckDB, so a brush step re-runs a full-table aggregation however many rows
 # the table holds, and the result set the renderer sees stays O(bins). The
 # data path is what scales with row count here, not the picture.
@@ -42,7 +42,7 @@ hconcat:
     width: 440
     height: 300
   - plot:
-      - mark: densityX
+      - mark: densityY
         data: { from: t, filterBy: $brush }
         x: value_a
     width: 440

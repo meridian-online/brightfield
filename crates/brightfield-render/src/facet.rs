@@ -6,16 +6,25 @@
 //! picture moved by a whole number of steps, so two panels cannot disagree
 //! about where a value is. `crate::scene` draws the grid this describes.
 
+mod names;
+mod spacing;
+
 use std::collections::BTreeMap;
 
 use arrow::array::{Array, UInt32Array};
 use arrow::compute::take_record_batch;
 use arrow::record_batch::RecordBatch;
-use brightfield_spec::layout::{MarkFacets, TickCounts};
+use brightfield_spec::layout::{
+    AxesSettings, AxisSettings, FacetSettings, FacetSideSettings, FacetValue, FixedDomains,
+    FrameEdge, MarkFacets, TickCounts,
+};
 use kurbo::{Rect, Vec2};
 
 use crate::layout::{ChartLayout, Margins};
-use crate::text::{measure_width, LABEL_SIZE};
+use crate::mark::format_band_tick_label;
+
+pub(crate) use names::{as_drawn, name_room, NameLine, NamePlaces};
+pub use spacing::Refused;
 
 /// The least width and height a panel is drawn at, in pixels. Below it a panel
 /// has no room for two tick labels or a mark's shape, so the panels past the
@@ -63,7 +72,18 @@ impl FacetKey {
 }
 
 /// The values on one side of the split, in the order their panels are drawn.
-type FacetSide = BTreeMap<FacetKey, String>;
+type FacetSide = Vec<(FacetKey, String)>;
+
+/// The value among `side` that is spelt `name`, for one written in a file: a
+/// number written for a column of text, or text for one of numbers.
+fn spelt<'a>(
+    side: impl IntoIterator<Item = (&'a FacetKey, &'a String)>,
+    name: &str,
+) -> Option<&'a FacetKey> {
+    side.into_iter()
+        .find(|(key, held)| **key != FacetKey::Missing && *held == name)
+        .map(|(key, _)| key)
+}
 
 /// Each row's value of `column`, or `None` for a batch with no such column.
 fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>> {
@@ -104,6 +124,13 @@ fn row_keys(batch: &RecordBatch, column: &str) -> Option<Vec<(FacetKey, String)>
             })
             .collect(),
     )
+}
+
+/// Each row's value of `column` as the panels it splits a plot into are named,
+/// or `None` for a batch with no such column.
+pub(crate) fn row_names(batch: &RecordBatch, column: &str) -> Option<Vec<String>> {
+    let keys = row_keys(batch, column)?;
+    Some(keys.into_iter().map(|(_, name)| name).collect())
 }
 
 /// Which panel each of `batch`'s rows is in, as a number the rows of one panel
@@ -151,11 +178,40 @@ pub struct MeasuredFacets {
     pub fy: Vec<RecordBatch>,
 }
 
+/// The panels a plot had when it was first drawn, for a plot whose `fxDomain` or
+/// `fyDomain` is `Fixed`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldPanels {
+    fx: Option<FacetSide>,
+    fy: Option<FacetSide>,
+}
+
+impl HeldPanels {
+    /// Hold the panels `values` drew, on each side `fixed` asks for, unless that
+    /// side holds some already.
+    pub fn capture(&mut self, values: &FacetValues, fixed: FixedDomains) {
+        let measured = &values.measured;
+        for (asked, slot, side) in [
+            (fixed.fx, &mut self.fx, &measured.fx),
+            (fixed.fy, &mut self.fy, &measured.fy),
+        ] {
+            if asked && slot.is_none() {
+                slot.clone_from(side);
+            }
+        }
+    }
+}
+
 /// The values a plot is split by: `fx` across, `fy` down.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FacetValues {
     fx: Option<FacetSide>,
     fy: Option<FacetSide>,
+    /// The sides before the plot's settings ordered them, which is what a fixed
+    /// domain holds.
+    measured: HeldPanels,
+    settings: FacetSettings,
+    places: NamePlaces,
 }
 
 impl FacetValues {
@@ -166,19 +222,42 @@ impl FacetValues {
         layers: impl IntoIterator<Item = (&'a RecordBatch, &'a MarkFacets)>,
         measured: &MeasuredFacets,
     ) -> Option<Self> {
-        let mut out = Self::default();
+        Self::settled(
+            layers,
+            measured,
+            FacetSettings::default(),
+            &HeldPanels::default(),
+        )
+    }
+
+    /// [`Self::of`] with the panels `settings` ask for, in the order they ask:
+    /// the ones listed, or the ones `held` since the plot was first drawn. A side
+    /// that lists or holds its panels has them when no row is left in any.
+    #[must_use]
+    pub fn settled<'a>(
+        layers: impl IntoIterator<Item = (&'a RecordBatch, &'a MarkFacets)>,
+        measured: &MeasuredFacets,
+        settings: FacetSettings,
+        held: &HeldPanels,
+    ) -> Option<Self> {
+        let (mut fx, mut fy) = (None, None);
+        let mut written = Vec::new();
         for (batch, facets) in layers {
-            for (column, side) in [(&facets.fx, &mut out.fx), (&facets.fy, &mut out.fy)] {
+            if facets.are_written() {
+                written.push((batch, facets));
+                continue;
+            }
+            for (column, side) in [(&facets.fx, &mut fx), (&facets.fy, &mut fy)] {
                 let Some(keys) = column.as_deref().and_then(|c| row_keys(batch, c)) else {
                     continue;
                 };
-                let side = side.get_or_insert_with(FacetSide::new);
+                let side = side.get_or_insert_with(BTreeMap::new);
                 for (key, label) in keys {
                     side.entry(key).or_insert(label);
                 }
             }
         }
-        for (side, measured) in [(&mut out.fx, &measured.fx), (&mut out.fy, &measured.fy)] {
+        for (side, measured) in [(&mut fx, &measured.fx), (&mut fy, &measured.fy)] {
             let Some(side) = side else { continue };
             for batch in measured {
                 let schema = batch.schema();
@@ -190,77 +269,203 @@ impl FacetValues {
                 }
             }
         }
+        // A frame's value is the one of that name the rows hold, or a panel of
+        // its own where none does.
+        for (batch, facets) in written {
+            for (column, side) in [(&facets.fx, &mut fx), (&facets.fy, &mut fy)] {
+                let Some(keys) = column.as_deref().and_then(|c| row_keys(batch, c)) else {
+                    continue;
+                };
+                let side = side.get_or_insert_with(BTreeMap::new);
+                for (key, label) in keys {
+                    if !side.contains_key(&key) && spelt(&*side, &label).is_none() {
+                        side.insert(key, label);
+                    }
+                }
+            }
+        }
         // A side with no value at all (every layer's batch is empty) splits
-        // nothing.
-        out.fx = out.fx.filter(|side| !side.is_empty());
-        out.fy = out.fy.filter(|side| !side.is_empty());
-        (out.fx.is_some() || out.fy.is_some()).then_some(out)
+        // nothing, unless its panels are listed or held.
+        let settle = |rows: Option<BTreeMap<FacetKey, String>>,
+                      held: &Option<FacetSide>,
+                      settings: &FacetSideSettings| {
+            let rows: FacetSide = rows?.into_iter().collect();
+            let measured = held.clone().unwrap_or(rows);
+            let mut drawn = match &settings.panels {
+                Some(listed) => listed_side(listed, &measured),
+                None => measured.clone(),
+            };
+            // A range written from right to left turns the panels round too.
+            if settings.reverse != settings.range.is_some_and(|(from, to)| from > to) {
+                drawn.reverse();
+            }
+            (!drawn.is_empty()).then_some((measured, drawn))
+        };
+        let (held_fx, fx) = settle(fx, &held.fx, &settings.x).unzip();
+        let (held_fy, fy) = settle(fy, &held.fy, &settings.y).unzip();
+        (fx.is_some() || fy.is_some()).then_some(Self {
+            fx,
+            fy,
+            measured: HeldPanels {
+                fx: held_fx,
+                fy: held_fy,
+            },
+            settings,
+            places: NamePlaces::default(),
+        })
     }
 
-    /// `margins` with room for the panels' names: a row above the panels for
-    /// `fx` and a column at their right for `fy`. A wider margin the file
-    /// declared is kept.
+    /// These values where `axisFx` and `axisFy` marks draw the names `marked`
+    /// says they do: a side that writes no `Axis` of its own leaves them to the
+    /// mark, with the mark's own settings.
+    #[must_use]
+    pub fn beside_marks(mut self, marked: (bool, bool)) -> Self {
+        for (side, marked) in [
+            (&mut self.settings.x, marked.0),
+            (&mut self.settings.y, marked.1),
+        ] {
+            if marked && side.axis.side.is_none() {
+                side.axis = AxisSettings {
+                    side: None,
+                    grid: side.axis.grid,
+                    // The gridlines follow the plot's own ticks.
+                    ticks: side.axis.ticks.clone(),
+                    tick_spacing: side.axis.tick_spacing,
+                    ..AxisSettings::default()
+                };
+            }
+        }
+        self
+    }
+
+    /// These values with their names on the side the plot's axes leave them, or
+    /// the side the plot writes. Observable Plot puts them opposite an axis that
+    /// is above the panels or at their right, and beyond one that is on both
+    /// sides. `drawn` says whether the x axis is drawn, and the y
+    /// ([`crate::scene::axes_drawn`]).
+    #[must_use]
+    pub fn beside_axes(mut self, axes: &AxesSettings, drawn: (bool, bool)) -> Self {
+        self.places = NamePlaces::beside((&self.settings.x, &self.settings.y), axes, drawn);
+        self
+    }
+
+    /// `margins` with room for the panels' names: a row for `fx` and a column for
+    /// `fy`, on the sides they stand ([`Self::beside_axes`]), and no less than
+    /// the plot's `facetMargin` settings. A wider margin the file declared is
+    /// kept.
     #[must_use]
     pub fn grow_margins(&self, margins: Margins, width: f64) -> Margins {
-        let names = self.fy.as_ref().map_or(0.0, |side| {
-            side.values()
-                .map(|name| measure_width(name, LABEL_SIZE))
-                .fold(0.0_f64, f64::max)
-                .min(width * NAME_COLUMN_SHARE)
-                + NAME_GAP
-                + 2.0
-        });
+        let least = self.settings.margins;
+        let beside = |edge| self.down_depth(edge, width);
         Margins {
-            top: margins.top.max(self.names_height()),
-            right: margins.right.max(names),
-            ..margins
+            top: margins.top.max(self.names_height()).max(least.top),
+            right: margins.right.max(beside(FrameEdge::Right)).max(least.right),
+            bottom: margins.bottom.max(self.names_below()).max(least.bottom),
+            left: margins.left.max(beside(FrameEdge::Left)).max(least.left),
         }
+    }
+
+    /// The width the `fy` names take at `edge`, on a chart `width` pixels wide.
+    fn down_depth(&self, edge: FrameEdge, width: f64) -> f64 {
+        let Some(side) = &self.fy else { return 0.0 };
+        let line = self.places.down.iter().find(|line| line.edge == edge);
+        line.map_or(0.0, |line| {
+            line.depth(&self.settings.y, &labels(side, &self.settings.y), width)
+        })
+    }
+
+    /// The height the `fx` names take at `edge`. A chart's height is not known
+    /// where the margins are worked out, so a turned name is cut to a share of
+    /// the height the plot declares.
+    fn across_depth(&self, edge: FrameEdge) -> f64 {
+        let Some(side) = &self.fx else { return 0.0 };
+        let line = self.places.across.iter().find(|line| line.edge == edge);
+        line.map_or(0.0, |line| {
+            let names = labels(side, &self.settings.x);
+            line.depth(&self.settings.x, &names, self.settings.declared.1)
+        })
     }
 
     /// The height the `fx` names take above the panels; 0 for a plot split only
-    /// down the page.
+    /// down the page, and for one whose names stand below or are not drawn.
     #[must_use]
     pub fn names_height(&self) -> f64 {
-        if self.fx.is_some() {
-            NAME_ROW
-        } else {
-            0.0
-        }
+        self.across_depth(FrameEdge::Top)
+    }
+
+    /// The height the `fx` names take below the panels, where an axis above them
+    /// leaves theirs there or the plot puts them there; 0 for other plots.
+    #[must_use]
+    pub fn names_below(&self) -> f64 {
+        self.across_depth(FrameEdge::Bottom)
     }
 
     /// How many panels the plot is split into, across and down.
     #[must_use]
     pub fn counts(&self) -> (usize, usize) {
-        let count = |side: &Option<FacetSide>| side.as_ref().map_or(1, BTreeMap::len);
+        let count = |side: &Option<FacetSide>| side.as_ref().map_or(1, Vec::len);
         (count(&self.fx), count(&self.fy))
     }
 }
 
 /// Where a split plot's panels sit: a grid of equal panels inside the plot
-/// area of the plot's own layout.
+/// area of the plot's own layout, or where its settings put them.
 #[derive(Debug, Clone)]
 pub struct FacetGrid {
     values: FacetValues,
     outer: ChartLayout,
+    /// The top left corner of the first panel.
+    start: kurbo::Point,
     drawn: (usize, usize),
     size: (f64, f64),
     gap: (f64, f64),
+    refused: (Refused, Refused),
 }
 
 impl FacetGrid {
     /// Lay `values`' panels out inside `outer`'s plot area. When they do not
     /// all fit, the first that do are laid out.
     #[must_use]
-    pub fn new(values: FacetValues, outer: ChartLayout) -> Self {
+    pub fn new(mut values: FacetValues, outer: ChartLayout) -> Self {
         let (across, down) = values.counts();
-        let (nx, w, gx) = divide(outer.plot_width(), across, MIN_PANEL.0);
-        let (ny, h, gy) = divide(outer.plot_height(), down, MIN_PANEL.1);
+        // A side the plot is not split along has one panel, the whole plot area.
+        let (one_across, one_down) = (values.fx.is_none(), values.fy.is_none());
+        let whole = FacetSideSettings::default();
+        let side = |settings, one: bool| if one { &whole } else { settings };
+        let x = spacing::line(
+            side(&values.settings.x, one_across),
+            across,
+            (outer.plot_x_start(), outer.plot_x_end()),
+            outer.width,
+            MIN_PANEL.0,
+        );
+        let y = spacing::line(
+            side(&values.settings.y, one_down),
+            down,
+            (outer.plot_y_start(), outer.plot_y_end()),
+            outer.height,
+            MIN_PANEL.1,
+        );
+        // A range not used turns no panels round.
+        let backwards = |side: &FacetSideSettings| side.range.is_some_and(|(a, b)| a > b);
+        if let Some(fx) = values.fx.as_mut().filter(|_| x.refused.ends) {
+            if backwards(&values.settings.x) {
+                fx.reverse();
+            }
+        }
+        if let Some(fy) = values.fy.as_mut().filter(|_| y.refused.ends) {
+            if backwards(&values.settings.y) {
+                fy.reverse();
+            }
+        }
         Self {
             values,
             outer,
-            drawn: (nx, ny),
-            size: (w, h),
-            gap: (gx, gy),
+            start: kurbo::Point::new(x.start, y.start),
+            drawn: (x.drawn, y.drawn),
+            size: (x.size, y.size),
+            gap: (x.gap, y.gap),
+            refused: (x.refused, y.refused),
         }
     }
 
@@ -268,6 +473,16 @@ impl FacetGrid {
     #[must_use]
     pub fn outer(&self) -> &ChartLayout {
         &self.outer
+    }
+
+    /// Which side of the panels their names stand.
+    pub(crate) fn name_places(&self) -> &NamePlaces {
+        &self.values.places
+    }
+
+    /// What the plot writes for its small charts.
+    pub(crate) fn settings(&self) -> &FacetSettings {
+        &self.values.settings
     }
 
     /// How many panels are drawn, across and down.
@@ -282,6 +497,12 @@ impl FacetGrid {
         let (across, down) = self.values.counts();
         let (total, drawn) = (across * down, self.drawn.0 * self.drawn.1);
         (drawn < total).then_some((drawn, total))
+    }
+
+    /// The settings the columns and the rows were placed without.
+    #[must_use]
+    pub fn refused(&self) -> (Refused, Refused) {
+        self.refused
     }
 
     /// The gap between two panels, across and down.
@@ -301,8 +522,7 @@ impl FacetGrid {
     /// The panel at `column`, `row`, in the plot's own pixels.
     #[must_use]
     pub fn panel_rect(&self, column: usize, row: usize) -> Rect {
-        let origin = kurbo::Point::new(self.outer.plot_x_start(), self.outer.plot_y_start())
-            + self.offset(column, row);
+        let origin = self.start + self.offset(column, row);
         Rect::from_origin_size(origin, self.size)
     }
 
@@ -354,12 +574,21 @@ impl FacetGrid {
     pub(crate) fn split(&self, batch: &RecordBatch, facets: &MarkFacets) -> Vec<PanelRows> {
         let places = |column: &Option<String>, side: &Option<FacetSide>, drawn: usize| {
             let keys = row_keys(batch, column.as_deref()?)?;
-            let at: BTreeMap<&FacetKey, usize> = side.as_ref()?.keys().zip(0..drawn).collect();
-            Some(
-                keys.iter()
-                    .map(|(key, _)| at.get(key).copied())
-                    .collect::<Vec<_>>(),
-            )
+            let at: BTreeMap<&FacetKey, usize> = side
+                .as_ref()?
+                .iter()
+                .map(|(key, _)| key)
+                .zip(0..drawn)
+                .collect();
+            let held = |key: &FacetKey, name: &str| {
+                if !facets.are_written() || side.iter().flatten().any(|(k, _)| k == key) {
+                    return at.get(key).copied();
+                }
+                let side = side.iter().flatten().map(|(key, name)| (key, name));
+                at.get(spelt(side, name)?).copied()
+            };
+            let of_rows = keys.iter().map(|(key, name)| held(key, name));
+            Some(of_rows.collect::<Vec<_>>())
         };
         let xs = places(&facets.fx, &self.values.fx, self.drawn.0);
         let ys = places(&facets.fy, &self.values.fy, self.drawn.1);
@@ -408,22 +637,53 @@ impl PanelRows {
 }
 
 fn names(side: Option<&FacetSide>, drawn: usize) -> Vec<&str> {
-    side.map(|side| side.values().take(drawn).map(String::as_str).collect())
-        .unwrap_or_default()
+    side.map(|side| {
+        side.iter()
+            .take(drawn)
+            .map(|(_, name)| name.as_str())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
-/// `length` divided among `count` panels: how many fit at `least` pixels or
-/// more, the length of one, and the gap between two.
-fn divide(length: f64, count: usize, least: f64) -> (usize, f64, f64) {
-    let length = length.max(0.0);
-    let fit = ((length + GAP_BOUNDS.0) / (least + GAP_BOUNDS.0)).floor() as usize;
-    let drawn = count.min(fit.max(1));
-    if drawn == 1 {
-        return (1, length, 0.0);
-    }
-    let n = drawn as f64;
-    let gap = (length / n * GAP_SHARE).clamp(GAP_BOUNDS.0, GAP_BOUNDS.1);
-    (drawn, (length - gap * (n - 1.0)) / n, gap)
+/// A side's names as they are printed.
+fn labels(side: &FacetSide, settings: &FacetSideSettings) -> Vec<String> {
+    side.iter()
+        .map(|(_, name)| format_band_tick_label(name, &settings.axis))
+        .collect()
+}
+
+/// The panels `listed` ask for, in its order, each named as the rows of
+/// `measured` name it. One no row holds has a panel with nothing in it, and one
+/// listed twice has one panel.
+fn listed_side(listed: &[FacetValue], measured: &FacetSide) -> FacetSide {
+    let at: BTreeMap<&FacetKey, &str> = measured
+        .iter()
+        .map(|(k, name)| (k, name.as_str()))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    listed
+        .iter()
+        .map(|value| {
+            let (key, name) = match value {
+                FacetValue::Number(n) => (FacetKey::number(*n), n.to_string()),
+                FacetValue::Text(text) if text.is_empty() => {
+                    (FacetKey::Label(String::new()), "(empty)".to_string())
+                }
+                FacetValue::Text(text) => (FacetKey::Label(text.clone()), text.clone()),
+                FacetValue::Missing => (FacetKey::Missing, "(no value)".to_string()),
+            };
+            if let Some(name) = at.get(&key) {
+                return (key, (*name).to_string());
+            }
+            let rows = measured.iter().map(|(key, name)| (key, name));
+            match spelt(rows, &name) {
+                Some(held) if key != FacetKey::Missing => (held.clone(), name),
+                _ => (key, name),
+            }
+        })
+        .filter(|(key, _)| seen.insert(key.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -434,6 +694,7 @@ mod tests {
     use arrow::datatypes::{Field, Schema};
 
     use super::*;
+    use crate::text::{measure_width, LABEL_SIZE};
 
     fn batch(name: &str, col: Arc<dyn Array>) -> RecordBatch {
         let field = Field::new(name, col.data_type().clone(), true);

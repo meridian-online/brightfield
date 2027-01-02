@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::layout::{density_option_takes, grid_defaults, GridDefaults};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
@@ -17,8 +18,10 @@ use crate::channel::{Channel, ChannelMap};
 use crate::paint::{Paint, Picture};
 use crate::scale::{ColourScale, Scale, ScaleSet, SequentialScheme};
 
+use super::density_curve::HeldCurves;
 use super::dot::{fit_to_frame, DotRenderer};
 use super::image::Pictures;
+use super::pixel_grid::HeldGrids;
 use super::{
     apply_highlight, column_as_f64, position_keys, resolve_position, scale_alpha, CategoryColumn,
     HighlightState,
@@ -28,19 +31,39 @@ use super::{
 const OPTIONS: &[&str] = &[
     "anchor",
     "bandwidth",
+    "curve",
+    "filter",
     "frameAnchor",
     "gap",
     "height",
     "imageRendering",
+    "interpolate",
     "length",
+    "marker",
+    "markerEnd",
+    "markerMid",
+    "markerStart",
     "multiple",
+    "normalize",
+    "offset",
+    "order",
+    "pad",
+    "pixelSize",
     "preserveAspectRatio",
+    "r",
+    "reverse",
     "rotate",
     "round",
     "rx",
     "ry",
+    "select",
     "shape",
+    "sort",
     "src",
+    "stack",
+    "symbol",
+    "tension",
+    "type",
     "unit",
     "width",
     "z",
@@ -51,13 +74,38 @@ const OPTIONS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct SpecialistOptions {
     values: HashMap<&'static str, SpecValue>,
+    /// The options given through a `$param` that holds nothing they take. The
+    /// query cannot tell them from the others, so the mark is still drawn as
+    /// one that writes them, by its own defaults.
+    empty: Vec<&'static str>,
     length_unit: Option<f64>,
     length_in_pixels: bool,
     plot_has_scheme: bool,
     pictures: Option<Arc<Pictures>>,
+    grid: Option<GridDefaults>,
+    held: HeldGrids,
+    held_curves: HeldCurves,
 }
 
-/// Whether marks of `kind` are drawn from [`SpecialistOptions`].
+/// Whether marks of `kind` read [`SpecialistOptions`]: the specialist marks, and
+/// the densities, whose cells and curves the same options size.
+#[must_use]
+pub fn reads_specialist_options(kind: MarkKind) -> bool {
+    use MarkKind as M;
+    is_specialist(kind)
+        || matches!(
+            kind,
+            M::Raster
+                | M::Heatmap
+                | M::Contour
+                | M::Density
+                | M::DensityX
+                | M::DensityY
+                | M::Hexbin
+        )
+}
+
+/// Whether marks of `kind` are drawn from [`SpecialistOptions`] alone.
 #[must_use]
 pub fn is_specialist(kind: MarkKind) -> bool {
     use MarkKind as M;
@@ -85,9 +133,14 @@ pub fn is_specialist(kind: MarkKind) -> bool {
 
 impl SpecialistOptions {
     /// The options `mark` wrote, read through `params`. A `$param` that holds
-    /// no value reads as an option that was not written.
+    /// no value, and a value the mark does not take, read as an option that was
+    /// not written.
     #[must_use]
     pub fn of(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Self {
+        let takes = |key: &str, value: &SpecValue| {
+            density_option_takes(mark.kind, key, value) != Some(false)
+        };
+        let mut empty = Vec::new();
         let values = OPTIONS
             .iter()
             .filter_map(|&key| {
@@ -100,23 +153,78 @@ impl SpecialistOptions {
                         return Some((key, SpecValue::String(column)));
                     }
                     ValueOrParamRef::Param(p) | ValueOrParamRef::Value(SpecValue::Param(p)) => {
-                        match params.get(&p.0)? {
-                            ParamNode::Value(v) => v,
-                            _ => return None,
+                        match params.get(&p.0) {
+                            Some(ParamNode::Value(v)) if takes(key, v) => v,
+                            _ => {
+                                empty.push(key);
+                                return None;
+                            }
                         }
                     }
                     ValueOrParamRef::Value(v) => v,
                 };
-                Some((key, value.clone()))
+                takes(key, value).then(|| (key, value.clone()))
             })
             .collect();
         Self {
             values,
+            empty,
             length_unit: None,
             length_in_pixels: false,
             plot_has_scheme: false,
             pictures: None,
+            grid: grid_defaults(mark.kind),
+            held: HeldGrids::default(),
+            held_curves: HeldCurves::default(),
         }
+    }
+
+    /// What a `raster`, `heatmap`, `contour` or `density` takes for a grid
+    /// option it does not write. `None` for any other mark.
+    pub(super) fn grid(&self) -> Option<GridDefaults> {
+        self.grid
+    }
+
+    /// The grids worked out for this mark's scales and not drawn yet.
+    pub(super) fn held(&self) -> &HeldGrids {
+        &self.held
+    }
+
+    /// The curves worked out for this mark.
+    pub(super) fn held_curves(&self) -> &HeldCurves {
+        &self.held_curves
+    }
+
+    /// What the option holds.
+    pub(super) fn value(&self, key: &str) -> Option<&SpecValue> {
+        self.values.get(key)
+    }
+
+    /// Whether the option was written with a value the mark takes, or through a
+    /// `$param`, whatever that holds.
+    pub(super) fn wrote(&self, key: &str) -> bool {
+        self.values.contains_key(key) || self.empty.contains(&key)
+    }
+
+    /// Whether `key` was written to do something: with a value the mark takes that
+    /// is not zero, `none` or nothing. Nor is `linear` one: beside a summary of
+    /// each cell's rows, `idle_density_options` names it from the file alone.
+    #[must_use]
+    pub fn asks(&self, key: &str) -> bool {
+        self.values.get(key).is_some_and(|value| match value {
+            SpecValue::Null | SpecValue::Integer(0) => false,
+            SpecValue::Float(n) => *n != 0.0,
+            SpecValue::String(word) => !["none", "linear"]
+                .iter()
+                .any(|idle| word.eq_ignore_ascii_case(idle)),
+            _ => true,
+        })
+    }
+
+    /// The smoothing in pixels: the one written, or the mark's own.
+    pub(super) fn bandwidth(&self) -> f64 {
+        self.number("bandwidth")
+            .unwrap_or_else(|| self.grid.map_or(0.0, |grid| grid.bandwidth))
     }
 
     /// Each option written that these marks read, with its value.
@@ -221,12 +329,7 @@ impl Numbers {
 /// `None` when there are neither.
 pub(super) fn frame(scales: &ScaleSet) -> Option<Rect> {
     let plot = scales.plot_frame();
-    let run = |channel: Channel, own: Option<(f64, f64)>| {
-        scales
-            .get(channel)
-            .map(|s| (s.range_start(), s.range_end()))
-            .or(own)
-    };
+    let run = |channel: Channel, own: Option<(f64, f64)>| scales.axis_run(channel).or(own);
     let (x0, x1) = run(Channel::X, plot.map(|(left, right, _, _)| (left, right)))?;
     let (y0, y1) = run(Channel::Y, plot.map(|(_, _, top, bottom)| (bottom, top)))?;
     Some(Rect::from_points((x0, y0), (x1, y1)))

@@ -66,6 +66,7 @@ fn linear(lo: f64, hi: f64) -> ScaleSet {
             domain_max: hi,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     );
     drawn
@@ -80,6 +81,7 @@ fn log(lo: f64, hi: f64) -> ScaleSet {
             domain_max: hi,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     );
     drawn
@@ -116,6 +118,34 @@ fn list_on_range(attrs: &str, drawn: &ScaleSet) -> ColumnList {
         );
     }
     list
+}
+
+/// On a percent axis the row reads the ends as the file writes them, in percent,
+/// whether they are the drawn ones or its own.
+#[test]
+fn the_range_row_of_a_percent_axis_reads_in_percent() {
+    let spec = |attrs: &str| {
+        brightfield_shell::pipeline::compose_spec_str(&format!("{SOURCE}{attrs}\n"), None)
+            .expect("the spec composes")
+    };
+    let row = |attrs: &str| {
+        let composed = spec(attrs);
+        let rows = settings_over(attrs, &composed.plots[0].scales);
+        let row = rows
+            .rows(ShelfChannel::X)
+            .iter()
+            .find(|row| row.name == RANGE_ROW)
+            .expect("the range row")
+            .clone();
+        (row.value, row.set)
+    };
+    let auto = row("xPercent: true\nxDomain: [0, 50]\n");
+    assert_eq!(auto, row("xDomain: [0, 50]\n"));
+    let (plain, _) = row("xZero: true");
+    let (percent, set) = row("xZero: true\nxPercent: true");
+    assert!(!set);
+    assert_ne!(plain, percent);
+    assert!(percent.contains("100"), "{plain} is {percent} in percent");
 }
 
 /// The row is third, ahead of the format, and reads the drawn ends as
@@ -264,6 +294,7 @@ fn names() -> ScaleSet {
             range_start: 0.0,
             range_end: 100.0,
             padding: 0.1,
+            spacing: None,
         },
     );
     drawn
@@ -279,6 +310,7 @@ fn dates() -> ScaleSet {
             domain_max_us: 86_400_000_000,
             range_start: 0.0,
             range_end: 100.0,
+            tuning: Default::default(),
         },
     );
     drawn

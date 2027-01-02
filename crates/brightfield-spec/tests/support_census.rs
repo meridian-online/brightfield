@@ -58,6 +58,117 @@ fn the_names_not_drawn_yet_are_the_ones_listed() {
     );
 }
 
+/// The marks `docs/specialist-marks.md` covers. They are drawn, and the options
+/// of theirs that are not read are work of their own.
+const SPECIALIST_MARKS: &[&str] = &[
+    "delaunayLink",
+    "delaunayMesh",
+    "denseLine",
+    "graticule",
+    "hexagon",
+    "hexgrid",
+    "hull",
+    "image",
+    "rasterTile",
+    "sphere",
+    "spike",
+    "vector",
+    "vectorX",
+    "vectorY",
+    "voronoi",
+    "voronoiMesh",
+    "waffleX",
+    "waffleY",
+];
+
+/// The names left over on the other marks and on a plot, by the reason each is.
+/// The `length` settings are not among them: `LENGTH_SETTINGS`, below, names each.
+const LEFT_OVER: &[(&str, &[&str], &[&str])] = &[
+    (
+        "a globe turned, cut or resampled needs its shapes cut along the \
+         antimeridian or a clip circle, which no map here does yet",
+        &["plot"],
+        &["projectionClip", "projectionPrecision", "projectionRotate"],
+    ),
+    (
+        "a small chart of one needs a grid of cells for each panel",
+        &["contour", "density", "densityX", "densityY"],
+        &["facet", "fx", "fy"],
+    ),
+    (
+        "a small chart of one needs hexagons or a projection for each panel",
+        &["geo", "hexbin"],
+        &["facet", "facetAnchor", "fx", "fy"],
+    ),
+    (
+        "an option of a label acts where `type` is `text`, which is not drawn",
+        &["density", "densityX", "densityY", "hexbin"],
+        &[
+            "fontSize",
+            "fontStyle",
+            "fontWeight",
+            "lineHeight",
+            "lineWidth",
+            "monospace",
+            "textAnchor",
+            "textOverflow",
+        ],
+    ),
+    (
+        "the same, on the marks the schema gives more of a label's options",
+        &["densityX", "densityY"],
+        &["lineAnchor", "text"],
+    ),
+];
+
+/// The settings of a length scale that are not drawn. `lengthScale` is, so it is
+/// not one of them.
+const LENGTH_SETTINGS: &[&str] = &[
+    "lengthBase",
+    "lengthClamp",
+    "lengthConstant",
+    "lengthDomain",
+    "lengthExponent",
+    "lengthNice",
+    "lengthPercent",
+    "lengthRange",
+    "lengthZero",
+];
+
+/// A name on the list is there for a reason given above, so an option of a
+/// common mark or a plot setting that stops being read fails here until someone
+/// writes down why. A reason that no listed name has fails too.
+#[test]
+fn a_name_not_drawn_yet_is_on_the_list_for_a_stated_reason() {
+    let text = std::fs::read_to_string(list_path()).expect("read the list");
+    let listed: BTreeSet<&str> = text.lines().collect();
+    let left_over: BTreeSet<String> = LEFT_OVER
+        .iter()
+        .flat_map(|(_, marks, names)| {
+            marks
+                .iter()
+                .flat_map(move |mark| names.iter().map(move |name| format!("{mark}: {name}")))
+        })
+        .collect();
+    let stated = |line: &str| {
+        let (mark, name) = line.split_once(": ").expect("a mark and a name");
+        SPECIALIST_MARKS.contains(&mark)
+            // A length scale sizes vectors, which are specialist marks.
+            || (mark == "plot" && LENGTH_SETTINGS.contains(&name))
+            || left_over.contains(line)
+    };
+    let without_reason: Vec<_> = listed.iter().filter(|line| !stated(line)).collect();
+    assert!(
+        without_reason.is_empty(),
+        "not drawn, with no reason given: {without_reason:?}"
+    );
+    let gone: Vec<_> = left_over
+        .iter()
+        .filter(|line| !listed.contains(line.as_str()))
+        .collect();
+    assert!(gone.is_empty(), "given a reason and not listed: {gone:?}");
+}
+
 /// Each mark the schema has is a known name, so a file that uses one is never
 /// refused for it, and each known name is one the schema has. `rule` and
 /// `regressionX` are known and not in the schema.

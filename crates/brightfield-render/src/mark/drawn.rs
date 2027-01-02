@@ -99,7 +99,7 @@ pub fn elements(
         MarkKind::Text => labels(TextAxis::Xy, batch, channel_map, scales),
         MarkKind::TextX => labels(TextAxis::X, batch, channel_map, scales),
         MarkKind::TextY => labels(TextAxis::Y, batch, channel_map, scales),
-        MarkKind::Geo => Some(GeoFeatures::of(batch, channel_map, scales).into_elements()),
+        MarkKind::Geo => Some(GeoFeatures::placed(batch, channel_map, scales).into_elements()),
         MarkKind::WaffleX => waffle_shapes(BarAxis::X, batch, channel_map, scales).map(filled),
         MarkKind::WaffleY => waffle_shapes(BarAxis::Y, batch, channel_map, scales).map(filled),
         MarkKind::Hexagon => Some(filled(hexagons(batch, channel_map, scales))),
@@ -208,29 +208,17 @@ pub fn row_points_for(
     channel_map: &ChannelMap,
     scales: &ScaleSet,
 ) -> Vec<Option<Point>> {
-    let mut filter_mask = match channel_map.filter_column() {
-        Some(col) => match super::row_filter_mask(batch, col) {
-            Some(mask) => Some(mask),
-            None => return vec![None; batch.num_rows()],
-        },
-        None => None,
-    };
-    if let Some(select) = channel_map.row_select() {
-        let candidates: Vec<usize> = match &filter_mask {
-            Some(mask) => mask
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &keep)| keep.then_some(i))
-                .collect(),
-            None => (0..batch.num_rows()).collect(),
-        };
-        let chosen = super::select_row_indices(batch, channel_map, &candidates, select);
-        let mut mask = vec![false; batch.num_rows()];
-        for row in chosen {
-            mask[row] = true;
+    let filter_mask = match super::filter_rows_for_mark(batch, channel_map) {
+        super::MarkFilterRows::Unfiltered => None,
+        super::MarkFilterRows::MissingColumn(_) => return vec![None; batch.num_rows()],
+        super::MarkFilterRows::Filtered { rows, .. } => {
+            let mut mask = vec![false; batch.num_rows()];
+            for row in rows {
+                mask[row] = true;
+            }
+            Some(mask)
         }
-        filter_mask = Some(mask);
-    }
+    };
     let dot_axis = match kind {
         MarkKind::DotX => Some((DotAxis::X, false)),
         MarkKind::DotY => Some((DotAxis::Y, false)),
@@ -300,8 +288,8 @@ pub fn row_points_for(
     };
     let middle = |channel: Channel| {
         scales
-            .get(channel)
-            .map_or(0.0, |s| f64::midpoint(s.range_start(), s.range_end()))
+            .axis_run(channel)
+            .map_or(0.0, |(a, b)| f64::midpoint(a, b))
     };
     let (x, y) = (axis(Channel::X), axis(Channel::Y));
     let projection = channel_map.projection();
@@ -1278,6 +1266,7 @@ mod tests {
                 domain_max: 1.0,
                 range_start: Y.0,
                 range_end: Y.1,
+                tuning: Default::default(),
             },
         );
         let points = row_points(&batch, &map, &scales);
@@ -1337,6 +1326,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1346,6 +1336,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 200.0,
                 range_end: 0.0,
+                tuning: Default::default(),
             },
         );
         let points = row_points(&batch, &map, &scales);
@@ -1376,6 +1367,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1385,6 +1377,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 120.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
 
@@ -1445,6 +1438,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 0.0,
                 range_end: 200.0,
+                tuning: Default::default(),
             },
         );
         scales.insert(
@@ -1454,6 +1448,7 @@ mod tests {
                 domain_max: 100.0,
                 range_start: 120.0,
                 range_end: 20.0,
+                tuning: Default::default(),
             },
         );
 

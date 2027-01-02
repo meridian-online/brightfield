@@ -688,6 +688,43 @@ fn a_histogram_leaves_out_the_rows_its_axis_has_no_place_for() {
     assert_eq!(numbers(&dates, "__bf_count").iter().sum::<f64>(), 4.0);
 }
 
+/// Bins are cut in even steps of the space the axis is drawn in: the logarithm
+/// to a log axis's own base, the transform with a symlog axis's own constant,
+/// and the power a pow axis raises to.
+#[test]
+fn a_histograms_bins_follow_the_base_constant_and_exponent_of_its_axis() {
+    let edges = |scale: &str| {
+        let drawn = over_gaps(&format!(
+            "plot:\n  - mark: rectY\n    data: {{ from: g }}\n    \
+             x: {{ bin: v }}\n    y: {{ count: }}\n{scale}"
+        ));
+        numbers(&drawn, "__bf_bin_x2")
+    };
+    // A bin step is 1, 2 or 5 of a power of ten, so here each edge is a whole
+    // number of tenths.
+    let near = |edges: Vec<f64>, to: fn(f64) -> f64, what: &str| {
+        assert!(!edges.is_empty(), "{what}");
+        for edge in &edges {
+            let steps = to(*edge) * 10.0;
+            assert!(
+                (steps - steps.round()).abs() < 1e-6,
+                "{what}: {edges:?} is at {steps}"
+            );
+        }
+    };
+    near(edges("xScale: log\nxBase: 3\n"), |v| v.log(3.0), "base 3");
+    near(
+        edges("xScale: symlog\nxConstant: 20\n"),
+        |v| v.signum() * (v.abs() / 20.0).ln_1p(),
+        "constant 20",
+    );
+    near(
+        edges("xScale: pow\nxExponent: 0.5\n"),
+        |v| v.signum() * v.abs().sqrt(),
+        "exponent 0.5",
+    );
+}
+
 /// A histogram split by a bin of another column stacks its segments: each
 /// bin's topmost ends at the count of the whole bin.
 #[test]
@@ -1661,4 +1698,21 @@ fn times_with_a_zone_are_cut_in_utc_with_nothing_fetched() {
     );
     // Days since 1970: the first of January and of February 2012.
     assert_eq!(drawn("{ dateMonth: at }", "__bf_ch_x"), [15_340, 15_371]);
+}
+
+/// A grouped mark is drawn without a column its `channels` name and its table
+/// does not hold, and as it is where a parameter holds the map, which is not read.
+#[test]
+fn a_grouped_mark_draws_without_a_readout_column_its_table_lacks() {
+    for channels in ["{ Name: nowhere }", "$extra"] {
+        let mut session = session(&format!(
+            "params:\n  extra: {{ Name: nowhere }}\nplot:\n  - mark: barX\n    \
+             data: {{ from: t }}\n    x: {{ sum: v }}\n    y: kind\n    channels: {channels}\n"
+        ));
+        let rows = session
+            .execute_mark(0)
+            .unwrap_or_else(|e| panic!("{channels}: {e}"));
+        let bars: usize = rows.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(bars, 3, "{channels}");
+    }
 }

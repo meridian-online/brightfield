@@ -9,7 +9,7 @@ use crate::date_format::DateFormat;
 use crate::number_format::NumberFormat;
 use crate::parse::{written_value_text, ParseWarning};
 
-use super::{literal_attribute, PlotAxis};
+use super::{literal_attribute, plot_setting_needs, read_axis_ticks, PlotAxis};
 
 /// Which of a plot's positional axes are pinned by a `Domain: Fixed`
 /// attribute — the request that an axis hold its frame of reference while the
@@ -20,21 +20,27 @@ use super::{literal_attribute, PlotAxis};
 /// opinion about what a scale then does with it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FixedDomains {
-    /// `xDomain: Fixed` is declared on this plot.
+    /// `xDomain: Fixed`, or `xyDomain: Fixed`, is declared on this plot.
     pub x: bool,
-    /// `yDomain: Fixed` is declared on this plot.
+    /// `yDomain: Fixed`, or `xyDomain: Fixed`, is declared on this plot.
     pub y: bool,
+    /// `fxDomain: Fixed` is declared on this plot: its small charts keep the
+    /// columns of its first draw.
+    pub fx: bool,
+    /// `fyDomain: Fixed` is declared on this plot.
+    pub fy: bool,
     /// `colorDomain: Fixed` is declared on this plot: the colour scale holds
     /// the domain of its first draw while filters move the rows.
     pub colour: bool,
 }
 
 impl FixedDomains {
-    /// Whether neither axis nor the colour asks for a pin — the shape of a plot
-    /// that writes no `Fixed`, and the one a caller may skip work for.
+    /// Whether no axis, side of the small charts or colour asks for a pin: the
+    /// shape of a plot that writes no `Fixed`, and the one a caller may skip work
+    /// for.
     #[must_use]
     pub fn is_empty(self) -> bool {
-        !self.x && !self.y && !self.colour
+        !self.x && !self.y && !self.fx && !self.fy && !self.colour
     }
 }
 
@@ -54,15 +60,25 @@ const FIXED: &str = "Fixed";
 /// endpoints are a different instruction with a different effect, not a weaker
 /// version of this one, and [`read_domains_in`] reads them.
 ///
-/// `xyDomain: Fixed`, `fxDomain` and `fyDomain` are NOT read: see
-/// `deviations.yaml` DEV-0005.
+/// `xyDomain: Fixed` stands for each axis that writes no domain of its own, as
+/// its two numbers do in [`read_domains_in`], and not for `fxDomain` or
+/// `fyDomain`, which hold the panels of small charts.
 #[must_use]
 pub fn resolve_fixed_domains(plot: &PlotNode) -> FixedDomains {
     let pinned =
         |key: &str| matches!(plot.attributes.get(key), Some(SpecValue::String(s)) if s == FIXED);
+    let axis = |own: &str| {
+        pinned(if plot.attributes.contains_key(own) {
+            own
+        } else {
+            "xyDomain"
+        })
+    };
     FixedDomains {
-        x: pinned("xDomain"),
-        y: pinned("yDomain"),
+        x: axis("xDomain"),
+        y: axis("yDomain"),
+        fx: pinned("fxDomain"),
+        fy: pinned("fyDomain"),
         colour: pinned("colorDomain"),
     }
 }
@@ -222,8 +238,7 @@ fn domain_value_text(value: &SpecValue) -> String {
 /// beside `xyDomain: [0, 1]` fixes y to the data's own domain and x to 0 to 1.
 /// A `$param` the file does not declare, or one that holds a selection, holds no
 /// value, so the key reads as absent and `xyDomain` stands for that axis.
-/// `xyDomain: Fixed` reads as absent: `deviations.yaml` DEV-0005 records it as
-/// not read.
+/// `xyDomain: Fixed` names no ends, so it reads as absent here.
 #[must_use]
 pub fn read_domains_in(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> DomainReadings {
     let read = |own: &'static str| -> DomainReading {
@@ -594,39 +609,52 @@ pub fn param_held_axis_warnings(
         if matches!(held, SpecValue::Param(_)) {
             continue;
         }
-        let attribute = key.clone();
-        let warning = match key.as_str() {
-            "xTicks" | "yTicks" => tick_count_target(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidTickCount { attribute }),
-            "xTickFormat" | "yTickFormat" => match read_tick_format(held) {
-                TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
-                TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
-                    attribute,
-                    value: written_value_text(held),
-                }),
-                TickFormatReading::UnreadDirective(directive) => {
-                    Some(ParseWarning::UnreadDateDirective {
-                        attribute,
-                        value: written_value_text(held),
-                        directive,
-                    })
-                }
-            },
-            "grid" | "xGrid" | "yGrid" => grid_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidGridSwitch { attribute }),
-            "xZero" | "yZero" | "xNice" | "yNice" => axis_end_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidAxisEndSwitch { attribute }),
-            "xReverse" | "yReverse" => axis_reverse_switch(held)
-                .is_none()
-                .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
-            _ => None,
-        };
-        out.extend(warning);
+        out.extend(refused_setting_warning(key, held));
     }
     out
+}
+
+/// The warning a plot's setting earns when `value`, written at `key` or held by
+/// a param it names, is one the key's judge refuses.
+///
+/// A title that is not text is left to the parser, which names it.
+#[must_use]
+pub fn refused_setting_warning(key: &str, value: &SpecValue) -> Option<ParseWarning> {
+    let attribute = key.to_string();
+    match key {
+        "xTicks" | "yTicks" | "fxTicks" | "fyTicks" => read_axis_ticks(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidTickCount { attribute }),
+        "xTickFormat" | "yTickFormat" | "fxTickFormat" | "fyTickFormat" | "colorTickFormat"
+        | "opacityTickFormat" => match read_tick_format(value) {
+            TickFormatReading::Format(_) | TickFormatReading::Deferred => None,
+            TickFormatReading::Invalid => Some(ParseWarning::InvalidTickFormat {
+                attribute,
+                value: written_value_text(value),
+            }),
+            TickFormatReading::UnreadDirective(directive) => {
+                Some(ParseWarning::UnreadDateDirective {
+                    attribute,
+                    value: written_value_text(value),
+                    directive,
+                })
+            }
+        },
+        "grid" | "xGrid" | "yGrid" | "facetGrid" | "fxGrid" | "fyGrid" => grid_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidGridSwitch { attribute }),
+        "xZero" | "yZero" | "xNice" | "yNice" => axis_end_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidAxisEndSwitch { attribute }),
+        "xReverse" | "yReverse" | "fxReverse" | "fyReverse" => axis_reverse_switch(value)
+            .is_none()
+            .then_some(ParseWarning::InvalidAxisReverseSwitch { attribute }),
+        key => plot_setting_needs(key, value).map(|needs| ParseWarning::InvalidScaleSetting {
+            attribute,
+            value: written_value_text(value),
+            needs: needs.to_string(),
+        }),
+    }
 }
 
 /// What one positional axis asks of where it starts and ends: `xZero` and
@@ -814,7 +842,8 @@ mod tests {
             FixedDomains {
                 x: true,
                 y: false,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(
@@ -822,7 +851,8 @@ mod tests {
             FixedDomains {
                 x: false,
                 y: true,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(
@@ -830,7 +860,8 @@ mod tests {
             FixedDomains {
                 x: true,
                 y: true,
-                colour: false
+                colour: false,
+                ..FixedDomains::default()
             }
         );
         assert!(resolve_fixed_domains(&plot_with(&[])).is_empty());
@@ -845,7 +876,8 @@ mod tests {
             FixedDomains {
                 x: false,
                 y: false,
-                colour: true
+                colour: true,
+                ..FixedDomains::default()
             }
         );
         assert_eq!(colour_domain(&SpecValue::String("Fixed".into())), None);
@@ -874,16 +906,31 @@ mod tests {
         }
     }
 
-    /// The both-axes shorthand and the facet axes are recorded as unread
-    /// (DEV-0005), so the resolver must not answer for them.
+    /// `xyDomain: Fixed` pins each axis that writes no domain of its own, a
+    /// facet's domain pins neither, and an axis that writes its own keeps it.
     #[test]
-    fn the_shorthand_and_facet_keys_are_not_read() {
-        for key in ["xyDomain", "fxDomain", "fyDomain"] {
-            let p = plot_with(&[(key, SpecValue::String("Fixed".to_string()))]);
-            assert!(
-                resolve_fixed_domains(&p).is_empty(),
-                "{key} is not read here; DEV-0005 is what says so"
-            );
+    fn the_shorthand_pins_the_axes_that_write_no_domain_of_their_own() {
+        let fixed = || SpecValue::String("Fixed".to_string());
+        let pinned = |attrs: &[(&str, SpecValue)]| {
+            let fixed = resolve_fixed_domains(&plot_with(attrs));
+            (fixed.x, fixed.y)
+        };
+        assert_eq!(pinned(&[("xyDomain", fixed())]), (true, true));
+        assert_eq!(
+            pinned(&[
+                ("xyDomain", fixed()),
+                (
+                    "xDomain",
+                    SpecValue::Array(vec![SpecValue::Integer(0), SpecValue::Integer(9)])
+                )
+            ]),
+            (false, true)
+        );
+        for key in ["fxDomain", "fyDomain"] {
+            assert_eq!(pinned(&[(key, fixed())]), (false, false), "{key}");
+            let sides = resolve_fixed_domains(&plot_with(&[(key, fixed())]));
+            let wanted = (key == "fxDomain", key == "fyDomain");
+            assert_eq!((sides.fx, sides.fy), wanted, "{key}");
         }
     }
 

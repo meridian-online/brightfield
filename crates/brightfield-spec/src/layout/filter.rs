@@ -2,8 +2,10 @@
 //! that hides non-matching rows at draw time while scales still cover every
 //! row, as Observable Plot's `filter` channel works.
 
+use std::borrow::Cow;
+
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
-use crate::transform::takes_aggregate;
+use crate::transform::{computed_column, takes_aggregate};
 use crate::vocab::MarkKind;
 
 /// The mark option key for per-row draw-time filtering.
@@ -51,9 +53,9 @@ impl MarkFilter {
 /// Whether marks of `kind` can honour a mark-level `filter:` option: the
 /// row-level implemented kinds whose queries return individual rows.
 ///
-/// The density family, regressions, hexbins and dataless hexgrids reduce or
-/// replace their rows in SQL before drawing, so no per-row filter column
-/// reaches the renderer.
+/// Regressions, pictures and dataless hexgrids reduce or replace their rows in
+/// SQL before drawing, so no per-row filter column reaches the renderer. An
+/// error bar, a hexbin, a density and a contour group their rows by it.
 #[must_use]
 pub fn mark_kind_filters(kind: MarkKind) -> bool {
     matches!(
@@ -86,7 +88,54 @@ pub fn mark_kind_filters(kind: MarkKind) -> bool {
             | MarkKind::TextX
             | MarkKind::TextY
             | MarkKind::Geo
+            | MarkKind::AxisX
+            | MarkKind::AxisY
+            | MarkKind::AxisFx
+            | MarkKind::AxisFy
+            | MarkKind::GridX
+            | MarkKind::GridY
+            | MarkKind::GridFx
+            | MarkKind::GridFy
+    ) || kind_groups_by_its_filter(kind)
+}
+
+/// Whether a mark of `kind` groups its rows by its `filter` too, and then draws
+/// the groups that pass.
+fn kind_groups_by_its_filter(kind: MarkKind) -> bool {
+    matches!(
+        kind,
+        MarkKind::ErrorbarX | MarkKind::ErrorbarY | MarkKind::Hexbin
+    ) || mark_kind_works_out_points(kind)
+}
+
+/// Whether a mark of `kind` draws points, curves or lines it works out from
+/// groups of rows. Its `filter` hides whole groups, and its `sort`, `reverse` and
+/// `select` act on what it worked out and not on the rows of the table.
+#[must_use]
+pub fn mark_kind_works_out_points(kind: MarkKind) -> bool {
+    matches!(
+        kind,
+        MarkKind::Density | MarkKind::DensityX | MarkKind::DensityY | MarkKind::Contour
     )
+}
+
+/// The column that says which groups of `mark` are hidden, for a mark that
+/// [`mark_kind_works_out_points`]. A filter written as SQL is worked out for each
+/// row like any calculated channel, and is returned under that channel's column.
+#[must_use]
+pub fn group_filter_column(mark: &Mark) -> Option<Cow<'_, str>> {
+    if !mark_kind_works_out_points(mark.kind) {
+        return None;
+    }
+    match (
+        resolve_mark_filter(mark)?,
+        mark.options.get(MARK_FILTER_KEY),
+    ) {
+        (MarkFilter::Column(_), Some(ValueOrParamRef::Value(SpecValue::String(name)))) => {
+            Some(Cow::Borrowed(name.as_str()))
+        }
+        _ => Some(Cow::Owned(computed_column(MARK_FILTER_KEY))),
+    }
 }
 
 /// Whether `mark` lowers to an aggregated/grouped SQL query rather than
@@ -155,6 +204,14 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
         | MarkKind::RuleY
         | MarkKind::TickX
         | MarkKind::TickY
+        | MarkKind::AxisX
+        | MarkKind::AxisY
+        | MarkKind::AxisFx
+        | MarkKind::AxisFy
+        | MarkKind::GridX
+        | MarkKind::GridY
+        | MarkKind::GridFx
+        | MarkKind::GridFy
         | MarkKind::Link
         | MarkKind::Arrow => false,
         MarkKind::ErrorbarX | MarkKind::ErrorbarY => true,
@@ -167,7 +224,8 @@ pub fn mark_is_aggregating(mark: &Mark) -> bool {
 /// that drops row-level columns.
 #[must_use]
 pub fn resolve_mark_filter(mark: &Mark) -> Option<MarkFilter> {
-    if !mark_kind_filters(mark.kind) || mark_is_aggregating(mark) {
+    let grouped = mark_is_aggregating(mark) && !kind_groups_by_its_filter(mark.kind);
+    if !mark_kind_filters(mark.kind) || grouped {
         return None;
     }
     match mark.options.get(MARK_FILTER_KEY)? {
@@ -283,6 +341,27 @@ mod tests {
     }
 
     #[test]
+    fn a_density_is_split_by_its_filter() {
+        let (by_column, warnings) = first_mark(
+            "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    filter: active\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(group_filter_column(&by_column).as_deref(), Some("active"));
+        let (by_sql, warnings) = first_mark(
+            "plot:\n  - mark: contour\n    data: { from: t }\n    x: a\n    y: b\n    filter: { sql: a > 1 }\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            group_filter_column(&by_sql).as_deref(),
+            Some("__bf_ch_filter")
+        );
+        let (dot, _) = first_mark(
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    filter: active\n",
+        );
+        assert_eq!(group_filter_column(&dot), None);
+    }
+
+    #[test]
     fn aggregating_marks_and_unreadable_filter_shapes_still_warn() {
         let (agg_bar, agg_warnings) = first_mark(
             "plot:\n  - mark: barY\n    data: { from: t }\n    x: cat\n    y: { count: }\n    filter: active\n",
@@ -296,16 +375,16 @@ mod tests {
             "aggregating barY with filter must still warn: {agg_warnings:?}"
         );
 
-        let (density, density_warnings) = first_mark(
-            "plot:\n  - mark: densityY\n    data: { from: t }\n    x: a\n    filter: active\n",
+        let (fit, fit_warnings) = first_mark(
+            "plot:\n  - mark: regressionY\n    data: { from: t }\n    x: a\n    y: b\n    filter: active\n",
         );
-        assert_eq!(resolve_mark_filter(&density), None);
+        assert_eq!(resolve_mark_filter(&fit), None);
         assert!(
-            density_warnings.iter().any(|w| matches!(
+            fit_warnings.iter().any(|w| matches!(
                 w,
-                ParseWarning::UnconsumedMarkOption { mark, key } if mark == "densityY" && key == "filter"
+                ParseWarning::SettingLeftOut { setting, .. } if setting == "filter"
             )),
-            "densityY with filter must warn: {density_warnings:?}"
+            "regressionY with filter must warn: {fit_warnings:?}"
         );
 
         for bad in [

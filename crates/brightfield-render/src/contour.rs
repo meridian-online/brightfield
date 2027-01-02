@@ -111,6 +111,76 @@ pub fn contour_polylines(
     chain_segments(&segments)
 }
 
+/// The area of `values` at or above `level` as closed rings that share one path, along
+/// `edges` (the low and high ends of x, then of y) where the field is still
+/// above the level there. A hole runs the other way round from the ring it is
+/// in, so the path fills by either winding rule.
+pub fn contour_area(
+    values: &[f64],
+    xs: &[f64],
+    ys: &[f64],
+    edges: [f64; 4],
+    level: f64,
+) -> Vec<Vec<Point>> {
+    let (cols, rows) = (xs.len(), ys.len());
+    if cols == 0 || rows == 0 || values.len() != rows * cols {
+        return Vec::new();
+    }
+    // A rim of points on the edges, a hair under the level, so a line that would
+    // leave the field runs along its edge instead.
+    let below = level - level.abs().max(f64::MIN_POSITIVE) * 1e-9;
+    let rim = |inner: &[f64], lo: f64, hi: f64| -> Vec<f64> {
+        std::iter::once(lo)
+            .chain(inner.iter().copied())
+            .chain(std::iter::once(hi))
+            .collect()
+    };
+    let (wide, high) = (rim(xs, edges[0], edges[1]), rim(ys, edges[2], edges[3]));
+    let mut padded = vec![below; (rows + 2) * (cols + 2)];
+    for r in 0..rows {
+        let at = (r + 1) * (cols + 2) + 1;
+        padded[at..at + cols].copy_from_slice(&values[r * cols..(r + 1) * cols]);
+    }
+    let rings = contour_polylines(&padded, rows + 2, cols + 2, &wide, &high, level);
+    let turned = |(i, ring): (usize, &Vec<Point>)| {
+        let depth = rings
+            .iter()
+            .enumerate()
+            .filter(|(k, other)| *k != i && holds(other, ring[0]))
+            .count();
+        let turns_left = signed_area(ring) > 0.0;
+        let mut points = ring.clone();
+        if turns_left != (depth % 2 == 0) {
+            points.reverse();
+        }
+        points
+    };
+    rings.iter().enumerate().map(turned).collect()
+}
+
+/// Twice the area inside `ring`, negative where it runs clockwise.
+fn signed_area(ring: &[Point]) -> f64 {
+    let next = ring.iter().cycle().skip(1);
+    ring.iter()
+        .zip(next)
+        .map(|(a, b)| a.0 * b.1 - b.0 * a.1)
+        .sum()
+}
+
+/// Whether `point` is inside `ring`.
+fn holds(ring: &[Point], point: Point) -> bool {
+    let next = ring.iter().cycle().skip(1);
+    let crossings = ring
+        .iter()
+        .zip(next)
+        .filter(|(a, b)| {
+            (a.1 > point.1) != (b.1 > point.1)
+                && point.0 < (b.0 - a.0) * (point.1 - a.1) / (b.1 - a.1) + a.0
+        })
+        .count();
+    crossings % 2 == 1
+}
+
 /// Exact-equality key for a segment endpoint (see module doc: shared edges
 /// interpolate from identical inputs, so no tolerance is needed).
 fn key(p: Point) -> (u64, u64) {
@@ -288,5 +358,30 @@ mod tests {
         assert!(contour_polylines(&[], 0, 0, &[], &[], 0.5).is_empty());
         // Mismatched lengths.
         assert!(contour_polylines(&[1.0; 6], 2, 3, &[0.0, 1.0], &[0.0, 1.0], 0.5).is_empty());
+    }
+
+    /// The area a level encloses takes in the cells at or above it up to the
+    /// edge of the field, and leaves a hole where the field dips below.
+    #[test]
+    fn an_area_reaches_the_edges_and_leaves_its_holes() {
+        let places: Vec<f64> = (0..7).map(|i| f64::from(i) + 0.5).collect();
+        let edges = [0.0, 7.0, 0.0, 7.0];
+        let area = |values: &[f64], level: f64| -> Vec<f64> {
+            contour_area(values, &places, &places, edges, level)
+                .iter()
+                .map(|ring| signed_area(ring))
+                .collect()
+        };
+        let full = vec![1.0; 49];
+        let whole = area(&full, 0.5);
+        assert_eq!(whole.len(), 1);
+        assert!((whole[0].abs() / 2.0 - 49.0).abs() < 1.0, "{whole:?}");
+        assert!(area(&full, 2.0).is_empty());
+
+        let mut dipped = full;
+        dipped[3 * 7 + 3] = 0.0;
+        let holed = area(&dipped, 0.5);
+        assert_eq!(holed.len(), 2, "{holed:?}");
+        assert!(holed[0] * holed[1] < 0.0, "a hole runs the other way round");
     }
 }

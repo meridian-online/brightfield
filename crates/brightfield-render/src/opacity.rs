@@ -7,10 +7,12 @@
 //! clear as a mark drawn at that value.
 
 use brightfield_spec::ast::{ParamNode, PlotNode, SpecValue};
-use brightfield_spec::layout::literal_attribute;
+use brightfield_spec::layout::{
+    literal_attribute, read_ramp_settings, ColourMix, RampSettings, ScaleType,
+};
 use indexmap::IndexMap;
 
-use crate::scale::Scale;
+use crate::scale::{tunes, Ramp, RampCurve, Scale};
 
 /// How many steps an opacity scale that steps is cut into when its
 /// `opacityRange` lists no opacity for each.
@@ -19,8 +21,8 @@ pub const OPACITY_STEPS: usize = 5;
 /// How an opacity scale runs between its ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpacityForm {
-    /// Straight between the ends: an `opacityScale` that is neither of the
-    /// two below.
+    /// Straight between the ends, or along the power or the symmetric
+    /// logarithm `opacityScale` names.
     #[default]
     Linear,
     /// Along the logarithm (`opacityScale: log`).
@@ -35,6 +37,7 @@ pub struct OpacityScale {
     domain: Option<(f64, f64)>,
     alphas: Vec<f64>,
     form: OpacityForm,
+    settings: RampSettings,
 }
 
 /// The numbers a plot's attribute `key` lists, as it stands now.
@@ -61,16 +64,25 @@ impl OpacityScale {
     ///
     /// The domain is `opacityDomain` when it is two numbers with the low one
     /// first. The opacities are `opacityRange` when it lists two numbers or
-    /// more. The form is `log` or `quantize` when `opacityScale` names one,
-    /// and straight for any other name.
+    /// more, turned round by `opacityReverse`. The form is `log` or `quantize`
+    /// when `opacityScale` names one. The other settings are
+    /// [`read_ramp_settings`]'s, and a domain on a scale in percent is written in
+    /// percent.
     #[must_use]
     pub fn of_plot(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> Self {
+        let settings = read_ramp_settings(plot, params, "opacity");
         let domain = listed_numbers(plot, params, "opacityDomain")
             .filter(|ends| ends.len() == 2 && ends[0] < ends[1])
-            .map(|ends| (ends[0], ends[1]));
-        let alphas = listed_numbers(plot, params, "opacityRange")
+            .map(|ends| settings.in_data((ends[0], ends[1])));
+        let mut alphas = listed_numbers(plot, params, "opacityRange")
             .filter(|range| range.len() >= 2)
             .unwrap_or_default();
+        if settings.reverse {
+            if alphas.is_empty() {
+                alphas = vec![0.0, 1.0];
+            }
+            alphas.reverse();
+        }
         let form = match literal_attribute(plot, params, "opacityScale") {
             Some(SpecValue::String(name)) if name == "log" => OpacityForm::Log,
             Some(SpecValue::String(name)) if name == "quantize" => OpacityForm::Quantize,
@@ -80,6 +92,7 @@ impl OpacityScale {
             domain,
             alphas,
             form,
+            settings,
         }
     }
 
@@ -97,11 +110,11 @@ impl OpacityScale {
         self.form == OpacityForm::Log
     }
 
-    /// Whether the plot writes no opacities and no form of its own: a value is
-    /// then as solid as it is far along the domain.
+    /// Whether the plot writes no opacities, no form and no setting of its own: a
+    /// value is then as solid as it is far along the domain.
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        self.alphas.is_empty() && self.form == OpacityForm::Linear
+        self.alphas.is_empty() && self.form == OpacityForm::Linear && !tunes(&self.settings)
     }
 
     /// The scale over `ends`, as a ramp of `ink`: the colour a value maps to
@@ -115,6 +128,10 @@ impl OpacityScale {
     /// `quantize` scale whose range lists more than its two ends has a step
     /// for each opacity listed, and [`OPACITY_STEPS`] steps spread between the
     /// two ends otherwise.
+    ///
+    /// The plot's other settings then move the ends, name a power or a symmetric
+    /// logarithm, and say whether a value past an end keeps the end's opacity,
+    /// which it does unless `opacityClamp` is `false`. Steps take none of them.
     #[must_use]
     pub fn over(&self, ends: (f64, f64), ink: [f32; 4]) -> Scale {
         let (min, max) = ends;
@@ -131,6 +148,21 @@ impl OpacityScale {
         } else {
             self.alphas.iter().copied().map(at).collect()
         };
+        if self.form != OpacityForm::Quantize && tunes(&self.settings) {
+            let kind = match self.form {
+                OpacityForm::Log if min > 0.0 && max > min => ScaleType::Log,
+                OpacityForm::Log => ScaleType::Linear,
+                _ => self.settings.curve().kind,
+            };
+            let clamp = self.settings.clamp != Some(false);
+            let curve = RampCurve::of(&self.settings, kind, ends, clamp);
+            return Scale::Ramp(Ramp {
+                curve: curve.settled(&self.settings, false),
+                unsettled: ends,
+                stops,
+                mix: ColourMix::Rgb,
+            });
+        }
         match self.form {
             OpacityForm::Log if min > 0.0 && max > min => Scale::LogSequential {
                 domain_min: min,

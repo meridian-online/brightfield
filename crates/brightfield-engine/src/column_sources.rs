@@ -84,7 +84,7 @@ pub(crate) fn column_sources(
 }
 
 /// The columns of the table `table`, in order.
-fn column_names(conn: &Connection, table: &str) -> Option<Vec<String>> {
+pub(crate) fn column_names(conn: &Connection, table: &str) -> Option<Vec<String>> {
     let sql = format!(
         "SELECT column_name FROM (DESCRIBE SELECT * FROM \"{}\")",
         table.replace('"', "\"\"")

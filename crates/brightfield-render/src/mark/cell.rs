@@ -150,7 +150,7 @@ impl MarkRenderer for CellRenderer {
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            Some(scale @ (Scale::Sequential { .. } | Scale::Ramp(_))) => Some(scale),
             _ => None,
         };
         let fill_colour = FillColour::of(scales, channel_map, batch);

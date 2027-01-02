@@ -1,9 +1,7 @@
 //! AST → IR lowering.
 //!
-//! The `MarkLower` trait is the extension point for per-mark lowering. V1
-//! ships no concrete implementations — every `MarkKind` returns
-//! `EmitError::UnsupportedMark`. As marks are implemented in future cards,
-//! each gets a `MarkLower` impl registered in `default_lowerers`.
+//! The `MarkLower` trait is the extension point for per-mark lowering: a mark
+//! that has a query has an impl of it registered in `default_lowerers`.
 
 use indexmap::IndexMap;
 
@@ -13,18 +11,19 @@ use brightfield_spec::ast::{
 };
 use brightfield_spec::contributor::spares;
 use brightfield_spec::layout::{
-    DomainReadings, MarkFacets, MarkStackOffset, MarkStyle, PlotAxis, PlotScales, ScaleType,
-    StackOffset, StackOrder,
+    curve_bins, density_groups, density_in_pixels, DomainReadings, MarkFacets, MarkStackOffset,
+    MarkStyle, PlotAxis, PlotCurves, ScaleCurve, ScaleType, StackOffset, StackOrder,
 };
 use brightfield_spec::vocab::MarkKind;
 
 use crate::bins::NumberScheme;
+use crate::density_curve::{curve_plan, CurveAxis};
 use crate::error::EmitError;
 use crate::ir::{
     AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SelectionResolution,
     SortDir,
 };
-use crate::pixel_grid::PixelGridLowerer;
+use crate::pixel_grid::{PixelGridLowerer, SizedGridLowerer};
 
 /// Context available during lowering — spec-level data sources, params, selections.
 #[derive(Debug)]
@@ -47,7 +46,7 @@ pub struct LowerCtx<'a> {
     /// the column before it picks the bin scheme, so a log axis's bins are
     /// equal RATIOS and not equal widths. Linear on both axes when the plot
     /// named nothing, which is every spec written before the key was read.
-    pub scales: PlotScales,
+    pub scales: PlotCurves,
     /// The explicit positional domains (`xDomain`, `yDomain`, `xyDomain`) the
     /// mark's enclosing plot declared, resolved at emit time. [`DensityLowerer`]
     /// bins numeric axes over these ends and excludes rows outside them so a
@@ -120,6 +119,8 @@ pub struct SourceFacts {
     pub dates: std::collections::BTreeSet<(String, String)>,
     /// Those of [`SourceFacts::dates`] that carry a time zone.
     pub zoned: std::collections::BTreeSet<(String, String)>,
+    /// The table and name of each of [`crate::readout_keys::readout_operands`] not held.
+    pub absent: std::collections::BTreeSet<(String, String)>,
     /// The table each parameter a mark reads from (`from: $param`) names now.
     /// One missing from here has the value the file gives it.
     pub tables: std::collections::BTreeMap<String, String>,
@@ -286,18 +287,6 @@ fn param_channel_expr(name: &str, params: &IndexMap<String, ParamNode>) -> Strin
     }
 }
 
-/// Whether `item` in a rule's `data: [...]` list is a scalar value (including
-/// a `{ date: '...' }` object or `$param` ref) rather than a row object/array.
-fn is_rule_scalar(item: &SpecValue) -> bool {
-    match item {
-        SpecValue::Object(map) => {
-            map.len() == 1 && matches!(map.get("date"), Some(SpecValue::String(_)))
-        }
-        SpecValue::Array(_) => false,
-        _ => true,
-    }
-}
-
 /// Lower a `ruleX`/`ruleY`, inline-scalar `dotX`/`dotY`/`textX`/`textY`, or
 /// dataless `text`/`textX`/`textY`/`dot`/`dotX`/`dotY`/`circle` mark without a
 /// table source. Returns `None` for any other mark or data shape.
@@ -306,7 +295,7 @@ fn lower_mark_without_table(
     ctx: &LowerCtx<'_>,
 ) -> Option<Result<QueryPlan, EmitError>> {
     match &mark.data {
-        Some(MarkData::Inline(items))
+        Some(data @ MarkData::Inline(items))
             if matches!(
                 mark.kind,
                 MarkKind::RuleX
@@ -315,8 +304,7 @@ fn lower_mark_without_table(
                     | MarkKind::DotY
                     | MarkKind::TextX
                     | MarkKind::TextY
-            ) && !items.is_empty()
-                && items.iter().all(is_rule_scalar) =>
+            ) && data.lists_values() =>
         {
             if items.len() > MAX_INLINE_RULE_ITEMS {
                 return Some(Err(EmitError::InlineRowLimit { count: items.len() }));
@@ -769,7 +757,7 @@ pub(crate) const POSITIONAL_CHANNEL_KEYS: &[&str] = &["x", "y", "x1", "y1", "x2"
 /// The projected SQL expression for a mark's `{ sql: ... }` `filter:` option,
 /// aliased to [`brightfield_spec::layout::MARK_FILTER_COLUMN`]. `None` when
 /// the mark writes no `filter:` or names a plain column (already carried by `*`).
-fn mark_filter_projection(mark: &Mark) -> Option<String> {
+pub(crate) fn mark_filter_projection(mark: &Mark) -> Option<String> {
     let filter = brightfield_spec::layout::resolve_mark_filter(mark)?;
     let sql = filter.sql_expression()?;
     Some(format!(
@@ -887,13 +875,14 @@ fn opt_f64(options: &IndexMap<String, ValueOrParamRef<SpecValue>>, key: &str) ->
 /// Emits a one-row AggregateScalar with regr_* aggregates. When `z` or a
 /// non-constant `stroke` names a column, wraps in an Aggregation with that
 /// grouping (one row per group), ordered deterministically by group keys.
-/// `z: null` suppresses grouping. A colour written out (`stroke: steelblue`)
+/// `z: null` suppresses grouping. A mark split by `fx` or `fy` has a fit for each
+/// of its panels as well. A colour written out (`stroke: steelblue`)
 /// is the ink of one line. The lowerer rejects polynomial/exponential
 /// regression upfront.
 pub struct RegressionLowerer;
 
 impl MarkLower for RegressionLowerer {
-    fn lower(&self, mark: &Mark, _ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
         // Reject non-linear regression types.
         if let Some(t) = opt_string(&mark.options, "type") {
             if t != "linear" {
@@ -999,6 +988,9 @@ impl MarkLower for RegressionLowerer {
                 }
             }
         }
+        let held: Vec<&str> = group_by.iter().map(String::as_str).collect();
+        let panels = ctx.facet_keys(&held);
+        group_by.extend(panels);
         if !group_by.is_empty() {
             let keys = group_by.iter().map(|k| (k.clone(), SortDir::Asc)).collect();
             return Ok(QueryPlan::Order {
@@ -1185,10 +1177,10 @@ pub struct DensityLowerer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DensityLowerKind {
-    /// `densityX` — 1D density along x.
-    OneDX,
-    /// `densityY` — 1D density along y.
-    OneDY,
+    /// `densityY`: bins x, and the curve rises along y.
+    BinX,
+    /// `densityX`: bins y, and the curve rises along x.
+    BinY,
     /// `density` — 2D density on both axes.
     #[allow(clippy::upper_case_acronyms)]
     TwoD,
@@ -1243,7 +1235,7 @@ pub fn grid_operands(
 
 /// How a grid's axis measures its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GridAxis {
+pub(crate) enum GridAxis {
     /// By the number itself.
     Number,
     /// By its time in microseconds, since DuckDB cannot divide one span of
@@ -1275,8 +1267,10 @@ impl MarkLower for DensityLowerer {
             }
         };
 
-        let bin_count = opt_f64(&mark.options, "thresholds")
-            .or_else(|| opt_f64(&mark.options, "bins"))
+        // A count below one is none, here as in the renderer's own reading of it.
+        let count = |key| opt_f64(&mark.options, key).filter(|n| *n >= 1.0);
+        let bin_count = count("thresholds")
+            .or_else(|| count("bins"))
             .map(|f| f as i64)
             .unwrap_or(100);
 
@@ -1286,30 +1280,43 @@ impl MarkLower for DensityLowerer {
 
         let usable_domain =
             |axis: GridAxis,
-             scale: ScaleType,
+             scale: ScaleCurve,
              reading: &brightfield_spec::layout::DomainReading| {
                 (axis == GridAxis::Number)
                     .then(|| reading.ends())
                     .flatten()
-                    .filter(|&(lo, _)| !(scale == ScaleType::Log && lo <= 0.0))
+                    .filter(|&(lo, _)| !(scale.kind == ScaleType::Log && lo <= 0.0))
             };
 
+        let one_way = |column: &str, measured, curve, domain| {
+            if !density_in_pixels(mark) {
+                return build_density_1d(&source, column, measured, domain, bin_count);
+            }
+            let axis = CurveAxis {
+                column,
+                measured,
+                curve,
+                domain,
+            };
+            curve_plan(&source, &axis, curve_bins(mark), &density_groups(mark))
+        };
+
         match self.kind {
-            DensityLowerKind::OneDX => {
+            DensityLowerKind::BinX => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
-                    kind: "densityX (missing x)".to_string(),
+                    kind: "densityY (missing x: it takes its values from x, and densityX takes them from y)".to_string(),
                 })?;
                 let x_axis = GridAxis::of(ctx, &source, x);
                 let x_domain = usable_domain(x_axis, ctx.scales.x, &ctx.domains.x);
-                Ok(build_density_1d(&source, x, x_axis, x_domain, bin_count))
+                Ok(one_way(x, x_axis, ctx.scales.x, x_domain))
             }
-            DensityLowerKind::OneDY => {
+            DensityLowerKind::BinY => {
                 let y = y_col.ok_or_else(|| EmitError::UnsupportedMark {
-                    kind: "densityY (missing y)".to_string(),
+                    kind: "densityX (missing y: it takes its values from y, and densityY takes them from x)".to_string(),
                 })?;
                 let y_axis = GridAxis::of(ctx, &source, y);
                 let y_domain = usable_domain(y_axis, ctx.scales.y, &ctx.domains.y);
-                Ok(build_density_1d(&source, y, y_axis, y_domain, bin_count))
+                Ok(one_way(y, y_axis, ctx.scales.y, y_domain))
             }
             DensityLowerKind::TwoD => {
                 let x = x_col.ok_or_else(|| EmitError::UnsupportedMark {
@@ -1352,7 +1359,7 @@ impl MarkLower for DensityLowerer {
 
 /// Format a finite float as a SQL DOUBLE literal so `FLOAT` columns widen to
 /// `DOUBLE` before bin subtraction/division and negative values stay unambiguous.
-fn sql_f64_literal(v: f64) -> String {
+pub(crate) fn sql_f64_literal(v: f64) -> String {
     format!("CAST({v:?} AS DOUBLE)")
 }
 
@@ -1377,7 +1384,7 @@ fn sql_f64_literal(v: f64) -> String {
 ///
 /// Over dates and times the same sum is done in microseconds and the centre is
 /// a timestamp, so the axis is a time axis and a brush on it compares times.
-fn equiwidth_bin_centre(
+pub(crate) fn equiwidth_bin_centre(
     table: &str,
     col: &str,
     axis: GridAxis,
@@ -1410,7 +1417,7 @@ fn equiwidth_bin_centre(
 
 /// Row filter for one grid axis: non-null, and bounded to `[lo, hi]` when the
 /// plot fixed the axis's numeric domain.
-fn grid_axis_filter(col_q: &str, domain: Option<(f64, f64)>) -> String {
+pub(crate) fn grid_axis_filter(col_q: &str, domain: Option<(f64, f64)>) -> String {
     match domain {
         Some((lo, hi)) => format!(
             "{col_q} IS NOT NULL AND {col_q} >= {} AND {col_q} <= {}",
@@ -1438,7 +1445,7 @@ pub(crate) fn equiwidth_bin_index(value: &str, lo: &str, hi: &str, bins: i64) ->
 /// `CAST(COUNT(*) AS DOUBLE) AS __bf_count`, byte-identical to the string form
 /// it replaced. Shared by the density lowerers and by [`RectLowerer`]'s binned
 /// histogram, which reads the same reserved column on the renderer side.
-fn density_count_expr() -> AggregateExpr {
+pub(crate) fn density_count_expr() -> AggregateExpr {
     AggregateExpr::Call(AggregateCall {
         func: AggregateFunction::Count,
         args: vec!["*".to_string()],
@@ -2345,8 +2352,14 @@ pub(crate) struct Stack<'a> {
 /// `lo` and `step` name the columns that hold the bin scheme, and `offset` is
 /// how many bins to move along: 0 for the low edge and 1 for the high one,
 /// which is Mosaic's own option.
-pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: ScaleType) -> String {
-    let value = bin_space_expr(value, kind);
+pub(crate) fn bin_edge(
+    value: &str,
+    lo: &str,
+    step: &str,
+    offset: f64,
+    curve: ScaleCurve,
+) -> String {
+    let value = bin_space_expr(value, curve);
     let index = format!("floor(({value} - {lo}) / CAST({step} AS DOUBLE))");
     let index = if offset == 0.0 {
         index
@@ -2356,7 +2369,7 @@ pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: Sca
     let edge_in_bin_space = format!("{lo} + {step} * {index}");
     format!(
         "CAST({} AS DOUBLE)",
-        from_bin_space_expr(&edge_in_bin_space, kind)
+        from_bin_space_expr(&edge_in_bin_space, curve)
     )
 }
 
@@ -2379,22 +2392,47 @@ pub(crate) fn bin_edge(value: &str, lo: &str, step: &str, offset: f64, kind: Sca
 /// Symlog takes d3's own transform, `sign(v) · ln(1 + |v|/C)` with `C` = 1,
 /// natural log included, because `brightfield_render::scale`'s symlog arm uses
 /// exactly that and the two have to agree for a bar to stand on its edge.
-pub(crate) fn bin_space_expr(value: &str, kind: ScaleType) -> String {
-    match kind {
+///
+/// A plot that writes the scale's base, constant or exponent has its bins cut in
+/// that space, as Mosaic's are: with base 2 a step of 1 is one doubling. On a
+/// percent axis [`ScaleCurve::constant`] is already over the column's numbers,
+/// where Mosaic cuts with the number written (`deviations.yaml` DEV-0006).
+pub(crate) fn bin_space_expr(value: &str, curve: ScaleCurve) -> String {
+    match curve.kind {
         ScaleType::Linear => value.to_string(),
-        ScaleType::Log => format!("(ln({value}) / {JS_LN10})"),
-        ScaleType::Symlog => format!("(sign({value}) * ln(1 + abs({value})))"),
+        ScaleType::Log if curve.base == 10.0 => format!("(ln({value}) / {JS_LN10})"),
+        ScaleType::Log => format!("(ln({value}) / {})", curve.base.ln()),
+        ScaleType::Symlog if curve.constant == 1.0 => {
+            format!("(sign({value}) * ln(1 + abs({value})))")
+        }
+        ScaleType::Symlog => format!(
+            "(sign({value}) * ln(1 + abs(({value}) / CAST({} AS DOUBLE))))",
+            curve.constant
+        ),
+        ScaleType::Pow | ScaleType::Sqrt => {
+            format!("(sign({value}) * pow(abs({value}), {}))", curve.exponent)
+        }
     }
 }
 
 /// The inverse of [`bin_space_expr`]: a bin edge, computed in bin space, back
 /// in the column's own units — which is what the renderer draws and what the
 /// axis labels.
-fn from_bin_space_expr(expr: &str, kind: ScaleType) -> String {
-    match kind {
+pub(crate) fn from_bin_space_expr(expr: &str, curve: ScaleCurve) -> String {
+    match curve.kind {
         ScaleType::Linear => expr.to_string(),
-        ScaleType::Log => format!("pow(10, {expr})"),
-        ScaleType::Symlog => format!("(sign({expr}) * (exp(abs({expr})) - 1))"),
+        ScaleType::Log => format!("pow({}, {expr})", curve.base),
+        ScaleType::Symlog if curve.constant == 1.0 => {
+            format!("(sign({expr}) * (exp(abs({expr})) - 1))")
+        }
+        ScaleType::Symlog => format!(
+            "(sign({expr}) * (exp(abs({expr})) - 1) * {})",
+            curve.constant
+        ),
+        ScaleType::Pow | ScaleType::Sqrt => format!(
+            "(sign({expr}) * pow(abs({expr}), {}))",
+            1.0 / curve.exponent
+        ),
     }
 }
 
@@ -2403,8 +2441,8 @@ fn from_bin_space_expr(expr: &str, kind: ScaleType) -> String {
 /// Only `log` forces one: its transform is undefined at and below zero, and
 /// Mosaic drops those rows. Symlog is defined everywhere, which is the reason
 /// a spec is offered both.
-fn nonpositive_filter(value: &str, kind: ScaleType) -> String {
-    if kind.drops_nonpositive() {
+fn nonpositive_filter(value: &str, curve: ScaleCurve) -> String {
+    if curve.kind.drops_nonpositive() {
         format!(" AND {value} > 0")
     } else {
         String::new()
@@ -2430,7 +2468,7 @@ pub(crate) fn bin_spec_field(
     value: &str,
     scheme: &NumberScheme,
     field: BinSpecField,
-    kind: ScaleType,
+    curve: ScaleCurve,
 ) -> String {
     let projection = match field {
         BinSpecField::Min => "CASE WHEN span IS NULL THEN 0 ELSE bmin END",
@@ -2440,7 +2478,7 @@ pub(crate) fn bin_spec_field(
     };
     format!(
         "(SELECT {projection} FROM ({}) AS _bs)",
-        bin_spec_query(table, value, scheme, kind)
+        bin_spec_query(table, value, scheme, curve)
     )
 }
 
@@ -2461,7 +2499,7 @@ pub(crate) fn bin_spec_field(
 /// `binStep`'s two `v >= minstep` guards are written when there is a `minstep`
 /// to hold to. A `step:` takes the place of `binStep`, and `nice: false` cuts
 /// the raw extent into `steps` equal parts, whatever `step:` says.
-fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, kind: ScaleType) -> String {
+fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, curve: ScaleCurve) -> String {
     // The `eps` nudge Mosaic applies before flooring the low extent, expressed
     // over `step`: `precision = step >= 1 ? 0 : trunc(-ln(step)/LN10) + 1`,
     // `eps = 10^(-precision - 1)`.
@@ -2472,10 +2510,10 @@ fn bin_spec_query(table: &str, value: &str, scheme: &NumberScheme, kind: ScaleTy
         "SELECT lo, hi, nullif(hi - lo, 0) AS span FROM (\
          SELECT min({value}) AS lo, max({value}) AS hi FROM {table}{alias}{domain_filter}\
          ) AS _b0",
-        value = bin_space_expr(value, kind),
+        value = bin_space_expr(value, curve),
         alias = crate::render::source_alias(value),
         table = quoted_name(table),
-        domain_filter = match nonpositive_filter(value, kind).strip_prefix(" AND ") {
+        domain_filter = match nonpositive_filter(value, curve).strip_prefix(" AND ") {
             Some(predicate) => format!(" WHERE {predicate}"),
             None => String::new(),
         },
@@ -3047,6 +3085,25 @@ impl MarkLower for HexgridLowerer {
     }
 }
 
+/// Lowerer for the frame mark, which has no rows: one row, holding the `fx` and
+/// `fy` values of the panels the mark is drawn in where it writes them.
+pub struct FrameLowerer;
+
+impl MarkLower for FrameLowerer {
+    fn lower(&self, mark: &Mark, ctx: &LowerCtx<'_>) -> Result<QueryPlan, EmitError> {
+        let mut columns = vec!["1 AS __bf_hexgrid".to_string()];
+        for (key, column) in [("fx", &ctx.facets.fx), ("fy", &ctx.facets.fy)] {
+            if let (Some(column), Some(ValueOrParamRef::Value(value))) =
+                (column, mark.options.get(key))
+            {
+                let value = crate::emit::param_literal(value);
+                columns.push(format!("{value} AS {}", quoted_name(column)));
+            }
+        }
+        Ok(QueryPlan::Singleton { columns })
+    }
+}
+
 /// Lowerer for explicit axis and grid marks (`axisX`/`axisY`/`axisFx`/`axisFy`,
 /// `gridX`/`gridY`/`gridFx`/`gridFy`). Emits a trivial singleton query when
 /// no `data:` is supplied, or delegates to `SimpleLowerer` when explicit data
@@ -3062,7 +3119,7 @@ impl MarkLower for AxisGridLowerer {
             Some(MarkData::Inline(items)) if items.is_empty() => Ok(QueryPlan::Singleton {
                 columns: vec!["1 AS __bf_axis".to_string()],
             }),
-            Some(MarkData::Inline(items)) if items.iter().all(is_rule_scalar) => {
+            Some(data @ MarkData::Inline(items)) if data.lists_values() => {
                 if items.len() > MAX_INLINE_RULE_ITEMS {
                     return Err(EmitError::InlineRowLimit { count: items.len() });
                 }
@@ -3192,54 +3249,54 @@ pub fn default_lowerers() -> Vec<(MarkKind, Box<dyn MarkLower>)> {
         (
             MarkKind::DensityX,
             Box::new(DensityLowerer {
-                kind: DensityLowerKind::OneDX,
+                kind: DensityLowerKind::BinY,
             }),
         ),
         (
             MarkKind::DensityY,
             Box::new(DensityLowerer {
-                kind: DensityLowerKind::OneDY,
+                kind: DensityLowerKind::BinX,
             }),
         ),
         (
             MarkKind::Density,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Raster reuses the 2D density binning — the same (x centre, y centre,
         // count) grid — and renders filled cells coloured by count.
         (
             MarkKind::Raster,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Heatmap reuses the same 2D density binning; the renderer smooths the
         // reconstructed grid (kde_2d) and ramps EVERY cell — raster's smoothed
         // sibling. Zero new SQL (density marks).
         (
             MarkKind::Heatmap,
-            Box::new(DensityLowerer {
+            Box::new(SizedGridLowerer(DensityLowerer {
                 kind: DensityLowerKind::TwoD,
-            }),
+            })),
         ),
         // Contour rides the same binning behind the thresholds attr-shield —
         // see ContourAttrShield.
         (
             MarkKind::Contour,
-            Box::new(ContourAttrShield {
+            Box::new(SizedGridLowerer(ContourAttrShield {
                 inner: DensityLowerer {
                     kind: DensityLowerKind::TwoD,
                 },
-            }),
+            })),
         ),
         // Hexbin — Mosaic's flagship at-scale mark, pixel-space hex binning
         // fully in SQL (hexbin follow-up).
         (MarkKind::Hexbin, Box::new(HexbinLowerer)),
         // Hexgrid and frame — decorative dataless marks; emit a singleton row.
         (MarkKind::Hexgrid, Box::new(HexgridLowerer)),
-        (MarkKind::Frame, Box::new(HexgridLowerer)),
+        (MarkKind::Frame, Box::new(FrameLowerer)),
         // Explicit axis and grid marks — dataless by default, lowering `data:`
         // when provided.
         (MarkKind::AxisX, Box::new(AxisGridLowerer)),
@@ -3358,7 +3415,7 @@ mod tests {
             data_sources,
             params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
             axis_ends: Default::default(),
@@ -3408,7 +3465,7 @@ mod tests {
             data_sources,
             params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             stack_offset: StackOffset::default(),
             axis_ends: Default::default(),
@@ -4262,6 +4319,29 @@ mod tests {
     }
 
     #[test]
+    fn a_split_regression_fits_each_panel() {
+        let mark = make_mark_with_options(
+            MarkKind::RegressionY,
+            vec![
+                ("x", SpecValue::String("weight".to_string())),
+                ("y", SpecValue::String("height".to_string())),
+                ("stroke", SpecValue::String("sport".to_string())),
+                ("z", SpecValue::Null),
+            ],
+        );
+        let mut ctx = make_ctx();
+        ctx.facets.fx = Some("sex".to_string());
+        ctx.facets.fy = Some("sport".to_string());
+        let QueryPlan::Order { input, .. } = RegressionLowerer.lower(&mark, &ctx).unwrap() else {
+            panic!("the fits are in order");
+        };
+        let QueryPlan::Aggregation { group_by, .. } = *input else {
+            panic!("a fit is an aggregate");
+        };
+        assert_eq!(group_by, ["\"sex\"", "\"sport\""]);
+    }
+
+    #[test]
     fn regression_lowerer_groups_by_z_and_suppresses_with_z_null() {
         let grouped = make_mark_with_options(
             MarkKind::RegressionY,
@@ -4484,12 +4564,12 @@ mod tests {
     #[test]
     fn density_lowerer_1d_x_uses_equiwidth_bucket() {
         let mark = make_mark_with_options(
-            MarkKind::DensityX,
+            MarkKind::DensityY,
             vec![("x", SpecValue::String("weight".to_string()))],
         );
         let ctx = make_ctx();
         let plan = DensityLowerer {
-            kind: DensityLowerKind::OneDX,
+            kind: DensityLowerKind::BinX,
         }
         .lower(&mark, &ctx)
         .expect("lowers");
@@ -5522,7 +5602,7 @@ mod tests {
             data_sources: &empty_sources,
             params: &empty_params,
             plot_px: None,
-            scales: PlotScales::default(),
+            scales: PlotCurves::default(),
             domains: DomainReadings::default(),
             axis_ends: Default::default(),
             stack_offset: StackOffset::None,

@@ -29,9 +29,15 @@
 //! proceed fails loudly by name rather than silently drawing the first chunk.
 
 mod compose;
+mod density_notes;
+mod frame_shape;
 mod handles;
+mod highlight;
 mod live;
+mod ramp_notes;
 mod reshape;
+mod scale_notes;
+pub mod tips;
 
 use std::path::{Path, PathBuf};
 

@@ -215,7 +215,11 @@ pub fn as_value(tuple: &Tuple) -> SpecValue {
 /// A date, a decimal and every other kind with no literal of its own here is
 /// written as DuckDB writes it, which it matches with the column alone and in a
 /// pair (`every_kind_of_value_matches_the_row_it_was_read_from`).
-fn value_at(rows: &RecordBatch, column: &str, row: usize) -> Option<Option<ScalarValue>> {
+pub(crate) fn value_at(
+    rows: &RecordBatch,
+    column: &str,
+    row: usize,
+) -> Option<Option<ScalarValue>> {
     let cell = rows.column_by_name(column)?.slice(row, 1);
     if cell.is_null(0) || matches!(cell.data_type(), DataType::Null) {
         return Some(None);

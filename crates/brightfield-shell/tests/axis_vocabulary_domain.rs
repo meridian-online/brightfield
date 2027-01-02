@@ -385,12 +385,12 @@ fn y_domain_fixes_y_and_xy_domain_fixes_both_axes() {
 // What draws as it did
 // ---------------------------------------------------------------------------
 
-/// **`xDomain: Fixed` draws as it does today, a plot with no domain key draws as
-/// it does today, and `xyDomain: Fixed` is still the key this build does not
-/// read.** The committed baselines are the snapshot targets; this holds the same
+/// **A first composition under `xDomain: Fixed`, or under `xyDomain: Fixed` for
+/// both axes, draws what a plot with no domain key draws, and the page says
+/// nothing of either.** The committed baselines are the snapshot targets; this holds the same
 /// at the level of the scene.
 #[test]
-fn fixed_and_no_key_draw_as_they_did_and_xy_domain_fixed_is_still_named() {
+fn fixed_draws_as_no_key_does_and_the_shorthand_is_read() {
     let unset = dots("");
     let fixed = dots("xDomain: Fixed\nyDomain: Fixed");
     assert_eq!(x_domain(&fixed), (4.0, 150.0));
@@ -404,14 +404,12 @@ fn fixed_and_no_key_draw_as_they_did_and_xy_domain_fixed_is_still_named() {
     assert!(said(&unset).is_empty(), "{:?}", said(&unset));
 
     let xy = dots("xyDomain: Fixed");
-    assert_eq!(points(&xy), points(&unset), "xyDomain: Fixed is read");
-    let lines = said(&xy);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains("`xyDomain`") && lines[0].starts_with("probe: "),
-        "the page names the key this build does not read; got {:?}",
-        lines[0]
+    assert_eq!(
+        points(&xy),
+        points(&unset),
+        "the shorthand changes what is painted"
     );
+    assert!(said(&xy).is_empty(), "{:?}", said(&xy));
 }
 
 /// **A pair of ends is read again after a brush, and a filter that narrows the
@@ -453,6 +451,41 @@ fn a_pair_of_ends_holds_through_a_brush() {
             );
         }
     }
+}
+
+/// **`xyDomain: Fixed` holds both axes at the ends they were first drawn with,
+/// through a filter that narrows the rows, as the two keys it stands for do.**
+#[test]
+fn the_shorthand_for_both_axes_holds_them_through_a_brush() {
+    let narrowed = |attrs: &str| {
+        let source = BRUSHED.replace("ATTRS", attrs);
+        let mut live = LiveDashboard::load_str(&source, None).expect("the spec loads live");
+        let first = live.present().expect("first composite");
+        let ends = |composed: &Composed| [Channel::X, Channel::Y].map(|c| domain(composed, 1, c));
+        let before = ends(&first);
+        let after = live
+            .apply(Interaction::Select {
+                name: "brush".to_string(),
+                contributor: ComponentPath(first.plots[0].path.clone()),
+                predicate: SqlPredicate::Interval {
+                    column: "a".to_string(),
+                    lo: ScalarValue::Float(15.0),
+                    hi: ScalarValue::Float(85.0),
+                    meta: None,
+                },
+            })
+            .expect("the brush re-composites");
+        (before, ends(&after))
+    };
+    let whole = [(4.0, 96.0), (3.0, 97.0)];
+    let fewer = [(20.0, 80.0), (22.0, 71.0)];
+    assert_eq!(narrowed(""), (whole, fewer));
+    assert_eq!(narrowed("    xyDomain: Fixed\n"), (whole, whole));
+    // An axis that writes a domain of its own does not take the shorthand's.
+    assert_eq!(
+        narrowed("    xyDomain: Fixed\n    yDomain: null\n"),
+        (whole, [whole[0], fewer[1]])
+    );
 }
 
 // ---------------------------------------------------------------------------
