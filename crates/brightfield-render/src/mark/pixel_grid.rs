@@ -388,7 +388,10 @@ pub(super) fn placed(batch: &RecordBatch, scales: &ScaleSet) -> Option<Placed> {
 
 /// The colour `channel` gives the group whose first row is `row`: the one the
 /// file writes, or the one its column's value has: a category's own, or a
-/// number's place along the ramp [`fit_group_ramp`] makes. `None` without any.
+/// number's place along the ramp [`fit_group_ramp`] makes. The group with no value
+/// has the colour of none (`a_group_with_no_value_has_the_colour_of_none`), except
+/// on the two tiled marks, which keep the one they always had
+/// (`the_tiled_marks_colour_no_value_as_they_always_did`). `None` without any.
 pub(super) fn group_colour(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
@@ -400,15 +403,18 @@ pub(super) fn group_colour(
         let name = channel_map
             .get(channel)
             .filter(|n| *n != DENSITY_COUNT_COL)?;
-        let (column, scale) = (batch.column_by_name(name)?, scales.get(channel)?);
-        let category = CategoryColumn::of(scale, column.as_ref());
-        match category {
+        let column = batch.column_by_name(name)?;
+        // A `denseLine` and a `rasterTile` have no grid of their own.
+        let density = channel_map.specialist().grid().is_some();
+        if density && column.is_null(row) {
+            return Some(scales.ink().null);
+        }
+        let scale = scales.get(channel)?;
+        match CategoryColumn::of(scale, column.as_ref()) {
             Some(categories) => categories.colour(row),
             // A `denseLine` or a `rasterTile` colours no group by a number.
-            None => channel_map
-                .specialist()
-                .grid()
-                .and_then(|_| number_colour(column.as_ref(), scale, row)),
+            None if density => number_colour(column.as_ref(), scale, row),
+            None => None,
         }
     })
 }
@@ -859,6 +865,104 @@ mod tests {
         let one = grids(Arc::new(times));
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].cells, [1.0, 1.0]);
+    }
+
+    /// The colour each row of `groups` has on `channel` of a `mark` split by it.
+    fn colours(mark: &str, channel: Channel, groups: &ArrayRef) -> Vec<Option<Color>> {
+        let name = channel.wire_name();
+        let text = format!(
+            "plot:\n- {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, width: 2, {name}: g }}\n"
+        );
+        let spec = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+            .expect("parses")
+            .spec;
+        let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+            panic!("a plot");
+        };
+        let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+            panic!("a mark");
+        };
+        let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+        let batch = split_by(Arc::clone(groups));
+        let scales = infer_scales_in(
+            &batch,
+            &map,
+            (0.0, 100.0),
+            (100.0, 0.0),
+            crate::ink::ChartInk::LIGHT,
+        );
+        (0..batch.num_rows())
+            .map(|row| group_colour(&batch, &map, &scales, channel, row))
+            .collect()
+    }
+
+    /// Columns whose last row has no value, and whose first has the one an empty
+    /// slot reads as.
+    fn with_a_null() -> [ArrayRef; 3] {
+        [
+            Arc::new(arrow::array::BooleanArray::from(vec![
+                Some(false),
+                Some(true),
+                None,
+            ])),
+            Arc::new(arrow::array::StringArray::from(vec![
+                Some(""),
+                Some("b"),
+                None,
+            ])),
+            Arc::new(arrow::array::Date32Array::from(vec![
+                Some(0),
+                Some(20_000),
+                None,
+            ])),
+        ]
+    }
+
+    /// The group of the rows with no value is in the colour of no value, whatever
+    /// the type of the column.
+    #[test]
+    fn a_group_with_no_value_has_the_colour_of_none() {
+        let null = Some(crate::ink::ChartInk::LIGHT.null);
+        let numbers = Arc::new(Float64Array::from(vec![Some(0.0), Some(5.0), None])) as ArrayRef;
+        let nothing = Arc::new(arrow::array::StringArray::from(vec![None::<&str>; 2])) as ArrayRef;
+        for (mark, channel) in [
+            ("raster", Channel::Fill),
+            ("heatmap", Channel::Fill),
+            ("contour", Channel::Fill),
+            ("contour", Channel::Stroke),
+            ("density", Channel::Fill),
+            ("density", Channel::Stroke),
+        ] {
+            for groups in with_a_null().iter().chain([&numbers]) {
+                let found = colours(mark, channel, groups);
+                let kind = groups.data_type();
+                assert_eq!(found[2], null, "{mark} {channel:?} {kind}");
+                assert!(!found[..2].contains(&null), "{mark} {channel:?} {kind}");
+            }
+            assert_eq!(colours(mark, channel, &nothing), [null, null], "{mark}");
+        }
+    }
+
+    /// A `denseLine` and a `rasterTile` give the rows with no value the colour of
+    /// what the empty slot reads as, as they did before the densities were drawn
+    /// on the same grid. Where no row holds that, and for dates and numbers, it is
+    /// the marks' own colour, which is no colour of the group's.
+    #[test]
+    fn the_tiled_marks_colour_no_value_as_they_always_did() {
+        for mark in ["denseLine", "rasterTile"] {
+            let [flags, words, dates] = with_a_null();
+            for groups in [flags, words] {
+                let found = colours(mark, Channel::Fill, &groups);
+                assert!(found[0].is_some(), "{mark} {}", groups.data_type());
+                assert_eq!(found[2], found[0], "{mark} {}", groups.data_type());
+            }
+            let named = arrow::array::StringArray::from(vec![Some("a"), Some("b"), None]);
+            let numbers = Float64Array::from(vec![Some(0.0), Some(5.0), None]);
+            for groups in [dates, Arc::new(named), Arc::new(numbers)] {
+                let found = colours(mark, Channel::Fill, &groups);
+                assert_eq!(found[2], None, "{mark} {}", groups.data_type());
+            }
+        }
     }
 
     /// The grids made for the scales are the ones drawn, once, and grids of other
