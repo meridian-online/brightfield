@@ -344,6 +344,14 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
         self.mark.zero_baseline_channel_for_map(channel_map)
     }
 
+    fn plot_stack_series_rank(
+        &self,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+    ) -> Option<std::collections::HashMap<Option<String>, usize>> {
+        self.mark.plot_stack_series_rank(batch, channel_map)
+    }
+
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
         self.mark.reach(batch, channel_map)
     }

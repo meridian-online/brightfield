@@ -13,4 +13,5 @@
 
 - `xAxis: null` and `yAxis: null` hide the axis, and `axis: null` the names of small charts too.
 - On a log axis whose low end a chart file sets, smaller values are placed past the end. Before, they were drawn on it.
+- In small charts, the series of a stack written with `order` or `offset` keep one order in all of them. Before, each small chart worked out its own, and a stream could run past its axis.
 - Panning and zooming move a log or symlog axis, and keep the value under the pointer in place.

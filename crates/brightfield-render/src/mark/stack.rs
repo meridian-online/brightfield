@@ -1213,9 +1213,8 @@ mod tests {
         use crate::facet::{FacetGrid, FacetValues, MeasuredFacets};
         use crate::ink::ChartInk;
         use crate::layout::ChartLayout;
-        use crate::mark::area::{AreaAxis, AreaRenderer};
-        use crate::mark::bar::{bar_spans_for_mark, BarAxis, BarRenderer};
-        use crate::mark::MarkRenderer;
+        use crate::mark::bar::bar_spans_for_mark;
+        use crate::mark::{default_renderers, find_renderer};
         use crate::scale::{ColourOverride, PinnedDomains};
         use crate::scene::{draw_plot, ChartData, PlotOptions, UnsampledDomains};
         use crate::title::ResolvedTitles;
@@ -1224,6 +1223,7 @@ mod tests {
         use brightfield_spec::ast::Component;
         use brightfield_spec::layout::{AxesSettings, AxisEnds, AxisReverse};
         use brightfield_spec::parse::{parse_spec, Format};
+        use brightfield_spec::vocab::MarkKind;
         use brightfield_sql::collect_marks;
         use std::sync::Arc;
 
@@ -1260,7 +1260,9 @@ mod tests {
             "plot:\n  - { mark: barY, data: { from: t }, x: cat, y: val, fill: series, fx: region, order: sum }\n",
         );
 
-        let bar_renderer = BarRenderer { axis: BarAxis::Y };
+        // The renderers a chart is drawn with, and not the bare ones inside them.
+        let registry = default_renderers();
+        let bar_renderer = find_renderer(&registry, MarkKind::BarY).expect("a bar");
         let rank = bar_renderer
             .plot_stack_series_rank(&bar_batch, &bar_cm)
             .expect("plot-wide rank for order: sum");
@@ -1288,7 +1290,7 @@ mod tests {
         let entry = ChartData {
             batch: &bar_batch,
             channel_map: &bar_cm,
-            renderer: &bar_renderer,
+            renderer: bar_renderer,
             layout: panel_layout,
             view_extent: None,
             highlight: None,
@@ -1348,7 +1350,7 @@ mod tests {
         let area_cm = parse_cm(
             "plot:\n  - { mark: areaY, data: { from: t }, x: x, y: y, fill: s, fx: panel, offset: wiggle }\n",
         );
-        let area_renderer = AreaRenderer { axis: AreaAxis::Y };
+        let area_renderer = find_renderer(&registry, MarkKind::AreaY).expect("an area");
         let area_values = FacetValues::of(
             [(&area_batch, area_cm.facets())],
             &MeasuredFacets::default(),
@@ -1358,7 +1360,7 @@ mod tests {
         let area_entry = ChartData {
             batch: &area_batch,
             channel_map: &area_cm,
-            renderer: &area_renderer,
+            renderer: area_renderer,
             layout: area_grid.panel_layout(0, 0),
             view_extent: None,
             highlight: None,

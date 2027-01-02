@@ -2667,7 +2667,7 @@ mod tests {
     use super::*;
     use crate::channel::{Channel, ChannelMap};
     use crate::scale::{infer_scales, Scale};
-    use arrow::array::{Float64Array, StringArray};
+    use arrow::array::{ArrayRef, Float64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
@@ -3363,6 +3363,60 @@ mod tests {
             named > 0,
             "no renderer built a ramp, so nothing was compared"
         );
+    }
+
+    /// A stack split into small charts is ordered over the whole mark, by the
+    /// renderer a chart is drawn with: `A` adds up to 11 and `B` to 7, though `B`
+    /// is the greater in the second small chart.
+    #[test]
+    fn a_registered_renderer_orders_a_split_stack_over_the_whole_mark() {
+        let numbers = |values: [f64; 4]| Arc::new(Float64Array::from(values.to_vec())) as ArrayRef;
+        let words = |values: [&str; 4]| Arc::new(StringArray::from(values.to_vec())) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([
+            ("cat", words(["K"; 4])),
+            ("lo", numbers([0.0; 4])),
+            ("hi", numbers([1.0; 4])),
+            ("v", numbers([10.0, 2.0, 1.0, 5.0])),
+            ("s", words(["A", "B", "A", "B"])),
+            ("p", words(["R1", "R1", "R2", "R2"])),
+        ])
+        .expect("the rows");
+        let registry = default_renderers();
+        for (kind, channels) in [
+            (MarkKind::BarY, "x: cat, y: v"),
+            (MarkKind::BarX, "y: cat, x: v"),
+            (MarkKind::AreaY, "x: lo, y: v"),
+            (MarkKind::AreaX, "y: lo, x: v"),
+            (MarkKind::RectY, "x1: lo, x2: hi, y: v"),
+            (MarkKind::RectX, "y1: lo, y2: hi, x: v"),
+        ] {
+            let text = format!(
+                "plot:\n- {{ mark: {kind}, data: {{ from: t }}, {channels}, fill: s, fx: p, order: sum }}\n"
+            );
+            let spec = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+                .expect("parses")
+                .spec;
+            let Some(brightfield_spec::ast::Component::Plot(plot)) = &spec.root else {
+                panic!("a plot");
+            };
+            let brightfield_spec::ast::Component::Mark(mark) = &plot.items[0] else {
+                panic!("a mark");
+            };
+            let map = ChannelMap::from_mark_in_spec(mark, Some(plot), &spec.params);
+            let configured =
+                configured_renderer(kind, SequentialScheme::default(), None, None, None)
+                    .expect("a renderer");
+            let registered = find_renderer(&registry, kind).expect("a renderer");
+            let whole = [
+                registered.plot_stack_series_rank(&batch, &map),
+                configured.plot_stack_series_rank(&batch, &map),
+            ];
+            for rank in whole {
+                let rank = rank.unwrap_or_else(|| panic!("{kind} has no order"));
+                let place = |name: &str| rank[&Some(name.to_string())];
+                assert!(place("B") < place("A"), "{kind}: {rank:?}");
+            }
+        }
     }
 
     #[test]

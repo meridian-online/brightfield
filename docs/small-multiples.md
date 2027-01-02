@@ -30,7 +30,7 @@ A plot's own settings place and name its small charts. `read_facet_settings` (`l
 
 ## The query
 
-An aggregating mark groups by its split columns too, so each panel has totals of its own, and a stack starts again in each panel. A `sort` with a `limit` ranks bands by their largest value in any panel and keeps that many bands, not that many rows. A sampled plot asks the unsampled rows for every value it is split by, so a value whose rows the sample dropped keeps its panel.
+An aggregating mark groups by its split columns too, so each panel has totals of its own, and a stack starts again in each panel. Where the series of a stack are put in order by a file, or their baseline is moved (`offset`), the order is worked out once over the whole mark (`plot_stack_series_rank`), so a series keeps its place from panel to panel. A `sort` with a `limit` ranks bands by their largest value in any panel and keeps that many bands, not that many rows. A sampled plot asks the unsampled rows for every value it is split by, so a value whose rows the sample dropped keeps its panel.
 
 ## The drawing
 
