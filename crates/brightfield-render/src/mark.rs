@@ -514,6 +514,14 @@ pub trait MarkRenderer {
         &[]
     }
 
+    /// [`MarkRenderer::ramp_channels`] under `channel_map`, for a mark whose
+    /// options add to them: a line or a link has a `fill` ramp once a
+    /// `fillOpacity` fills its shape
+    /// (`a_renderer_names_the_channels_it_builds_a_ramp_under`).
+    fn ramp_channels_for_map(&self, _channel_map: &ChannelMap) -> &'static [Channel] {
+        self.ramp_channels()
+    }
+
     /// How far, in pixels, this mark's drawing reaches past the place its row
     /// stands at, on each side it is moved towards. The plot's inset keeps that
     /// room at each end of a continuous axis, so the figure over the tallest bar
@@ -2560,6 +2568,10 @@ impl MarkRenderer for ColourOverrideRenderer {
         self.inner.ramp_channels()
     }
 
+    fn ramp_channels_for_map(&self, channel_map: &ChannelMap) -> &'static [Channel] {
+        self.inner.ramp_channels_for_map(channel_map)
+    }
+
     fn reach(&self, batch: &RecordBatch, channel_map: &ChannelMap) -> Insets {
         self.inner.reach(batch, channel_map)
     }
@@ -3321,18 +3333,28 @@ mod tests {
         let batch = RecordBatch::try_new(schema, vec![column(), column(), column()]).unwrap();
         let mut named = 0;
         for (kind, renderer) in default_renderers() {
-            for channel in [Channel::Fill, Channel::Stroke] {
+            for (channel, filled) in [
+                (Channel::Fill, false),
+                (Channel::Stroke, false),
+                (Channel::Fill, true),
+            ] {
                 let mut cm = ChannelMap::new();
                 cm.insert(Channel::X, "x".to_string());
                 cm.insert(Channel::Y, "y".to_string());
                 cm.insert(channel, "v".to_string());
+                if filled {
+                    cm.set_style(brightfield_spec::layout::MarkStyle {
+                        fill_opacity: Some(brightfield_spec::layout::NumberOrColumn::Number(0.4)),
+                        ..Default::default()
+                    });
+                }
                 let mut scales = infer_scales(&batch, &cm, (0.0, 100.0), (100.0, 0.0));
                 renderer.augment_scales(&mut scales, &batch, &cm, (0.0, 100.0), (100.0, 0.0));
                 let built = matches!(scales.get(channel), Some(Scale::Sequential { .. }));
                 assert_eq!(
                     built,
-                    renderer.ramp_channels().contains(&channel),
-                    "{kind:?} on {channel:?}"
+                    renderer.ramp_channels_for_map(&cm).contains(&channel),
+                    "{kind:?} on {channel:?}, filled: {filled}"
                 );
                 named += usize::from(built);
             }

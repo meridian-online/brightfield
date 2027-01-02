@@ -870,7 +870,7 @@ pub(super) fn compose_from_results(
                     // boolean column feeds no ramp, whatever ramp a sibling put
                     // on the channel.
                     ramp_ends[at] = renderer
-                        .ramp_channels()
+                        .ramp_channels_for_map(&channel_maps[mi])
                         .iter()
                         .copied()
                         .filter(|&c| {

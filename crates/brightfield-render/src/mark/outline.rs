@@ -194,6 +194,15 @@ pub(super) fn augment_line_ramps(
     }
 }
 
+/// The channels [`augment_line_ramps`] builds a ramp under.
+pub(super) fn line_ramp_channels(channel_map: &ChannelMap) -> &'static [Channel] {
+    if channel_map.style().fill_opacity.is_some() {
+        &[Channel::Fill, Channel::Stroke]
+    } else {
+        &[Channel::Stroke]
+    }
+}
+
 fn augment_ramp(
     channel: Channel,
     scheme: SequentialScheme,
@@ -312,10 +321,19 @@ impl<R: MarkRenderer> MarkRenderer for RampedStroke<R> {
             .render_interpolated(scene, batch, channel_map, scales, interpolation, highlight);
     }
 
-    /// The outline's ramp. The marks wrapped here fill along none
+    /// The outline's ramp. Of the marks wrapped here, one drawn as lines has a
+    /// `fill` ramp as well where it fills its shape
     /// (`a_renderer_names_the_channels_it_builds_a_ramp_under`).
     fn ramp_channels(&self) -> &'static [Channel] {
         &[Channel::Stroke]
+    }
+
+    fn ramp_channels_for_map(&self, channel_map: &ChannelMap) -> &'static [Channel] {
+        if self.line {
+            line_ramp_channels(channel_map)
+        } else {
+            self.ramp_channels()
+        }
     }
 
     fn zero_baseline_channel(&self) -> Option<Channel> {

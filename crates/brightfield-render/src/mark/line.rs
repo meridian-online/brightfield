@@ -8,7 +8,7 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
-use super::outline::augment_line_ramps;
+use super::outline::{augment_line_ramps, line_ramp_channels};
 use super::series::{line_colour, split_into_series, LinePainter};
 use super::stack::RowSortKeys;
 use super::{
@@ -109,6 +109,10 @@ pub(super) fn line_series(
 impl MarkRenderer for LineRenderer {
     fn ramp_channels(&self) -> &'static [Channel] {
         &[Channel::Stroke]
+    }
+
+    fn ramp_channels_for_map(&self, channel_map: &ChannelMap) -> &'static [Channel] {
+        line_ramp_channels(channel_map)
     }
 
     /// Put a number `stroke` column on a sequential ramp, so each series of a
