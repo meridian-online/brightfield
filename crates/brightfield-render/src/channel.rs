@@ -557,6 +557,19 @@ fn spec_number(val: &SpecValue) -> Option<f64> {
     }
 }
 
+/// The size a radius written as text is, or `None` for the name of a column.
+fn size_in_text(text: &str) -> Option<f64> {
+    if brightfield_spec::transform::names_a_column("r", text) {
+        return None;
+    }
+    let number = text.trim().trim_end_matches('%').trim_end_matches("px");
+    number
+        .trim()
+        .parse()
+        .ok()
+        .filter(|size: &f64| size.is_finite())
+}
+
 /// Parse a CSS font-size string (`12`, `12px`, `9pt`, `1.2em`) into logical
 /// pixels, using the default text mark size (`11.0` px) for `em`.
 #[must_use]
@@ -1554,11 +1567,9 @@ impl ChannelMap {
                     }
                     // A size written as text is the number it reads as.
                     ValueOrParamRef::Value(SpecValue::String(size))
-                        if *ch == Channel::R
-                            && !brightfield_spec::transform::names_a_column("r", size) =>
+                        if *ch == Channel::R && size_in_text(size).is_some() =>
                     {
-                        let number = size.trim().trim_end_matches('%').trim_end_matches("px");
-                        if let Ok(radius) = number.trim().parse() {
+                        if let Some(radius) = size_in_text(size) {
                             cm.insert_literal(*ch, radius);
                         }
                     }
@@ -2166,8 +2177,11 @@ impl ChannelMap {
             if let Some(v) = resolve_option_value(opt, params) {
                 if let Some(r) = spec_number(v) {
                     cm.insert_literal(Channel::R, r);
-                } else if let SpecValue::String(col) = v {
-                    cm.insert(Channel::R, col.clone());
+                } else if let SpecValue::String(text) = v {
+                    match size_in_text(text) {
+                        Some(r) => cm.insert_literal(Channel::R, r),
+                        None => cm.insert(Channel::R, text.clone()),
+                    }
                 }
             }
         }

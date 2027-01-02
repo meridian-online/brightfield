@@ -801,7 +801,7 @@ pub(super) fn consumed_option_shape_is_readable(
         return false;
     }
     // A density draws its own dots, and no summary of rows sizes one.
-    if mark_name == "density" && key == "r" && maybe_lift(val).is_some() {
+    if mark_name == "density" && key == "r" && !val.is_string() && maybe_lift(val).is_some() {
         return false;
     }
     if maybe_lift(val).is_some() {

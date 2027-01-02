@@ -265,14 +265,7 @@ fn group_by(plan: QueryPlan, keys: &[String]) -> QueryPlan {
             shapes_filter,
             mut values,
         } => {
-            // What a shape is named by comes from the table of shapes.
-            let mut more = missing(keys, &values, &[]);
-            more.retain(|key| {
-                !shape_columns
-                    .iter()
-                    .any(|column| quoted_name(column) == *key)
-            });
-            values.extend(more);
+            values.extend(missing_beside_shapes(keys, &values, &shape_columns));
             QueryPlan::AttachShapes {
                 input: inner(input),
                 shapes,
@@ -295,6 +288,11 @@ fn group_by(plan: QueryPlan, keys: &[String]) -> QueryPlan {
                     aggregates,
                     ..
                 } => missing(keys, group_by, aggregates),
+                QueryPlan::AttachShapes {
+                    values,
+                    shape_columns,
+                    ..
+                } => missing_beside_shapes(keys, values, shape_columns),
                 _ => Vec::new(),
             };
             // A filter worked out from the rows is put in order by its own name.
@@ -364,6 +362,18 @@ fn missing(keys: &[String], by: &[String], aggregates: &[AggregateExpr]) -> Vec<
         .collect()
 }
 
+/// The keys that neither `values` nor the columns of the table of shapes hold.
+/// What a shape is named by comes from that table.
+fn missing_beside_shapes(
+    keys: &[String],
+    values: &[String],
+    shape_columns: &[String],
+) -> Vec<String> {
+    let mut more = missing(keys, values, &[]);
+    more.retain(|key| !shape_columns.iter().any(|held| quoted_name(held) == *key));
+    more
+}
+
 #[cfg(test)]
 mod tests {
     use brightfield_spec::{parse_spec, Format};
@@ -393,6 +403,37 @@ mod tests {
                 assert!(returned.contains("\"who\""), "{mark} {readout}: {named}");
             }
         }
+    }
+
+    /// A map joined to its shapes by a key returns the size of each place beside
+    /// its colour, in an order that does not change from one run to the next.
+    #[test]
+    fn a_keyed_map_returns_its_size_beside_its_colour() {
+        use crate::lower::{GeometryKey, SourceFacts};
+        let key = GeometryKey {
+            key: "iso".to_string(),
+            shapes: "countries".to_string(),
+            shapes_key: "iso".to_string(),
+        };
+        let facts = SourceFacts {
+            geometry_keys: [("t".to_string(), key)].into_iter().collect(),
+            ..Default::default()
+        };
+        let sql = |options: &str| {
+            let text = format!("plot:\n  - mark: geo\n    data: {{ from: t }}\n    {options}\n");
+            let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+            let plan = crate::emit::lower_mark_plan_keyed(&spec, 0, &facts);
+            crate::render::render_query(&plan.expect("lowers").0, &mut Vec::new())
+        };
+        let alone = sql("fill: { sum: v }");
+        assert!(!alone.contains("pop"), "{alone}");
+        let column = sql("fill: { sum: v }\n    r: pop");
+        let (_, order) = column.rsplit_once("ORDER BY").expect("an order");
+        assert!(order.contains("pop"), "{column}");
+        assert!(column.contains("a.\"pop\""), "{column}");
+        let summed = sql("fill: { sum: v }\n    r: { avg: v }");
+        assert!(summed.contains("__bf_ch_r"), "{summed}");
+        assert_ne!(sql("fill: iso\n    r: { count: }"), alone);
     }
 
     /// A computed channel, or a title named through a parameter, groups as a

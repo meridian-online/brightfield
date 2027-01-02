@@ -6,7 +6,9 @@
 
 use indexmap::IndexMap;
 
-use super::{density_groups, read_sort_spec, RowSelect, SortSpec, StackOrder};
+use super::{
+    density::DENSITY_WORD, density_groups, read_sort_spec, RowSelect, SortSpec, StackOrder,
+};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::names_a_column;
 use crate::vocab::MarkKind;
@@ -164,7 +166,10 @@ pub fn idle_density_options(
                 mark.options.get(key),
                 Some(ValueOrParamRef::Value(SpecValue::String(_)))
             );
-            if !written && word(key).is_some_and(|name| names_a_column(key, name)) {
+            // `density` is the word for each cell's own, and no column.
+            let own = |name: &str| mark.kind == MarkKind::Density && name == DENSITY_WORD;
+            let column = |name: &str| names_a_column(key, name) && !(key == "r" && own(name));
+            if !written && word(key).is_some_and(column) {
                 idle.push((key, "by a param that names a column"));
             }
         }

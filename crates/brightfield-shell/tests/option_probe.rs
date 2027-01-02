@@ -804,6 +804,10 @@ fn an_option_that_cannot_act_is_named() {
             named(&format!("params: {{ by: c }}\n{by}"), key);
         }
     }
+    let sized = of("density", "type: dot, r: $by");
+    named(&format!("params: {{ by: c }}\n{sized}"), "r");
+    let by_density = format!("params: {{ by: density }}\n{sized}");
+    assert_eq!(notes(&by_density), Vec::<String>::new());
     named(&of("contour", "select: minX"), "select");
     named(&of("contour", "sort: { channel: x }"), "sort");
     named(&of("line", "stroke: red, fillOpacity: 0.5"), "fillOpacity");

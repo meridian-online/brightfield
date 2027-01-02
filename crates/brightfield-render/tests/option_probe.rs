@@ -1101,6 +1101,14 @@ fn a_number_written_as_text_is_no_column() {
             drawn(&chart(mark, &set), false).expect("it draws")
         };
         assert_eq!(of(text), of(number), "{mark} {key}");
+        let held = |value: &str| {
+            let mut set = pairs("x: a, y: b, type: dot, symbol: triangle");
+            set.push((key, "$held"));
+            let held = format!("params:\n  held: {value}\n");
+            let spec = chart(mark, &set).replacen("params:\n", &held, 1);
+            drawn(&spec, false).expect("it draws")
+        };
+        assert_eq!(held(text), of(number), "{mark} {key} by a param");
     }
 }
 
