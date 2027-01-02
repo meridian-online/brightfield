@@ -24,8 +24,8 @@ use brightfield_render::scene::{draw_plot, ChartData, PlotOptions, UnsampledDoma
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::layout::{
-    resolve_plot_margins_in, AxesSettings, AxisEnds, AxisReverse, CURVE_OPTION_KEYS,
-    FACET_OPTION_KEYS, GRID_OPTION_KEYS, READOUT_OPTION_KEYS,
+    idle_density_options, resolve_plot_margins_in, AxesSettings, AxisEnds, AxisReverse,
+    CURVE_OPTION_KEYS, FACET_OPTION_KEYS, GRID_OPTION_KEYS, READOUT_OPTION_KEYS,
 };
 use brightfield_spec::support::{mark_option_support, Support, SCHEMA_MARK_OPTIONS};
 use brightfield_spec::vocab::MarkKind;
@@ -1065,6 +1065,63 @@ fn a_line_that_fills_no_shape_wears_one_colour() {
         assert_ne!(gaps("\n    fill: orange"), gaps(""), "{mark}");
         // A row with no stroke of its own and no fill has no ink at all.
         assert_ne!(gaps("\n    fill: none"), gaps(""), "{mark}");
+    }
+}
+
+/// A note says a line's `fill` is not used just where the chart is the same
+/// without it, however its `stroke` is written.
+#[test]
+fn a_fill_is_said_to_be_unused_where_a_line_is_the_same_without_it() {
+    let strokes = [
+        "",
+        "black",
+        "'#333'",
+        "none",
+        "currentColor",
+        "'rgb(1, 2, 3)'",
+        "$ink",
+        "var(--plot-background)",
+        "c",
+        "{ sql: upper(c) }",
+    ];
+    let fills = [
+        "orange",
+        "'#f80'",
+        "'rgb(9, 8, 7)'",
+        "$ink",
+        "c",
+        "{ sql: upper(c) }",
+    ];
+    for mark in ["line", "lineX", "lineY", "link"] {
+        for stroke in strokes {
+            for opacity in ["", "0.4"] {
+                let spec = |fill: &str| {
+                    let set: String =
+                        [("stroke", stroke), ("fillOpacity", opacity), ("fill", fill)]
+                            .iter()
+                            .filter(|(_, value)| !value.is_empty())
+                            .map(|(key, value)| format!("\n    {key}: {value}"))
+                            .collect();
+                    // `insetTop` is a place to write the rest in.
+                    let mut base = pairs(channels(mark));
+                    base.push(("insetTop", "0"));
+                    chart(mark, &base)
+                        .replacen("params:\n", "params:\n  ink: orange\n", 1)
+                        .replace("\n    insetTop: 0", &set)
+                };
+                let without = drawn(&spec(""), false).expect("it draws");
+                for fill in fills {
+                    let spec = spec(fill);
+                    let parsed = parse_spec(&spec, Format::Yaml).expect("parses").spec;
+                    let marks = collect_marks(&parsed);
+                    let said = idle_density_options(marks[0], &parsed.params)
+                        .iter()
+                        .any(|(key, _)| *key == "fill");
+                    let same = drawn(&spec, false).expect("it draws") == without;
+                    assert_eq!(said, same, "{mark} {stroke} {opacity} {fill}");
+                }
+            }
+        }
     }
 }
 

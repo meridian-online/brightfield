@@ -11,7 +11,7 @@ use super::{
 };
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::transform::{names_a_column, takes_aggregate};
-use crate::vocab::{is_colour_literal, MarkKind};
+use crate::vocab::{css_colour_keyword_rgb, is_colour_literal, MarkKind};
 
 /// The words a grid's `interpolate` takes that fill its empty cells from the
 /// ones that hold rows.
@@ -272,7 +272,9 @@ pub fn idle_density_options(
             idle.push(("fillOpacity", "on a line with no `fill`"));
         }
         MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::Link => {
-            idle.extend(dropped_fill(mark, &held).map(|because| ("fill", because)));
+            idle.extend(
+                dropped_fill(mark, held("fillOpacity").is_some()).map(|because| ("fill", because)),
+            );
         }
         _ => {}
     }
@@ -321,38 +323,78 @@ fn is_a_place(sort: &SortSpec, mark: &Mark) -> bool {
     }
 }
 
+/// What a line or a link has for a colour under one key.
+enum WrittenInk {
+    /// Nothing, or a word that asks for no ink.
+    Unset,
+    /// `currentColor`, which is drawn as if nothing were written.
+    Inherited,
+    /// A colour in a form that is not read, such as `rgb(1, 2, 3)`.
+    Unread,
+    /// A `$param`, which no colour is read from.
+    Param,
+    Colour,
+    Column,
+}
+
+/// What `mark` has for a colour under `key`, where `none` is no ink.
+fn written_ink(mark: &Mark, key: &str) -> WrittenInk {
+    let value = match mark.options.get(key) {
+        None | Some(ValueOrParamRef::Value(SpecValue::Null)) => return WrittenInk::Unset,
+        Some(ValueOrParamRef::Param(_) | ValueOrParamRef::Value(SpecValue::Param(_))) => {
+            return WrittenInk::Param;
+        }
+        Some(ValueOrParamRef::Value(value)) => value,
+    };
+    match value {
+        SpecValue::String(written) => {
+            let page = written.split_whitespace().collect::<String>() == "var(--plot-background)";
+            let word = written.trim().to_ascii_lowercase();
+            match word.as_str() {
+                "none" | "transparent" => WrittenInk::Unset,
+                "currentcolor" => WrittenInk::Inherited,
+                word if !is_colour_literal(word) => WrittenInk::Column,
+                word if word.starts_with('#') || page || css_colour_keyword_rgb(word).is_some() => {
+                    WrittenInk::Colour
+                }
+                _ => WrittenInk::Unread,
+            }
+        }
+        // A summary the mark is not grouped for has a note of its own.
+        SpecValue::Transform(t) if t.expr.aggregates() && !takes_aggregate(mark.kind, key) => {
+            WrittenInk::Unset
+        }
+        SpecValue::Transform(_) | SpecValue::Aggregate { .. } => WrittenInk::Column,
+        _ => WrittenInk::Unset,
+    }
+}
+
 /// Why the `fill` of a line or a link is passed over, where it is. Without a
 /// `fillOpacity` there is no shape to fill, and the line has its `stroke`'s
 /// colour before its `fill`'s.
-fn dropped_fill<'a>(
-    mark: &Mark,
-    held: &impl Fn(&str) -> Option<&'a SpecValue>,
-) -> Option<&'static str> {
-    if held("fillOpacity").is_some() {
-        return None;
-    }
-    let column = match held("fill")? {
-        SpecValue::String(word) => {
-            let word = word.trim().to_ascii_lowercase();
-            if matches!(word.as_str(), "none" | "transparent") {
-                return None;
-            }
-            !is_colour_literal(&word)
-        }
-        // A summary the mark is not grouped for has a note of its own.
-        SpecValue::Transform(t) if t.expr.aggregates() && !takes_aggregate(mark.kind, "fill") => {
-            return None;
-        }
-        SpecValue::Transform(_) | SpecValue::Aggregate { .. } => true,
-        _ => return None,
+fn dropped_fill(mark: &Mark, fills: bool) -> Option<&'static str> {
+    let column = match written_ink(mark, "fill") {
+        WrittenInk::Unset => return None,
+        WrittenInk::Param => return Some("through a param on a line"),
+        WrittenInk::Unread => return Some("as a colour that is neither a name nor hex digits"),
+        WrittenInk::Inherited if fills => return Some("as `currentColor` on a line"),
+        WrittenInk::Colour | WrittenInk::Column if fills => return None,
+        WrittenInk::Column => true,
+        WrittenInk::Inherited | WrittenInk::Colour => false,
     };
-    match held("stroke") {
-        Some(SpecValue::String(word)) if is_colour_literal(word) => {
-            Some("beside a `stroke` on a line with no `fillOpacity`")
-        }
-        Some(SpecValue::String(_) | SpecValue::Transform(_) | SpecValue::Aggregate { .. }) => Some(
+    // A `stroke` that says to draw no line outranks the `fill` too.
+    let clear = matches!(
+        mark.options.get("stroke"),
+        Some(ValueOrParamRef::Value(SpecValue::String(word)))
+            if matches!(word.trim().to_ascii_lowercase().as_str(), "none" | "transparent")
+    );
+    match written_ink(mark, "stroke") {
+        WrittenInk::Column => Some(
             "on a line with no `fillOpacity`, except where the column its `stroke` reads is empty",
         ),
+        stroke if clear || matches!(stroke, WrittenInk::Colour) => {
+            Some("beside a `stroke` on a line with no `fillOpacity`")
+        }
         _ if column && mark.kind != MarkKind::Link => {
             Some("by a column on a line with no `fillOpacity`")
         }
@@ -494,19 +536,19 @@ mod tests {
     /// `stroke`, or one that names a column where the line takes none, is named.
     #[test]
     fn a_fill_a_line_does_not_take_is_named() {
-        let params = IndexMap::from([(
-            "ink".to_string(),
-            ParamNode::Value(SpecValue::String("orange".to_string())),
-        )]);
         let keys = |kind: &str, options: &str| {
-            let found = idle_density_options(&mark(&format!("mark: {kind}, {options}")), &params);
+            let mark = mark(&format!("mark: {kind}, {options}"));
+            let found = idle_density_options(&mark, &IndexMap::new());
             found.into_iter().map(|i| i.0).collect::<Vec<_>>()
         };
         for kind in ["line", "lineX", "lineY", "link"] {
             for dropped in [
                 "fill: orange, stroke: black",
-                "fill: $ink, stroke: c",
-                "fill: c, stroke: $ink",
+                "fill: orange, stroke: c",
+                "fill: $ink",
+                "fill: $ink, fillOpacity: 0.4",
+                "fill: 'rgb(1, 2, 3)'",
+                "fill: currentColor, fillOpacity: 0.4",
                 "fill: orange, stroke: none",
                 "fill: orange, stroke: black, fillOpacity: null",
             ] {
@@ -514,8 +556,11 @@ mod tests {
             }
             for used in [
                 "fill: orange",
-                "fill: $ink",
+                "fill: currentColor",
                 "fill: orange, stroke: null",
+                "fill: orange, stroke: $ink",
+                "fill: orange, stroke: currentColor",
+                "fill: orange, stroke: 'rgb(1, 2, 3)'",
                 "fill: none, stroke: black",
                 "fill: null, stroke: black",
                 "fill: orange, stroke: black, fillOpacity: 0.4",
