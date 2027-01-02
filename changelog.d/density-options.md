@@ -4,7 +4,6 @@
 - A heatmap can be one colour or show a sum or average of a column. A raster and a hexbin can be one colour, and `fill: density` draws a contour as filled bands.
 - `densityX` and `densityY` curves take `bandwidth`, `normalize`, `stack`, `offset` and `type`, and draw one curve for each value of a column on `fill` or `stroke`.
 - `type` draws a `density` mark as circles, hexagons or cells, and a hexbin as circles.
-
 - A note now names an option of a density mark whose value Brightfield does not take, such as `interpolate: cubic`, and says when a mark is split by more values than it can draw apart.
 
 ### Changed

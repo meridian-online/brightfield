@@ -12,4 +12,5 @@
 ### Fixed
 
 - `xAxis: null` and `yAxis: null` hide the axis, and `axis: null` the names of small charts too.
+- On a log axis whose low end a chart file sets, smaller values are placed past the end. Before, they were drawn on it.
 - Panning and zooming move a log or symlog axis, and keep the value under the pointer in place.
