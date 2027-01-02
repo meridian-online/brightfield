@@ -414,16 +414,10 @@ fn ticks_from_column(
             if !seen.insert(bits) {
                 continue;
             }
-            let tick = match &shown {
-                // The percent is rounded for the label, and not for the place.
-                Some(shown) => tick_for_number(shown, whole(v * 100.0), axis).map(|tick| Tick {
-                    value: v,
-                    position: scale.map_f64(v),
-                    ..tick
-                }),
-                None => tick_for_number(scale, v, axis),
-            };
-            if let Some(mut tick) = tick {
+            if let Some(mut tick) = tick_for_number(scale, v, axis) {
+                if let Some(shown) = &shown {
+                    tick.label = format_numeric_tick(shown, whole(v * 100.0), axis);
+                }
                 tick.label = text(row, tick.label);
                 out.push(tick);
                 if out.len() >= MAX_TICK_COUNT {
@@ -710,6 +704,12 @@ mod tests {
         assert_eq!(places, values.map(|v| scale.map_f64(v)));
         assert!(places[0] + 1.0 < places[1], "{places:?}");
         assert_eq!(ticks[2].label, "7");
+        // One before the axis starts has no tick, however it would be rounded.
+        let scale = axis_of(&spec, (1e-10, 1.0));
+        let batch = rows(&serde_json::json!([5e-12, 0.07]));
+        let ticks = resolve_ticks(&scale, 240.0, &axis, &batch, &map, Channel::X);
+        let labels: Vec<_> = ticks.iter().map(|tick| tick.label.as_str()).collect();
+        assert_eq!(labels, ["7"], "{ticks:?}");
     }
 
     /// An interval counts its steps in percent, so one that suits the data's own
