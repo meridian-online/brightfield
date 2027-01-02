@@ -17,7 +17,7 @@ use brightfield_spec::layout::{
 use brightfield_spec::vocab::{is_colour_literal, MarkKind};
 
 use crate::error::EmitError;
-use crate::ir::{Predicate, QueryPlan};
+use crate::ir::{Predicate, QueryPlan, ScalarValue};
 use crate::lower::{
     apply_data_filter, bin_space_expr, quoted_name, LowerCtx, MarkLower, FALLBACK_PLOT_PX,
 };
@@ -57,6 +57,9 @@ pub struct GridAxis {
     /// Whether the column's own least and greatest values are rounded outward,
     /// as `xNice` and `yNice` ask. Ends that are set are left as they are.
     pub nice: bool,
+    /// Whether the axis has a place for numbers above zero alone, as a log one
+    /// does, so that its ends are taken from those.
+    pub above_zero: bool,
     /// How many cells it has, as SQL.
     pub cells: String,
     /// The plot's scale over `{}`, a number: the space the cells are even in.
@@ -108,6 +111,20 @@ pub struct PixelGrid {
     pub cells: GridCells,
 }
 
+impl GridAxis {
+    /// The column's own least (`min`) or greatest (`max`) value with a place on
+    /// the axis, as SQL over the rows.
+    fn own_end(&self, which: &str) -> String {
+        let column = &self.column;
+        if self.above_zero {
+            let number = as_number(column);
+            format!("{which}({column}) FILTER (WHERE {number} > 0)")
+        } else {
+            format!("{which}({column})")
+        }
+    }
+}
+
 impl PixelGrid {
     /// Take from `predicate` the ranges it sets on the grid's own columns, which
     /// become the ends of the axes, and return what is left for the rows.
@@ -142,7 +159,16 @@ impl PixelGrid {
                     let named = |name: &String| *name == column || *name == quoted;
                     if named(&axis.column) || axis.calculated.as_ref().is_some_and(named) {
                         if axis.ends.is_none() {
-                            axis.ends = Some((lo.to_sql_literal(), hi.to_sql_literal()));
+                            // A range may come from a chart whose axis reaches
+                            // zero; this one starts at its least value above it.
+                            let through_zero = !matches!(lo, ScalarValue::Text(_))
+                                && lo.to_sql_literal().parse().is_ok_and(|n: f64| n <= 0.0);
+                            let lo = if axis.above_zero && through_zero {
+                                axis.own_end("min")
+                            } else {
+                                lo.to_sql_literal()
+                            };
+                            axis.ends = Some((lo, hi.to_sql_literal()));
                         }
                         return Predicate::True;
                     }
@@ -164,7 +190,7 @@ impl PixelGrid {
     pub fn sql(&self, input: &str, rows: &str) -> String {
         let end = |axis: &GridAxis, which: usize| match &axis.ends {
             Some((lo, hi)) => [lo, hi][which].clone(),
-            None => format!("{}({})", ["min", "max"][which], axis.column),
+            None => axis.own_end(["min", "max"][which]),
         };
         let place = |axis: &GridAxis, value: &str| {
             format!("TRY({})", axis.space.replace("{}", &as_number(value)))
@@ -600,12 +626,20 @@ impl MarkLower for PixelGridLowerer {
                     format!("make_timestamp({micros})")
                 }
             };
+            // A `denseLine` and a `rasterTile` are older than these two, and draw
+            // as they did: on the curve of the scale over dates, and nothing where
+            // a log axis has an end at zero or below.
+            let density = defaults.is_some();
+            let above_zero = density && !dated && scale.kind.drops_nonpositive();
             let sized = format!("round({pixels} / nullif({pixel}, 0))");
             let cells = number_sql(mark, key, false, &sized);
             GridAxis {
                 column,
                 calculated: None,
                 ends: match ctx.domains.axis(on) {
+                    // The axis leaves ends a log scale has no place for, and runs
+                    // over its rows.
+                    DomainReading::Ends { lo, .. } if above_zero && *lo <= 0.0 => None,
                     DomainReading::Ends { lo, hi, .. } => Some((written(*lo), written(*hi))),
                     _ => None,
                 },
@@ -618,7 +652,13 @@ impl MarkLower for PixelGridLowerer {
                     )
                     && !dated,
                 cells: format!("CAST(least({MOST_CELLS}, greatest(1, {cells})) AS INTEGER)"),
-                space: bin_space_expr("{}", scale),
+                above_zero,
+                // An axis of dates is even in time whatever scale the plot names.
+                space: if density && dated {
+                    "{}".to_string()
+                } else {
+                    bin_space_expr("{}", scale)
+                },
             }
         };
         let cells = if mark.kind == MarkKind::DenseLine {

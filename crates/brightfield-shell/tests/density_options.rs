@@ -167,3 +167,41 @@ fn a_chart_works_out_each_marks_grids_and_curves_once() {
         assert_eq!(work_done() - before, 1, "{mark}");
     }
 }
+
+/// A density on a log axis is drawn over its rows above zero, and ends the axis
+/// refuses are named, as they are under any other mark. Over dates the axis is one
+/// of time.
+#[test]
+fn a_density_on_a_log_axis_is_drawn_and_names_the_ends_it_refuses() {
+    for kind in ["raster", "heatmap", "contour", "density"] {
+        let mark = format!("mark: {kind}, x: x, y: y, pixelSize: 4");
+        let ends = |settings: &str| {
+            let chart = drawn(&mark, settings);
+            let Some(Scale::Log {
+                domain_min,
+                domain_max,
+                ..
+            }) = chart.plots[0].scales.get(Channel::X)
+            else {
+                panic!("{kind} {settings} has no log axis");
+            };
+            ((*domain_min, *domain_max), said(&chart))
+        };
+        let (rows, notes) = ends("xScale: log\n");
+        assert!(rows.0 > 0.0 && rows.1 >= 100.0, "{kind}: {rows:?}");
+        assert!(notes.is_empty(), "{kind}: {notes:?}");
+        let (refused, notes) = ends("xScale: log\nxDomain: [0, 50]\n");
+        assert_eq!(refused, rows, "{kind}");
+        let [note] = notes.as_slice() else {
+            panic!("{kind}: {notes:?}");
+        };
+        assert!(
+            note.contains("`xDomain: [0, 50]`") && note.contains("which a log scale cannot show"),
+            "{note}"
+        );
+        let dates = format!("mark: {kind}, x: day, y: y, pixelSize: 4");
+        let chart = drawn(&dates, "xScale: log\n");
+        let axis = chart.plots[0].scales.get(Channel::X);
+        assert!(matches!(axis, Some(Scale::Time { .. })), "{kind}: {axis:?}");
+    }
+}

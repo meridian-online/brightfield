@@ -844,3 +844,168 @@ fn a_null_interpolate_leaves_the_marks_own_way() {
         assert_eq!(held, own, "{mark}: held");
     }
 }
+
+/// Each row's cell for a 40 by 30 grid of `mark` over `a` and `b` of `rows`, with
+/// the two ends of x, and `a` known to be a date where `dated` says so.
+fn logged(rows: &str, mark: &str, plot: &str, dated: bool) -> (Cells, Option<[String; 2]>) {
+    let conn = Connection::open_in_memory().expect("DuckDB opens");
+    conn.execute_batch(&format!("CREATE TABLE t AS {rows}"))
+        .expect("the table is made");
+    let text = format!(
+        "data:\n  t: {{ type: table, query: 'SELECT * FROM t' }}\nplot:\n\
+         - {{ mark: {mark}, data: {{ from: t }}, x: a, y: b, width: 40, height: 30 }}\n{plot}"
+    );
+    let spec = parse_spec(&text, Format::Yaml).expect("parses").spec;
+    let facts = SourceFacts {
+        dates: dated
+            .then(|| ("t".to_string(), "\"a\"".to_string()))
+            .into_iter()
+            .collect(),
+        ..SourceFacts::default()
+    };
+    let sql = emit_query_keyed(&spec, 0, None, None, &[], None, &facts)
+        .expect("the mark lowers")
+        .sql;
+    let ends = conn
+        .query_row(
+            &format!("SELECT __bf_grid_x0::VARCHAR, __bf_grid_x1::VARCHAR FROM ({sql}) LIMIT 1"),
+            [],
+            |r| Ok([r.get(0)?, r.get(1)?]),
+        )
+        .ok();
+    (read(&conn, &sql, false), ends)
+}
+
+const DENSITIES: [&str; 4] = ["raster", "heatmap", "contour", "density"];
+const TILES: [&str; 2] = ["denseLine", "rasterTile"];
+
+const ABOVE_ZERO: &str = "SELECT pow(10, i / 50.0) AS a, 1.0 + i * 37 % 101 AS b \
+    FROM range(101) AS r(i)";
+
+/// Ends through zero are refused on a log axis, so a density's grid is over its
+/// rows, as the axis is. Ends above zero are the grid's.
+#[test]
+fn a_density_over_ends_a_log_axis_refuses_runs_over_its_rows() {
+    for mark in DENSITIES {
+        for (scale, other) in [("x", "y"), ("y", "x")] {
+            let plain = logged(ABOVE_ZERO, mark, &format!("{scale}Scale: log\n"), false);
+            assert!(plain.0.len() > 40, "{mark}: {plain:?}");
+            for domain in ["[0, 100]", "[-5, 50]"] {
+                let plot = format!("{scale}Scale: log\n{scale}Domain: {domain}\n");
+                let refused = logged(ABOVE_ZERO, mark, &plot, false);
+                assert_eq!(refused, plain, "{mark} {scale} {domain}");
+            }
+            let taken = format!("{scale}Scale: log\n{scale}Domain: [2, 50]\n");
+            let taken = logged(ABOVE_ZERO, mark, &taken, false);
+            assert!(!taken.0.is_empty() && taken != plain, "{mark} {scale}");
+            let free = format!("{scale}Scale: log\n{other}Domain: [0, 100]\n");
+            let free = logged(ABOVE_ZERO, mark, &free, false);
+            assert!(!free.0.is_empty() && free != plain, "{mark} {other}");
+        }
+    }
+}
+
+/// The rows a log axis has no place for are left out of a density's ends and its
+/// cells, and do not take the others with them.
+#[test]
+fn a_density_on_a_log_axis_leaves_out_the_rows_at_zero_and_below() {
+    let mixed =
+        format!("{ABOVE_ZERO} UNION ALL SELECT unnest([0, -4, 5, 6]), unnest([50, 50, 0, -3])");
+    let both = "xScale: log\nyScale: log\n";
+    for mark in DENSITIES {
+        let plain = logged(ABOVE_ZERO, mark, both, false);
+        assert!(plain.0.len() > 40, "{mark}: {plain:?}");
+        assert_eq!(logged(&mixed, mark, both, false), plain, "{mark}");
+        let none = "SELECT -i AS a, i AS b FROM range(5) AS r(i)";
+        assert!(logged(none, mark, both, false).0.is_empty(), "{mark}");
+        // The other scales have a place for each of these rows.
+        for scale in ["linear", "symlog", "sqrt", "pow"] {
+            let (cells, ends) = logged(&mixed, mark, &format!("xScale: {scale}\n"), false);
+            assert!(!cells.is_empty(), "{mark} {scale}");
+            assert_eq!(ends.expect("ends")[0], "-4.0", "{mark} {scale}");
+        }
+    }
+}
+
+/// A range through zero, brushed on a chart whose axis reaches it, narrows a
+/// density on a log axis to the rows it has a place for.
+#[test]
+fn a_range_through_zero_narrows_a_density_on_a_log_axis() {
+    let conn = Connection::open_in_memory().expect("DuckDB opens");
+    conn.execute_batch(&format!(
+        "CREATE TABLE t AS {ABOVE_ZERO} UNION ALL SELECT -4, 50"
+    ))
+    .expect("the table is made");
+    let brushed = |lo: f64| {
+        let text = "data:\n  t: { type: table, query: 'SELECT * FROM t' }\nplot:\n\
+             - { mark: raster, data: { from: t }, x: a, y: b, width: 40, height: 30 }\n\
+             xScale: log\n";
+        let spec = parse_spec(text, Format::Yaml).expect("parses").spec;
+        let plan = plan_for_mark(&spec, 0, None, None, None).expect("the mark lowers");
+        let QueryPlan::PixelGrid { input, mut grid } = plan else {
+            panic!("a grid: {plan:?}");
+        };
+        let left = grid.narrow(Predicate::Interval {
+            column: "a".to_string(),
+            lo: ScalarValue::Float(lo),
+            hi: ScalarValue::Float(50.0),
+            meta: None,
+        });
+        assert_eq!(left, Predicate::True);
+        let plan = QueryPlan::PixelGrid { input, grid };
+        let sql = brightfield_sql::render::render_query(&plan, &mut Vec::new());
+        read(&conn, &sql, false)
+    };
+    // The least value above zero is 1.
+    let from_one = brushed(1.0);
+    assert!(from_one.len() > 40, "{from_one:?}");
+    assert_eq!(brushed(-5.0), from_one);
+    assert_eq!(brushed(0.0), from_one);
+    assert_ne!(brushed(2.0), from_one);
+}
+
+const DAYS: &str = "SELECT DATE '1950-01-01' + CAST(i * 300 AS INTEGER) AS a, \
+    1.0 + i * 37 % 101 AS b FROM range(101) AS r(i)";
+
+/// A date axis is drawn even in time whatever scale the plot names, so a density's
+/// cells are too, on both sides of 1970.
+#[test]
+fn a_density_over_dates_has_cells_even_in_time() {
+    for mark in DENSITIES {
+        let plain = logged(DAYS, mark, "", true);
+        assert!(plain.0.len() > 40, "{mark}: {plain:?}");
+        for scale in ["log", "symlog", "sqrt"] {
+            let plot = format!("xScale: {scale}\n");
+            assert_eq!(logged(DAYS, mark, &plot, true), plain, "{mark} {scale}");
+        }
+        // A written end of zero is the start of 1970 and not refused.
+        let plot = "xScale: log\nxDomain: [0, 500000000000]\n";
+        let (_, ends) = logged(DAYS, mark, plot, true);
+        assert_eq!(ends.expect("ends")[0], "1970-01-01 00:00:00", "{mark}");
+    }
+}
+
+/// A `denseLine` and a `rasterTile` draw what they drew before the densities were
+/// counted on their grid: nothing where a log axis has an end at zero or below,
+/// and dates on the curve of the scale the plot names.
+#[test]
+fn the_tiled_marks_keep_their_cells_on_a_log_axis() {
+    let mixed = format!("{ABOVE_ZERO} UNION ALL SELECT 0, 50");
+    for mark in TILES {
+        let log = "xScale: log\n";
+        assert!(logged(ABOVE_ZERO, mark, log, false).0.len() > 40, "{mark}");
+        let refused = format!("{log}xDomain: [0, 100]\n");
+        for (rows, plot, dated) in [
+            (ABOVE_ZERO, refused.as_str(), false),
+            (&mixed, log, false),
+            (DAYS, log, true),
+        ] {
+            let (cells, _) = logged(rows, mark, plot, dated);
+            assert!(cells.is_empty(), "{mark} {plot} {dated}");
+        }
+        let later = DAYS.replace("1950", "1971");
+        let curved = logged(&later, mark, log, true).0;
+        assert!(curved.len() > 40, "{mark}");
+        assert_ne!(curved, logged(&later, mark, "", true).0, "{mark}");
+    }
+}
