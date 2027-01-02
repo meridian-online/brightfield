@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 
 use super::{density_groups, read_sort_spec, RowSelect, SortSpec, StackOrder};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
+use crate::transform::names_a_column;
 use crate::vocab::MarkKind;
 
 /// The words a grid's `interpolate` takes that fill its empty cells from the
@@ -156,6 +157,18 @@ pub fn idle_density_options(
         _ => None,
     };
     let drawn_as = word("type");
+    if matches!(mark.kind, MarkKind::Density | MarkKind::Hexbin) {
+        // The query is split by the columns the file names itself.
+        for key in ["z", "r", "rotate", "symbol"] {
+            let written = matches!(
+                mark.options.get(key),
+                Some(ValueOrParamRef::Value(SpecValue::String(_)))
+            );
+            if !written && word(key).is_some_and(|name| names_a_column(key, name)) {
+                idle.push((key, "by a param that names a column"));
+            }
+        }
+    }
     match mark.kind {
         MarkKind::Density if drawn_as == Some("cell") => {
             for key in ["r", "rotate", "symbol"] {

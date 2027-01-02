@@ -1997,9 +1997,9 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         // second time over the frame the analyst chose rather than over the
         // whole column. A navigation whose domain already matched the new
         // aspect — an unnavigated resize, or a resize back to the box the
-        // extent was set at — comes out unchanged, since the fit of an
-        // already-fit domain maps back to itself.
+        // extent was set at — comes out unchanged, being fitted already.
         scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
+        scales.forget_density_radii();
         for entry in entries {
             if entry.channel_map.mark_projection().is_undrawable() {
                 continue;

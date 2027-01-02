@@ -1,10 +1,6 @@
 //! Scale inference from Arrow batches, multi-layer unioning, axis classes, and decimal conversion.
 
-use std::sync::Arc;
-
-use arrow::array::{
-    Array, ArrayRef, Decimal128Array, Float64Array, StringArray, TimestampMicrosecondArray,
-};
+use arrow::array::{Array, Decimal128Array, Float64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{RampSettings, ScaleType, Symbol};
@@ -279,9 +275,7 @@ pub fn infer_scales_in(
         }
     }
 
-    if let Some(r_scale) = infer_radius_scale(&[(batch, channel_map)]) {
-        set.insert(Channel::R, r_scale);
-    }
+    insert_radius_scale(&mut set, &[(batch, channel_map)]);
     if let Some(symbol_scale) = infer_symbol_scale(&[(batch, channel_map)], ink) {
         set.insert(Channel::Symbol, symbol_scale);
     }
@@ -320,17 +314,47 @@ fn infer_radial_range(domain: (f64, f64), h25: Option<f64>) -> (f64, f64) {
     (r0, r1)
 }
 
-/// The radius scale of dots as large as the density of their own cells, one of
-/// `values` for each, as [`infer_radius_scale`] makes it from a column.
-pub(crate) fn density_radius_scale(values: Vec<f64>, channel_map: &ChannelMap) -> Option<Scale> {
-    let column = channel_map.get(Channel::R)?;
-    let values: ArrayRef = Arc::new(Float64Array::from(values));
-    let rows = RecordBatch::try_from_iter([(column, values)]).ok()?;
-    infer_radius_scale(&[(&rows, channel_map)])
+/// Put the radius scale of `scales` over `values` as well, the densities of the
+/// cells of a mark whose dots are as large as their own. The plot has one radius
+/// scale, so it covers the other layers' radii too.
+pub(crate) fn fit_density_radii(
+    scales: &mut ScaleSet,
+    values: impl IntoIterator<Item = f64>,
+    channel_map: &ChannelMap,
+) {
+    scales.density_radii.extend(values);
+    let both = scales.column_radii.iter().chain(&scales.density_radii);
+    let scale = radius_scale_over(both.copied().collect(), &[channel_map]);
+    if let Some(scale) = scale {
+        scales.insert(Channel::R, scale);
+    }
 }
 
-/// Infer the radius scale, a square root unless the plot names another, for
-/// `Channel::R` across the layers on a plot, matching Observable Plot's `r` scale:
+/// The numbers the layers' `r` columns hold, or `None` where no layer has one.
+fn radii(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Vec<f64>> {
+    let mut columns = entries
+        .iter()
+        .filter_map(|(batch, cm)| Some((batch, cm.get(Channel::R)?)))
+        .peekable();
+    columns.peek()?;
+    let held = columns.filter_map(|(batch, name)| crate::mark::column_as_f64(batch, name));
+    Some(held.flatten().flatten().filter(|v| v.is_finite()).collect())
+}
+
+/// Record the layers' radii on `set`, with the scale they are drawn on.
+fn insert_radius_scale(set: &mut ScaleSet, entries: &[(&RecordBatch, &ChannelMap)]) {
+    let Some(values) = radii(entries) else {
+        return;
+    };
+    set.column_radii.clone_from(&values);
+    let maps: Vec<&ChannelMap> = entries.iter().map(|(_, cm)| *cm).collect();
+    if let Some(scale) = radius_scale_over(values, &maps) {
+        set.insert(Channel::R, scale);
+    }
+}
+
+/// The radius scale, a square root unless the plot names another, over `values`,
+/// the radii of every layer on the plot `maps` are of, matching Observable Plot's `r` scale:
 /// - Domain defaults to `[0, max]` (zero-anchored) unless `rDomain` is set.
 /// - Range defaults via `infer_radial_range` (`3 * sqrt(d / h25)` using the
 ///   0.25 quantile of positive values, scaled down so the peak is at most
@@ -339,32 +363,10 @@ pub(crate) fn density_radius_scale(values: Vec<f64>, channel_map: &ChannelMap) -
 /// The plot's other radius settings bend the scale and move its ends after the
 /// range is read from them, as Plot does. Under `rScale: identity` each value is
 /// its own radius.
-fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> {
-    let mut values: Vec<f64> = Vec::new();
-    let mut r_domain: Option<(f64, f64)> = None;
-    let mut r_range: Option<(f64, f64)> = None;
-    let mut has_r_channel = false;
-
-    for (batch, cm) in entries {
-        if r_domain.is_none() {
-            r_domain = cm.r_domain();
-        }
-        if r_range.is_none() {
-            r_range = cm.r_range();
-        }
-        let Some(col_name) = cm.get(Channel::R) else {
-            continue;
-        };
-        has_r_channel = true;
-        if let Some(col_vals) = crate::mark::column_as_f64(batch, col_name) {
-            values.extend(col_vals.into_iter().flatten().filter(|v| v.is_finite()));
-        }
-    }
-
-    if !has_r_channel {
-        return None;
-    }
-    let settings = entries.iter().map(|(_, cm)| cm.r_settings());
+fn radius_scale_over(mut values: Vec<f64>, maps: &[&ChannelMap]) -> Option<Scale> {
+    let r_domain = maps.iter().find_map(|cm| cm.r_domain());
+    let r_range = maps.iter().find_map(|cm| cm.r_range());
+    let settings = maps.iter().map(|cm| cm.r_settings());
     let settings = settings.clone().find(|s| **s != Default::default());
     if settings.is_some_and(|s| s.identity) {
         return Some(radius_scale(
@@ -743,9 +745,7 @@ pub fn infer_scales_multi_in(
         }
     }
 
-    if let Some(r_scale) = infer_radius_scale(entries) {
-        set.insert(Channel::R, r_scale);
-    }
+    insert_radius_scale(&mut set, entries);
     if let Some(symbol_scale) = infer_symbol_scale(entries, ink) {
         set.insert(Channel::Symbol, symbol_scale);
     }

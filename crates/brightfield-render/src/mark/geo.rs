@@ -937,8 +937,8 @@ impl<'a> PointRadius<'a> {
 
 /// The pixel path of one feature's GeoJSON text `text`, each ring projected
 /// through `projection` and mapped through the plot's scales, and each point a
-/// circle of `radius` pixels, or `None` when
-/// the text holds nothing this build draws. What [`GeoRenderer::render`] fills
+/// circle of `radius` pixels, or `None` for text with no shape or place to draw.
+/// What [`GeoRenderer::render`] fills
 /// or strokes, and what [`GeoFeatures::geo_feature_at`] tests a pointer
 /// against, so a click lands on the shape that is drawn.
 fn feature_path(
@@ -1169,9 +1169,10 @@ struct Geometry {
 }
 
 /// Parse one GeoJSON geometry string. A `Polygon` yields its rings; a
-/// `MultiPolygon` yields every sub-polygon's rings flattened (all drawn into one
-/// feature [`BezPath`]); a `Point` and a `MultiPoint` yield their places; a
-/// `Feature` is unwrapped to its geometry. A line and malformed JSON yield nothing.
+/// `MultiPolygon` yields its polygons' rings flattened, drawn into one feature
+/// [`BezPath`]; a `Point` and a `MultiPoint` yield their places; a
+/// `Feature` is unwrapped to its geometry. A line and malformed JSON
+/// are not drawn.
 fn parse_geojson(text: &str) -> Geometry {
     let mut found = Geometry::default();
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {

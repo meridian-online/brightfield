@@ -140,7 +140,7 @@ The chart shelf's colour scale row offers each scale only on charts whose data-c
 
 ## Places in a geometry column
 
-A `geo` mark draws a `Point` or a `MultiPoint` as circles and a `Polygon` or a `MultiPolygon` as shapes (`parse_geojson` in `mark/geo.rs`). A circle is three pixels in radius unless the mark's `r` gives a number of pixels or a column, which takes the plot's radius scale and draws the largest first. A line is not drawn.
+A `geo` mark draws a `Point` or a `MultiPoint` as circles and a `Polygon` or a `MultiPolygon` as shapes (`parse_geojson` in `mark/geo.rs`). A circle is three pixels in radius unless the mark's `r` gives a number of pixels or a column, which takes the plot's radius scale and draws the largest first. Where places are grouped to sum up their `fill`, `r` may be a summary of its own or a column, which the groups are then split by. A line is not drawn.
 
 ## Shipped starts
 

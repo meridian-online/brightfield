@@ -1085,6 +1085,51 @@ fn a_hexbin_sizes_its_shapes_by_a_summary() {
     }
 }
 
+/// A turn or a size written as text is that number, and splits nothing.
+#[test]
+fn a_number_written_as_text_is_no_column() {
+    for (mark, key, number, text) in [
+        ("density", "rotate", "45", "'45'"),
+        ("hexbin", "rotate", "45", "'45'"),
+        ("dot", "r", "6", "'6'"),
+        ("density", "r", "6", "'6'"),
+        ("hexbin", "r", "6", "'6'"),
+    ] {
+        let of = |value: &'static str| {
+            let mut set = pairs("x: a, y: b, type: dot, symbol: triangle");
+            set.push((key, value));
+            drawn(&chart(mark, &set), false).expect("it draws")
+        };
+        assert_eq!(of(text), of(number), "{mark} {key}");
+    }
+}
+
+/// A place whose colour and size are each a summary is sized by its own, and a
+/// plain column sizes places that are summed up for their colour.
+#[test]
+fn a_summed_up_place_keeps_its_size() {
+    let place = |lon: i32, pop: i32, times: usize| {
+        let row = format!(
+            "    - {{ a: {lon}, pop: {pop}, geom: '{{\"type\":\"Point\",\"coordinates\":[{lon},0]}}' }}\n"
+        );
+        row.repeat(times)
+    };
+    let rows = [place(0, 90, 1), place(20, 20, 9)].concat();
+    let of = |extra: &str| {
+        let spec = format!(
+            "data:\n  t:\n{rows}plot:\n  - {{ mark: geo, data: {{ from: t }}, {extra} }}\n"
+        );
+        drawn(&spec, false).expect("it draws")
+    };
+    let plain = of("fill: { avg: a }");
+    let sizes = ["{ count: }", "pop", "{ max: a }", "{ sum: pop }"]
+        .map(|r| of(&format!("fill: {{ avg: a }}, r: {r}")));
+    for (at, size) in sizes.iter().enumerate() {
+        assert_ne!(*size, plain, "{at}");
+        assert!(sizes[..at].iter().all(|other| other != size), "{at}");
+    }
+}
+
 /// The probe can fail: an option nothing reads leaves the chart as it was.
 #[test]
 fn an_option_nothing_reads_leaves_the_chart_as_it_was() {

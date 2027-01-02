@@ -6,6 +6,7 @@
 //! mark said to read them.
 
 use brightfield_render::channel::Channel;
+use brightfield_render::scale::Scale;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::startup::default_layout;
@@ -733,6 +734,30 @@ fn notes(spec: &str) -> Vec<String> {
     found.map(|note| note.message.clone()).collect()
 }
 
+/// A plot has one radius scale, which covers the dots of one layer and the
+/// densities of another whichever is written first.
+#[test]
+fn a_density_shares_the_radius_scale_of_the_dots_beside_it() {
+    let dots = "  - { mark: dot, data: { from: t }, x: a, y: b, r: big }\n";
+    let density =
+        "  - { mark: density, data: { from: t }, x: a, y: b, r: density, pixelSize: 40 }\n";
+    let rows = "data:\n  t:\n    - { a: 1, b: 1, big: 4000 }\n    - { a: 9, b: 9, big: 9000 }\n";
+    let top = |layers: &str| {
+        let spec = format!("{rows}plot:\n{layers}");
+        let mut live = LiveDashboard::load_str(&spec, None).expect("it loads");
+        let composed = live.present().expect("the chart composes");
+        match composed.plots[0].scales.get(Channel::R) {
+            Some(Scale::Sqrt { domain_max, .. }) => *domain_max,
+            other => panic!("a radius scale, not {other:?}"),
+        }
+    };
+    for layers in [[dots, density], [density, dots]] {
+        assert_eq!(top(&layers.concat()), 9000.0);
+    }
+    let alone = top(density);
+    assert!(alone < 5.0, "{alone}");
+}
+
 #[test]
 fn an_option_that_cannot_act_is_named() {
     let named = |spec: &str, key: &str| {
@@ -773,6 +798,12 @@ fn an_option_that_cannot_act_is_named() {
     named(&of("density", "type: circle, symbol: star"), "symbol");
     named(&of("density", "sort: absent"), "sort");
     named(&of("hexbin", "symbol: star"), "symbol");
+    for key in ["z", "rotate", "symbol"] {
+        for mark in ["density", "hexbin"] {
+            let by = of(mark, &format!("type: dot, {key}: $by"));
+            named(&format!("params: {{ by: c }}\n{by}"), key);
+        }
+    }
     named(&of("contour", "select: minX"), "select");
     named(&of("contour", "sort: { channel: x }"), "sort");
     named(&of("line", "stroke: red, fillOpacity: 0.5"), "fillOpacity");

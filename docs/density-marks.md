@@ -55,7 +55,7 @@ The curve is split by what its `fill`, its `stroke` and its `z` name, and a `z` 
 
 `type` is `dot`, `circle`, `hexagon` or `cell` on a `density`, `dot`, `circle` or `hexagon` on a `hexbin`, and an area, a line or dots on a `densityX` or `densityY`. Mosaic also takes `text` there. No label is drawn for it here, and the file's author is told the option was not used.
 
-The dots of a `density` and the shapes of a `hexbin` take `r`, `rotate` and `symbol`. `r: density` on a `density` sizes each dot by its own cell, on the plot's radius scale, and a hexbin's `r` may count or sum up its rows. A column on any of them, or on `z`, splits the mark as a column on `fill` does. `symbol` is read on `type: dot` alone, since `circle` and `hexagon` name their own shape.
+The dots of a `density` and the shapes of a `hexbin` take `r`, `rotate` and `symbol`. `r: density` on a `density` sizes each dot by its own cell, on the plot's radius scale, which it shares with the dots of any other layer, and a hexbin's `r` may count or sum up its rows. A column on any of them, or on `z`, splits the mark as a column on `fill` does. The column is one the file names itself: one a `$param` holds is named in a note. `symbol` is read on `type: dot` alone, since `circle` and `hexagon` name their own shape.
 
 ## Hiding, ordering and picking
 

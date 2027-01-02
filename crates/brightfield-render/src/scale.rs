@@ -32,7 +32,7 @@ pub use infer::{
     merge_linear_scale, positional_axis_class, AxisClass,
 };
 pub(crate) use infer::{
-    decimal128_as_f64, decimal_column_as_f64, density_radius_scale, merge_cell_extent, union_scales,
+    decimal128_as_f64, decimal_column_as_f64, fit_density_radii, merge_cell_extent, union_scales,
 };
 pub use pin::{
     apply_colour_override, apply_colour_pin, apply_pinned_domains, log_ends_refused,
@@ -1348,6 +1348,10 @@ pub struct ScaleSet {
     view_extent_axes: (bool, bool),
     split: bool,
     hex_lattice: Option<HexLattice>,
+    /// What the layers' `r` columns hold, and the densities their dots are sized
+    /// by, which the one radius scale is over.
+    column_radii: Vec<f64>,
+    density_radii: Vec<f64>,
 }
 
 /// The hexagon lattice a hexbin layer binned its rows on, in DATA units: the
@@ -1402,6 +1406,11 @@ impl ScaleSet {
     pub fn set_navigated(&mut self) {
         self.navigated = true;
         self.navigated_axes = (true, true);
+    }
+
+    /// Forget the densities dots are sized by, before the marks are fitted again.
+    pub(crate) fn forget_density_radii(&mut self) {
+        self.density_radii.clear();
     }
 
     /// Record which positional axes `(x, y)` carry an installed pan/zoom extent.
@@ -1463,6 +1472,8 @@ impl ScaleSet {
             view_extent_axes: (false, false),
             split: false,
             hex_lattice: None,
+            column_radii: Vec::new(),
+            density_radii: Vec::new(),
         }
     }
 

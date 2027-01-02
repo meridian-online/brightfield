@@ -1552,6 +1552,16 @@ impl ChannelMap {
                     {
                         cm.set_literal_texts(vec![Some(s.clone())]);
                     }
+                    // A size written as text is the number it reads as.
+                    ValueOrParamRef::Value(SpecValue::String(size))
+                        if *ch == Channel::R
+                            && !brightfield_spec::transform::names_a_column("r", size) =>
+                    {
+                        let number = size.trim().trim_end_matches('%').trim_end_matches("px");
+                        if let Ok(radius) = number.trim().parse() {
+                            cm.insert_literal(*ch, radius);
+                        }
+                    }
                     ValueOrParamRef::Value(SpecValue::String(col)) => {
                         cm.insert(*ch, col.clone());
                     }
@@ -1587,8 +1597,14 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
-                                // The hexagon's middle may be that column too.
-                                Some(c) if *ch == Channel::R && mark.kind == MarkKind::Hexbin => {
+                                // The hexagon's middle or the fill may be that column too.
+                                Some(c)
+                                    if *ch == Channel::R
+                                        && matches!(
+                                            mark.kind,
+                                            MarkKind::Hexbin | MarkKind::Geo
+                                        ) =>
+                                {
                                     cm.computed_labels.insert(*ch, c.clone());
                                     brightfield_spec::transform::computed_column("r")
                                 }

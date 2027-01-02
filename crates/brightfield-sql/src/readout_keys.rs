@@ -11,10 +11,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use brightfield_spec::ast::{Mark, MarkData, ParamNode, Spec, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{
-    resolve_mark_filter, MarkFilter, MarkReadout, Symbol, MARK_FILTER_COLUMN,
-};
-use brightfield_spec::transform::computed_column;
+use brightfield_spec::layout::{resolve_mark_filter, MarkFilter, MarkReadout, MARK_FILTER_COLUMN};
+use brightfield_spec::transform::{computed_column, names_a_column};
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 
@@ -97,7 +95,7 @@ pub(crate) fn split_by_readout(
     params: &IndexMap<String, ParamNode>,
 ) -> QueryPlan {
     let plan = match opt_aggregate(&mark.options, "r") {
-        Some(mut radius) if mark.kind == MarkKind::Hexbin => {
+        Some(mut radius) if matches!(mark.kind, MarkKind::Hexbin | MarkKind::Geo) => {
             if let AggregateExpr::Call(call) = &mut radius {
                 // A summary of a column goes by that column's name, which is taken
                 // where x, y or the fill is made from the same one.
@@ -109,6 +107,15 @@ pub(crate) fn split_by_readout(
         }
         _ => plan,
     };
+    if mark.kind == MarkKind::Geo {
+        // Places grouped to be summed up keep the column that sizes them, or
+        // colours them where the size is what is summed up.
+        let keys: Vec<String> = ["fill", "r"]
+            .into_iter()
+            .filter_map(|key| shaping_column(mark, key).map(quoted_name))
+            .collect();
+        return group_by(plan, &keys);
+    }
     let keys = columns(mark, params);
     if keys.is_empty() || !splits(mark.kind) {
         return plan;
@@ -159,14 +166,14 @@ fn columns(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Vec<String> {
     columns
 }
 
-/// The column of a hexbin's rows that `key` names: what splits its hexagons, or
+/// The column of a mark's rows that `key` names: what splits its hexagons, or
 /// sizes, turns or shapes them. Hexagons at one place with two values of it are
 /// two hexagons.
 fn shaping_column<'a>(mark: &'a Mark, key: &str) -> Option<&'a str> {
     match mark.options.get(key)? {
-        ValueOrParamRef::Value(SpecValue::String(name)) => (!name.is_empty()
-            && (key != "symbol" || Symbol::from_wire(name.trim()).is_none()))
-        .then_some(name),
+        ValueOrParamRef::Value(SpecValue::String(name)) => {
+            (!name.is_empty() && names_a_column(key, name)).then_some(name)
+        }
         _ => None,
     }
 }
@@ -201,6 +208,29 @@ fn work_out(plan: QueryPlan, more: &AggregateExpr) -> QueryPlan {
             input: inner(input),
             columns,
         },
+        QueryPlan::AttachShapes {
+            input,
+            shapes,
+            shapes_key,
+            key,
+            shape_columns,
+            shapes_filter,
+            mut values,
+        } => {
+            let named = aggregate_output_column(more);
+            if !values.contains(&named) {
+                values.push(named);
+            }
+            QueryPlan::AttachShapes {
+                input: inner(input),
+                shapes,
+                shapes_key,
+                key,
+                shape_columns,
+                shapes_filter,
+                values,
+            }
+        }
         other => other,
     }
 }
@@ -226,6 +256,33 @@ fn group_by(plan: QueryPlan, keys: &[String]) -> QueryPlan {
             group_by: missing(keys, &[], &aggregates),
             aggregates,
         },
+        QueryPlan::AttachShapes {
+            input,
+            shapes,
+            shapes_key,
+            key,
+            shape_columns,
+            shapes_filter,
+            mut values,
+        } => {
+            // What a shape is named by comes from the table of shapes.
+            let mut more = missing(keys, &values, &[]);
+            more.retain(|key| {
+                !shape_columns
+                    .iter()
+                    .any(|column| quoted_name(column) == *key)
+            });
+            values.extend(more);
+            QueryPlan::AttachShapes {
+                input: inner(input),
+                shapes,
+                shapes_key,
+                key,
+                shape_columns,
+                shapes_filter,
+                values,
+            }
+        }
         // A `GROUP BY` returns its groups in no order, and a mark draws in row
         // order, so the rows one place now holds are put in theirs.
         QueryPlan::Order {

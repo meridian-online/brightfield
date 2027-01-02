@@ -85,7 +85,7 @@ pub(super) struct HexDots<'a> {
 }
 
 impl<'a> HexDots<'a> {
-    /// `None` for a hexbin that writes none of them, which fills its hexagons.
+    /// `None` for a hexbin that does not write one of them, which fills its hexagons.
     pub(super) fn of(
         batch: &RecordBatch,
         channel_map: &ChannelMap,

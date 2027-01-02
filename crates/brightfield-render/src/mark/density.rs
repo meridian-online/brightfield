@@ -9,7 +9,7 @@ use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
 use crate::paint::Paint;
-use crate::scale::{density_radius_scale, merge_cell_extent, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{fit_density_radii, merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
 use super::density_curve::{curves, fit_height, in_pixels};
 use super::grid_field::{by_density, draw_points, frame_size, pixel_fields, pixel_grids, Field};
@@ -730,9 +730,7 @@ impl MarkRenderer for Density2DRenderer {
                 .map(|grid| grid.density)
                 .unwrap_or_default()
         };
-        if let Some(scale) = density_radius_scale(values, channel_map) {
-            scales.insert(Channel::R, scale);
-        }
+        fit_density_radii(scales, values, channel_map);
     }
 }
 

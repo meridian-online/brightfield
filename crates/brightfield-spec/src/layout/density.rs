@@ -7,8 +7,8 @@
 
 use super::density_option::writes;
 use super::filter::group_filter_column;
-use super::Symbol;
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
+use crate::transform::names_a_column;
 use crate::vocab::{is_colour_literal, MarkKind};
 
 /// The word that asks for a cell's density where a column's name would go.
@@ -137,8 +137,7 @@ pub fn density_groups(mark: &Mark) -> Vec<&str> {
         if let Some(ValueOrParamRef::Value(SpecValue::String(name))) = mark.options.get(*key) {
             let constant = match *key {
                 "z" | "filter" => false,
-                "symbol" => name == DENSITY_WORD || Symbol::from_wire(name.trim()).is_some(),
-                "r" | "rotate" => name == DENSITY_WORD,
+                "r" | "rotate" | "symbol" => name == DENSITY_WORD || !names_a_column(key, name),
                 _ => name == DENSITY_WORD || is_colour_literal(name),
             };
             if !name.is_empty() && !constant && !groups.contains(&name.as_str()) {
