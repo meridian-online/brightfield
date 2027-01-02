@@ -62,7 +62,8 @@ fn table() -> Connection {
 }
 
 /// Each line is a mark, the option it writes, what the param `p` holds, and the
-/// cells the chart had when those values were first read.
+/// cells the chart had. They were recorded from the code as it was before the
+/// densities read these options, and not from the code under test.
 const BEFORE: &str = include_str!("data/tiled_odd_values.txt");
 
 #[test]
@@ -97,7 +98,9 @@ fn a_param_that_cannot_be_read_leaves_the_default() {
         }
     }
     let tile = |options: &str, held: &str| cells(&conn, "rasterTile", options, held);
-    assert_eq!(tile("origin: $p", "[.inf]"), tile("dx: 0", "1"));
+    for held in ["[.inf]", "[.nan]"] {
+        assert_eq!(tile("origin: $p", held), tile("dx: 0", "1"), "{held}");
+    }
     assert!(tile("origin: $p", "[5, x]").is_err());
     let plain = cells(&conn, "denseLine", "dx: 0", "1");
     for held in ["max", "[0]"] {

@@ -457,20 +457,22 @@ fn number_sql(mark: &Mark, key: &str, or_zero: bool, default: &str) -> String {
 
 /// The number a `denseLine` or a `rasterTile` reads from a param, whatever its
 /// sign. Nothing is one cell, or no grid as the `pad`, and a count of cells may be
-/// a switch or a number in quotes, as DuckDB casts either. `default` stands in
-/// for what it cannot read.
+/// a switch or a number in quotes, as DuckDB casts either. A count of cells, and a
+/// `pad` in quotes, is a whole number, a half rounded away from zero. `default`
+/// stands in for what it cannot read.
 fn tile_number_sql(param: &str, key: &str, default: &str) -> String {
     let held = format!("TRY_CAST(CAST(${param} AS VARCHAR) AS DOUBLE)");
-    let (before, after) = match key {
-        "width" | "height" => (format!("WHEN typeof(${param}) = 'BOOLEAN' THEN 1 "), ""),
-        "pixelSize" => (String::new(), " AND typeof($) <> 'VARCHAR'"),
-        _ => (String::new(), ""),
+    let quoted = format!("typeof(${param}) = 'VARCHAR'");
+    let read = match key {
+        "width" | "height" => format!(
+            "WHEN typeof(${param}) = 'BOOLEAN' THEN 1 WHEN isfinite({held}) THEN round({held})"
+        ),
+        "pixelSize" => format!("WHEN isfinite({held}) AND NOT {quoted} THEN {held}"),
+        _ => format!(
+            "WHEN isfinite({held}) THEN CASE WHEN {quoted} THEN round({held}) ELSE {held} END"
+        ),
     };
-    let after = after.replace('$', &format!("${param}"));
-    format!(
-        "CASE WHEN ${param} IS NULL THEN NULL {before}\
-         WHEN isfinite({held}){after} THEN {held} ELSE {default} END"
-    )
+    format!("CASE WHEN ${param} IS NULL THEN NULL {read} ELSE {default} END")
 }
 
 /// Whether each row is shared among the four cells nearest it, as SQL. The ways
