@@ -172,7 +172,7 @@ fn list_membership_is_the_only_thing_separating_a_warn_from_a_silence() {
     );
     assert!(
         found.contains("densityY:lineHeight"),
-        "`lineHeight` has no reader and must warn — the diagnostic follows list \
+        "`lineHeight` has no reader and must warn: the diagnostic follows list \
          membership and nothing else: {found:?}"
     );
 }

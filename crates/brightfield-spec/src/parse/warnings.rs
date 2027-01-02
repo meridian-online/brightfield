@@ -341,7 +341,7 @@ pub enum ParseWarning {
     },
 
     /// A plot attribute Mosaic's schema declares, that is not an axis's and
-    /// that no resolver reads: `lengthClamp`, `facetMargin`. The plot draws as
+    /// that no resolver reads: `lengthClamp`, `projectionRotate`. The plot draws as
     /// a file without it. [`crate::support::is_unread_plot_setting`] is the
     /// judge.
     UnreadPlotSetting {

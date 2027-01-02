@@ -861,11 +861,11 @@ pub fn build_multi_mark_scene_with_domains(
 }
 
 /// [`build_multi_mark_scene_with_domains`] with the positional domains this
-/// plot's spec asked to hold still — see [`PinnedDomains`] — what each
-/// positional axis asked for, its ticks, labels, side and gridlines — see
-/// [`AxesSettings`] — whether each axis is carried to zero or to
-/// round ends — see [`AxisEnds`] — and whether each axis runs from high to low
-/// — see [`AxisReverse`].
+/// plot's spec asked to hold still (see [`PinnedDomains`]), what each
+/// positional axis asked for, its ticks, labels, side and gridlines (see
+/// [`AxesSettings`]), whether each axis is carried to zero or to
+/// round ends (see [`AxisEnds`]), and whether each axis runs from high to low
+/// (see [`AxisReverse`]).
 ///
 /// The pin lands AFTER inference and after [`apply_unsampled_domains`], so the
 /// author's instruction outranks both what the drawn rows imply and what a
@@ -1996,8 +1996,8 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         // `DotRenderer::augment_scales` already computes at open, applied a
         // second time over the frame the analyst chose rather than over the
         // whole column. A navigation whose domain already matched the new
-        // aspect — an unnavigated resize, or a resize back to the box the
-        // extent was set at — comes out unchanged, being fitted already.
+        // aspect (an unnavigated resize, or a resize back to the box the
+        // extent was set at) comes out unchanged, being fitted already.
         scales.set_navigated_axes(extent.x.is_some(), extent.y.is_some());
         scales.forget_density_radii();
         for entry in entries {

@@ -85,9 +85,9 @@ deviations:
       render whatever the rows span.
     brightfield_behaviour: |
       `Fixed` is read from a plot's own `xDomain` and `yDomain`, and from
-      `xyDomain` for an axis that writes no domain of its own — which now
+      `xyDomain` for an axis that writes no domain of its own. That
       includes whatever `plotDefaults` set and the plot itself left unset,
-      merged in at parse time before this reading runs — and the capture
+      merged in at parse time before this reading runs. The capture
       moment is Mosaic's: the pin is taken from the scales the plot's FIRST
       composition drew against, so a plot whose first render is already
       filtered pins the filtered domain. The pin holds the domain through a
