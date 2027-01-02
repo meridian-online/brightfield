@@ -16,7 +16,7 @@ use crate::marker::{MarkerInk, Markers};
 use crate::paint::Paint;
 use crate::scale::ScaleSet;
 
-use super::outline::Outline;
+use super::outline::{fills_its_shape, strokes_its_line, Outline, ShapeFill};
 use super::{column_as_labels, constant_ink};
 
 /// The column whose values split the mark's rows into series: the one `z`
@@ -28,6 +28,19 @@ pub(super) fn series_column(channel_map: &ChannelMap, colour: Channel) -> Option
             .filter(|_| channel_map.colour(colour).is_none()),
         Series::One => None,
         Series::Column(column) => Some(column),
+    }
+}
+
+/// The colour channel that splits a line into series where no `z` does: the
+/// `fill` of one that fills its shape and reads it from a column, or the `stroke`.
+pub(super) fn line_colour(channel_map: &ChannelMap, scales: &ScaleSet) -> Channel {
+    let filled = fills_its_shape(channel_map, scales.ink())
+        && channel_map.has(Channel::Fill)
+        && channel_map.colour(Channel::Fill).is_none();
+    if filled {
+        Channel::Fill
+    } else {
+        Channel::Stroke
     }
 }
 
@@ -66,13 +79,22 @@ pub(super) fn curve_of(channel_map: &ChannelMap) -> CurveStyle {
     }
 }
 
+/// How one part of a line is drawn.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    stroke: Color,
+    width: f64,
+    /// The colour of the shape it makes, for a line that fills its shape.
+    fill: Option<Color>,
+}
+
 /// A part of a line drawn in one colour and width.
 struct Stretch {
     /// The place in the line's points of the stretch's first point.
     start: usize,
     /// The place of its last point.
     end: usize,
-    look: (Color, f64),
+    look: Look,
     /// The places of the points whose own look it is.
     alike: Range<usize>,
 }
@@ -88,6 +110,9 @@ pub(super) struct LineShape {
 pub(super) struct LinePainter<'a> {
     paint: Paint,
     by_row: Option<Outline<'a>>,
+    fill: Option<ShapeFill<'a>>,
+    /// Whether the line itself is drawn.
+    strokes: bool,
     constant: Color,
     page: Color,
     curve: CurveStyle,
@@ -140,6 +165,8 @@ impl<'a> LinePainter<'a> {
             by_row: channel_map
                 .has(Channel::Stroke)
                 .then(|| Outline::or_fill(scales, channel_map, batch)),
+            fill: ShapeFill::of(scales, channel_map, batch),
+            strokes: strokes_its_line(channel_map, scales.ink()),
             constant: constant_ink(channel_map, scales.ink()),
             page: scales.ink().background,
             curve: curve_of(channel_map),
@@ -148,7 +175,7 @@ impl<'a> LinePainter<'a> {
                 mid: style.marker_mid,
                 end: style.marker_end,
             },
-            in_series: series_column(channel_map, Channel::Stroke).is_some(),
+            in_series: series_column(channel_map, line_colour(channel_map, scales)).is_some(),
         }
     }
 
@@ -182,11 +209,13 @@ impl<'a> LinePainter<'a> {
     /// The stretches `draw` cuts the line through `points` into: one for a line
     /// of one look.
     fn stretches(&self, points: &[(usize, Point)]) -> Vec<Stretch> {
-        let ink = |row: usize| {
-            (
-                self.paint.stroke_colour(self.colour(row), row),
-                self.paint.width(row),
-            )
+        let ink = |row: usize| Look {
+            stroke: self.paint.stroke_colour(self.colour(row), row),
+            width: self.paint.width(row),
+            fill: self
+                .fill
+                .as_ref()
+                .map(|fill| self.paint.fill_colour(fill.colour(row), row)),
         };
         let mut stretches = Vec::new();
         let mut start = 0;
@@ -212,7 +241,7 @@ impl<'a> LinePainter<'a> {
     pub(super) fn shapes(&self, points: &[(usize, Point)]) -> Vec<LineShape> {
         self.stretches(points)
             .into_iter()
-            .filter(|stretch| stretch.end > stretch.start && stretch.look.1 > 0.0)
+            .filter(|stretch| stretch.end > stretch.start && stretch.look.width > 0.0)
             .filter_map(|stretch| {
                 let along: Vec<Point> = points[stretch.start..=stretch.end]
                     .iter()
@@ -221,7 +250,7 @@ impl<'a> LinePainter<'a> {
                 Some(LineShape {
                     row: points[stretch.alike].iter().map(|(row, _)| *row).min()?,
                     path: line_path(&along, self.curve),
-                    width: stretch.look.1,
+                    width: stretch.look.width,
                 })
             })
             .collect()
@@ -232,18 +261,19 @@ impl<'a> LinePainter<'a> {
         scene: &mut Scene,
         row: usize,
         points: &[Point],
-        look: (Color, f64),
+        look: Look,
         markers: Markers,
     ) {
         let path = line_path(points, self.curve);
-        self.paint.draw_inked(scene, &path, None, Some(look));
+        let line = self.strokes.then_some((look.stroke, look.width));
+        self.paint.draw_inked(scene, &path, look.fill, line);
         let line = self.paint.marker_colour(self.colour(row), row);
         let page = self.paint.marker_colour(self.page, row);
         let of = |ink| match ink {
             MarkerInk::Line => line,
             MarkerInk::Page => page,
         };
-        for marker in markers.shapes(&path, look.1) {
+        for marker in markers.shapes(&path, look.width) {
             self.paint.draw_marker(
                 scene,
                 &marker,

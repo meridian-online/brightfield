@@ -13,6 +13,7 @@ use super::grid_field::{
     by_density, draw_levels, fit_level_ramp, frame_size, levels_of, pixel_fields, pixel_grids,
     Field,
 };
+use super::grid_order::shown_groups;
 use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
 use super::tip_rows::TipCell;
 use super::{HighlightState, MarkRenderer, LINE_STROKE_WIDTH};
@@ -81,7 +82,12 @@ pub(super) fn contour_cells(
         .style()
         .thresholds
         .unwrap_or(DEFAULT_CONTOUR_LEVELS as f64);
-    let inside = |cell: &TipCell| cell.density > 0.0 && cell.density >= most / lines;
+    let shown = shown_groups(batch, channel_map);
+    let inside = |cell: &TipCell| {
+        cell.density > 0.0
+            && cell.density >= most / lines
+            && shown.as_ref().is_none_or(|shown| shown[cell.row])
+    };
     Some(cells.into_iter().filter(inside).collect())
 }
 

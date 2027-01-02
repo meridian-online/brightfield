@@ -22,7 +22,10 @@ use brightfield_spec::analysis::ChannelField;
 use brightfield_spec::ast::{
     AggregateFunc, DataSource, DataSourceKind, Mark, MarkData, SpecValue, ValueOrParamRef,
 };
-use brightfield_spec::layout::{MarkStackOffset, MarkStyle, PlotAxis, ScaleCurve, StackOffset};
+use brightfield_spec::layout::{
+    mark_kind_works_out_points, resolve_mark_filter, MarkFilter, MarkStackOffset, MarkStyle,
+    PlotAxis, ScaleCurve, StackOffset, MARK_FILTER_KEY,
+};
 use brightfield_spec::transform::{
     bin_high_column, channel_output, computed_column, draws_bin_span, grouped_by_option,
     splitting_channels, takes_aggregate, BinOptions, ChannelExpr, ComputedChannel, TransformCall,
@@ -52,6 +55,8 @@ pub(crate) fn lower_computed(
     ctx: &LowerCtx<'_>,
     lowerer: &dyn MarkLower,
 ) -> Result<Option<QueryPlan>, EmitError> {
+    let hidden = with_worked_out_filter(mark);
+    let mark = hidden.as_ref().unwrap_or(mark);
     let dated = |key: &str| lifted_date_bin(mark, key, ctx.dates).is_some();
     let has_date_bin = dated("x") || dated("y");
     let computed: Vec<(&str, &ComputedChannel)> = mark
@@ -81,6 +86,27 @@ pub(crate) fn lower_computed(
         return grouped(mark, ctx).map(Some);
     }
     row_by_row(mark, ctx, lowerer, &computed).map(Some)
+}
+
+/// `mark` with a `filter` written as SQL made a computed channel, where the mark is
+/// split into groups by it: a density or a contour. `None` for any other.
+fn with_worked_out_filter(mark: &Mark) -> Option<Mark> {
+    if !mark_kind_works_out_points(mark.kind) {
+        return None;
+    }
+    let Some(MarkFilter::Expression(sql)) = resolve_mark_filter(mark) else {
+        return None;
+    };
+    let worked_out = ComputedChannel {
+        expr: ChannelExpr::Literal(format!("({sql})")),
+        written: SpecValue::String(sql),
+    };
+    let mut mark = mark.clone();
+    mark.options.insert(
+        MARK_FILTER_KEY.to_string(),
+        ValueOrParamRef::Value(SpecValue::Transform(Box::new(worked_out))),
+    );
+    Some(mark)
 }
 
 /// The SQL of a computed channel over the source's rows.

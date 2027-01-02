@@ -9,10 +9,11 @@ use crate::channel::{Channel, ChannelMap};
 use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
 use crate::paint::Paint;
-use crate::scale::{merge_cell_extent, Scale, ScaleSet, SequentialScheme};
+use crate::scale::{density_radius_scale, merge_cell_extent, Scale, ScaleSet, SequentialScheme};
 
 use super::density_curve::{curves, fit_height, in_pixels};
-use super::grid_field::{draw_points, frame_size, pixel_fields, pixel_grids, Field};
+use super::grid_field::{by_density, draw_points, frame_size, pixel_fields, pixel_grids, Field};
+use super::grid_order::{arranged, GridCell};
 use super::outline::outline_stroke;
 use super::pixel_grid::{fit_axes, fit_group_ramp, is_grid};
 use super::raster::bin_step;
@@ -154,8 +155,17 @@ pub(super) fn density_cells(
         .unwrap_or_else(|| options.grid().map_or(0.0, |grid| grid.pad));
     let cells = grid_cells(batch, channel_map, scales, pad, None)?;
     let most = cells.iter().map(|cell| cell.density).fold(0.0, f64::max);
-    let drawn = |cell: &TipCell| cell.density / most > 0.01;
-    Some(cells.into_iter().filter(drawn).collect())
+    let drawn = |(_, cell): &(usize, &TipCell)| cell.density / most > 0.01;
+    // The place in `cells` stands for the grid, which the order does not ask for.
+    let held = cells.iter().enumerate().filter(drawn);
+    let held = held.map(|(field, cell)| GridCell {
+        field,
+        row: cell.row,
+        place: cell.place,
+        density: cell.density,
+    });
+    let shown = arranged(held.collect(), batch, channel_map);
+    Some(shown.iter().map(|cell| cells[cell.field]).collect())
 }
 
 /// The cells of a 2D density's grids that hold anything, in pixels, whether it is counted into
@@ -181,6 +191,7 @@ pub(super) fn grid_cells(
             let centre = (xs[at % xs.len()], ys[at / xs.len()]);
             found.push(TipCell {
                 row,
+                place: (at % xs.len(), at / xs.len()),
                 area: Rect::from_center_size(centre, size),
                 density: *density,
             });
@@ -646,7 +657,10 @@ impl MarkRenderer for Density2DRenderer {
             None => return,
         };
 
-        if matches!(options.text("type"), Some("hexagon" | "cell")) {
+        let shaped = ["r", "rotate", "symbol", "sort", "reverse", "select"]
+            .iter()
+            .any(|key| options.wrote(key));
+        if shaped || matches!(options.text("type"), Some("hexagon" | "cell")) {
             let place = |scale: &Scale, centres: &[f64]| -> Vec<f64> {
                 centres.iter().map(|v| scale.map_f64(*v)).collect()
             };
@@ -697,6 +711,28 @@ impl MarkRenderer for Density2DRenderer {
         }
         let channels = self.ramp_channels();
         fit_group_ramp(scales, batch, channel_map, channels, self.scheme);
+        if !by_density(channel_map, Channel::R) {
+            return;
+        }
+        let values: Vec<f64> = if is_grid(batch) {
+            let frame = ((x_range.1 - x_range.0).abs(), (y_range.1 - y_range.0).abs());
+            let grids = pixel_grids(batch, channel_map, frame);
+            let values = grids.iter().flat_map(|grid| grid.cells.clone()).collect();
+            channel_map.specialist().held().keep(batch, frame, grids);
+            values
+        } else {
+            let (Some(x), Some(y)) = (channel_map.get(Channel::X), channel_map.get(Channel::Y))
+            else {
+                return;
+            };
+            let steps = kde_cell_steps(channel_map, scales);
+            build_kde_grid_with_steps(batch, x, y, None, steps)
+                .map(|grid| grid.density)
+                .unwrap_or_default()
+        };
+        if let Some(scale) = density_radius_scale(values, channel_map) {
+            scales.insert(Channel::R, scale);
+        }
     }
 }
 

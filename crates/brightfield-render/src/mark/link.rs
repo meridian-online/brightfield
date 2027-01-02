@@ -11,7 +11,7 @@ use crate::marker::{MarkerInk, Markers};
 use crate::paint::Paint;
 use crate::scale::{as_scale_type, union_scales, Scale, ScaleSet};
 
-use super::outline::Outline;
+use super::outline::{strokes_its_line, Outline, ShapeFill};
 use super::series::curve_of;
 use super::{
     apply_highlight, column_as_f64, constant_ink, position_keys, resolve_position, HighlightState,
@@ -22,7 +22,8 @@ use super::{
 pub(super) const LINK_STROKE_WIDTH: f64 = 1.0;
 
 /// Renders link marks: one line or curve per row joining `(x1, y1)` to
-/// `(x2, y2)`, with optional curve interpolation and start/mid/end markers.
+/// `(x2, y2)`, with optional curve interpolation and start/mid/end markers, and
+/// the shape a curve makes filled where a `fill` stands beside a `fillOpacity`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LinkRenderer;
 
@@ -233,6 +234,8 @@ impl MarkRenderer for LinkRenderer {
         let by_row = (channel_map.has(Channel::Stroke) || channel_map.has(Channel::Fill))
             .then(|| Outline::or_fill(scales, channel_map, batch));
         let constant = constant_ink(channel_map, scales.ink());
+        let fill = ShapeFill::of(scales, channel_map, batch);
+        let strokes = strokes_its_line(channel_map, scales.ink());
         let style = channel_map.style();
         let markers = Markers {
             start: style.marker_start,
@@ -246,7 +249,10 @@ impl MarkRenderer for LinkRenderer {
                 .as_ref()
                 .map_or(constant, |stroke| stroke.colour(row));
             let colour = apply_highlight(base, row, highlight);
-            paint.stroke(scene, row, &path, colour);
+            let filled = fill
+                .as_ref()
+                .map(|fill| apply_highlight(fill.colour(row), row, highlight));
+            paint.draw(scene, row, &path, filled, strokes.then_some(colour));
             if !markers.is_empty() {
                 let width = paint.width(row);
                 let line_ink = paint.marker_colour(colour, row);

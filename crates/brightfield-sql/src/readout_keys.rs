@@ -11,12 +11,17 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use brightfield_spec::ast::{Mark, MarkData, ParamNode, Spec, SpecValue, ValueOrParamRef};
-use brightfield_spec::layout::{resolve_mark_filter, MarkFilter, MarkReadout, MARK_FILTER_COLUMN};
+use brightfield_spec::layout::{
+    resolve_mark_filter, MarkFilter, MarkReadout, Symbol, MARK_FILTER_COLUMN,
+};
+use brightfield_spec::transform::computed_column;
 use brightfield_spec::vocab::MarkKind;
 use indexmap::IndexMap;
 
-use crate::ir::{AggregateExpr, QueryPlan, SortDir};
-use crate::lower::{mark_filter_projection, quoted_name, SourceFacts};
+use crate::ir::{AggregateExpr, AggregateFunction, QueryPlan, SortDir};
+use crate::lower::{
+    aggregate_output_column, mark_filter_projection, opt_aggregate, quoted_name, SourceFacts,
+};
 
 /// The columns the marks of `spec` read out, each as its table and its
 /// name. A caller that can ask the tables names the ones they do not hold in
@@ -91,6 +96,19 @@ pub(crate) fn split_by_readout(
     mark: &Mark,
     params: &IndexMap<String, ParamNode>,
 ) -> QueryPlan {
+    let plan = match opt_aggregate(&mark.options, "r") {
+        Some(mut radius) if mark.kind == MarkKind::Hexbin => {
+            if let AggregateExpr::Call(call) = &mut radius {
+                // A summary of a column goes by that column's name, which is taken
+                // where x, y or the fill is made from the same one.
+                if call.func != AggregateFunction::Count {
+                    call.alias = Some(quoted_name(&computed_column("r")));
+                }
+            }
+            work_out(plan, &radius)
+        }
+        _ => plan,
+    };
     let keys = columns(mark, params);
     if keys.is_empty() || !splits(mark.kind) {
         return plan;
@@ -129,7 +147,62 @@ fn columns(mark: &Mark, params: &IndexMap<String, ParamNode>) -> Vec<String> {
         None => None,
     };
     columns.extend(filter.filter(|key| !columns.contains(key)));
+    if mark.kind == MarkKind::Hexbin {
+        let shaping = ["z", "r", "rotate", "symbol"].into_iter();
+        for name in shaping.filter_map(|key| shaping_column(mark, key)) {
+            let column = quoted_name(name);
+            if !columns.contains(&column) {
+                columns.push(column);
+            }
+        }
+    }
     columns
+}
+
+/// The column of a hexbin's rows that `key` names: what splits its hexagons, or
+/// sizes, turns or shapes them. Hexagons at one place with two values of it are
+/// two hexagons.
+fn shaping_column<'a>(mark: &'a Mark, key: &str) -> Option<&'a str> {
+    match mark.options.get(key)? {
+        ValueOrParamRef::Value(SpecValue::String(name)) => (!name.is_empty()
+            && (key != "symbol" || Symbol::from_wire(name.trim()).is_none()))
+        .then_some(name),
+        _ => None,
+    }
+}
+
+/// `plan` with `more` among what its grouping nearest the top works out.
+fn work_out(plan: QueryPlan, more: &AggregateExpr) -> QueryPlan {
+    let inner = |input: Box<QueryPlan>| Box::new(work_out(*input, more));
+    match plan {
+        QueryPlan::Aggregation {
+            input,
+            group_by,
+            mut aggregates,
+        } => {
+            let named = aggregate_output_column(more);
+            if !aggregates
+                .iter()
+                .any(|held| aggregate_output_column(held) == named)
+            {
+                aggregates.push(more.clone());
+            }
+            QueryPlan::Aggregation {
+                input,
+                group_by,
+                aggregates,
+            }
+        }
+        QueryPlan::Order { input, keys } => QueryPlan::Order {
+            input: inner(input),
+            keys,
+        },
+        QueryPlan::Projection { input, columns } => QueryPlan::Projection {
+            input: inner(input),
+            columns,
+        },
+        other => other,
+    }
 }
 
 /// Add `keys` to the grouping nearest the top of `plan`.

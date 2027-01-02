@@ -134,7 +134,7 @@ pub(super) fn split(
         return None;
     }
     let columns = match kind {
-        MarkKind::Contour | MarkKind::Density => split_columns(channel_map),
+        MarkKind::Contour | MarkKind::Density => split_columns(batch, channel_map),
         _ => PixelGridRenderer::group(channel_map).into_iter().collect(),
     };
     let split = Split {

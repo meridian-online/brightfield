@@ -47,7 +47,8 @@ Most charts have a readout with nothing written for it. A mark's `title`, `tip` 
 - **The order of the lines** is the channels the tip's `format` names, then `channels`, then the mark's own. `format` takes `null` or `false` to leave a channel out, or a number or date format. A radius goes by the plot's `rLabel`.
 - **A mark drawn from groups** has only the columns it is grouped by, so a `title` or a `channels` column becomes one of them (`sql/src/readout_keys.rs`), as in Mosaic: a bar of a sum is split into a piece for each title.
 - **A density, a contour and a fitted line** have no rows, so the tip reads the place on the curve, the cell or the line, its density where it has one, and the columns of its group. A title can name only those columns, and `channels` is named in a note.
-- **Named when it cannot act.** A note names a readout option on a chart split into small charts, one for a column the mark's rows do not hold, an `rLabel` no tip shows, and the parts of `tip` that only place its box.
+- **The names of small charts** are marks too. An `axisFx` or `axisFy` reads out at its labels and a `gridFx` or `gridFy` along its lines, from the last row of the panel named. Written with no `data` they have no rows, and a note says so.
+- **Named when it cannot act.** A note names a readout option on any other mark of a chart split into small charts, one for a column the mark's rows do not hold, an `rLabel` no tip shows, and the parts of `tip` that only place its box.
 
 ## Clauses
 

@@ -1804,6 +1804,7 @@ pub(super) fn compose_from_results(
                     if session.is_some_and(|session| session.lacks_readout(source, column)))
             };
             let tip_plot = TipPlot {
+                panels: panels.as_ref(),
                 lacks: &lacks,
                 node: plot_node.copied(),
                 params: &spec.params,
@@ -1830,7 +1831,6 @@ pub(super) fn compose_from_results(
             }
             let tips: Vec<TipLayer> = hover_marks
                 .iter()
-                .filter(|_| !scales.is_split())
                 .filter_map(|&mi| {
                     TipLayer::of(
                         mi,

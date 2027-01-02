@@ -425,7 +425,7 @@ fn a_summary_reads_out_its_group_and_its_tip() {
 }
 
 /// The charts above are every mark said to read a readout option, but for the
-/// frame, which is held below.
+/// frame and the names of small charts, which are held below.
 #[test]
 fn no_mark_that_reads_a_readout_option_is_left_out() {
     let held: Vec<&str> = CHARTS
@@ -436,7 +436,8 @@ fn no_mark_that_reads_a_readout_option_is_left_out() {
     for (mark, keys) in SCHEMA_MARK_OPTIONS {
         for key in READOUT_OPTION_KEYS {
             if keys.contains(key) && mark_option_support(mark, key) == Support::Read {
-                assert!(held.contains(mark) || *mark == "frame", "{mark}: {key}");
+                let below = ["frame", "axisFx", "axisFy", "gridFx", "gridFy"];
+                assert!(held.contains(mark) || below.contains(mark), "{mark}: {key}");
             }
         }
     }
@@ -523,6 +524,103 @@ fn a_dot_cut_off_at_the_frame_is_not_read_out() {
     for unheld in ["clip: false", "clip: null"] {
         let lines = read(&format!(", {unheld}"), "xDomain: [5.15, 9]\n");
         assert_eq!(lines, ["a: 5", "b: 7"], "{unheld}");
+    }
+}
+
+/// A fitted line is one shape, so the part of it that shows does not bring in its
+/// first point, which is outside the frame.
+#[test]
+fn a_fitted_line_is_read_out_only_where_it_shows() {
+    let line = chart("regressionY", "x: a, y: b", "tip: true");
+    let read = |rest: &str, at| read_out(&format!("{line}{rest}"), at);
+    let corner = (Share(0.01), Share(0.99));
+    let whole = read("", (Value(5.0), Share(0.5)));
+    assert!(!whole.is_empty(), "the line has points to read");
+    let cut = "yDomain: [5.9, 6.1]\n";
+    for corner in [corner, (Share(0.01), Share(0.01))] {
+        assert!(read(cut, corner).is_empty(), "{:?}", read(cut, corner));
+    }
+}
+
+/// A bin of days is printed in the date format its tip writes, at both its ends.
+#[test]
+fn a_bin_of_days_is_read_out_in_its_tips_format() {
+    let bars = |tip: &str| {
+        let spec = format!(
+            "data:\n  days:\n    type: table\n    query: \"SELECT DATE '2024-01-15' + \
+             (i * 31)::INTEGER AS day FROM range(6) AS r(i)\"\nplot:\n  - {{ mark: rectY, \
+             data: {{ from: days }}, x: {{ bin: day, interval: month }}, y: {{ count: }}, \
+             {tip} }}\nwidth: 400\nheight: 300\n"
+        );
+        // The middle of April, and not the edge between two bars.
+        read_out(&spec, (Share(0.58), Share(0.5)))
+    };
+    let plain = bars("tip: true");
+    assert!(plain[0].contains("2024-04-01"), "{plain:?}");
+    let dated = bars("tip: { format: { x: '%b %Y' } }");
+    assert_eq!(dated[0], "day: Apr 2024 to May 2024");
+}
+
+/// DuckDB reads a column's name in either case, and so does a readout.
+#[test]
+fn a_readout_column_is_found_in_either_case() {
+    let at = (Value(5.0), Value(7.0));
+    assert_eq!(
+        read_out(&chart("dot", "x: a, y: b", "title: Name"), at),
+        ["Birch"]
+    );
+    let lines = read_out(&chart("dot", "x: a, y: b", "channels: { town: NAME }"), at);
+    assert!(lines.contains(&"town: Birch".to_string()), "{lines:?}");
+    assert!(notes(&chart("dot", "x: a, y: b", "title: Name")).is_empty());
+}
+
+/// The names of small charts, and the lines along them, stand outside the charts
+/// and read out the row they are named from.
+#[test]
+fn the_names_of_small_charts_read_out_their_rows() {
+    let of = |mark: &str, extra: &str| {
+        let (down, split) = (
+            mark.ends_with("Fy"),
+            if mark.ends_with("Fy") { "fy" } else { "fx" },
+        );
+        let spec = format!(
+            "{ROWS}  - {{ mark: dot, data: {{ from: towns }}, x: a, y: b, {split}: c }}\n  \
+             - {{ mark: {mark}, data: {{ from: towns }}, {split}: c, {extra} }}\nwidth: 600\n\
+             height: 500\n"
+        );
+        let first = Share(0.5);
+        let at = match mark {
+            "axisFx" => (first, Share(-0.02)),
+            "axisFy" => (Share(1.02), first),
+            _ => (first, first),
+        };
+        // Away from the middle panel's name, on the side it does not stand.
+        let off = if down {
+            (Share(-0.02), first)
+        } else {
+            (first, Share(1.02))
+        };
+        (read_out(&spec, at), read_out(&spec, off), notes(&spec))
+    };
+    for mark in ["axisFx", "axisFy", "gridFx", "gridFy"] {
+        let split = if mark.ends_with("Fy") { "fy" } else { "fx" };
+        let (titled, off, said) = of(mark, "title: name");
+        assert_eq!(titled, ["Birch"], "{mark}");
+        if mark.starts_with("axis") {
+            assert!(off.is_empty(), "{mark}: {off:?}");
+        }
+        assert!(said.is_empty(), "{mark}: {said:?}");
+        let (tipped, ..) = of(mark, "tip: true, channels: { town: name }");
+        assert!(
+            tipped.contains(&"town: Birch".to_string()),
+            "{mark}: {tipped:?}"
+        );
+        assert!(
+            tipped.contains(&"c: q".to_string()),
+            "{mark} {split}: {tipped:?}"
+        );
+        let (silent, ..) = of(mark, "tip: false");
+        assert!(silent.is_empty(), "{mark}: {silent:?}");
     }
 }
 
@@ -669,6 +767,40 @@ fn an_option_that_cannot_act_is_named() {
     named(&density("marker: dot"), "marker");
     named(&density("type: lineY, r: 4"), "r");
     assert!(notes(&density("type: lineY, marker: dot, curve: step")).is_empty());
+
+    let of = |mark: &str, extra: &str| chart(mark, "x: a, y: b", extra);
+    named(&of("density", "type: cell, r: 4"), "r");
+    named(&of("density", "type: circle, symbol: star"), "symbol");
+    named(&of("density", "sort: absent"), "sort");
+    named(&of("hexbin", "symbol: star"), "symbol");
+    named(&of("contour", "select: minX"), "select");
+    named(&of("contour", "sort: { channel: x }"), "sort");
+    named(&of("line", "stroke: red, fillOpacity: 0.5"), "fillOpacity");
+    for mark in ["density", "hexbin"] {
+        for written in [
+            "fontSize: 20",
+            "text: c",
+            "lineAnchor: top",
+            "frameAnchor: left",
+        ] {
+            let key = written.split(':').next().expect("a name");
+            named(&of(mark, written), key);
+        }
+    }
+    for acts in [
+        of(
+            "density",
+            "type: dot, r: density, symbol: star, sort: density",
+        ),
+        of("hexbin", "type: dot, symbol: star, r: { count: }"),
+        of("contour", "select: first, sort: value, reverse: true"),
+        of("line", "fill: red, fillOpacity: 0.5"),
+    ] {
+        assert_eq!(notes(&acts), Vec::<String>::new(), "{acts}");
+    }
+    let named_only = "  - { mark: dot, data: { from: towns }, x: a, y: b, fx: c }\n  \
+                      - { mark: axisFx, title: name }\n";
+    named(&format!("{ROWS}{named_only}"), "title");
 
     let acts = chart(
         "dot",

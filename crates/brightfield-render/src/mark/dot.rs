@@ -45,7 +45,7 @@ pub(super) struct PlacedDot {
 }
 
 /// Resolved symbol source for a dot mark.
-enum DotSymbol<'a> {
+pub(super) enum DotSymbol<'a> {
     Constant(Symbol),
     Scaled {
         keys: Vec<Option<String>>,
@@ -54,7 +54,7 @@ enum DotSymbol<'a> {
 }
 
 impl<'a> DotSymbol<'a> {
-    fn of(
+    pub(super) fn of(
         scales: &'a ScaleSet,
         channel_map: &ChannelMap,
         batch: &RecordBatch,
@@ -76,7 +76,7 @@ impl<'a> DotSymbol<'a> {
         Self::Constant(Symbol::Circle)
     }
 
-    fn at(&self, row: usize) -> Option<Symbol> {
+    pub(super) fn at(&self, row: usize) -> Option<Symbol> {
         match self {
             Self::Constant(symbol) => Some(*symbol),
             Self::Scaled { keys, scale } => {
@@ -131,13 +131,13 @@ fn symbol_keys(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<String>
 }
 
 /// Resolved rotation angle in clockwise degrees for a dot mark.
-enum DotRotate {
+pub(super) enum DotRotate {
     Constant(f64),
     Column(Vec<Option<f64>>),
 }
 
 impl DotRotate {
-    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+    pub(super) fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         match &channel_map.style().rotate {
             Some(NumberOrColumn::Number(deg)) if deg.is_finite() => Self::Constant(*deg),
             Some(NumberOrColumn::Column(col)) => {
@@ -147,7 +147,7 @@ impl DotRotate {
         }
     }
 
-    fn at(&self, row: usize) -> f64 {
+    pub(super) fn at(&self, row: usize) -> f64 {
         let deg = match self {
             Self::Constant(deg) => *deg,
             Self::Column(values) => values.get(row).copied().flatten().unwrap_or(0.0),

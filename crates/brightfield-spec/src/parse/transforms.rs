@@ -353,6 +353,7 @@ pub(super) fn row_sort_is_readable(kind: MarkKind, parent: &serde_yaml::Mapping)
             | MarkKind::GridFx
             | MarkKind::GridFy
     ) && !crate::layout::mark_kind_orders_rows(kind, "sort")
+        && !crate::layout::mark_kind_works_out_points(kind)
     {
         return false;
     }
@@ -799,6 +800,10 @@ pub(super) fn consumed_option_shape_is_readable(
     if key == "z" && matches!(mark_name, "densityX" | "densityY") && maybe_lift(val).is_some() {
         return false;
     }
+    // A density draws its own dots, and no summary of rows sizes one.
+    if mark_name == "density" && key == "r" && maybe_lift(val).is_some() {
+        return false;
+    }
     if maybe_lift(val).is_some() {
         return true;
     }
@@ -846,7 +851,7 @@ pub(super) fn consumed_option_shape_is_readable(
             "opacity" | "fillOpacity" | "strokeOpacity" | "strokeWidth"
         );
         if names_a_transform(val) && (takes_a_column || matches!(key, "z" | "symbol" | "rotate")) {
-            return key == "z" || !summarises;
+            return key == "z" || !summarises || matches!(mark_name, "density" | "hexbin");
         }
         if summarises
             && takes_a_column
@@ -865,7 +870,7 @@ pub(super) fn consumed_option_shape_is_readable(
         _ => false,
     };
     match (mark_name, key) {
-        ("dot" | "dotX" | "dotY" | "circle", "r") => {
+        ("dot" | "dotX" | "dotY" | "circle" | "density" | "hexbin" | "geo", "r") => {
             is_finite_number(val)
                 || matches!(val, serde_yaml::Value::String(_))
                 || names_a_transform(val)

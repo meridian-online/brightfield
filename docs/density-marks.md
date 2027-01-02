@@ -55,6 +55,16 @@ The curve is split by what its `fill`, its `stroke` and its `z` name, and a `z` 
 
 `type` is `dot`, `circle`, `hexagon` or `cell` on a `density`, `dot`, `circle` or `hexagon` on a `hexbin`, and an area, a line or dots on a `densityX` or `densityY`. Mosaic also takes `text` there. No label is drawn for it here, and the file's author is told the option was not used.
 
+The dots of a `density` and the shapes of a `hexbin` take `r`, `rotate` and `symbol`. `r: density` on a `density` sizes each dot by its own cell, on the plot's radius scale, and a hexbin's `r` may count or sum up its rows. A column on any of them, or on `z`, splits the mark as a column on `fill` does. `symbol` is read on `type: dot` alone, since `circle` and `hexagon` name their own shape.
+
+## Hiding, ordering and picking
+
+`filter`, `sort`, `reverse` and `select` act on what the mark works out, and not on the rows it reads (`mark/grid_order.rs`):
+
+- **`filter`** splits the mark, and the groups it does not hold for are left out. Heights, colours, sizes and a contour's levels are still fitted to all of them, as in Mosaic.
+- **`sort`** is by `x`, `y`, `density` (`value` on a contour) or a column the mark is split by, and decides what is drawn on top. A note names one by any other column, which fails the whole chart in Mosaic.
+- **`select`** keeps one point, or one outline, of each group. A contour has no one place on x or y, so it takes `first` and `last` only.
+
 ## Not done
 
 - The hexagons of a `hexbin` are laid out over the default margins, whatever margins the plot writes.

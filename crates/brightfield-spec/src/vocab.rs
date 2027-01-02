@@ -696,6 +696,9 @@ pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
     ("heatmap", crate::layout::GRID_OPTION_KEYS),
     ("contour", crate::layout::GRID_OPTION_KEYS),
     ("density", crate::layout::GRID_OPTION_KEYS),
+    ("density", DOT_SHAPE_KEYS),
+    ("hexbin", DOT_SHAPE_KEYS),
+    ("geo", &["r"]),
     ("densityX", crate::layout::CURVE_OPTION_KEYS),
     ("densityY", crate::layout::CURVE_OPTION_KEYS),
     ("text", TEXT_KEYS),
@@ -759,6 +762,9 @@ const ERRORBAR_KEYS: &[&str] = &["ci", "marker", "markerStart", "markerMid", "ma
 
 /// Read by `RegressionRenderer` and `RegressionLowerer`.
 const REGRESSION_KEYS: &[&str] = &["ci", "precision", "z"];
+
+/// Read by the dots a `density` and a `hexbin` draw.
+const DOT_SHAPE_KEYS: &[&str] = &["r", "symbol", "rotate", "z"];
 
 /// Read by `DotRenderer` for `dot`.
 const DOT_KEYS: &[&str] = &["r", "symbol", "rotate", "frameAnchor", "z"];
@@ -1150,6 +1156,11 @@ const PICTURES: [&str; 3] = ["image", "denseLine", "rasterTile"];
 /// The specialist marks that are one net of lines.
 const MESHES: [&str; 2] = ["voronoiMesh", "delaunayMesh"];
 
+/// Whether the mark named `mark` is drawn from points it works out itself.
+fn works_out_points(mark: &str) -> bool {
+    MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_works_out_points)
+}
+
 /// Whether the drawn mark `mark` passes over `key`, one of the keys
 /// [`CONSUMED_MARK_OPTION_KEYS`] or [`PAINT_OPTION_KEYS`] says marks read. The
 /// author of a file that sets one is told it had no effect.
@@ -1159,6 +1170,7 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
             let apart = MarkKind::from_wire(mark)
                 .is_some_and(|kind| crate::layout::mark_kind_orders_rows(kind, key));
             !apart
+                && !works_out_points(mark)
                 && !matches!(
                     mark,
                     "barX"
@@ -1194,7 +1206,7 @@ fn mark_passes_over(mark: &str, key: &str) -> bool {
         // A mesh is lines, and takes no fill.
         "fill" | "fillOpacity" | "paintOrder" if MESHES.contains(&mark) => true,
         "fill" => mark == "image",
-        "fillOpacity" => matches!(mark, "line" | "lineX" | "lineY" | "link" | "image"),
+        "fillOpacity" => mark == "image",
         // A picture has no fill or edge of its own.
         "paintOrder" => PICTURES.contains(&mark),
         _ if key.starts_with("stroke") => PICTURES.contains(&mark),
@@ -1230,6 +1242,7 @@ pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_filters))
         || (key == "select"
             && MarkKind::from_wire(mark).is_some_and(crate::layout::mark_kind_row_selects))
+        || (matches!(key, "sort" | "reverse" | "select") && works_out_points(mark))
         || MarkKind::from_wire(mark)
             .is_some_and(|kind| crate::layout::mark_kind_reads_out(kind, key))
         || MarkKind::from_wire(mark)
@@ -1705,14 +1718,15 @@ mod tests {
         assert!(mark_option_is_consumed_by("dot", "r"));
         assert!(mark_option_is_consumed_by("dot", "channels"));
         assert!(!mark_option_is_consumed_by("line", "r"));
-        for (mark, key) in [("line", "channels"), ("geo", "tip"), ("barX", "title")] {
-            assert!(mark_option_is_consumed_by(mark, key), "{mark} {key}");
-        }
         for (mark, key) in [
-            ("image", "tip"),
-            ("density", "channels"),
+            ("line", "channels"),
+            ("geo", "tip"),
+            ("barX", "title"),
             ("axisFx", "title"),
         ] {
+            assert!(mark_option_is_consumed_by(mark, key), "{mark} {key}");
+        }
+        for (mark, key) in [("image", "tip"), ("density", "channels")] {
             assert!(!mark_option_is_consumed_by(mark, key), "{mark} {key}");
         }
         for key in ["dx", "dy", "fontSize", "frameAnchor"] {

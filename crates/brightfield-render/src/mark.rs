@@ -41,6 +41,7 @@ mod globe;
 mod grid_field;
 mod grid_groups;
 mod grid_interpolate;
+mod grid_order;
 mod grid_smooth;
 mod heatmap;
 mod hexbin;
@@ -95,6 +96,7 @@ pub(crate) use globe::fit_map;
 pub(crate) use globe::sphere_path;
 pub use globe::{globe_frame, graticule_every_ten, sphere_outline, GlobeRenderer};
 pub use grid_groups::{groups_drawn_together, MOST_GROUPS};
+pub use grid_order::sort_reads_a_point;
 pub use heatmap::HeatmapRenderer;
 pub use hexbin::HexbinRenderer;
 pub use hexgrid::HexgridRenderer;
@@ -2280,7 +2282,7 @@ fn shape_renderer(
         MarkKind::TickY => tick(TickAxis::Y),
         MarkKind::ErrorbarX => errorbar(ErrorbarAxis::X),
         MarkKind::ErrorbarY => errorbar(ErrorbarAxis::Y),
-        MarkKind::Link => RampedStroke::boxed(LinkRenderer, scheme),
+        MarkKind::Link => RampedStroke::boxed_line(LinkRenderer, scheme),
         MarkKind::Arrow => RampedStroke::boxed(ArrowRenderer, scheme),
         MarkKind::Rect => rect(RectKind::Xy),
         MarkKind::RectX => rect(RectKind::X),

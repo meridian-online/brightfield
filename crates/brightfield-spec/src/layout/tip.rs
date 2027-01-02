@@ -213,9 +213,6 @@ pub(crate) fn unread_tip_parts(tip: &SpecValue) -> Vec<String> {
 }
 
 /// Whether a mark of `kind` reads the readout option `key`.
-///
-/// The marks of a small chart's edges are left out, since a chart split into
-/// small charts has no readout.
 #[must_use]
 pub fn mark_kind_reads_out(kind: MarkKind, key: &str) -> bool {
     // A mark drawn from groups of its own returns none of the extra columns, and
@@ -239,6 +236,8 @@ pub fn mark_kind_reads_out(kind: MarkKind, key: &str) -> bool {
                     | MarkKind::AreaX
                     | MarkKind::AreaY
                     | MarkKind::Arrow
+                    | MarkKind::AxisFx
+                    | MarkKind::AxisFy
                     | MarkKind::AxisX
                     | MarkKind::AxisY
                     | MarkKind::BarX
@@ -253,6 +252,8 @@ pub fn mark_kind_reads_out(kind: MarkKind, key: &str) -> bool {
                     | MarkKind::ErrorbarX
                     | MarkKind::ErrorbarY
                     | MarkKind::Geo
+                    | MarkKind::GridFx
+                    | MarkKind::GridFy
                     | MarkKind::GridX
                     | MarkKind::GridY
                     | MarkKind::Hexbin

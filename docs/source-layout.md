@@ -151,6 +151,7 @@ Shared column classification, inks, and inline/chip painting live in `crates/bri
 | `geo.rs` | `GeoExtent`, `GraticuleKind`, `GraticuleLine`, `PlotGraticule`, `GeoRenderer`, `GeoFeatures`, and GeoJSON ring parsing. |
 | `globe.rs` | `GlobeRenderer` (`sphere` and `graticule`) and the frame a projection gives a whole globe. |
 | `grid_field.rs` | The lines, bands and points a `contour` and a `density` draw of a field of densities. |
+| `grid_order.rs` | Which of the points or outlines a density or a `contour` works out are drawn, and in what order: its `filter`, `sort`, `reverse` and `select`. |
 | `grid_groups.rs` | Which grid or curve each row of a split density belongs to, and the limits on how many one mark has. |
 | `grid_interpolate.rs` | The `nearest`, `barycentric` and `random-walk` filling of a grid's empty cells. |
 | `grid_smooth.rs` | The Gaussian a grid of cells is smoothed by. |

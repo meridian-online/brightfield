@@ -138,6 +138,10 @@ The chart shelf's colour scale row offers each scale only on charts whose data-c
 - **Quantile takes no typed domain.** Its cuts come from the rows, so the domain row steps between auto and fixed only. Ends the file already holds are kept, for the scale they were set on, and the row says they are not used.
 - **Log takes no domain that reaches zero.** The domain row refuses such an end as it is typed, as a log axis's range row does, and says so of one the file holds. Zero and negative values wear the low end of the ramp, which the scale row's foot says.
 
+## Places in a geometry column
+
+A `geo` mark draws a `Point` or a `MultiPoint` as circles and a `Polygon` or a `MultiPolygon` as shapes (`parse_geojson` in `mark/geo.rs`). A circle is three pixels in radius unless the mark's `r` gives a number of pixels or a column, which takes the plot's radius scale and draws the largest first. A line is not drawn.
+
 ## Shipped starts
 
 - **USGS Earthquakes 2025** (`examples/starts/usgs-earthquakes-2025`): includes `countries` and `country_names` steps reading `data/boundaries/` and places the grey country backdrop layer first in its unprojected earthquake map (keeping Antarctica because earthquakes reach below 60 degrees south).

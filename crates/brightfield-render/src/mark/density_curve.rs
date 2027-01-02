@@ -7,12 +7,13 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float64Array, StringArray, UInt64Array};
+use arrow::array::{ArrayRef, Float64Array, StringArray, UInt32Array, UInt64Array};
+use arrow::compute::take_record_batch;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::layout::{
-    Series, StackOrder, Symbol, SymbolOrColumn, CURVE_OPTION_KEYS, DENSITY_WORD,
+    Series, SortSpec, StackOrder, Symbol, SymbolOrColumn, CURVE_OPTION_KEYS, DENSITY_WORD,
 };
 use brightfield_spec::vocab::MarkKind;
 
@@ -23,9 +24,11 @@ use super::area::{stacked_spans_extent, AreaAxis, AreaRenderer};
 use super::density::{plain_curve_rows, DensityAxis};
 use super::dot::{DotAxis, DotRenderer};
 use super::grid_groups::{group_labels, most_curves, Division, Groups};
+use super::grid_order::shown_groups;
 use super::line::{LineAxis, LineRenderer};
 use super::pixel_grid::number_colour;
-use super::{array_as_f64, column_as_f64, MarkRenderer, DENSITY_COUNT_COL};
+use super::stack::RowSortKeys;
+use super::{array_as_f64, column_as_f64, select_row_indices, MarkRenderer, DENSITY_COUNT_COL};
 
 /// The column a curve's height is returned in.
 pub(super) const HEIGHT: &str = "__bf_density";
@@ -34,6 +37,8 @@ const SERIES: &str = "__bf_curve";
 /// The numbers of the group column a stack's `order` names, which the curves'
 /// own copy of it holds as names.
 const ORDER: &str = "__bf_curve_order";
+/// The numbers of the group a `sort` names, whose own column holds its names.
+const SORTED: &str = "__bf_curve_sort";
 
 /// Mosaic's smoothing where the file writes none, in pixels.
 const BANDWIDTH: f64 = 20.0;
@@ -65,10 +70,13 @@ pub(super) struct Curves {
     /// Whether the curves stand on one another: an area does, and lines and dots
     /// are each drawn at their own height.
     stacks: bool,
+    /// The height of the highest curve, hidden or not: the axis is made over them
+    /// all, as Observable Plot filters a mark after its scales are made.
+    top: f64,
 }
 
 /// The columns of `batch` that split it into curves: what the `fill`, the `stroke`
-/// and the `z` name.
+/// and the `z` name, and the `filter` that hides some of them.
 fn groups<'a>(batch: &RecordBatch, channel_map: &'a ChannelMap, along: &str) -> Vec<&'a str> {
     let mut groups = Vec::new();
     for channel in [Channel::Fill, Channel::Stroke] {
@@ -82,6 +90,12 @@ fn groups<'a>(batch: &RecordBatch, channel_map: &'a ChannelMap, along: &str) -> 
     }
     if let Series::Column(name) = &channel_map.style().series {
         let known = groups.contains(&name.as_str()) || name == along;
+        if !known && batch.schema().index_of(name).is_ok() {
+            groups.push(name);
+        }
+    }
+    if let Some(name) = channel_map.group_filter() {
+        let known = groups.contains(&name) || name == along;
         if !known && batch.schema().index_of(name).is_ok() {
             groups.push(name);
         }
@@ -319,6 +333,7 @@ pub(super) fn curves(
         }
     }
 
+    let top = high.iter().copied().fold(0.0, f64::max);
     let mut columns: Vec<(String, ArrayRef)> = vec![
         (column.to_string(), Arc::new(Float64Array::from(on))),
         (HEIGHT.to_string(), Arc::new(Float64Array::from(high))),
@@ -337,6 +352,28 @@ pub(super) fn curves(
     for (name, labels) in split.iter().zip(&labels) {
         let mut held = arrow::compute::take(batch.column_by_name(name)?, &from, None).ok()?;
         if let Some(numbers) = array_as_f64(held.as_ref()) {
+            let sorts = match &style.sort {
+                Some(SortSpec::Column {
+                    name: by,
+                    descending,
+                }) => (by == name).then_some(*descending),
+                Some(SortSpec::Channel {
+                    channel,
+                    descending,
+                }) => Channel::from_wire(channel)
+                    .and_then(|channel| channel_map.get(channel))
+                    .filter(|by| by == name)
+                    .map(|_| *descending),
+                _ => None,
+            };
+            if let Some(descending) = sorts {
+                style.sort = Some(SortSpec::Column {
+                    name: SORTED.to_string(),
+                    descending,
+                });
+                let numbers = Float64Array::from(numbers.clone());
+                columns.push((SORTED.to_string(), Arc::new(numbers)));
+            }
             if let Some(order) = &style.order {
                 if order.column() == Some(*name) {
                     style.order = Some(ordered_by(order, ORDER));
@@ -447,17 +484,73 @@ pub(super) fn curves(
         })
     };
     drawn.set_style(style);
-    let area = !(kind.starts_with("line")
-        || kind.starts_with("dot")
-        || matches!(kind, "circle" | "hexagon"));
+    let stacks = drawn_as == as_area && options.is_on("stack");
+    let mut by_height = drawn.clone();
+    by_height.insert(rises, HEIGHT.to_string());
+    if let Some(SortSpec::Column { name, descending }) = &drawn.style().sort {
+        // A curve's height goes by the name a grid's does.
+        if name == DENSITY_WORD && batch.column_by_name(name).is_none() {
+            let mut style = drawn.style().clone();
+            style.sort = Some(SortSpec::Column {
+                name: HEIGHT.to_string(),
+                descending: *descending,
+            });
+            by_height.set_style(style);
+        }
+    }
+    let hidden = shown_groups(batch, channel_map).map(|shown| {
+        #[allow(clippy::cast_possible_truncation)]
+        let shows = |row: &Option<u64>| row.is_some_and(|row| shown[row as usize]);
+        from.iter().map(|row| shows(&row)).collect::<Vec<bool>>()
+    });
+    let rows = chosen(rows, hidden, &by_height, stacks)?;
+    let mut style = drawn.style().clone();
+    if style.sort.is_some() || style.reverse || style.select.is_some() {
+        // The points are in their order already, and are joined in it.
+        style.sort = Some(SortSpec::None);
+        style.reverse &= stacks;
+        style.select = None;
+        drawn.set_style(style);
+    }
     Some(Curves {
         rows,
         channels: drawn,
         renderer,
         scales: named,
         kind: drawn_as,
-        stacks: area && options.is_on("stack"),
+        stacks,
+        top,
     })
+}
+
+/// The points of `rows` that are drawn, in the order they are: those of the groups
+/// `shown` holds for, sorted, reversed and picked from as `channels` asks. A
+/// stacking area turns its stack round by `reverse`, and not its points.
+fn chosen(
+    rows: RecordBatch,
+    shown: Option<Vec<bool>>,
+    channels: &ChannelMap,
+    stacks: bool,
+) -> Option<RecordBatch> {
+    let style = channels.style();
+    let mut kept: Vec<usize> = (0..rows.num_rows())
+        .filter(|row| shown.as_ref().is_none_or(|shown| shown[*row]))
+        .collect();
+    if let Some(keys) = RowSortKeys::of(&rows, channels) {
+        kept.sort_by(|&a, &b| keys.cmp_rows(a, b));
+    }
+    if style.reverse && !stacks {
+        kept.reverse();
+    }
+    if let Some(select) = style.select {
+        kept = select_row_indices(&rows, channels, &kept, select);
+    }
+    if kept.iter().copied().eq(0..rows.num_rows()) {
+        return Some(rows);
+    }
+    let kept =
+        UInt32Array::from_iter_values(kept.into_iter().filter_map(|i| u32::try_from(i).ok()));
+    take_record_batch(&rows, &kept).ok()
 }
 
 /// A curve as a readout reads it: the kind of mark it is drawn as, its rows, the
@@ -517,10 +610,7 @@ pub(super) fn fit_height(
     let ends = if made.stacks {
         stacked_spans_extent(area_axis(axis), &made.rows, &made.channels)
     } else {
-        column_as_f64(&made.rows, HEIGHT).map(|heights| {
-            let top = heights.into_iter().flatten().fold(0.0, f64::max);
-            (0.0, top)
-        })
+        Some((0.0, made.top))
     };
     if let Some((lo, hi)) = ends.filter(|(lo, hi)| lo.is_finite() && hi > lo) {
         merge_cell_extent(scales, rises, lo.min(0.0), hi, range);

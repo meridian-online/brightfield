@@ -708,9 +708,9 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** Rows past the ends of a written domain are drawn in that room, and a brush drawn over them keeps them.
 
 
-## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, and a margin on a mark
+## DEV-0034 — settings that change nothing in a Mosaic chart: `fxLine` and `fyLine`, markers on an axis mark, picks on a facet grid mark, a margin on a mark, and `frameAnchor` on a density or a `hexbin`
 
-**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked. A `margin`, `marginTop`, `marginRight`, `marginBottom` or `marginLeft` on a mark is never used: `DEFAULT_ATTRIBUTES` in Mosaic's `plot.js` writes four margins on every plot, and those stand over what a mark asks for.
+**Mosaic behaviour.** Mosaic hands `fxLine` and `fyLine` to Observable Plot, which draws no line along the names of small charts whatever they are set to. It takes `marker`, `markerStart`, `markerMid` and `markerEnd` on an axis mark, whose ticks wear none, and `select`, `sort`, `reverse` and `z` on `gridFx` and `gridFy`, which draw the same line whichever of a panel's rows is picked. A `margin`, `marginTop`, `marginRight`, `marginBottom` or `marginLeft` on a mark is never used: `DEFAULT_ATTRIBUTES` in Mosaic's `plot.js` writes four margins on every plot, and those stand over what a mark asks for. A `frameAnchor` places a mark that lacks an x or a y, and `Density1DMark.js`, `Density2DMark.js` and `HexbinMark.js` give each place they draw both.
 
 
 **Brightfield behaviour.** The chart is drawn as it is without them, and a note names each one a file sets, once.
@@ -785,6 +785,17 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 **Rationale.** The picture, the line or the summary has no row for a readout to name, or to order or leave out, and laying pictures over each other hides all but the last.
 
 
+## DEV-0041 — `fill` on a `line`, `lineX`, `lineY` or `link` with no `fillOpacity`
+
+**Mosaic behaviour.** Mosaic hands `fill` to Observable Plot, which fills the shape the line encloses and draws no line unless a `stroke` is written too.
+
+
+**Brightfield behaviour.** A `fill` with no `fillOpacity` beside it is the colour of the line. With one, the shape is filled at that opacity, and the line is drawn only where a `stroke` names its colour. A note names a `fillOpacity` with no `fill`.
+
+
+**Rationale.** A line written with a `fill` is nearly always meant as a line in that colour, and a solid shape across the chart hides what is under it. An author who writes an opacity for the fill is asking for the shape.
+
+
 ## DEV-0042 — a `raster`, `heatmap`, `contour`, `density`, `densityX` or `densityY` split by a column with very many values, and a `denseLine` or a `rasterTile` split into more cells than can be held at once
 
 **Mosaic behaviour.** Mosaic draws a picture or a curve for each value, however many there are.
@@ -805,5 +816,16 @@ A name drawn over an axis or off the chart cannot be read, so the names give way
 
 
 **Rationale.** A filled picture lines up with the one that is not filled.
+
+
+## DEV-0044 — `filter` by a column on a `densityX` or `densityY`, `sort` by a column a density or a `contour` is not split by, and `select` by a place on x or y on a `contour`
+
+**Mosaic behaviour.** These marks draw rows Mosaic works out, which hold the columns the mark is split by and no others (`Density1DMark.js`, `Density2DMark.js` and `ContourMark.js`). Observable Plot is asked for a column that is not there, or for the place of a shape that has none, and the whole chart fails.
+
+
+**Brightfield behaviour.** A filter column splits the curve, as it already splits a `density` in Mosaic, and the curves it does not hold for are left out. The `sort` and the `select` are not used, and a note names each.
+
+
+**Rationale.** The chart is drawn, and the filter does what it says.
 
 

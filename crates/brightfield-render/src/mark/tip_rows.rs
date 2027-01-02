@@ -5,6 +5,7 @@
 //! read from rows worked out here: a curve's own points, a grid's cells, a fitted
 //! line's values. Each carries the columns of the group it is of.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Float64Array, UInt64Array};
@@ -15,16 +16,18 @@ use brightfield_spec::vocab::MarkKind;
 use kurbo::{BezPath, Point, Rect, Shape};
 
 use crate::channel::{AxisMarkKind, Channel, ChannelMap};
+use crate::facet::FacetGrid;
 use crate::pick::{self, Along, Element, Outline};
 use crate::scale::{Scale, ScaleSet};
+use crate::text::{measure_width, LABEL_SIZE};
 
 use super::area::{area_points, AreaAxis};
-use super::axis_mark::resolve_axis_anchor;
+use super::axis_mark::{facet_ticks, resolve_axis_anchor};
 use super::contour::contour_cells;
 use super::density::{density_cells, DensityAxis};
 use super::density_curve::{curve_rows, HEIGHT};
 use super::drawn::{elements, row_points_for};
-use super::hexbin::{HEX_DX_COL, HEX_DY_COL};
+use super::hexbin::{HexDots, HEX_DX_COL, HEX_DY_COL};
 use super::regression::fit_points;
 use super::specialist::frame;
 use super::{column_as_f64, DENSITY_COUNT_COL, LINE_STROKE_WIDTH};
@@ -115,6 +118,96 @@ impl TipRows {
         })
     }
 
+    /// What an `axisFx`, `axisFy`, `gridFx` or `gridFy` drew from `batch` along the
+    /// panels of `grid`: the last row of each panel it names, where the name is or
+    /// along the line. `None` for a mark of another kind, and for one whose rows
+    /// name no panel.
+    #[must_use]
+    pub fn of_panel_names(
+        kind: MarkKind,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
+        grid: &FacetGrid,
+    ) -> Option<Self> {
+        let drawn_as = match kind {
+            MarkKind::AxisFx => AxisMarkKind::AxisFx,
+            MarkKind::AxisFy => AxisMarkKind::AxisFy,
+            MarkKind::GridFx => AxisMarkKind::GridFx,
+            MarkKind::GridFy => AxisMarkKind::GridFy,
+            _ => return None,
+        };
+        let across = matches!(kind, MarkKind::AxisFx | MarkKind::GridFx);
+        let axis = channel_map.axis_mark().map(|config| &config.options.axis)?;
+        let ticks = facet_ticks(grid, drawn_as, batch, axis, Some(channel_map));
+        let (kept, places) = match super::filter_rows_for_mark(batch, channel_map) {
+            super::MarkFilterRows::Unfiltered => (Cow::Borrowed(batch), None),
+            super::MarkFilterRows::MissingColumn(_) => return None,
+            super::MarkFilterRows::Filtered { batch, rows } => (Cow::Owned(batch), Some(rows)),
+        };
+        let panels = grid.split(&kept, channel_map.facets());
+        let row_of = |at: usize| {
+            let held = panels.iter().filter(|panel| {
+                let place = if across { panel.column } else { panel.row };
+                place.is_none_or(|place| place == at)
+            });
+            let last = held.filter_map(|panel| panel.rows.last()).max()?;
+            Some(places.as_ref().map_or(*last, |places| places[*last]))
+        };
+        let (columns, rows) = grid.drawn();
+        let whole = grid
+            .panel_rect(0, 0)
+            .union(grid.panel_rect(columns.checked_sub(1)?, rows.checked_sub(1)?));
+        let edge = resolve_axis_anchor(drawn_as, channel_map);
+        let (out, side) = TICK_REACH;
+        let elements: Vec<Element> = ticks
+            .iter()
+            .filter_map(|tick| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let row = row_of(tick.value as usize)?;
+                let at = tick.position;
+                if matches!(kind, MarkKind::GridFx | MarkKind::GridFy) {
+                    let mut path = BezPath::new();
+                    let (from, to) = if across {
+                        ((at, whole.y0), (at, whole.y1))
+                    } else {
+                        ((whole.x0, at), (whole.x1, at))
+                    };
+                    path.move_to(from);
+                    path.line_to(to);
+                    let width = LINE_STROKE_WIDTH;
+                    return Some(Element {
+                        row,
+                        outline: Outline::Stroke { path, width },
+                    });
+                }
+                let wide = measure_width(&tick.label, LABEL_SIZE).max(2.0 * side);
+                let name = match edge {
+                    FrameEdge::Top => {
+                        Rect::new(at - wide / 2.0, whole.y0 - out, at + wide / 2.0, whole.y0)
+                    }
+                    FrameEdge::Bottom => {
+                        Rect::new(at - wide / 2.0, whole.y1, at + wide / 2.0, whole.y1 + out)
+                    }
+                    FrameEdge::Left => {
+                        Rect::new(whole.x0 - wide - side, at - side, whole.x0, at + side)
+                    }
+                    FrameEdge::Right => {
+                        Rect::new(whole.x1, at - side, whole.x1 + wide + side, at + side)
+                    }
+                };
+                Some(boxed(row, name))
+            })
+            .collect();
+        (!elements.is_empty()).then(|| Self {
+            points: centres(&elements, batch.num_rows()),
+            elements,
+            rows: batch.clone(),
+            channels: channel_map.clone(),
+            names: Vec::new(),
+            shown: None,
+        })
+    }
+
     /// The same rows where the mark is cut off at the plot's frame: a row outside it
     /// is not there to be near, and a shape across its edge is measured to the
     /// part that shows.
@@ -134,7 +227,12 @@ impl TipRows {
         };
         let one = matches!(
             kind,
-            MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::Area
+            MarkKind::Line
+                | MarkKind::LineX
+                | MarkKind::LineY
+                | MarkKind::Area
+                | MarkKind::RegressionX
+                | MarkKind::RegressionY
         );
         let seen: std::collections::HashSet<usize> = self
             .elements
@@ -265,6 +363,7 @@ fn hexagons(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<
                 .collect::<Vec<_>>(),
         )
     };
+    let dots = HexDots::of(batch, map, scales);
     let (across, up) = (ends(Channel::X, HEX_DX_COL)?, ends(Channel::Y, HEX_DY_COL)?);
     Some(
         across
@@ -273,7 +372,16 @@ fn hexagons(batch: &RecordBatch, map: &ChannelMap, scales: &ScaleSet) -> Option<
             .enumerate()
             .filter_map(|(row, (x, y))| {
                 let (x, y) = (x?, y?);
-                Some(boxed(row, Rect::from_points((x.0, y.0), (x.1, y.1))))
+                let whole = Rect::from_points((x.0, y.0), (x.1, y.1));
+                let Some(dots) = &dots else {
+                    return Some(boxed(row, whole));
+                };
+                let middle = whole.center();
+                let path = dots.path(row, (middle.x, middle.y), whole.width() / 2.0)?;
+                Some(Element {
+                    row,
+                    outline: Outline::Filled(path),
+                })
             })
             .collect(),
     )
@@ -339,8 +447,11 @@ fn curve(
 }
 
 /// A cell of a grid: the row whose group it is of, its box and its density.
+#[derive(Clone, Copy)]
 pub(super) struct TipCell {
     pub row: usize,
+    /// How many cells it is from the low end of x, and of y.
+    pub place: (usize, usize),
     pub area: Rect,
     pub density: f64,
 }

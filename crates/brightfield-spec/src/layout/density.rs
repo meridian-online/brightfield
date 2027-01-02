@@ -6,6 +6,8 @@
 //! and drawn the other.
 
 use super::density_option::writes;
+use super::filter::group_filter_column;
+use super::Symbol;
 use crate::ast::{Mark, SpecValue, ValueOrParamRef};
 use crate::vocab::{is_colour_literal, MarkKind};
 
@@ -26,7 +28,8 @@ pub const GRID_OPTION_KEYS: &[&str] = &[
 
 /// The options of `densityX` and `densityY` that ask for Mosaic's own curve: one
 /// smoothed in pixels and measured in rows, where the mark's own fills the plot.
-/// Those from `curve` on are read by the area, the line or the dots it is drawn as.
+/// Those from `curve` to `symbol` are read by the area, the line or the dots it is
+/// drawn as, and the last four choose among the curve's points and order them.
 pub const CURVE_OPTION_KEYS: &[&str] = &[
     "bandwidth",
     "normalize",
@@ -44,6 +47,10 @@ pub const CURVE_OPTION_KEYS: &[&str] = &[
     "r",
     "rotate",
     "symbol",
+    "filter",
+    "sort",
+    "reverse",
+    "select",
 ];
 
 /// How many places a curve smoothed in pixels is worked out at, and how many cells
@@ -112,22 +119,29 @@ fn is_curve(kind: MarkKind) -> bool {
 }
 
 /// The columns that split a density mark into groups, each with a grid or a
-/// curve of its own: what its `fill` and its `stroke` name, and a curve's `z`,
-/// which is a column even where it spells a colour.
+/// curve of its own: what its `fill` and its `stroke` name, its `z`, which is a
+/// column even where it spells a colour, its `filter`, and what sizes, turns and
+/// shapes the dots of a two-way density.
 #[must_use]
 pub fn density_groups(mark: &Mark) -> Vec<&str> {
     let channels: &[&str] = match mark.kind {
         // A picture has no edge to colour.
         MarkKind::Raster | MarkKind::Heatmap => &["fill"],
-        MarkKind::Contour | MarkKind::Density => &["fill", "stroke"],
-        MarkKind::DensityX | MarkKind::DensityY => &["fill", "stroke", "z"],
+        MarkKind::Contour => &["fill", "stroke", "filter"],
+        MarkKind::Density => &["fill", "stroke", "z", "r", "rotate", "symbol", "filter"],
+        MarkKind::DensityX | MarkKind::DensityY => &["fill", "stroke", "z", "filter"],
         _ => &[],
     };
     let mut groups = Vec::new();
     for key in channels {
         if let Some(ValueOrParamRef::Value(SpecValue::String(name))) = mark.options.get(*key) {
-            let colour = *key != "z" && (name == DENSITY_WORD || is_colour_literal(name));
-            if !name.is_empty() && !colour && !groups.contains(&name.as_str()) {
+            let constant = match *key {
+                "z" | "filter" => false,
+                "symbol" => name == DENSITY_WORD || Symbol::from_wire(name.trim()).is_some(),
+                "r" | "rotate" => name == DENSITY_WORD,
+                _ => name == DENSITY_WORD || is_colour_literal(name),
+            };
+            if !name.is_empty() && !constant && !groups.contains(&name.as_str()) {
                 groups.push(name.as_str());
             }
         }
@@ -156,14 +170,21 @@ pub fn density_in_pixels(mark: &Mark) -> bool {
             _ => false,
         };
     // A column worked out from each row splits the mark as one of the table does.
-    let worked_out = ["fill", "stroke", "z"].iter().any(|key| {
-        matches!(mark.options.get(*key),
+    let worked_out = ["fill", "stroke", "z", "r", "rotate", "symbol"]
+        .iter()
+        .any(|key| {
+            matches!(mark.options.get(*key),
             Some(ValueOrParamRef::Value(SpecValue::Transform(t))) if !t.expr.aggregates())
-            && (*key != "z" || is_curve(mark.kind))
-            && !(*key == "stroke" && matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap))
-    });
+                && match *key {
+                    "fill" => true,
+                    "stroke" => !matches!(mark.kind, MarkKind::Raster | MarkKind::Heatmap),
+                    "z" => is_curve(mark.kind) || mark.kind == MarkKind::Density,
+                    _ => mark.kind == MarkKind::Density,
+                }
+        });
     summed
         || worked_out
+        || group_filter_column(mark).is_some()
         || keys.iter().any(|key| writes(mark, key))
         || !density_groups(mark).is_empty()
 }

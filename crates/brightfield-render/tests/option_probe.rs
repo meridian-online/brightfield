@@ -182,6 +182,13 @@ const DATA: &str = "data:
     - { a: 8, b: 6, c: q, d: w, n: 6, m: 0.3 }
 ";
 
+/// Rows of a place and of two places, for a `geo` mark's `r`.
+const PLACES: &str = r#"data:
+  t:
+    - { n: 2, outline: '{"type":"Point","coordinates":[0,0]}' }
+    - { n: 5, outline: '{"type":"MultiPoint","coordinates":[[10,10],[4,8]]}' }
+"#;
+
 /// The same rows for a `geo` mark, which draws shapes in place of points: two
 /// that overlap in part, under each of two names.
 const SHAPES: &str = r#"data:
@@ -278,7 +285,13 @@ fn values(key: &str) -> &'static [&'static str] {
         "x1" | "y1" | "x2" | "y2" => &["m", "a", "b"],
         "text" => &["d"],
         "geometry" => &["shape"],
-        "sort" => &["{ y: '-x' }", "{ x: '-y' }", "{ channel: '-x' }", "'-n'"],
+        "sort" => &[
+            "{ y: '-x' }",
+            "{ x: '-y' }",
+            "{ channel: '-x' }",
+            "'-n'",
+            "'-value'",
+        ],
         "filterBy" => &["$p"],
         "thresholds" => &["3"],
         "bins" => &["4"],
@@ -527,13 +540,15 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
             None => kept.push((key, value)),
         }
     }
-    // Two options of the probe's own: a mark written with no `data`, and one on a
-    // plot that two frames split into two columns and two rows.
+    // Three options of the probe's own: a mark written with no `data`, one on a
+    // plot that two frames split into two columns and two rows, and a map of
+    // points and not of shapes.
     let mut own = |name: &str| {
         let at = kept.iter().position(|(key, _)| *key == name);
         at.map(|at| kept.remove(at)).is_some()
     };
     let (dataless, split_over) = (own("dataless"), own("split"));
+    let places = own("places");
     let written: String = kept
         .iter()
         .map(|(key, value)| format!("    {key}: {value}\n"))
@@ -542,7 +557,9 @@ fn chart(mark: &str, options: &[(&str, &str)]) -> String {
         && kept
             .iter()
             .any(|(k, _)| matches!(*k, "offset" | "order" | "reverse"));
-    let data = if mark == "geo" {
+    let data = if places {
+        PLACES
+    } else if mark == "geo" {
         SHAPES
     } else if matches!(
         mark,
@@ -757,7 +774,11 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
             }
             // A straight 2-point link has no interior vertex or corner; a step
             // curve has both.
-            if mark == "link" && matches!(key, "strokeLinejoin" | "strokeMiterlimit" | "markerMid")
+            if mark == "link"
+                && matches!(
+                    key,
+                    "strokeLinejoin" | "strokeMiterlimit" | "markerMid" | "fillOpacity"
+                )
             {
                 with.push(("curve", "step"));
             }
@@ -835,6 +856,23 @@ fn passed_over(mark: &str, options: &[&'static str]) -> Vec<String> {
                         with.push(("symbol", "triangle"));
                     }
                 }
+                // The options of its dots, and the ones that hide, order and pick
+                // them, are tried on the grid they are read with.
+                "density" | "contour"
+                    if matches!(
+                        key,
+                        "r" | "rotate" | "symbol" | "z" | "filter" | "sort" | "reverse" | "select"
+                    ) =>
+                {
+                    with.retain(|(name, _)| *name != "z");
+                    with.push(("pixelSize", "9"));
+                    if key == "rotate" {
+                        with.push(("symbol", "triangle"));
+                    }
+                }
+                "hexbin" if key == "z" => with.push(("binWidth", "300")),
+                "hexbin" if key == "symbol" => with.push(("type", "dot")),
+                "geo" if key == "r" => with.push(("places", "true")),
                 // Lines have no area to fill.
                 "contour" if key == "fillOpacity" => with.push(("fill", "density")),
                 _ => {}
@@ -946,6 +984,105 @@ fn a_width_in_pixels_draws_on_a_grouped_mark() {
     options.push(("strokeWidth", "5px"));
     let with = drawn(&chart("dot", &options), false).expect("it draws");
     assert_ne!(with, without);
+}
+
+/// A `fill` on a line is the line's colour, and fills the shape the line makes
+/// where a `fillOpacity` stands beside it. Observable Plot then draws no line
+/// unless a `stroke` asks for one.
+#[test]
+fn a_fill_opacity_on_a_line_fills_its_shape() {
+    for (mark, more) in [
+        ("line", ""),
+        ("lineX", ""),
+        ("lineY", ""),
+        ("link", ", curve: step"),
+    ] {
+        let count = |written: &'static str| {
+            let set: Vec<_> = pairs(channels(mark))
+                .into_iter()
+                .chain(pairs(written))
+                .chain(pairs(more.trim_start_matches(", ")))
+                .collect();
+            drawn(&chart(mark, &set), false).expect("it draws")
+        };
+        let (line, shape) = (
+            count("fill: orange"),
+            count("fill: orange, fillOpacity: 0.4"),
+        );
+        let both = count("fill: orange, fillOpacity: 0.4, stroke: black");
+        assert_ne!(line, shape, "{mark}");
+        assert!(
+            both.len() > shape.len(),
+            "{mark}: the line is drawn as well"
+        );
+        // Nothing is filled without a colour to fill it with.
+        let black = count("stroke: black");
+        assert_eq!(count("stroke: black, fillOpacity: 0.4"), black, "{mark}");
+        let none = count("stroke: black, fill: none, fillOpacity: 0.4");
+        assert_eq!(none, black, "{mark}");
+    }
+    // A column splits the shapes as a `stroke` splits the lines.
+    let of = |fill: &'static str| {
+        let mut set = pairs("x: a, y: b, fillOpacity: 0.4");
+        set.push(("fill", fill));
+        drawn(&chart("line", &set), false).expect("it draws")
+    };
+    assert_ne!(of("c"), of("orange"));
+    assert_ne!(of("n"), of("c"));
+}
+
+/// The points of a smoothed grid are hidden by their group's filter, and sized
+/// against the densest point of them all, hidden or not. `select` keeps one.
+#[test]
+fn a_grids_points_are_hidden_sized_and_picked() {
+    let row = |a: i32, b: i32, keep: bool, times: usize| {
+        format!("    - {{ a: {a}, b: {b}, keep: {keep} }}\n").repeat(times)
+    };
+    // The kept rows reach each end, so leaving the others out moves no cell.
+    let kept = [(1, 1, 1), (9, 9, 2), (5, 5, 3)].map(|(a, b, n)| row(a, b, true, n));
+    let hidden = row(3, 7, false, 12);
+    let draw = |rows: &str, extra: &str| {
+        let spec = format!(
+            "data:\n  t:\n{rows}plot:\n  - {{ mark: density, data: {{ from: t }}, x: a, y: b, \
+             fill: red, bandwidth: 0, pixelSize: 40, symbol: star{extra} }}\nrRange: [0, 16]\n"
+        );
+        drawn(&spec, false).expect("it draws")
+    };
+    let (kept, all) = (kept.concat(), format!("{}{hidden}", kept.concat()));
+    // Where the points are, which is the path data, whatever their strength.
+    let places = |scene: &str| scene.split(']').take(2).collect::<String>();
+    let filtered = draw(&all, ", filter: keep");
+    assert_eq!(places(&filtered), places(&draw(&kept, "")));
+    assert_ne!(draw(&all, ""), draw(&kept, ""));
+    let sized = places(&draw(&all, ", filter: keep, r: density"));
+    let alone = places(&draw(&kept, ", r: density"));
+    assert_ne!(sized, alone, "sized against the hidden");
+    let (first, last) = (
+        draw(&kept, ", select: first"),
+        draw(&kept, ", select: last"),
+    );
+    assert_ne!(first, last);
+    let tags = |scene: &str| scene.split(']').next().map(str::to_string);
+    assert_eq!(tags(&first), tags(&last), "one point each");
+    assert!(first.len() < draw(&kept, "").len());
+}
+
+/// A hexagon's `r` is a count or a summary of its own rows, and the dots drawn in
+/// place of hexagons take a shape and a turn.
+#[test]
+fn a_hexbin_sizes_its_shapes_by_a_summary() {
+    let draw = |extra: &'static str| {
+        let set: Vec<_> = pairs("x: a, y: b, fill: red, binWidth: 60");
+        let spec =
+            chart("hexbin", &set).replace("binWidth: 60", &format!("binWidth: 60\n    {extra}"));
+        drawn(&spec, false).expect("it draws")
+    };
+    let plain = draw("");
+    let sizes = ["r: { count: }", "r: { avg: a }", "r: { max: b }"].map(draw);
+    for (at, size) in sizes.iter().enumerate() {
+        assert_ne!(*size, plain);
+        assert!(sizes[..at].iter().all(|other| other != size), "{at}");
+    }
 }
 
 /// The probe can fail: an option nothing reads leaves the chart as it was.

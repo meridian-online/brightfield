@@ -6,7 +6,7 @@
 
 use indexmap::IndexMap;
 
-use super::{density_groups, StackOrder};
+use super::{density_groups, read_sort_spec, RowSelect, SortSpec, StackOrder};
 use crate::ast::{Mark, ParamNode, SpecValue, ValueOrParamRef};
 use crate::vocab::MarkKind;
 
@@ -135,7 +135,7 @@ pub(super) fn writes(mark: &Mark, key: &str) -> bool {
     }
 }
 
-/// The options written on a density mark, each with a value it takes, that the
+/// The options written on a density mark, a hexbin or a line, each with a value it takes, that the
 /// rest of the mark leaves with nothing to do, and why.
 #[must_use]
 pub fn idle_density_options(
@@ -151,6 +151,62 @@ pub fn idle_density_options(
         return idle_curve_options(mark, &held);
     }
     let mut idle = Vec::new();
+    let word = |key: &str| match held(key) {
+        Some(SpecValue::String(word)) => Some(word.as_str()),
+        _ => None,
+    };
+    let drawn_as = word("type");
+    match mark.kind {
+        MarkKind::Density if drawn_as == Some("cell") => {
+            for key in ["r", "rotate", "symbol"] {
+                if held(key).is_some() {
+                    idle.push((key, "on a density drawn as cells"));
+                }
+            }
+        }
+        MarkKind::Density
+            if matches!(drawn_as, Some("circle" | "hexagon")) && held("symbol").is_some() =>
+        {
+            idle.push(("symbol", "on a density drawn as circles or hexagons"));
+        }
+        MarkKind::Contour
+            if matches!(
+                held("sort").and_then(read_sort_spec),
+                Some(SortSpec::Channel { channel, .. }) if matches!(channel.as_str(), "x" | "y")
+            ) =>
+        {
+            idle.push(("sort", "by a place on x or y, which a contour has none of"));
+        }
+        MarkKind::AxisFx | MarkKind::AxisFy | MarkKind::GridFx | MarkKind::GridFy
+            if mark.data.is_none() =>
+        {
+            for key in ["title", "tip", "channels"] {
+                if held(key).is_some() {
+                    idle.push((key, "on the names of small charts with no `data`"));
+                }
+            }
+        }
+        MarkKind::Hexbin if drawn_as != Some("dot") && held("symbol").is_some() => {
+            idle.push(("symbol", "on a `hexbin` whose `type` is not `dot`"));
+        }
+        // A contour has no one place on x or y to be picked by.
+        MarkKind::Contour
+            if word("select")
+                .and_then(RowSelect::from_wire)
+                .is_some_and(|by| !matches!(by, RowSelect::First | RowSelect::Last)) =>
+        {
+            idle.push((
+                "select",
+                "by a place on x or y, which a contour has none of",
+            ));
+        }
+        MarkKind::Line | MarkKind::LineX | MarkKind::LineY | MarkKind::Link
+            if held("fillOpacity").is_some() && mark.options.get("fill").is_none() =>
+        {
+            idle.push(("fillOpacity", "on a line with no `fill`"));
+        }
+        _ => {}
+    }
     if super::grid_defaults(mark.kind).is_none()
         && !matches!(mark.kind, MarkKind::DenseLine | MarkKind::RasterTile)
     {

@@ -242,7 +242,9 @@ pub fn mark_exception_for(mark: &str, key: &str) -> Option<ExceptionReason> {
     if without_rows.contains(&key) {
         return Some(ExceptionReason::NoRows);
     }
-    if NO_EFFECT_ON_MARK.contains(&key) {
+    // Each of these is drawn at an x and a y of its own.
+    let placed = matches!(mark, "density" | "densityX" | "densityY" | "hexbin");
+    if NO_EFFECT_ON_MARK.contains(&key) || (placed && key == "frameAnchor") {
         return Some(ExceptionReason::NoEffect);
     }
     exception_for(key)

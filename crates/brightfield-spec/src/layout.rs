@@ -82,8 +82,8 @@ pub use facet_settings::{
     is_facet_setting, read_facet_settings, FacetSettings, FacetSideSettings, FacetValue,
 };
 pub use filter::{
-    mark_is_aggregating, mark_kind_filters, resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN,
-    MARK_FILTER_KEY,
+    group_filter_column, mark_is_aggregating, mark_kind_filters, mark_kind_works_out_points,
+    resolve_mark_filter, MarkFilter, MARK_FILTER_COLUMN, MARK_FILTER_KEY,
 };
 pub use frame::{
     chart_label, chart_label_at, chart_prefix, plot_frame_fault, resolve_axis_titles,

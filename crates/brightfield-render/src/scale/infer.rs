@@ -1,6 +1,10 @@
 //! Scale inference from Arrow batches, multi-layer unioning, axis classes, and decimal conversion.
 
-use arrow::array::{Array, Decimal128Array, Float64Array, StringArray, TimestampMicrosecondArray};
+use std::sync::Arc;
+
+use arrow::array::{
+    Array, ArrayRef, Decimal128Array, Float64Array, StringArray, TimestampMicrosecondArray,
+};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use brightfield_spec::layout::{RampSettings, ScaleType, Symbol};
@@ -314,6 +318,15 @@ fn infer_radial_range(domain: (f64, f64), h25: Option<f64>) -> (f64, f64) {
         r1 *= scale;
     }
     (r0, r1)
+}
+
+/// The radius scale of dots as large as the density of their own cells, one of
+/// `values` for each, as [`infer_radius_scale`] makes it from a column.
+pub(crate) fn density_radius_scale(values: Vec<f64>, channel_map: &ChannelMap) -> Option<Scale> {
+    let column = channel_map.get(Channel::R)?;
+    let values: ArrayRef = Arc::new(Float64Array::from(values));
+    let rows = RecordBatch::try_from_iter([(column, values)]).ok()?;
+    infer_radius_scale(&[(&rows, channel_map)])
 }
 
 /// Infer the radius scale, a square root unless the plot names another, for

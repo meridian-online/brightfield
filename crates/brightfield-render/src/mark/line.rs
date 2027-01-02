@@ -8,8 +8,8 @@ use vello::Scene;
 use crate::channel::{Channel, ChannelMap};
 use crate::scale::{Scale, ScaleSet, SequentialScheme};
 
-use super::outline::augment_stroke_ramp;
-use super::series::{split_into_series, LinePainter};
+use super::outline::augment_line_ramps;
+use super::series::{line_colour, split_into_series, LinePainter};
 use super::stack::RowSortKeys;
 use super::{
     column_as_f64, position_keys, resolve_position, HighlightState, MarkRenderer, LINE_STROKE_WIDTH,
@@ -28,7 +28,8 @@ pub enum LineAxis {
 ///
 /// A `stroke` bound to a column draws one path per distinct value of it, in the
 /// colour the stroke scale gives that value, unless `z` says which rows belong
-/// together; any other line is a single path.
+/// together; any other line is a single path. A `fill` beside a `fillOpacity`
+/// fills the shape each path makes.
 pub struct LineRenderer {
     /// Orientation — `Y` for line and lineY, `X` for lineX.
     pub axis: LineAxis,
@@ -77,7 +78,8 @@ pub(super) fn line_series(
         let y = position(y_scale, &y_f64, &y_str, i)?;
         Some((i, Point::new(x, y)))
     });
-    let mut series = split_into_series(batch, channel_map, Channel::Stroke, placed);
+    let mut series =
+        split_into_series(batch, channel_map, line_colour(channel_map, scales), placed);
     let style = channel_map.style();
     let sorter = RowSortKeys::of(batch, channel_map);
     let preserve_order = matches!(style.sort, Some(SortSpec::None));
@@ -120,7 +122,7 @@ impl MarkRenderer for LineRenderer {
         _x_range: (f64, f64),
         _y_range: (f64, f64),
     ) {
-        augment_stroke_ramp(self.scheme, scales, batch, channel_map);
+        augment_line_ramps(self.scheme, scales, batch, channel_map);
     }
 
     fn render(

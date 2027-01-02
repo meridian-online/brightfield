@@ -21,8 +21,8 @@
   missing: 'The colour of a raster, heatmap or contour is drawn on a linear scale that starts at the least cell holding rows, and not on the scale the spec asks for. Its opacity has no scale.'
 - id: scale-options
   missing: A scale whose kind is a parameter is drawn as linear, and an axis written high end first or reversed is not turned on a raster.
-- id: scale-types
-  missing: No radius scale is made for a hexbin mark, because its `r` channel is not read.
+- id: density-units
+  missing: "The density of a `density` mark's place is the rows in its cell, where Mosaic's is the rows to one unit of each axis, so its radius scale ends at another number. The dots are as large against each other."
 - id: facet-of-one-side
   missing: A split by `fy` on a map is not drawn.
 - id: composite-projection

@@ -447,6 +447,9 @@ pub struct ChannelMap {
     opacity_scale: crate::opacity::OpacityScale,
     stack_series_rank: Option<HashMap<Option<String>, usize>>,
     filter_column: Option<String>,
+    /// The column that says which groups of rows are drawn, on a mark that
+    /// draws what it works out from them.
+    group_filter: Option<String>,
     row_select: Option<RowSelect>,
     orders_rows: (bool, bool),
     orders_points: (bool, bool),
@@ -1172,6 +1175,12 @@ impl ChannelMap {
         self.filter_column.as_deref()
     }
 
+    /// The column a density or a contour hides whole groups by.
+    #[must_use]
+    pub fn group_filter(&self) -> Option<&str> {
+        self.group_filter.as_deref()
+    }
+
     /// Hold the opacity columns to `ranges` in place of the ranges of the rows
     /// drawn. A layer drawn a panel at a time sets them, so a value looks the
     /// same in each.
@@ -1578,6 +1587,11 @@ impl ChannelMap {
                             | AggregateFunc::Avg
                             | AggregateFunc::Min
                             | AggregateFunc::Max => match column {
+                                // The hexagon's middle may be that column too.
+                                Some(c) if *ch == Channel::R && mark.kind == MarkKind::Hexbin => {
+                                    cm.computed_labels.insert(*ch, c.clone());
+                                    brightfield_spec::transform::computed_column("r")
+                                }
                                 Some(c) => {
                                     let apart = (*ch == Channel::Fill)
                                         .then(|| brightfield_spec::transform::measured_apart(mark))
@@ -1762,7 +1776,9 @@ impl ChannelMap {
                 cm.insert(value_ch, ERRORBAR_AVG_COL.to_string());
             }
         }
-        if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
+        if let Some(column) = brightfield_spec::layout::group_filter_column(mark) {
+            cm.group_filter = Some(column.into_owned());
+        } else if let Some(filter) = brightfield_spec::layout::resolve_mark_filter(mark) {
             cm.set_filter_column(filter.column_name().to_string());
         }
         cm.bind_stacked_value_axis(mark, false);

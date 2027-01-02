@@ -7,14 +7,15 @@
 
 use brightfield_render::axis::tick_format_as_drawn;
 use brightfield_render::channel::{Channel, ChannelMap};
-use brightfield_render::mark::{sort_reads_a_column, TipRows};
+use brightfield_render::facet::FacetGrid;
+use brightfield_render::mark::{sort_reads_a_column, sort_reads_a_point, TipRows};
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_spec::ast::{
     BinOperand, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
 };
 use brightfield_spec::layout::{
-    resolve_plot_clip_in, AxisFormat, MarkReadout, MarkTip, PlotClip, TickCounts, TickFormats,
-    TipFormat, TIP_RADIUS,
+    mark_kind_works_out_points, resolve_plot_clip_in, AxisFormat, MarkReadout, MarkTip, PlotClip,
+    TickCounts, TickFormats, TipFormat, TIP_RADIUS,
 };
 use brightfield_spec::transform::ChannelExpr;
 use brightfield_spec::vocab::MarkKind;
@@ -106,7 +107,12 @@ impl BinEnd {
             _ => None,
         };
         let (Some(low), Some(high)) = (number(low), number(high)) else {
-            return Some(format!("{} to {}", written(low), written(high)));
+            let edge = |value| {
+                format
+                    .and_then(|format| dated(format, value))
+                    .unwrap_or_else(|| written(value))
+            };
+            return Some(format!("{} to {}", edge(low), edge(high)));
         };
         let format = match format {
             Some(AxisFormat::Number(format)) => Some(format),
@@ -153,6 +159,8 @@ pub(super) struct TipPlot<'a> {
     pub node: Option<&'a PlotNode>,
     pub params: &'a IndexMap<String, ParamNode>,
     pub scales: &'a ScaleSet,
+    /// The small charts of a split plot.
+    pub panels: Option<&'a FacetGrid>,
     pub tick_counts: TickCounts,
     pub tick_formats: &'a TickFormats,
     /// The mark the plot's own readout is of, where it shows that mark's extra
@@ -245,17 +253,27 @@ impl TipLayer {
         if !readout.speaks() || shapes_alone {
             return None;
         }
-        let mut rows = TipRows::of(mark.kind, batch, map, plot.scales)?;
-        if plot.cuts_off(mark.kind, map) {
-            rows = rows.cut_off(mark.kind, plot.scales);
-        }
+        let rows = if plot.scales.is_split() {
+            TipRows::of_panel_names(mark.kind, batch, map, plot.panels?)?
+        } else {
+            let rows = TipRows::of(mark.kind, batch, map, plot.scales)?;
+            if plot.cuts_off(mark.kind, map) {
+                rows.cut_off(mark.kind, plot.scales)
+            } else {
+                rows
+            }
+        };
         let title = readout.title.take().and_then(|title| {
             if mark.kind == MarkKind::Frame {
                 return Some(Title::Text(title));
             }
-            let held = rows.rows.column_by_name(&title).is_some();
-            held.then_some(Title::Column(title))
+            spelt(&rows.rows, &title).map(Title::Column)
         });
+        for (_, column) in &mut readout.channels {
+            if let Some(held) = spelt(&rows.rows, column) {
+                *column = held;
+            }
+        }
         let entries = entries(mark, &readout, &rows, plot);
         if readout.tip.is_none() && title.is_none() {
             return None;
@@ -319,8 +337,7 @@ pub(super) fn answers_for_itself(
     params: &IndexMap<String, ParamNode>,
 ) -> bool {
     let readout = MarkReadout::of(mark, params);
-    let titled =
-        |title: &String| mark.kind == MarkKind::Frame || batch.column_by_name(title).is_some();
+    let titled = |title: &String| mark.kind == MarkKind::Frame || spelt(batch, title).is_some();
     readout.silent || readout.tip.is_some() || readout.title.as_ref().is_some_and(titled)
 }
 
@@ -361,6 +378,12 @@ fn entries(mark: &Mark, readout: &MarkReadout, rows: &TipRows, plot: &TipPlot<'_
             Some((*name).to_string()),
             (*column).to_string(),
         ));
+    }
+    if names_panels(mark.kind) {
+        let facets = rows.channels.facets();
+        for (name, column) in [("fx", &facets.fx), ("fy", &facets.fy)] {
+            named.extend(column.clone().map(|c| (name.to_string(), None, c)));
+        }
     }
     let formats = readout.tip.as_ref().map_or(&[][..], |tip| &tip.format);
     let asked = |name: &str| formats.iter().position(|(channel, _)| channel == name);
@@ -460,13 +483,7 @@ impl Found<'_> {
             (Some(AxisFormat::Number(format)), ScalarValue::Int(n)) => {
                 Some(format.format(*n as f64))
             }
-            (
-                Some(AxisFormat::Date(format)),
-                ScalarValue::TimestampMicros(at) | ScalarValue::TimestampTzMicros(at),
-            ) => Some(format.format(*at)),
-            (Some(AxisFormat::Date(format)), ScalarValue::Text(date)) => {
-                format.format_iso_date(date)
-            }
+            (Some(format), value) => dated(format, value),
             _ => None,
         };
         Some(match formatted {
@@ -480,6 +497,35 @@ impl Found<'_> {
             ),
         })
     }
+}
+
+/// A moment or a day in the date format `format`. `None` for any other value, and
+/// for a format that is not of dates.
+fn dated(format: &AxisFormat, value: &ScalarValue) -> Option<String> {
+    let AxisFormat::Date(format) = format else {
+        return None;
+    };
+    match value {
+        ScalarValue::TimestampMicros(at) | ScalarValue::TimestampTzMicros(at) => {
+            Some(format.format(*at))
+        }
+        ScalarValue::Text(date) => format.format_iso_date(date),
+        _ => None,
+    }
+}
+
+/// The name `batch` holds the column a file writes as `name` under. DuckDB reads
+/// a name in either case and returns it as its table spells it.
+fn spelt(batch: &arrow::record_batch::RecordBatch, name: &str) -> Option<String> {
+    if batch.column_by_name(name).is_some() {
+        return Some(name.to_string());
+    }
+    let schema = batch.schema();
+    let found = schema
+        .fields()
+        .iter()
+        .find(|field| field.name().eq_ignore_ascii_case(name))?;
+    Some(found.name().clone())
 }
 
 /// A value as a readout writes it.
@@ -540,6 +586,13 @@ pub(crate) fn shape_tip(
     (!lines.is_empty()).then_some(lines)
 }
 
+/// Whether a mark of `kind` is drawn along the small charts of a plot, and not in
+/// them.
+fn names_panels(kind: MarkKind) -> bool {
+    use MarkKind::{AxisFx, AxisFy, GridFx, GridFy};
+    matches!(kind, AxisFx | AxisFy | GridFx | GridFy)
+}
+
 /// The notes for what a plot's marks ask to read out and cannot: on a chart split
 /// into small charts, and where the rows a mark drew hold no such column.
 /// `drawn` is each mark with the rows it drew.
@@ -561,14 +614,17 @@ pub(super) fn idle_readouts(
     };
     for (mark, batch) in drawn {
         let map = ChannelMap::from_mark_in_spec(mark, plot.node, plot.params);
-        if !sort_reads_a_column(batch, &map) {
+        let points = mark_kind_works_out_points(mark.kind);
+        let sorts = !points || sort_reads_a_point(batch, &map);
+        if !(sorts && sort_reads_a_column(batch, &map)) {
             idle(
                 "sort",
                 "by a column the mark's rows do not hold".to_string(),
             );
         }
         let readout = MarkReadout::of(mark, plot.params);
-        if plot.scales.is_split() {
+        // The names of small charts stand outside them, in the plot's own pixels.
+        if plot.scales.is_split() && !names_panels(mark.kind) {
             for (key, asks) in [
                 ("title", readout.title.is_some()),
                 ("tip", readout.tip.is_some()),
@@ -587,7 +643,7 @@ pub(super) fn idle_readouts(
             .map(|title| ("title", title))
             .chain(readout.channels.iter().map(|(_, c)| ("channels", c)));
         for (key, column) in columns {
-            if batch.column_by_name(column).is_none() {
+            if spelt(batch, column).is_none() {
                 let named = if column.starts_with("__bf_") {
                     "for what it works out".to_string()
                 } else {
