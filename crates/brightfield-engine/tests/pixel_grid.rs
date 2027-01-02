@@ -778,8 +778,8 @@ fn a_param_holding_what_an_option_does_not_take_leaves_the_default() {
     }
 }
 
-/// `interpolate: null` is as good as not written, in the file or held by a
-/// `$param`, so a mark whose rows are shared among cells still shares them.
+/// On a grid sized in pixels, `interpolate: null`, in the file or held by a
+/// `$param`, leaves the mark's own way: one that shares rows among cells still does.
 #[test]
 fn a_null_interpolate_leaves_the_marks_own_way() {
     let conn = table();
