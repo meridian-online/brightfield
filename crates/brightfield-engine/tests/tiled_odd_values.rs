@@ -98,13 +98,23 @@ fn a_param_that_cannot_be_read_leaves_the_default() {
         }
     }
     let tile = |options: &str, held: &str| cells(&conn, "rasterTile", options, held);
-    for held in ["[.inf]", "[.nan]"] {
+    for held in ["[.inf]", "[.nan]", "[.inf, .nan]"] {
         assert_eq!(tile("origin: $p", held), tile("dx: 0", "1"), "{held}");
     }
-    assert!(tile("origin: $p", "[5, x]").is_err());
     let plain = cells(&conn, "denseLine", "dx: 0", "1");
     for held in ["max", "[0]"] {
         let now = cells(&conn, "denseLine", "normalize: $p", held);
         assert_eq!(now, plain, "normalize: {held}");
+    }
+}
+
+/// DuckDB makes no list of a number beside a word, and an infinite or NaN end
+/// reaches it as one.
+#[test]
+fn an_origin_of_a_number_beside_a_word_fails_the_chart() {
+    let conn = table();
+    for held in ["[5, x]", "[3, .inf]", "[.nan, 2.5]"] {
+        let now = cells(&conn, "rasterTile", "origin: $p", held);
+        assert!(now.is_err(), "{held}: {now:?}");
     }
 }
